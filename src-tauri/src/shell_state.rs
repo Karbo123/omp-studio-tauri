@@ -114,7 +114,8 @@ fn sanitize(raw: &Value) -> ShellState {
         let mut seen = std::collections::HashSet::new();
         for key in keys.iter().filter_map(Value::as_str) {
             if key.is_empty() || key.len() > 4096 || !seen.insert(key.to_owned()) {
-                return shell;
+                shell.folder_order.clear();
+                break;
             }
             shell.folder_order.push(key.to_owned());
         }
@@ -134,7 +135,8 @@ fn sanitize(raw: &Value) -> ShellState {
         let mut seen = std::collections::HashSet::new();
         for id in tabs.iter().filter_map(Value::as_str) {
             if id.is_empty() || !seen.insert(id.to_owned()) {
-                return shell;
+                shell.open_tabs.clear();
+                break;
             }
             shell.open_tabs.push(id.to_owned());
         }

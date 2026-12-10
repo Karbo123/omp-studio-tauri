@@ -1,4 +1,7 @@
 // 应用级状态：路径、设置、外壳状态、omp 状态。命令层只通过这里读写。
+use std::sync::Arc;
+use std::sync::OnceLock;
+
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
 
@@ -16,11 +19,12 @@ pub struct AppState {
     pub drafts: DraftStore,
     pub input_history: InputHistoryStore,
     pub composer_files: ComposerFileRegistry,
-    pub omp: RwLock<Value>,
+    pub omp: Arc<RwLock<Value>>,
     pub app_version: String,
     pub is_packaged: bool,
     /// 正在退出：新的任务进程不再启动（和 Electron 版的 assertCanStart 一致）。
-    pub shutting_down: std::sync::atomic::AtomicBool,
+    pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
+    pub pool: OnceLock<Arc<crate::tasks::pool::TaskPool>>,
 }
 
 impl AppState {
@@ -37,10 +41,11 @@ impl AppState {
             drafts,
             input_history,
             composer_files,
-            omp: RwLock::new(json!({ "state": "discovering" })),
+            omp: Arc::new(RwLock::new(json!({ "state": "discovering" }))),
             app_version,
             is_packaged,
-            shutting_down: std::sync::atomic::AtomicBool::new(false),
+            shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pool: OnceLock::new(),
         }
     }
 

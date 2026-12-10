@@ -1,0 +1,401 @@
+// 任务池：项目、任务记录和运行时（TspRunner）的集合。和 Electron 版 src/main/tasks/task-pool.ts 对齐（核心生命周期）。
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use parking_lot::{Mutex, RwLock};
+use serde_json::{json, Map, Value};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::events;
+use crate::state::AppState;
+use crate::tsp::session::LaunchSpec;
+
+use super::registry::{path_key, Project, TaskRecord, TaskRegistry};
+use super::runner::{RunnerHost, TspRunner};
+
+pub struct TaskPool {
+    app: AppHandle,
+    registry: Arc<Mutex<TaskRegistry>>,
+    runners: Mutex<HashMap<String, Arc<TspRunner>>>,
+    foreground: Arc<Mutex<Option<String>>>,
+    shutting_down: Arc<AtomicBool>,
+    omp: Arc<RwLock<Value>>,
+}
+
+struct PoolHost {
+    app: AppHandle,
+    registry: Arc<Mutex<TaskRegistry>>,
+    foreground: Arc<Mutex<Option<String>>>,
+    shutting_down: Arc<AtomicBool>,
+    omp: Arc<RwLock<Value>>,
+}
+
+impl RunnerHost for PoolHost {
+    fn persist(&self, id: &str, patch: Value) -> Result<TaskRecord, String> {
+        let registry = self.registry.lock();
+        registry.update_task(id, patch)
+    }
+
+    fn is_foreground(&self, id: &str) -> bool {
+        self.foreground.lock().as_deref() == Some(id)
+    }
+
+    fn on_state(&self, state: Value) {
+        events::emit(&self.app, "taskState", state);
+    }
+
+    fn on_batch(&self, batch: Value) {
+        events::emit(&self.app, "tspBatch", batch);
+    }
+
+    fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String> {
+        let status = self.omp.read().clone();
+        if status.get("state").and_then(Value::as_str) != Some("ready") {
+            let state = status.get("state").and_then(Value::as_str).unwrap_or("missing");
+            return Err(match state {
+                "missing" => "omp was not found on PATH".to_string(),
+                "unusable" => "the omp on PATH is a script launcher, which omp-studio cannot start".to_string(),
+                "error" => status
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("omp is not available")
+                    .to_string(),
+                other => format!("omp is not ready ({other})"),
+            });
+        }
+        let path = status
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "omp is not ready".to_string())?;
+        let mut args = Vec::new();
+        if let Some(file) = &record.session_file {
+            args.push(format!("--resume={file}"));
+        } else if let Some(file) = &record.fork_from {
+            args.push(format!("--fork={file}"));
+        }
+        if let Some(model) = &record.model {
+            args.push("--model".into());
+            args.push(format!("{}/{}", model.provider, model.model_id));
+        }
+        if let Some(level) = &record.thinking_level {
+            args.push("--thinking".into());
+            args.push(level.clone());
+        }
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err("the application is quitting".into());
+        }
+        let cwd = record
+            .cwd
+            .clone()
+            .or_else(|| record.worktree_path.clone())
+            .unwrap_or_else(|| project.path.clone());
+        let mut env: HashMap<String, String> = std::env::vars().collect();
+        env.insert("TERM_PROGRAM".into(), "tern".into());
+        env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
+        env.insert("TERM".into(), "xterm-256color".into());
+        env.insert("COLORTERM".into(), "truecolor".into());
+        // 自管的 omp 把 bin 放到 PATH 最前（和 Electron 版一致）。
+        if status
+            .get("source")
+            .and_then(|source| source.get("kind"))
+            .and_then(Value::as_str)
+            == Some("studio_managed")
+        {
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                let key = env
+                    .keys()
+                    .find(|key| key.eq_ignore_ascii_case("PATH"))
+                    .cloned()
+                    .unwrap_or_else(|| "Path".into());
+                let current = env.get(&key).cloned().unwrap_or_default();
+                env.insert(key, format!("{};{current}", parent.to_string_lossy()));
+            }
+        }
+        Ok(LaunchSpec {
+            command: path.to_string(),
+            args,
+            cwd,
+            env,
+        })
+    }
+
+    fn assert_can_start(&self) -> Result<(), String> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            Err("the application is quitting".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn appearance(&self) -> (bool, bool) {
+        let state = self.app.state::<AppState>();
+        let settings = state.settings.get();
+        let dark = match settings.theme.as_str() {
+            "system" => self
+                .app
+                .get_webview_window("main")
+                .and_then(|window| window.theme().ok())
+                .map(|theme| theme == tauri::Theme::Dark)
+                .unwrap_or(false),
+            theme => !matches!(theme, "light" | "whale-light" | "sakura" | "catppuccin-latte" | "celadon" | "ink"),
+        };
+        (dark, settings.reduce_motion)
+    }
+}
+
+impl TaskPool {
+    pub fn new(app: AppHandle, omp: Arc<RwLock<Value>>, shutting_down: Arc<AtomicBool>) -> Arc<Self> {
+        let paths = {
+            let state = app.state::<AppState>();
+            state.paths.clone()
+        };
+        let registry = match TaskRegistry::load(paths.tasks_file()) {
+            Ok(registry) => registry,
+            Err(error) => {
+                log::error!("loading tasks.json failed: {error}");
+                TaskRegistry::load(std::env::temp_dir().join("omp-studio-tauri-tasks.json"))
+                    .expect("temporary registry")
+            }
+        };
+        let registry = Arc::new(Mutex::new(registry));
+        let foreground = Arc::new(Mutex::new(None));
+        let pool = Arc::new(Self {
+            app: app.clone(),
+            registry: Arc::clone(&registry),
+            runners: Mutex::new(HashMap::new()),
+            foreground: Arc::clone(&foreground),
+            shutting_down: Arc::clone(&shutting_down),
+            omp: Arc::clone(&omp),
+        });
+        pool
+    }
+
+    fn host(&self) -> Arc<dyn RunnerHost> {
+        Arc::new(PoolHost {
+            app: self.app.clone(),
+            registry: Arc::clone(&self.registry),
+            foreground: Arc::clone(&self.foreground),
+            shutting_down: Arc::clone(&self.shutting_down),
+            omp: Arc::clone(&self.omp),
+        })
+    }
+
+    /// 载入 tasks.json 后为未归档的任务建（还没有进程的）运行时。
+    pub fn init(self: &Arc<Self>) {
+        let records = self.registry.lock().list_tasks();
+        let host = self.host();
+        let mut runners = self.runners.lock();
+        for record in records {
+            if record.archived {
+                continue;
+            }
+            let Some(project) = self.registry.lock().find_project(&record.project_id) else {
+                log::error!("task {} refers to unknown project {}", record.id, record.project_id);
+                continue;
+            };
+            let runner = TspRunner::new(record, project, Arc::clone(&host));
+            runners.insert(runner.id.clone(), Arc::clone(&runner));
+            let state = runner.state_json();
+            drop(runners);
+            events::emit(&self.app, "taskState", state);
+            runners = self.runners.lock();
+        }
+    }
+
+    pub fn list_projects(&self) -> Vec<Project> {
+        self.registry.lock().list_projects()
+    }
+
+    pub fn ensure_project(&self, dir: &str) -> Result<Project, String> {
+        self.registry.lock().add_project(dir)
+    }
+
+    pub fn remove_project(&self, id: &str) -> Result<(), String> {
+        self.registry.lock().set_project_hidden(id, true)?;
+        Ok(())
+    }
+
+    pub fn list_tasks(&self) -> Vec<Value> {
+        self.runners
+            .lock()
+            .values()
+            .map(|runner| runner.state_json())
+            .collect()
+    }
+
+    pub fn create_task(&self, input: &Value) -> Result<Value, String> {
+        let project_id = input
+            .get("projectId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "projectId 必须是字符串".to_string())?;
+        let project = self
+            .registry
+            .lock()
+            .find_project(project_id)
+            .ok_or_else(|| format!("unknown project {project_id}"))?;
+        let project = if project.hidden {
+            self.registry.lock().set_project_hidden(&project.id, false)?
+        } else {
+            project
+        };
+        let mut fields = Map::new();
+        fields.insert("projectId".into(), json!(project.id));
+        fields.insert("sessionFile".into(), Value::Null);
+        fields.insert("title".into(), json!(""));
+        fields.insert("model".into(), input.get("model").cloned().unwrap_or(Value::Null));
+        fields.insert(
+            "thinkingLevel".into(),
+            input.get("thinkingLevel").cloned().unwrap_or(Value::Null),
+        );
+        let record = self.registry.lock().add_task(fields)?;
+        let runner = TspRunner::new(record, project, self.host());
+        self.runners
+            .lock()
+            .insert(runner.id.clone(), Arc::clone(&runner));
+        let state = runner.state_json();
+        let start = Arc::clone(&runner);
+        std::thread::spawn(move || {
+            if let Err(error) = start.start() {
+                log::warn!("task {} failed to start: {error}", start.id);
+            }
+        });
+        Ok(state)
+    }
+
+    pub fn open_task(&self, id: &str) -> Result<(), String> {
+        let runner = self.runner(id)?;
+        *self.foreground.lock() = Some(id.to_string());
+        runner.mark_read();
+        let status = runner.status();
+        if status == "stopped" || status == "starting" || status == "error" {
+            runner.start()?;
+        }
+        Ok(())
+    }
+
+    pub fn runner(&self, id: &str) -> Result<Arc<TspRunner>, String> {
+        self.runners
+            .lock()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("unknown task {id}"))
+    }
+
+    pub fn send_prompt(&self, id: &str, text: &str) -> Result<(), String> {
+        self.runner(id)?.send_prompt(text.to_string())
+    }
+
+    pub fn stop_task(&self, id: &str) -> Result<(), String> {
+        self.runner(id)?.stop();
+        Ok(())
+    }
+
+    pub fn close_task(&self, id: &str) -> Result<(), String> {
+        self.runner(id)?.close();
+        Ok(())
+    }
+
+    pub fn restart_task(&self, id: &str) -> Result<(), String> {
+        self.runner(id)?.restart()
+    }
+
+    pub fn rename_task(&self, id: &str, title: &str) -> Result<(), String> {
+        self.runner(id)?.rename(title.to_string())
+    }
+
+    pub fn archive_task(&self, id: &str) -> Result<(), String> {
+        let runner = self.runner(id)?;
+        runner.dispose();
+        runner.set_archived(true)?;
+        self.runners.lock().remove(id);
+        if self.foreground.lock().as_deref() == Some(id) {
+            *self.foreground.lock() = None;
+        }
+        events::emit(&self.app, "taskRemoved", json!(id));
+        Ok(())
+    }
+
+    pub fn delete_task(&self, id: &str) -> Result<(), String> {
+        let runner = self.runner(id)?;
+        let record = runner.record();
+        if record.session_file.is_some() {
+            return Err("deleting sessions is not implemented yet".into());
+        }
+        runner.dispose();
+        self.runners.lock().remove(id);
+        self.registry.lock().remove_task(id)?;
+        if self.foreground.lock().as_deref() == Some(id) {
+            *self.foreground.lock() = None;
+        }
+        events::emit(&self.app, "taskRemoved", json!(id));
+        Ok(())
+    }
+
+    pub fn get_tsp_snapshot(&self, id: &str) -> Result<Value, String> {
+        Ok(self.runner(id)?.tsp_snapshot())
+    }
+
+    pub fn get_tsp_seq(&self, id: &str) -> Result<Value, String> {
+        Ok(json!(self.runner(id)?.tsp_seq()))
+    }
+
+    pub fn get_tsp_blob(&self, id: &str, blob_id: &str) -> Result<Value, String> {
+        Ok(self.runner(id)?.tsp_blob(blob_id).unwrap_or(Value::Null))
+    }
+
+    pub fn send_tsp_event(&self, id: &str, event: Value) -> Result<(), String> {
+        self.runner(id)?.send_event(event)
+    }
+
+    pub fn send_tsp_keys(&self, id: &str, data: &str) -> Result<(), String> {
+        self.runner(id)?.send_keys(data.to_string())
+    }
+
+    pub fn resize_tsp(&self, id: &str, cols: u16) -> Result<(), String> {
+        self.runner(id)?.resize(cols);
+        Ok(())
+    }
+
+    pub fn set_appearance(&self, dark: bool, reduce_motion: bool) {
+        for runner in self.runners.lock().values() {
+            runner.set_appearance(dark, reduce_motion);
+        }
+    }
+
+    pub fn task_cwd(&self, id: &str) -> Result<String, String> {
+        Ok(self.runner(id)?.cwd())
+    }
+
+    pub fn list_session_links(&self) -> Vec<Value> {
+        self.registry.lock().session_links()
+    }
+
+    /// 某个会话文件已经挂在哪个任务上（会话列表据此填 taskId）。
+    pub fn task_for_session(&self, session_file: &str) -> Option<String> {
+        self.registry
+            .lock()
+            .find_task_by_session_file(session_file)
+            .map(|task| task.id)
+    }
+
+    pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        let runners: Vec<Arc<TspRunner>> = self.runners.lock().values().cloned().collect();
+        for runner in runners {
+            runner.dispose();
+        }
+    }
+
+    pub fn session_file_of(&self, id: &str) -> Result<Option<String>, String> {
+        Ok(self.runner(id)?.record().session_file)
+    }
+}
+
+pub fn emit_task_removed(app: &AppHandle, id: &str) {
+    let _ = app.emit("studio:event:taskRemoved", id);
+}
+
+pub fn path_key_of(path: &str) -> String {
+    path_key(path)
+}

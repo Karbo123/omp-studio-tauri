@@ -1,0 +1,418 @@
+// 任务和项目的持久化：userData/tasks.json（应用自己的元数据，不写 ~/.omp；重命名、归档也存这里）。
+// 先写临时文件再改名；写盘串行化，避免两次保存交错。和 Electron 版 src/main/tasks/task-registry.ts 对齐。
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+use crate::settings::{read_json_file, write_json_atomic};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelKey {
+    pub provider: String,
+    pub model_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRecord {
+    pub id: String,
+    pub project_id: String,
+    pub session_file: Option<String>,
+    pub title: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub archived: bool,
+    pub model: Option<ModelKey>,
+    pub thinking_level: Option<String>,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub worktree_base: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_session_files: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl TaskRecord {
+    pub fn to_value(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TasksFile {
+    version: u32,
+    projects: Vec<Project>,
+    tasks: Vec<TaskRecord>,
+}
+
+/// 会话文件已经挂在另一个任务上：一个会话文件最多对应一个任务。
+#[derive(Debug)]
+pub struct SessionFileTakenError {
+    pub session_file: String,
+    pub owner: String,
+}
+
+pub struct TaskRegistry {
+    file: PathBuf,
+    data: Mutex<TasksFile>,
+    saving: Mutex<()>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+/// Windows 路径不区分大小写；比较用的键。
+pub fn path_key(path: &str) -> String {
+    let resolved = std::fs::canonicalize(path)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string());
+    if cfg!(windows) {
+        resolved.to_ascii_lowercase()
+    } else {
+        resolved
+    }
+}
+
+impl TaskRegistry {
+    pub fn load(file: PathBuf) -> Result<Self, String> {
+        let mut data = TasksFile {
+            version: 1,
+            projects: Vec::new(),
+            tasks: Vec::new(),
+        };
+        if let Some(raw) = read_json_file(&file) {
+            if raw.get("version").and_then(Value::as_u64) != Some(1) {
+                return Err(format!("{}: unsupported tasks.json format", file.display()));
+            }
+            let projects = raw
+                .get("projects")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|value| serde_json::from_value::<Project>(value.clone()).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let tasks = raw
+                .get("tasks")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|value| sanitize_task(value))
+                        .collect()
+                })
+                .unwrap_or_default();
+            data.projects = projects;
+            data.tasks = tasks;
+        }
+        Ok(Self {
+            file,
+            data: Mutex::new(data),
+            saving: Mutex::new(()),
+        })
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let _guard = self.saving.lock();
+        let snapshot = {
+            let data = self.data.lock();
+            serde_json::to_value(&*data).map_err(|error| error.to_string())?
+        };
+        write_json_atomic(&self.file, &snapshot).map_err(|error| error.to_string())
+    }
+
+    pub fn list_projects(&self) -> Vec<Project> {
+        self.data.lock().projects.clone()
+    }
+
+    pub fn find_project(&self, id: &str) -> Option<Project> {
+        self.data.lock().projects.iter().find(|project| project.id == id).cloned()
+    }
+
+    pub fn find_project_by_path(&self, dir: &str) -> Option<Project> {
+        let key = path_key(dir);
+        self.data
+            .lock()
+            .projects
+            .iter()
+            .find(|project| path_key(&project.path) == key)
+            .cloned()
+    }
+
+    /// 已有同路径项目就返回它；它被移出列表（hidden）的话重新显示。
+    pub fn add_project(&self, dir: &str) -> Result<Project, String> {
+        if let Some(existing) = self.find_project_by_path(dir) {
+            if !existing.hidden {
+                return Ok(existing);
+            }
+            return self.set_project_hidden(&existing.id, false);
+        }
+        let resolved = std::fs::canonicalize(dir)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| dir.to_string());
+        let name = Path::new(&resolved)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&resolved)
+            .to_string();
+        let project = Project {
+            id: uuid::Uuid::new_v4().to_string(),
+            path: resolved,
+            name,
+            hidden: false,
+            extra: Map::new(),
+        };
+        {
+            let mut data = self.data.lock();
+            data.projects.push(project.clone());
+        }
+        self.save()?;
+        Ok(project)
+    }
+
+    pub fn set_project_hidden(&self, id: &str, hidden: bool) -> Result<Project, String> {
+        let mut data = self.data.lock();
+        let Some(project) = data.projects.iter_mut().find(|project| project.id == id) else {
+            return Err(format!("unknown project {id}"));
+        };
+        project.hidden = hidden;
+        let next = project.clone();
+        drop(data);
+        self.save()?;
+        Ok(next)
+    }
+
+    pub fn list_tasks(&self) -> Vec<TaskRecord> {
+        self.data.lock().tasks.clone()
+    }
+
+    pub fn find_task(&self, id: &str) -> Option<TaskRecord> {
+        self.data.lock().tasks.iter().find(|task| task.id == id).cloned()
+    }
+
+    pub fn find_task_by_session_file(&self, session_file: &str) -> Option<TaskRecord> {
+        let key = path_key(session_file);
+        self.data
+            .lock()
+            .tasks
+            .iter()
+            .find(|task| {
+                task.session_file
+                    .as_deref()
+                    .is_some_and(|file| path_key(file) == key)
+            })
+            .cloned()
+    }
+
+    fn assert_session_file_free(&self, session_file: Option<&str>, owner: Option<&str>) -> Result<(), SessionFileTakenError> {
+        let Some(session_file) = session_file else {
+            return Ok(());
+        };
+        let key = path_key(session_file);
+        let data = self.data.lock();
+        if let Some(task) = data.tasks.iter().find(|task| {
+            Some(task.id.as_str()) != owner
+                && task
+                    .session_file
+                    .as_deref()
+                    .is_some_and(|file| path_key(file) == key)
+        }) {
+            return Err(SessionFileTakenError {
+                session_file: session_file.to_string(),
+                owner: task.id.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// 新增一条任务记录；`fields` 是 TaskRecord 的 JSON 形状（不含 id / createdAt / updatedAt / archived / worktree*）。
+    pub fn add_task(&self, mut fields: Map<String, Value>) -> Result<TaskRecord, String> {
+        let session_file = fields
+            .get("sessionFile")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.assert_session_file_free(session_file.as_deref(), None)
+            .map_err(|error| format!("session file {} already belongs to task {}", error.session_file, error.owner))?;
+        let now = now_ms();
+        fields.insert("id".into(), json!(uuid::Uuid::new_v4().to_string()));
+        fields.insert("createdAt".into(), json!(now));
+        fields.insert("updatedAt".into(), json!(fields.get("updatedAt").and_then(Value::as_i64).unwrap_or(now)));
+        fields.insert("archived".into(), json!(false));
+        fields.insert("worktreePath".into(), fields.get("worktreePath").cloned().unwrap_or(Value::Null));
+        fields.insert("worktreeBranch".into(), fields.get("worktreeBranch").cloned().unwrap_or(Value::Null));
+        fields.insert("worktreeBase".into(), fields.get("worktreeBase").cloned().unwrap_or(Value::Null));
+        let record: TaskRecord =
+            serde_json::from_value(Value::Object(fields)).map_err(|error| error.to_string())?;
+        {
+            let mut data = self.data.lock();
+            data.tasks.push(record.clone());
+        }
+        self.save()?;
+        Ok(record)
+    }
+
+    /// 更新字段并写盘；不改 updatedAt（要改就在 patch 里显式给）。sessionFile 已挂在别的任务上时报错。
+    pub fn update_task(&self, id: &str, patch: Value) -> Result<TaskRecord, String> {
+        let patch = patch.as_object().cloned().unwrap_or_default();
+        let session_file = patch.get("sessionFile").and_then(Value::as_str).map(str::to_owned);
+        self.assert_session_file_free(session_file.as_deref(), Some(id))
+            .map_err(|error| format!("session file {} already belongs to task {}", error.session_file, error.owner))?;
+        let mut data = self.data.lock();
+        let Some(index) = data.tasks.iter().position(|task| task.id == id) else {
+            return Err(format!("unknown task {id}"));
+        };
+        let mut current = data.tasks[index].to_value();
+        let Some(record) = current.as_object_mut() else {
+            return Err("task record is not an object".into());
+        };
+        for (key, value) in patch {
+            record.insert(key, value);
+        }
+        let next: TaskRecord = serde_json::from_value(current).map_err(|error| error.to_string())?;
+        data.tasks[index] = next.clone();
+        drop(data);
+        self.save()?;
+        Ok(next)
+    }
+
+    pub fn remove_task(&self, id: &str) -> Result<(), String> {
+        {
+            let mut data = self.data.lock();
+            if !data.tasks.iter().any(|task| task.id == id) {
+                return Ok(());
+            }
+            data.tasks.retain(|task| task.id != id);
+        }
+        self.save()
+    }
+
+    /// 会话文件 → 任务（任务表里所有挂着的，含归档）。
+    pub fn session_links(&self) -> Vec<Value> {
+        self.data
+            .lock()
+            .tasks
+            .iter()
+            .map(|task| {
+                json!({
+                    "id": task.id,
+                    "projectId": task.project_id,
+                    "sessionFile": task.session_file,
+                    "archived": task.archived,
+                    "leftSessionFiles": task.left_session_files.clone().unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+}
+
+fn sanitize_task(value: &Value) -> Option<TaskRecord> {
+    let mut record = value.as_object()?.clone();
+    record.remove("engine");
+    record.remove("keepAlive");
+    record
+        .entry("worktreePath")
+        .or_insert(Value::Null);
+    record
+        .entry("worktreeBranch")
+        .or_insert(Value::Null);
+    record
+        .entry("worktreeBase")
+        .or_insert(Value::Null);
+    if let Some(left) = record.get("leftSessionFiles") {
+        let files: Vec<String> = left
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|file| !file.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if files.is_empty() {
+            record.remove("leftSessionFiles");
+        } else {
+            record.insert("leftSessionFiles".into(), json!(files));
+        }
+    }
+    serde_json::from_value(Value::Object(record)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_registry() -> (TaskRegistry, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("omp-studio-registry-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tasks.json");
+        (TaskRegistry::load(file.clone()).unwrap(), dir)
+    }
+
+    #[test]
+    fn projects_round_trip() {
+        let (registry, dir) = temp_registry();
+        let project = registry.add_project(&dir.to_string_lossy()).unwrap();
+        assert!(!project.hidden);
+        assert_eq!(registry.list_projects().len(), 1);
+        let reloaded = TaskRegistry::load(dir.join("tasks.json")).unwrap();
+        assert_eq!(reloaded.list_projects()[0].path, project.path);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn session_file_is_exclusive() {
+        let (registry, dir) = temp_registry();
+        let project = registry.add_project(&dir.to_string_lossy()).unwrap();
+        let file = dir.join("session.jsonl").to_string_lossy().into_owned();
+        let mut fields = Map::new();
+        fields.insert("projectId".into(), json!(project.id));
+        fields.insert("sessionFile".into(), json!(file));
+        fields.insert("title".into(), json!("t"));
+        fields.insert("model".into(), Value::Null);
+        fields.insert("thinkingLevel".into(), Value::Null);
+        let task = registry.add_task(fields.clone()).unwrap();
+        let mut second = fields;
+        second.insert("title".into(), json!("u"));
+        assert!(registry.add_task(second).is_err());
+        registry.update_task(&task.id, json!({ "title": "renamed" })).unwrap();
+        assert_eq!(registry.find_task(&task.id).unwrap().title, "renamed");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn corrupted_version_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("omp-studio-registry-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tasks.json"), "{\"version\":9}").unwrap();
+        assert!(TaskRegistry::load(dir.join("tasks.json")).is_err());
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

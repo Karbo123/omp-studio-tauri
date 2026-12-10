@@ -11,6 +11,8 @@ mod omp;
 mod paths;
 mod settings;
 mod shell_state;
+mod tasks;
+mod tsp;
 mod state;
 
 use std::sync::atomic::Ordering;
@@ -44,6 +46,15 @@ pub fn run() {
             let is_packaged = !cfg!(debug_assertions);
             let state = AppState::new(paths, app.package_info().version.to_string(), is_packaged);
             app.manage(state);
+
+            let state = app.state::<AppState>();
+            let pool = tasks::pool::TaskPool::new(
+                app.handle().clone(),
+                std::sync::Arc::clone(&state.omp),
+                std::sync::Arc::clone(&state.shutting_down),
+            );
+            let _ = state.pool.set(std::sync::Arc::clone(&pool));
+            pool.init();
 
             // omp 发现在后台做，不挡首帧；界面先拿到 discovering，结果到了推 ompStatus。
             let handle = app.handle().clone();

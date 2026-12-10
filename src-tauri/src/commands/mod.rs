@@ -1,10 +1,15 @@
 // IPC 调度：渲染进程按 `studio:<name>` 调用的全部函数在这里按名字分发。
 // 参数一律是 unknown 值数组，各命令自己校验后再用（和 Electron 版 register.ts 的约定一致）。
 use serde_json::Value;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::events;
 use crate::state::AppState;
+use crate::tasks::pool::TaskPool;
+
+fn pool(state: &AppState) -> Result<&std::sync::Arc<TaskPool>, String> {
+    state.pool.get().ok_or_else(|| "task pool is not ready".to_string())
+}
 
 pub mod app;
 pub mod arg;
@@ -64,14 +69,124 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             Ok(Value::Null)
         }
 
-        // ── 任务和会话（任务运行时接入前先给空表）──
-        "listProjects" | "listTasks" | "listSessions" | "listTaskModels" | "listModels" | "listRunnerModels"
-        | "listLoginProviders" | "listAccounts" | "listSlashCommands" | "listTerminalShells" => {
-            Ok(serde_json::json!([]))
+        // ── 任务和会话 ──
+        "listProjects" => Ok(serde_json::json!(pool(state)?.list_projects())),
+        "addProject" => {
+            use tauri_plugin_dialog::DialogExt;
+            let Some(folder) = app.dialog().file().blocking_pick_folder() else {
+                return Ok(Value::Null);
+            };
+            let path = folder.into_path().map_err(|error| error.to_string())?;
+            Ok(serde_json::json!(pool(state)?.ensure_project(&path.to_string_lossy())?))
         }
-        "getTspSnapshot" => Ok(Value::Null),
-        "getTspSeq" => Ok(serde_json::json!(0)),
-        "getTspSessionExtras" => Ok(serde_json::json!({})),
+        "ensureChatsProject" => {
+            std::fs::create_dir_all(&state.paths.chats_dir).map_err(|error| error.to_string())?;
+            Ok(serde_json::json!(pool(state)?.ensure_project(
+                &state.paths.chats_dir.to_string_lossy()
+            )?))
+        }
+        "removeProject" => {
+            let project_id = arg::project_id(&at(args, 0))?;
+            pool(state)?.remove_project(&project_id)?;
+            Ok(Value::Null)
+        }
+        "listTasks" => Ok(serde_json::json!(pool(state)?.list_tasks())),
+        "createTask" => pool(state)?.create_task(&at(args, 0)),
+        "openTask" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.open_task(&task_id)?;
+            Ok(Value::Null)
+        }
+        "sendPrompt" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let input = at(args, 1);
+            let text = arg::string(
+                input.get("text").unwrap_or(&Value::Null),
+                "input.text",
+            )?;
+            pool(state)?.send_prompt(&task_id, &text)?;
+            Ok(Value::Null)
+        }
+        "stopTask" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.stop_task(&task_id)?;
+            Ok(Value::Null)
+        }
+        "closeTask" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.close_task(&task_id)?;
+            Ok(Value::Null)
+        }
+        "restartTask" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.restart_task(&task_id)?;
+            Ok(Value::Null)
+        }
+        "renameTask" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let title = arg::string(&at(args, 1), "title")?;
+            if title.chars().count() > 200 {
+                return Err("title 过长".into());
+            }
+            pool(state)?.rename_task(&task_id, &title)?;
+            Ok(Value::Null)
+        }
+        "archiveTask" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.archive_task(&task_id)?;
+            Ok(Value::Null)
+        }
+        "deleteTask" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.delete_task(&task_id)?;
+            Ok(Value::Null)
+        }
+        "getTspSnapshot" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.get_tsp_snapshot(&task_id)
+        }
+        "getTspSeq" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.get_tsp_seq(&task_id)
+        }
+        "getTspBlob" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let blob_id = arg::string(&at(args, 1), "blobId")?;
+            pool(state)?.get_tsp_blob(&task_id, &blob_id)
+        }
+        "sendTspEvent" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let event = at(args, 1);
+            if !event.is_object() {
+                return Err("event 必须是对象".into());
+            }
+            pool(state)?.send_tsp_event(&task_id, event)?;
+            Ok(Value::Null)
+        }
+        "sendTspKeys" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let data = arg::string(&at(args, 1), "data")?;
+            pool(state)?.send_tsp_keys(&task_id, &data)?;
+            Ok(Value::Null)
+        }
+        "resizeTsp" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let cols = arg::integer(&at(args, 1), "cols")?;
+            if !(2..=1000).contains(&cols) {
+                return Err("cols 必须是 2–1000 的整数".into());
+            }
+            pool(state)?.resize_tsp(&task_id, cols as u16)?;
+            Ok(Value::Null)
+        }
+        "getTaskSessionRef" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let file = pool(state)?.session_file_of(&task_id)?;
+            Ok(serde_json::json!({ "taskId": task_id, "sessionFile": file }))
+        }
+        "listTaskModels" | "listModels" | "listRunnerModels" | "listLoginProviders" | "listAccounts"
+        | "listSlashCommands" | "listTerminalShells" => Ok(serde_json::json!([])),
+        "listSessions" => Ok(serde_json::json!([])),
+        "getTspSessionExtras" => Ok(serde_json::json!({ "turns": [] })),
         "getTspFigureSources" => Ok(Value::Null),
         "getBtw" => Ok(serde_json::json!([])),
         "getPetSpend" => Ok(Value::Null),
@@ -82,7 +197,8 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "getWorktreeSetupScript" => Ok(Value::Null),
         "getTaskWorktree" => Ok(Value::Null),
         "getGitChangeStats" => Ok(serde_json::json!([])),
-        "listDirectory" | "listProjectFiles" => Ok(serde_json::json!([])),
+        "listDirectory" => Ok(serde_json::json!({ "entries": [], "truncated": false })),
+        "listProjectFiles" => Ok(serde_json::json!([])),
 
         // ── 其余命令在对应功能移植时接入 ──
         other => Err(format!("unknown command: {other}")),
@@ -90,13 +206,13 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
 }
 
 #[tauri::command]
-pub async fn studio_invoke(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    name: String,
-    args: Vec<Value>,
-) -> Result<Value, String> {
-    dispatch(&app, &state, &name, &args)
+pub async fn studio_invoke(app: AppHandle, name: String, args: Vec<Value>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        dispatch(&app, &state, &name, &args)
+    })
+    .await
+    .map_err(|error| format!("ipc task failed: {error}"))?
 }
 
 /// preload 的拖入 / 粘贴通道：路径只在桥里取，渲染进程只拿到 id。返回没登记的路径（目录等）。

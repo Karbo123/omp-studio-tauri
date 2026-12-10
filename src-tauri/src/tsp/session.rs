@@ -1,0 +1,922 @@
+// TSP 会话：伪终端里的一个交互式 omp，我们扮演 Tern 终端。
+// 职责：起 pty、回 hello 和 DA1、把 o/f/t/x/b 应用到自己的文档（权威副本）、按规范回 ack 和 error 事件、
+// 把应用过的消息合批推给任务层、解析 OSC（会话文件、标题、当前目录、程序状态），以及关进程树。
+// 和 Electron 版 src/main/tsp/tsp-session.ts 对齐。
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender};
+use parking_lot::Mutex as PMutex;
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use serde_json::{json, Value};
+
+use super::document::{ApplyResult, DocMessage, DocumentSnapshot, TspDocument};
+use super::osc7::cwd_from_file_uri;
+use super::parser::{TspStreamEvent, TspStreamParser};
+use super::run_status::RunStatusMessage;
+
+pub const TERM_NAME: &str = "omp-studio";
+const DA1_REPLY: &str = "\x1b[?62;22c";
+const DEFAULT_ROWS: u16 = 40;
+const BATCH_INTERVAL_MS: u64 = 16;
+const HELLO_TIMEOUT_MS: u64 = 30_000;
+const CLOSE_TIMEOUT_MS: u64 = 5_000;
+const KILL_GRACE_MS: u64 = 2_000;
+const TEXT_TAIL_CHARS: usize = 4_000;
+const MAX_BLOB_BYTES: usize = 16 * 1024 * 1024;
+
+const TSP_VERSION: u64 = 1;
+const TSP_DEFAULT_APC_LIMIT: u64 = 65_536;
+const TSP_DEFAULT_CREDITS: u64 = 2;
+
+const TSP_DECLARED_KINDS: [&str; 49] = [
+    "col", "row", "card", "section", "rule", "spacer", "text", "md", "code", "diff", "ansi", "math",
+    "image", "media", "web", "kv", "table", "tree", "badge", "kbd", "icon", "spinner", "shimmer",
+    "elapsed", "progress", "rate", "list", "item", "tabs", "editor", "input", "button", "buttons",
+    "menu", "doc", "status", "seg", "overlay", "toast", "rows", "picker", "prefs", "tool", "checklist",
+    "agent", "chart", "meter", "effort", "shell",
+];
+
+const TSP_TERMINAL_FEATURES: [&str; 6] = ["blobs", "settle", "adopt", "dock", "reduce-motion", "scroll"];
+
+#[derive(Clone, Debug)]
+pub struct LaunchSpec {
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub env: HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Appearance {
+    pub dark: bool,
+    pub reduce_motion: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct TspSessionBatch {
+    pub first_seq: u64,
+    pub messages: Vec<Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TspSessionExit {
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub closing: bool,
+    pub text_tail: String,
+}
+
+pub struct TspSessionCallbacks {
+    pub on_batch: Box<dyn Fn(TspSessionBatch) + Send>,
+    pub on_exit: Box<dyn Fn(TspSessionExit) + Send>,
+    pub on_change: Box<dyn Fn(&TspDocument, &DocMessage, &ApplyResult) + Send>,
+    pub on_session_file: Box<dyn Fn(Option<String>) + Send>,
+    pub on_title: Box<dyn Fn(String) + Send>,
+    pub on_cwd: Box<dyn Fn(String) + Send>,
+    pub on_run_status: Box<dyn Fn(RunStatusMessage) + Send>,
+}
+
+pub struct TspSessionOptions {
+    pub launch: LaunchSpec,
+    pub cols: u16,
+    pub rows: u16,
+    pub app_version: String,
+    pub appearance: Appearance,
+    pub callbacks: TspSessionCallbacks,
+}
+
+enum Command {
+    Data(Vec<u8>),
+    ReaderClosed,
+    SendEvent(Value),
+    SendKeys(String),
+    Resize(u16),
+    SetAppearance(Appearance),
+    Snapshot(Sender<(u64, DocumentSnapshot)>),
+    Blob(String, Sender<Option<Value>>),
+    Flush(Sender<u64>),
+    Close(Sender<()>),
+}
+
+pub struct TspSession {
+    tx: Sender<Command>,
+    pub pid: u32,
+    ready: PMutex<Option<Receiver<Result<(), String>>>>,
+    exited: Arc<AtomicBool>,
+    exit_info: Arc<Mutex<Option<TspSessionExit>>>,
+    closing: Arc<AtomicBool>,
+}
+
+impl TspSession {
+    pub fn start(options: TspSessionOptions) -> Result<Arc<Self>, String> {
+        let rows = if options.rows == 0 { DEFAULT_ROWS } else { options.rows };
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows,
+                cols: options.cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|error| format!("openpty failed: {error}"))?;
+
+        let mut command = CommandBuilder::new(&options.launch.command);
+        command.args(&options.launch.args);
+        command.cwd(&options.launch.cwd);
+        for (key, value) in &options.launch.env {
+            command.env(key, value);
+        }
+        let mut child = pair
+            .slave
+            .spawn_command(command)
+            .map_err(|error| format!("spawn omp failed: {error}"))?;
+        let pid = child.process_id().unwrap_or_default();
+        let job = assign_to_own_job(pid);
+        drop(pair.slave);
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|error| format!("pty reader failed: {error}"))?;
+        let writer = pair
+            .master
+            .take_writer()
+            .map_err(|error| format!("pty writer failed: {error}"))?;
+
+        let (tx, rx) = unbounded::<Command>();
+        let (ready_tx, ready_rx) = bounded::<Result<(), String>>(1);
+        let exited = Arc::new(AtomicBool::new(false));
+        let exit_info = Arc::new(Mutex::new(None));
+        let closing = Arc::new(AtomicBool::new(false));
+        let child = Arc::new(Mutex::new(child));
+
+        // 读线程：pty 字节 → 会话线程；EOF 后告诉会话线程。
+        let reader_tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 16 * 1024];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(length) => {
+                        if reader_tx.send(Command::Data(buffer[..length].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        log::debug!("tsp reader stopped: {error}");
+                        break;
+                    }
+                }
+            }
+            let _ = reader_tx.send(Command::ReaderClosed);
+        });
+
+        // 监视线程：轮询子进程退出，通知会话线程。
+        let monitor_tx = tx.clone();
+        let monitor_child = Arc::clone(&child);
+        let monitor_exited = Arc::clone(&exited);
+        let monitor_info = Arc::clone(&exit_info);
+        let monitor_closing = Arc::clone(&closing);
+        std::thread::spawn(move || {
+            let code = loop {
+                std::thread::sleep(Duration::from_millis(50));
+                let mut guard = monitor_child.lock().unwrap_or_else(|poison| poison.into_inner());
+                match guard.try_wait() {
+                    Ok(Some(status)) => break Some(status.exit_code() as i32),
+                    Ok(None) => continue,
+                    Err(error) => {
+                        log::warn!("tsp child try_wait failed: {error}");
+                        break None;
+                    }
+                }
+            };
+            let info = TspSessionExit {
+                exit_code: code,
+                signal: None,
+                closing: monitor_closing.load(Ordering::SeqCst),
+                text_tail: String::new(),
+            };
+            if let Ok(mut slot) = monitor_info.lock() {
+                *slot = Some(info);
+            }
+            monitor_exited.store(true, Ordering::SeqCst);
+            let _ = monitor_tx.send(Command::ReaderClosed);
+        });
+
+        let session = Arc::new(Self {
+            tx: tx.clone(),
+            pid,
+            ready: PMutex::new(Some(ready_rx)),
+            exited: Arc::clone(&exited),
+            exit_info: Arc::clone(&exit_info),
+            closing: Arc::clone(&closing),
+        });
+
+        let session_thread = Arc::clone(&session);
+        std::thread::spawn(move || {
+            let mut inner = SessionInner::new(
+                options,
+                rx,
+                ready_tx,
+                writer,
+                pair.master,
+                child,
+                session_thread,
+                job,
+            );
+            inner.run();
+        });
+
+        Ok(session)
+    }
+
+    /// hello 已回复；进程在此之前退出或握手超时时 Err。
+    pub fn ready(&self) -> Result<(), String> {
+        let receiver = self.ready.lock().take();
+        match receiver {
+            Some(receiver) => receiver
+                .recv_timeout(Duration::from_millis(HELLO_TIMEOUT_MS + 1_000))
+                .map_err(|_| "omp did not start the TSP handshake (no hello query was received)".to_string())?,
+            None => Ok(()),
+        }
+    }
+
+    pub fn send_event(&self, event: Value) {
+        let _ = self.tx.send(Command::SendEvent(event));
+    }
+
+    pub fn send_keys(&self, data: String) {
+        let _ = self.tx.send(Command::SendKeys(data));
+    }
+
+    pub fn resize(&self, cols: u16) {
+        let _ = self.tx.send(Command::Resize(cols));
+    }
+
+    pub fn set_appearance(&self, appearance: Appearance) {
+        let _ = self.tx.send(Command::SetAppearance(appearance));
+    }
+
+    pub fn snapshot(&self) -> Result<(u64, DocumentSnapshot), String> {
+        let (tx, rx) = bounded(1);
+        self.tx
+            .send(Command::Snapshot(tx))
+            .map_err(|_| "the omp process has exited".to_string())?;
+        rx.recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "tsp snapshot timed out".to_string())
+    }
+
+    pub fn blob(&self, id: String) -> Option<Value> {
+        let (tx, rx) = bounded(1);
+        if self.tx.send(Command::Blob(id, tx)).is_err() {
+            return None;
+        }
+        rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
+    }
+
+    /// 先推掉攒着的批次，再返回最后一条的序号。
+    pub fn flushed_seq(&self) -> u64 {
+        let (tx, rx) = bounded(1);
+        if self.tx.send(Command::Flush(tx)).is_err() {
+            return 0;
+        }
+        rx.recv_timeout(Duration::from_secs(2)).unwrap_or(0)
+    }
+
+    pub fn has_exited(&self) -> bool {
+        self.exited.load(Ordering::SeqCst)
+    }
+
+    pub fn exit_info(&self) -> Option<TspSessionExit> {
+        self.exit_info.lock().ok().and_then(|info| info.clone())
+    }
+
+    /// 结束进程树并等它退出。可重复调用。
+    pub fn close(&self, timeout: Duration) {
+        if self.exited.load(Ordering::SeqCst) {
+            return;
+        }
+        self.closing.store(true, Ordering::SeqCst);
+        let (tx, rx) = bounded(1);
+        if self.tx.send(Command::Close(tx)).is_err() {
+            return;
+        }
+        let _ = rx.recv_timeout(timeout + Duration::from_secs(1));
+    }
+}
+
+struct SessionInner {
+    options: TspSessionOptions,
+    rx: Receiver<Command>,
+    ready_tx: Option<Sender<Result<(), String>>>,
+    writer: Box<dyn Write + Send>,
+    master: Box<dyn MasterPty + Send>,
+    child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
+    session: Arc<TspSession>,
+    parser: TspStreamParser,
+    doc: TspDocument,
+    seq: u64,
+    pending: Vec<DocMessage>,
+    acks: HashMap<String, i64>,
+    helloTimer: Instant,
+    helloSeen: bool,
+    closing: bool,
+    hasExited: bool,
+    cols: u16,
+    appearance: Appearance,
+    textTail: String,
+    lastFlush: Instant,
+    exitReported: bool,
+    events: std::sync::Arc<std::sync::Mutex<Vec<TspStreamEvent>>>,
+    _job: Option<JobHandle>,
+}
+
+impl SessionInner {
+    fn new(
+        options: TspSessionOptions,
+        rx: Receiver<Command>,
+        ready_tx: Sender<Result<(), String>>,
+        writer: Box<dyn Write + Send>,
+        master: Box<dyn MasterPty + Send>,
+        child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
+        session: Arc<TspSession>,
+        job: Option<JobHandle>,
+    ) -> Self {
+        let cols = options.cols;
+        let appearance = options.appearance.clone();
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<TspStreamEvent>::new()));
+        let sink = std::sync::Arc::clone(&events);
+        let parser = TspStreamParser::new(move |event| {
+            sink.lock().unwrap().push(event);
+        });
+        Self {
+            options,
+            rx,
+            ready_tx: Some(ready_tx),
+            writer,
+            master,
+            child,
+            session,
+            parser,
+            doc: TspDocument::new(),
+            seq: 0,
+            pending: Vec::new(),
+            acks: HashMap::new(),
+            helloTimer: Instant::now(),
+            helloSeen: false,
+            closing: false,
+            hasExited: false,
+            cols,
+            appearance,
+            textTail: String::new(),
+            lastFlush: Instant::now(),
+            exitReported: false,
+            events,
+            _job: job,
+        }
+    }
+
+    fn run(&mut self) {
+        loop {
+            let timeout = if self.pending.is_empty() {
+                Duration::from_millis(250)
+            } else {
+                let elapsed = self.lastFlush.elapsed().as_millis() as u64;
+                Duration::from_millis(BATCH_INTERVAL_MS.saturating_sub(elapsed).max(1))
+            };
+            match self.rx.recv_timeout(timeout) {
+                Ok(command) => {
+                    if self.handle(command) {
+                        return;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.finish_exit();
+                    return;
+                }
+            }
+            if !self.pending.is_empty() && self.lastFlush.elapsed().as_millis() as u64 >= BATCH_INTERVAL_MS {
+                self.flush();
+            }
+            if !self.helloSeen && self.helloTimer.elapsed() > Duration::from_millis(HELLO_TIMEOUT_MS) {
+                self.ready_error("omp did not start the TSP handshake (no hello query was received)");
+            }
+            if self.hasExited {
+                self.finish_exit();
+                return;
+            }
+        }
+    }
+
+    fn handle(&mut self, command: Command) -> bool {
+        match command {
+            Command::Data(bytes) => {
+                self.on_data(&bytes);
+                false
+            }
+            Command::ReaderClosed => {
+                if self.session.has_exited() {
+                    self.finish_exit();
+                    return true;
+                }
+                false
+            }
+            Command::SendEvent(event) => {
+                self.safe_event(&event);
+                false
+            }
+            Command::SendKeys(keys) => {
+                self.safe_send(&keys);
+                false
+            }
+            Command::Resize(cols) => {
+                if cols != self.cols && !self.hasExited {
+                    self.cols = cols;
+                    let _ = self.master.resize(PtySize {
+                        rows: DEFAULT_ROWS,
+                        cols,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    });
+                    if self.helloSeen {
+                        self.safe_event(&json!({ "ev": "resize", "cols": cols }));
+                    }
+                }
+                false
+            }
+            Command::SetAppearance(next) => {
+                let previous = self.appearance.clone();
+                self.appearance = next.clone();
+                if !self.hasExited && self.helloSeen {
+                    if next.dark != previous.dark {
+                        self.safe_event(&json!({ "ev": "theme", "dark": next.dark }));
+                    }
+                    if next.reduce_motion != previous.reduce_motion {
+                        self.safe_event(&json!({ "ev": "motion", "reduce": next.reduce_motion }));
+                    }
+                }
+                false
+            }
+            Command::Snapshot(reply) => {
+                self.flush();
+                let _ = reply.send((self.seq, self.doc.snapshot()));
+                false
+            }
+            Command::Blob(id, reply) => {
+                let value = self.doc.blob(&id).map(|blob| {
+                    json!({
+                        "id": id.to_lowercase(),
+                        "mime": blob.mime,
+                        "data": blob.data,
+                    })
+                });
+                let _ = reply.send(value);
+                false
+            }
+            Command::Flush(reply) => {
+                self.flush();
+                let _ = reply.send(self.seq);
+                false
+            }
+            Command::Close(reply) => {
+                self.close_process();
+                let _ = reply.send(());
+                false
+            }
+        }
+    }
+
+    fn on_data(&mut self, bytes: &[u8]) {
+        self.parser.write(bytes);
+        self.drain_events();
+        let acks: Vec<(String, i64)> = self.acks.drain().collect();
+        for (sf, s) in acks {
+            self.safe_event(&json!({ "ev": "ack", "sf": sf, "s": s }));
+        }
+    }
+
+    fn drain_events(&mut self) {
+        let events: Vec<TspStreamEvent> = self
+            .events
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .drain(..)
+            .collect();
+        for event in events {
+            self.on_stream(event);
+        }
+    }
+
+    fn on_stream(&mut self, event: TspStreamEvent) {
+        match event {
+            TspStreamEvent::Tsp { verb, params, body } => self.on_tsp(&verb, params, &body),
+            TspStreamEvent::ChunkDropped { verb, chunk, reason } => {
+                self.safe_event(&json!({
+                    "ev": "error",
+                    "msg": format!(
+                        "chunked {verb} message c={chunk} dropped: {}",
+                        if reason == "over-limit" { "over 25165824 bytes" } else { "interrupted" }
+                    ),
+                }));
+            }
+            TspStreamEvent::Da1 => self.safe_send(DA1_REPLY),
+            TspStreamEvent::UserVar { name, value } => {
+                if name == "omp_session_file" {
+                    (self.options.callbacks.on_session_file)(if value.is_empty() { None } else { Some(value) });
+                }
+            }
+            TspStreamEvent::Title { title } => (self.options.callbacks.on_title)(title),
+            TspStreamEvent::Cwd { uri } => match cwd_from_file_uri(&uri, cfg!(windows)) {
+                Some(cwd) => (self.options.callbacks.on_cwd)(cwd),
+                None => log::warn!("tsp session: unrecognised OSC 7 uri"),
+            },
+            TspStreamEvent::RunStatus(status) => (self.options.callbacks.on_run_status)(status),
+            TspStreamEvent::Text(text) => {
+                self.textTail.push_str(&text);
+                if self.textTail.chars().count() > TEXT_TAIL_CHARS {
+                    let keep: String = self
+                        .textTail
+                        .chars()
+                        .rev()
+                        .take(TEXT_TAIL_CHARS)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    self.textTail = keep;
+                }
+            }
+        }
+    }
+
+    fn on_tsp(&mut self, verb: &str, params: HashMap<String, String>, body: &str) {
+        if verb == "b" {
+            self.blob(&params, body);
+            return;
+        }
+        if !matches!(verb, "q" | "o" | "f" | "x") {
+            return;
+        }
+        let json: Value = match serde_json::from_str(body) {
+            Ok(value) => value,
+            Err(error) => {
+                self.safe_event(&json!({ "ev": "error", "msg": format!("malformed {verb} body: {error}") }));
+                return;
+            }
+        };
+        let Some(object) = json.as_object() else {
+            self.safe_event(&json!({ "ev": "error", "msg": format!("malformed {verb} body: not an object") }));
+            return;
+        };
+        match verb {
+            "q" => self.query(object),
+            "o" => {
+                let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
+                let mode = object.get("mode").and_then(Value::as_str).unwrap_or_default();
+                if id.is_empty() {
+                    return self.reject("o", "an o message needs an id");
+                }
+                if mode != "inline" && mode != "screen" {
+                    return self.reject("o", &format!("unknown mode {mode}"));
+                }
+                self.apply(DocMessage::Open(json));
+            }
+            "f" => self.apply(DocMessage::Frame(json)),
+            "x" => {
+                if object.get("id").and_then(Value::as_str).unwrap_or_default().is_empty() {
+                    return self.reject("x", "an x message needs an id");
+                }
+                self.apply(DocMessage::Close(json));
+            }
+            _ => {}
+        }
+    }
+
+    fn blob(&mut self, params: &HashMap<String, String>, body: &str) {
+        let id = params.get("id").cloned().unwrap_or_default();
+        if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return self.reject("b", "a blob needs a sha256 hex id");
+        }
+        if body.len() % 4 != 0
+            || !body
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/' || byte == b'=')
+        {
+            return self.reject("b", "blob is not valid base64");
+        }
+        use base64::Engine;
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(body) else {
+            return self.reject("b", "blob is not valid base64");
+        };
+        if bytes.len() > MAX_BLOB_BYTES {
+            return self.reject("b", "blob is larger than 16 MiB");
+        }
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(&bytes);
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        if hex != id.to_lowercase() {
+            return self.reject("b", "blob bytes do not match its id");
+        }
+        let mime = params.get("mime").cloned();
+        self.apply(DocMessage::Blob {
+            id: id.to_lowercase(),
+            mime,
+            data: body.to_string(),
+        });
+    }
+
+    fn reject(&mut self, verb: &str, msg: &str) {
+        log::warn!("tsp session: message rejected: {verb} {msg}");
+        self.safe_event(&json!({ "ev": "error", "msg": msg }));
+    }
+
+    fn apply(&mut self, message: DocMessage) {
+        let result = self.doc.apply(&message);
+        self.seq += 1;
+        if let DocMessage::Frame(body) = &message {
+            let sf = body.get("sf").and_then(Value::as_str).map(str::to_owned);
+            let s = body.get("s").and_then(Value::as_i64);
+            if let (Some(sf), Some(s)) = (&sf, s) {
+                let entry = self.acks.entry(sf.clone()).or_insert(0);
+                *entry = (*entry).max(s);
+            }
+            for error in &result.errors {
+                let mut payload = json!({ "ev": "error", "msg": error.msg });
+                if let Some(sf) = &sf {
+                    payload["sf"] = json!(sf);
+                }
+                if let Some(s) = s {
+                    payload["s"] = json!(s);
+                }
+                if error.op >= 0 {
+                    payload["op"] = json!(error.op);
+                }
+                self.safe_event(&payload);
+            }
+        } else {
+            for error in &result.errors {
+                self.safe_event(&json!({ "ev": "error", "msg": error.msg }));
+            }
+        }
+        (self.options.callbacks.on_change)(&self.doc, &message, &result);
+        self.pending.push(message);
+        if self.pending.len() == 1 {
+            self.lastFlush = Instant::now();
+        }
+    }
+
+    fn query(&mut self, query: &serde_json::Map<String, Value>) {
+        match query.get("q").and_then(Value::as_str) {
+            Some("hello") => {
+                let versions = query.get("v").and_then(Value::as_array);
+                let has_version = versions
+                    .map(|list| list.iter().any(|value| value.as_u64() == Some(TSP_VERSION)))
+                    .unwrap_or(false);
+                if !has_version {
+                    log::warn!("tsp session: hello does not list protocol version 1");
+                    return;
+                }
+                let reply = json!({
+                    "r": "hello",
+                    "v": TSP_VERSION,
+                    "term": TERM_NAME,
+                    "ver": self.options.app_version,
+                    "kinds": TSP_DECLARED_KINDS.as_slice(),
+                    "features": TSP_TERMINAL_FEATURES.as_slice(),
+                    "apc": TSP_DEFAULT_APC_LIMIT,
+                    "credits": TSP_DEFAULT_CREDITS,
+                    "cols": self.cols,
+                    "dark": self.appearance.dark,
+                    "reduceMotion": self.appearance.reduce_motion,
+                    "hour12": hour12(),
+                });
+                self.send_reply(reply);
+                if !self.helloSeen {
+                    self.helloSeen = true;
+                    if let Some(tx) = self.ready_tx.take() {
+                        let _ = tx.send(Ok(()));
+                    }
+                }
+            }
+            Some("blobs") => {
+                let ids = query.get("ids").and_then(Value::as_array).cloned().unwrap_or_default();
+                let have: Vec<String> = ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|id| self.doc.blob(id).is_some())
+                    .map(str::to_owned)
+                    .collect();
+                self.send_reply(json!({ "r": "blobs", "have": have }));
+            }
+            _ => {}
+        }
+    }
+
+    fn send_reply(&mut self, reply: Value) {
+        let json = escape_c1(&serde_json::to_string(&reply).unwrap_or_default());
+        self.safe_send(&format!("\x1b_tsp;r;{json}\x1b\\"));
+    }
+
+    fn safe_event(&mut self, event: &Value) {
+        let json = escape_c1(&serde_json::to_string(event).unwrap_or_default());
+        self.safe_send(&format!("\x1b_tsp;e;{json}\x1b\\"));
+    }
+
+    fn safe_send(&mut self, data: &str) {
+        if self.hasExited {
+            return;
+        }
+        if let Err(error) = self.writer.write_all(data.as_bytes()) {
+            log::warn!("tsp session: write to pty failed: {error}");
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let messages = std::mem::take(&mut self.pending);
+        let first_seq = self.seq + 1 - messages.len() as u64;
+        let values: Vec<Value> = messages.iter().map(DocMessage::to_json).collect();
+        (self.options.callbacks.on_batch)(TspSessionBatch {
+            first_seq,
+            messages: values,
+        });
+        self.lastFlush = Instant::now();
+    }
+
+    fn close_process(&mut self) {
+        if self.hasExited {
+            return;
+        }
+        self.closing = true;
+        kill_tree(self.session.pid);
+        let deadline = Instant::now() + Duration::from_millis(CLOSE_TIMEOUT_MS);
+        while Instant::now() < deadline && !self.session.has_exited() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !self.session.has_exited() {
+            let mut child = self.child.lock().unwrap_or_else(|poison| poison.into_inner());
+            let _ = child.kill();
+            let grace = Instant::now() + Duration::from_millis(KILL_GRACE_MS);
+            while Instant::now() < grace && !self.session.has_exited() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        if !self.session.has_exited() {
+            log::warn!("tsp session: omp did not report exit after being killed: pid {}", self.session.pid);
+        }
+        self.finish_exit();
+    }
+
+    fn finish_exit(&mut self) {
+        if self.exitReported {
+            return;
+        }
+        self.exitReported = true;
+        self.hasExited = true;
+        self.flush();
+        let mut exit = self
+            .session
+            .exit_info()
+            .unwrap_or(TspSessionExit {
+                exit_code: None,
+                signal: None,
+                closing: self.closing,
+                text_tail: String::new(),
+            });
+        exit.closing = self.closing;
+        exit.text_tail = self.textTail.clone();
+        if !self.helloSeen {
+            if let Some(tx) = self.ready_tx.take() {
+                let _ = tx.send(Err(format!(
+                    "omp exited with {} before the TSP handshake",
+                    exit.exit_code.map(|code| code.to_string()).unwrap_or_else(|| "unknown status".into())
+                )));
+            }
+        }
+        (self.options.callbacks.on_exit)(exit);
+    }
+
+    fn ready_error(&mut self, message: &str) {
+        if let Some(tx) = self.ready_tx.take() {
+            let _ = tx.send(Err(message.to_string()));
+        }
+        log::warn!("tsp session: {message}");
+    }
+}
+
+fn escape_c1(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for character in json.chars() {
+        let code = character as u32;
+        if (0x80..=0x9f).contains(&code) {
+            out.push_str(&format!("\\u{code:04x}"));
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
+fn hour12() -> bool {
+    // en-US 等使用 12 小时制的系统；omp 只用它决定状态行时间怎么写。
+    let locale = std::env::var("LANG").unwrap_or_default().to_ascii_lowercase();
+    if locale.starts_with("zh") || locale.starts_with("ja") || locale.starts_with("de") {
+        return false;
+    }
+    true
+}
+
+pub fn kill_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .creation_flags(0x0800_0000)
+            .output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &format!("-{pid}")])
+            .output();
+    }
+}
+
+/// 把子进程放进它自己的 KILL_ON_JOB_CLOSE Job（主进程被强杀时由系统回收）。
+#[cfg(windows)]
+pub fn assign_to_own_job(pid: u32) -> Option<JobHandle> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject, JobObjectExtendedLimitInformation,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+
+    unsafe {
+        let job = CreateJobObjectW(None, None).ok()?;
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let _ = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid).ok()?;
+        let assigned = AssignProcessToJobObject(job, process).is_ok();
+        let _ = CloseHandle(process);
+        if !assigned {
+            let _ = CloseHandle(job);
+            return None;
+        }
+        Some(JobHandle { job })
+    }
+}
+
+#[cfg(windows)]
+pub struct JobHandle {
+    job: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+unsafe impl Send for JobHandle {}
+
+#[cfg(windows)]
+impl Drop for JobHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.job);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn assign_to_own_job(_pid: u32) -> Option<()> {
+    None
+}
+
+impl DocMessage {
+    pub fn to_json(&self) -> Value {
+        match self {
+            DocMessage::Open(body) => json!({ "verb": "o", "body": body }),
+            DocMessage::Frame(body) => json!({ "verb": "f", "body": body }),
+            DocMessage::Close(body) => json!({ "verb": "x", "body": body }),
+            DocMessage::Blob { id, mime, data } => json!({
+                "verb": "b",
+                "id": id,
+                "mime": mime,
+                "data": data,
+            }),
+        }
+    }
+}
