@@ -5,12 +5,16 @@ mod commands;
 mod composer_files;
 mod drafts;
 mod events;
+mod features;
+mod process;
 mod input_history;
 mod logging;
 mod omp;
 mod paths;
+mod previews;
 mod settings;
 mod shell_state;
+mod window_state;
 mod tasks;
 mod tsp;
 mod state;
@@ -35,6 +39,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .register_uri_scheme_protocol("studio-preview", previews::handle_preview)
+        .register_uri_scheme_protocol("app", previews::handle_app)
         .setup(|app| {
             let paths = Paths::resolve();
             logging::init(paths.logs_dir.clone());
@@ -48,6 +54,10 @@ pub fn run() {
             app.manage(state);
 
             let state = app.state::<AppState>();
+            if let Some(window) = app.get_webview_window("main") {
+                let (bounds, maximized) = window_state::load(&window, &state.paths.user_data);
+                window_state::apply(&window, bounds, maximized);
+            }
             let pool = tasks::pool::TaskPool::new(
                 app.handle().clone(),
                 std::sync::Arc::clone(&state.omp),
@@ -65,7 +75,61 @@ pub fn run() {
                 }
                 log::info!("omp status: {status}");
                 events::emit(&handle, "ompStatus", status);
+                if let Some(state) = handle.try_state::<AppState>() {
+                    if let Ok(model) = commands::app::get_default_model(&state) {
+                        events::emit(&handle, "defaultModel", model);
+                    }
+                }
             });
+
+            // 常驻托盘：关窗口只隐藏；退出走托盘菜单。
+            use tauri::menu::{Menu, MenuItem};
+            use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+            let show_item = MenuItem::with_id(app, "show", "Show omp-studio", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let mut tray = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("omp-studio")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        if let Some(state) = app.try_state::<AppState>() {
+                            state.shutting_down.store(true, Ordering::SeqCst);
+                            if let Some(pool) = state.pool.get() {
+                                pool.shutdown();
+                            }
+                            state.settings.flush(Duration::from_secs(2));
+                        }
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(window) = tray.app_handle().get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.unminimize();
+                            let _ = window.set_focus();
+                        }
+                    }
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray = tray.icon(icon);
+            }
+            tray.build(app)?;
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -73,11 +137,23 @@ pub fn run() {
             commands::studio_composer_files,
             commands::studio_drop_paths
         ])
+        .on_menu_event(|app, event| crate::features::files::handle_context_menu_event(app, event.id().as_ref()))
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                // 常驻托盘：关窗口只隐藏（任务继续跑）；真正的退出走托盘 / 菜单。
-                api.prevent_close();
-                let _ = window.hide();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    // 常驻托盘：关窗口只隐藏（任务继续跑）；真正的退出走托盘 / 菜单。
+                    if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                        window_state::track(&webview, true);
+                    }
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                        window_state::track(&webview, false);
+                    }
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())

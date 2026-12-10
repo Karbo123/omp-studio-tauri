@@ -11,7 +11,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { backdropFilePattern, type TaskId } from "../../../shared/ipc.ts";
+import { backdropFilePattern, backdropUrl, type TaskId } from "../../../shared/ipc.ts";
 import { resolveTheme, themes } from "../../../shared/themes.ts";
 import { getVisibleTaskIds } from "../features/sidebar/visible-order-store.ts";
 import { Composer } from "../features/composer/index.ts";
@@ -547,7 +547,8 @@ export function App() {
           style={
             {
               ...(conversationWidth != null && { "--content-ratio": `${conversationWidth}cqi` }),
-              ...(backdrop === "custom" && { "--bd-image": `url("app://studio/@backdrop/${customBackdrop}")` }),
+              ...(backdrop === "custom" &&
+                customBackdrop !== null && { "--bd-image": `url("${backdropUrl(customBackdrop)}")` }),
             } as CSSProperties
           }
         >

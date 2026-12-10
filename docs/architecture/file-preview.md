@@ -2,13 +2,21 @@
 
 侧栏文件区、预览面板、对话中的文件链接和本地图片共用主进程的文件分类、大小限制与实际路径校验；界面见 [spec 4.27](../design/spec/4.27-file-preview-pane.md)。
 
+## Tauri 移植
+
+Rust 实现：`src-tauri/src/features/files.rs`（命令）、`src-tauri/src/previews.rs`（自定义协议和图片/网页登记）、`src-tauri/src/window_state.rs`（窗口位置，不属于文件预览）。
+
+自定义协议地址按平台不同：Windows 是 `http://studio-preview.localhost/<token>/` 和 `http://app.localhost/@backdrop/<name>`，其它平台是 `studio-preview://localhost/<token>/` 和 `app://localhost/@backdrop/<name>`。渲染进程用 `previewUrl(token)` / `backdropUrl(name)`（`src/shared/ipc.ts`）拼地址，不自己写 scheme。协议 handler 同时认 Electron 版的 `studio-preview://<token>/`。
+
+文件右键菜单用 Tauri 原生菜单（复制路径 / 在文件管理器中打开），点击事件由 `lib.rs` 的 `on_menu_event` 转给 `features/files.rs`。`getPathIcon` 暂时返回 null：Tauri 没有 Electron 的 `app.getFileIcon`，对话路径链接会退回内置图标。
+
 ## 工作区读取
 
-`file-handlers.ts` 按 `ProjectFilesTarget` 查任务、项目或默认文件夹。相对路径和明确指定的额外根只在当前根内解析。任务文件的绝对链接未指定额外根时，在任务目录和已加入的工作区目录中匹配；返回的 `PreviewFile.root` 供后续打开、定位使用。
+`files.rs` 按 `ProjectFilesTarget` 查任务、项目或默认文件夹。相对路径和明确指定的额外根只在当前根内解析。任务文件的绝对链接未指定额外根时，在任务目录和已加入的工作区目录中匹配；返回的 `PreviewFile.root` 供后续打开、定位使用。
 
-自动匹配额外根后，界面保留原绝对路径用于打开和定位。主进程只把仍在当前所选根内的绝对路径换为相对路径，再经 `resolveInsideReal` 检查，目录移除、下标重用时不能打开另一目录的同名文件。
+自动匹配额外根后，界面保留原绝对路径用于打开和定位。主进程只把仍在当前所选根内的绝对路径换为相对路径，再经 `resolve_inside` + `canonicalize` 检查，目录移除、下标重用时不能打开另一目录的同名文件。
 
-图片读取不返回内容：位图给主进程登记的 `studio-preview://<token>/` 地址，`<img>` 从协议按流读文件；svg 给 data URL。协议只认登记过的 token，取图时再核对实际路径和大小，见 [security.md](security.md)「文件预览的位图」。
+图片读取不返回内容：位图给主进程登记的 `previewUrl(token)` 地址，`<img>` 从协议按流读文件；svg 给 data URL。协议只认登记过的 token，取图时再核对实际路径和大小，见 [security.md](security.md)「文件预览的位图」。
 
 ## 文件链接直接预览
 

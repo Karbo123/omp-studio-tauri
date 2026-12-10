@@ -9,6 +9,7 @@ use crate::composer_files::ComposerFileRegistry;
 use crate::drafts::DraftStore;
 use crate::input_history::InputHistoryStore;
 use crate::paths::Paths;
+use crate::previews::PreviewRegistry;
 use crate::settings::SettingsStore;
 use crate::shell_state::ShellStore;
 
@@ -19,6 +20,7 @@ pub struct AppState {
     pub drafts: DraftStore,
     pub input_history: InputHistoryStore,
     pub composer_files: ComposerFileRegistry,
+    pub previews: PreviewRegistry,
     pub omp: Arc<RwLock<Value>>,
     pub app_version: String,
     pub is_packaged: bool,
@@ -34,6 +36,7 @@ impl AppState {
         let drafts = DraftStore::new(paths.user_data.join("drafts.json"));
         let input_history = InputHistoryStore::new(paths.user_data.join("input-history.json"));
         let composer_files = ComposerFileRegistry::new();
+        let previews = PreviewRegistry::new();
         Self {
             paths,
             settings,
@@ -41,6 +44,7 @@ impl AppState {
             drafts,
             input_history,
             composer_files,
+            previews,
             omp: Arc::new(RwLock::new(json!({ "state": "discovering" }))),
             app_version,
             is_packaged,

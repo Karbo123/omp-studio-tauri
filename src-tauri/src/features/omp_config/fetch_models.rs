@@ -1,0 +1,844 @@
+// 一键拉取：GET 第三方地址的模型列表；以及公开模型目录 models.dev 的能力查询。
+// 只在主进程里发（渲染进程的 CSP 不允许连外网，key 也不应该出现在渲染进程的网络层）。key 不进日志、不进错误。
+// 没有 HTTP 依赖：经 curl 的 stdin 配置发请求（key 不在命令行里）。
+use std::collections::BTreeSet;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use indexmap::IndexMap;
+use parking_lot::Mutex;
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+
+use crate::state::AppState;
+
+use super::env_file::{read_env_text, EnvValues};
+use super::models_file::{
+    is_fetchable_api, is_valid_env_name, normalize_base_url, parse_key, read_provider_key, KeyKind,
+};
+use super::{agent_dir, arg_array, arg_record, arg_string, require_success};
+
+const FETCH_TIMEOUT_MS: u64 = 15_000;
+const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_MODELS: usize = 2000;
+const CATALOG_URL: &str = "https://models.dev/api.json";
+const CATALOG_TIMEOUT_MS: u64 = 20_000;
+const MAX_CATALOG_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn models_url(base_url: &str, api: &str) -> String {
+    if api == "anthropic-messages" {
+        return format!("{}/v1/models", base_url.trim_end_matches("/v1"));
+    }
+    if api == "google-generative-ai" {
+        return format!("{base_url}/models?pageSize=1000");
+    }
+    format!("{base_url}/models")
+}
+
+/// omp 的 apiKey 规则：先当环境变量名，变量没设或为空时才把字面量当 key。
+pub fn resolve_key_token(raw: &str, env: &IndexMap<String, String>) -> Option<String> {
+    if raw.starts_with('!') {
+        return None;
+    }
+    if is_valid_env_name(raw) {
+        if let Some(value) = env.get(raw) {
+            if !value.is_empty() {
+                return Some(value.clone());
+            }
+        }
+    }
+    Some(raw.to_string())
+}
+
+/// `.env` 的值 + 进程环境（进程里非空的优先）。
+pub fn merged_env(text: Option<&str>) -> IndexMap<String, String> {
+    let mut values = IndexMap::new();
+    for (key, value) in EnvValues::parse(text).values() {
+        values.insert(key.clone(), value.clone());
+    }
+    for (key, value) in std::env::vars() {
+        if !value.is_empty() {
+            values.insert(key, value);
+        }
+    }
+    values
+}
+
+fn gemini_entry(entry: &Map<String, Value>) -> Option<(Value, Value)> {
+    if let Some(methods) = entry.get("supportedGenerationMethods").and_then(Value::as_array) {
+        if !methods.iter().any(|method| method.as_str() == Some("generateContent")) {
+            return None;
+        }
+    }
+    let id = match entry.get("name").and_then(Value::as_str) {
+        Some(name) => Value::String(name.strip_prefix("models/").unwrap_or(name).to_string()),
+        None => entry.get("name").cloned().unwrap_or(Value::Null),
+    };
+    Some((id, entry.get("displayName").cloned().unwrap_or(Value::Null)))
+}
+
+fn listed_as_image(entry: &Map<String, Value>) -> Option<bool> {
+    if let Some(endpoints) = entry.get("supported_endpoint_types").and_then(Value::as_array) {
+        if endpoints
+            .iter()
+            .any(|endpoint| endpoint.as_str() == Some("image-generation"))
+        {
+            return Some(true);
+        }
+    }
+    let mut outputs = BTreeSet::new();
+    let architecture_output = entry
+        .get("architecture")
+        .and_then(Value::as_object)
+        .and_then(|architecture| architecture.get("output_modalities"));
+    for value in [
+        entry.get("output"),
+        entry.get("output_modalities"),
+        architecture_output,
+    ] {
+        let Some(items) = value.and_then(Value::as_array) else {
+            continue;
+        };
+        for modality in items {
+            if let Some(text) = modality.as_str() {
+                outputs.insert(text.to_ascii_lowercase());
+            }
+        }
+    }
+    if outputs.is_empty() {
+        None
+    } else {
+        Some(outputs.len() == 1 && outputs.contains("image"))
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchedModel {
+    pub id: String,
+    pub name: Option<String>,
+    pub image_model: Option<bool>,
+}
+
+fn parse_models(body: &Value, api: &str) -> Option<Vec<FetchedModel>> {
+    let record = body.as_object()?;
+    let list = match record.get("data") {
+        Some(Value::Array(items)) => items,
+        _ => record.get("models")?.as_array()?,
+    };
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in list {
+        let Some(entry) = item.as_object() else {
+            continue;
+        };
+        let fields = if api == "google-generative-ai" {
+            match gemini_entry(entry) {
+                Some(fields) => fields,
+                None => continue,
+            }
+        } else {
+            (
+                entry.get("id").cloned().unwrap_or(Value::Null),
+                entry.get("display_name").cloned().unwrap_or(Value::Null),
+            )
+        };
+        let (id, display) = fields;
+        let Some(id) = id.as_str() else {
+            continue;
+        };
+        if id.is_empty() || id.len() > 200 || !seen.insert(id.to_string()) {
+            continue;
+        }
+        out.push(FetchedModel {
+            id: id.to_string(),
+            name: display
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(str::to_string),
+            image_model: listed_as_image(entry),
+        });
+        if out.len() >= MAX_MODELS {
+            break;
+        }
+    }
+    Some(out)
+}
+
+enum HttpError {
+    Timeout,
+    Network,
+}
+
+struct HttpResponse {
+    status: u16,
+    body: Vec<u8>,
+}
+
+fn curl_program() -> &'static str {
+    if cfg!(windows) {
+        "curl.exe"
+    } else {
+        "curl"
+    }
+}
+
+fn curl_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn http_get(
+    url: &str,
+    headers: &[(String, String)],
+    timeout_ms: u64,
+) -> Result<HttpResponse, HttpError> {
+    let mut config = String::new();
+    config.push_str(&format!("url = \"{}\"\n", curl_escape(url)));
+    for (name, value) in headers {
+        config.push_str(&format!(
+            "header = \"{}: {}\"\n",
+            curl_escape(name),
+            curl_escape(value)
+        ));
+    }
+    config.push_str(&format!("max-time = {}\n", timeout_ms / 1000));
+    config.push_str("silent\nshow-error\n");
+    let mut spec = crate::process::CommandSpec::new(
+        curl_program(),
+        vec![
+            "-sS".into(),
+            "-K".into(),
+            "-".into(),
+            "-w".into(),
+            "\n__OMP_STUDIO_STATUS__%{http_code}".into(),
+        ],
+    );
+    spec.env = super::standard_env();
+    spec.input = Some(config.into_bytes());
+    spec.timeout = Duration::from_millis(timeout_ms + 5000);
+    let output = crate::process::run(spec).map_err(|error| {
+        if error.contains("timed out") {
+            HttpError::Timeout
+        } else {
+            HttpError::Network
+        }
+    })?;
+    if output.code != 0 {
+        return Err(if output.code == 28 {
+            HttpError::Timeout
+        } else {
+            HttpError::Network
+        });
+    }
+    let sentinel = b"\n__OMP_STUDIO_STATUS__";
+    let Some(position) = output
+        .stdout
+        .windows(sentinel.len())
+        .rposition(|window| window == sentinel)
+    else {
+        return Err(HttpError::Network);
+    };
+    let status_text = String::from_utf8_lossy(&output.stdout[position + sentinel.len()..]);
+    let status = status_text.trim().parse::<u16>().map_err(|_| HttpError::Network)?;
+    Ok(HttpResponse {
+        status,
+        body: output.stdout[..position].to_vec(),
+    })
+}
+
+fn failure(code: &str, status: Option<u16>) -> Value {
+    match status {
+        Some(status) => json!({ "ok": false, "code": code, "status": status }),
+        None => json!({ "ok": false, "code": code }),
+    }
+}
+
+pub fn fetch_model_list(base_url: &str, api: &str, token: Option<&str>) -> Value {
+    let Some(base_url) = normalize_base_url(base_url) else {
+        return failure("invalid-url", None);
+    };
+    if !is_fetchable_api(api) {
+        return failure("unsupported", None);
+    }
+    let mut headers = vec![("accept".to_string(), "application/json".to_string())];
+    if let Some(token) = token {
+        match api {
+            "anthropic-messages" => {
+                headers.push(("x-api-key".into(), token.to_string()));
+                headers.push(("anthropic-version".into(), "2023-06-01".into()));
+            }
+            "google-generative-ai" => headers.push(("x-goog-api-key".into(), token.to_string())),
+            _ => headers.push(("authorization".into(), format!("Bearer {token}"))),
+        }
+    }
+    let response = match http_get(&models_url(&base_url, api), &headers, FETCH_TIMEOUT_MS) {
+        Ok(response) => response,
+        Err(HttpError::Timeout) => return failure("timeout", None),
+        Err(HttpError::Network) => return failure("network", None),
+    };
+    if response.status == 401
+        || response.status == 403
+        || (response.status == 400 && api == "google-generative-ai")
+    {
+        return failure("unauthorized", Some(response.status));
+    }
+    if response.status == 404 {
+        return failure("not-found", Some(404));
+    }
+    if !(200..=299).contains(&response.status) {
+        return failure("http", Some(response.status));
+    }
+    if response.body.len() > MAX_BODY_BYTES {
+        return failure("format", None);
+    }
+    let body: Value = match serde_json::from_slice(&response.body) {
+        Ok(body) => body,
+        Err(_) => return failure("format", None),
+    };
+    match parse_models(&body, api) {
+        Some(models) => json!({ "ok": true, "models": models }),
+        None => failure("format", None),
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCapabilities {
+    pub reasoning: bool,
+    pub images: bool,
+    pub context_window: Option<i64>,
+    pub outputs_image: bool,
+    pub image_only: bool,
+}
+
+fn catalog_key(id: &str) -> String {
+    id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase()
+}
+
+fn entry_caps(model: &Map<String, Value>) -> ModelCapabilities {
+    let modalities = model.get("modalities").and_then(Value::as_object);
+    let input = modalities
+        .and_then(|value| value.get("input"))
+        .and_then(Value::as_array);
+    let output: Vec<String> = match modalities
+        .and_then(|value| value.get("output"))
+        .and_then(Value::as_array)
+    {
+        Some(items) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        None => vec!["text".into()],
+    };
+    let context_window = model
+        .get("limit")
+        .and_then(Value::as_object)
+        .and_then(|limit| limit.get("context"))
+        .and_then(Value::as_i64)
+        .filter(|value| *value > 0);
+    let outputs_image = output.iter().any(|modality| modality == "image");
+    ModelCapabilities {
+        reasoning: model.get("reasoning").and_then(Value::as_bool).unwrap_or(false),
+        images: input
+            .map(|items| items.iter().any(|item| item.as_str() == Some("image")))
+            .unwrap_or(false),
+        context_window,
+        outputs_image,
+        image_only: outputs_image
+            && (!output.iter().any(|modality| modality == "text")
+                || (model.get("type").and_then(Value::as_str) == Some("image")
+                    && context_window.is_none())),
+    }
+}
+
+fn most_common(values: &[i64]) -> Option<i64> {
+    let mut counts: IndexMap<i64, usize> = IndexMap::new();
+    for value in values {
+        *counts.entry(*value).or_insert(0) += 1;
+    }
+    let mut best: Option<i64> = None;
+    let mut best_count = 0usize;
+    for (value, count) in counts {
+        if count > best_count || (count == best_count && best.map(|current| value > current).unwrap_or(true)) {
+            best = Some(value);
+            best_count = count;
+        }
+    }
+    best
+}
+
+struct CatalogEntry {
+    provider: String,
+    vendor: Option<String>,
+    caps: ModelCapabilities,
+}
+
+fn merge(entries: &[CatalogEntry]) -> ModelCapabilities {
+    let mut vendor_counts: IndexMap<String, usize> = IndexMap::new();
+    for entry in entries {
+        if let Some(vendor) = &entry.vendor {
+            *vendor_counts.entry(vendor.clone()).or_insert(0) += 1;
+        }
+    }
+    let mut ranked: Vec<(String, usize)> = vendor_counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    for (vendor, _) in ranked {
+        if let Some(own) = entries.iter().find(|entry| entry.provider == vendor) {
+            return own.caps.clone();
+        }
+    }
+    let half = entries.len() as f64 / 2.0;
+    let contexts: Vec<i64> = entries
+        .iter()
+        .filter_map(|entry| entry.caps.context_window)
+        .collect();
+    let supported = |flag: fn(&ModelCapabilities) -> bool| {
+        entries.iter().filter(|entry| flag(&entry.caps)).count() as f64 >= half
+    };
+    ModelCapabilities {
+        reasoning: supported(|caps| caps.reasoning),
+        images: supported(|caps| caps.images),
+        context_window: most_common(&contexts),
+        outputs_image: supported(|caps| caps.outputs_image),
+        image_only: supported(|caps| caps.image_only),
+    }
+}
+
+/// models.dev 的 `{ <provider>: { models: { <id>: {...} } } }` → 模型 id（catalogKey）→ 能力。
+pub fn summarize_catalog(body: &Value) -> IndexMap<String, ModelCapabilities> {
+    let mut grouped: IndexMap<String, Vec<CatalogEntry>> = IndexMap::new();
+    let Some(providers) = body.as_object() else {
+        return IndexMap::new();
+    };
+    for (provider, value) in providers {
+        let Some(models) = value
+            .as_object()
+            .and_then(|entry| entry.get("models"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        for (id, model) in models {
+            let Some(model) = model.as_object() else {
+                continue;
+            };
+            let slash = id.rfind('/');
+            let entry = CatalogEntry {
+                provider: provider.to_ascii_lowercase(),
+                vendor: slash
+                    .filter(|index| *index > 0)
+                    .map(|index| id[..index].to_ascii_lowercase()),
+                caps: entry_caps(model),
+            };
+            grouped
+                .entry(catalog_key(id))
+                .or_default()
+                .push(entry);
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|(key, entries)| (key, merge(&entries)))
+        .collect()
+}
+
+fn catalog() -> &'static Mutex<Option<Arc<IndexMap<String, ModelCapabilities>>>> {
+    static CATALOG: OnceLock<Mutex<Option<Arc<IndexMap<String, ModelCapabilities>>>>> =
+        OnceLock::new();
+    CATALOG.get_or_init(|| Mutex::new(None))
+}
+
+fn download_catalog() -> Result<IndexMap<String, ModelCapabilities>, String> {
+    let url = std::env::var("STUDIO_MODELS_DEV_URL").unwrap_or_else(|_| CATALOG_URL.to_string());
+    let response = http_get(
+        &url,
+        &[("accept".into(), "application/json".into())],
+        CATALOG_TIMEOUT_MS,
+    )
+    .map_err(|_| "models.dev catalog download failed".to_string())?;
+    if !(200..=299).contains(&response.status) {
+        return Err(format!("models.dev returned HTTP {}", response.status));
+    }
+    if response.body.len() > MAX_CATALOG_BYTES {
+        return Err("models.dev catalog is too large".into());
+    }
+    let body: Value = serde_json::from_slice(&response.body)
+        .map_err(|_| "models.dev catalog is not JSON".to_string())?;
+    Ok(summarize_catalog(&body))
+}
+
+pub fn lookup_capabilities(ids: &[String]) -> Value {
+    {
+        let cache = catalog().lock();
+        if let Some(table) = cache.as_ref() {
+            return select_capabilities(table, ids);
+        }
+    }
+    let table = match download_catalog() {
+        Ok(table) => Arc::new(table),
+        Err(error) => {
+            log::warn!("models.dev catalog download failed: {error}");
+            return json!({});
+        }
+    };
+    *catalog().lock() = Some(Arc::clone(&table));
+    select_capabilities(&table, ids)
+}
+
+fn select_capabilities(table: &IndexMap<String, ModelCapabilities>, ids: &[String]) -> Value {
+    let mut out = Map::new();
+    for id in ids {
+        if let Some(caps) = table.get(&catalog_key(id)) {
+            out.insert(id.clone(), json!(caps));
+        }
+    }
+    Value::Object(out)
+}
+
+fn parse_env_key(key: &super::models_file::KeyInput) -> Result<Option<String>, Value> {
+    match key.kind {
+        KeyKind::Keep => Ok(None),
+        KeyKind::None => Ok(None),
+        KeyKind::Literal => {
+            let value = key.value.clone().unwrap_or_default();
+            if value.trim().is_empty() || value.chars().any(|ch| ch.is_control()) {
+                return Err(failure("invalid-key", None));
+            }
+            Ok(Some(value))
+        }
+        KeyKind::Env => {
+            if let Some(value) = &key.value {
+                if !value.is_empty() {
+                    if value.chars().any(|ch| ch.is_control()) {
+                        return Err(failure("invalid-key", None));
+                    }
+                    return Ok(Some(value.clone()));
+                }
+            }
+            Ok(key.name.clone())
+        }
+    }
+}
+
+/// fetchProviderModels(request)。
+pub fn handle_fetch(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let record = arg_record(args.first().unwrap_or(&Value::Null), "request")?;
+    let base_url = arg_string(
+        record.get("baseUrl").unwrap_or(&Value::Null),
+        "baseUrl",
+        4096,
+        true,
+    )?;
+    let api = arg_string(record.get("api").unwrap_or(&Value::Null), "api", 100, true)?;
+    let key = parse_key(record.get("key").unwrap_or(&Value::Null))?;
+    let provider_id = match record.get("providerId") {
+        None => None,
+        Some(value) => Some(arg_string(value, "providerId", 200, false)?),
+    };
+    let env_text = read_env_text(&agent_dir(state))?;
+    let mut raw: Option<String> = None;
+    match key.kind {
+        KeyKind::Keep => {
+            if let Some(provider_id) = &provider_id {
+                raw = read_provider_key(&agent_dir(state), provider_id)?;
+            }
+        }
+        _ => match parse_env_key(&key) {
+            Ok(value) => raw = value,
+            Err(outcome) => return Ok(outcome),
+        },
+    }
+    if matches!(key.kind, KeyKind::Literal | KeyKind::Env) && raw.is_none() {
+        return Ok(failure("invalid-key", None));
+    }
+    let token = match raw {
+        None => None,
+        Some(raw) => {
+            let env = merged_env(env_text.as_deref());
+            match resolve_key_token(&raw, &env) {
+                Some(token) => Some(token),
+                None => return Ok(failure("command-key", None)),
+            }
+        }
+    };
+    let outcome = fetch_model_list(&base_url, &api, token.as_deref());
+    let status = outcome
+        .get("ok")
+        .and_then(Value::as_bool)
+        .map(|ok| {
+            if ok {
+                format!(
+                    "ok ({})",
+                    outcome
+                        .get("models")
+                        .and_then(Value::as_array)
+                        .map(Vec::len)
+                        .unwrap_or(0)
+                )
+            } else {
+                outcome
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("failed")
+                    .to_string()
+            }
+        })
+        .unwrap_or_else(|| "failed".into());
+    log::info!(
+        "custom provider {}: fetch models {status}",
+        provider_id.as_deref().unwrap_or("(new)")
+    );
+    Ok(outcome)
+}
+
+pub fn handle_lookup(args: &[Value]) -> Result<Value, String> {
+    let ids = arg_array(args.first().unwrap_or(&Value::Null), "ids")?;
+    if ids.len() > 3000 {
+        return Err("ids 必须是数组".into());
+    }
+    let parsed: Vec<String> = ids
+        .iter()
+        .map(|id| arg_string(id, "id", super::models_file::LIMIT_MODEL_ID, false))
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(lookup_capabilities(&parsed))
+}
+
+pub fn handle_refresh(state: &AppState) -> Result<Value, String> {
+    let ready = super::omp_ready(state)?;
+    let cwd = super::service_cwd(state)?;
+    let output = super::run_omp(
+        &ready.path,
+        &cwd,
+        vec!["models".into(), "refresh".into()],
+        Duration::from_secs(120),
+    )?;
+    require_success("omp models refresh", &output)?;
+    log::info!("omp models refresh: done");
+    Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_model_list_urls() {
+        assert_eq!(
+            models_url("https://api.example.com/v1", "openai-completions"),
+            "https://api.example.com/v1/models"
+        );
+        assert_eq!(
+            models_url("https://api.anthropic.com/v1", "anthropic-messages"),
+            "https://api.anthropic.com/v1/models"
+        );
+        assert_eq!(
+            models_url("https://generativelanguage.googleapis.com/v1beta", "google-generative-ai"),
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
+        );
+    }
+
+    #[test]
+    fn resolves_env_keys_like_omp() {
+        let mut env = IndexMap::new();
+        env.insert("MY_KEY".to_string(), "secret".to_string());
+        assert_eq!(resolve_key_token("MY_KEY", &env), Some("secret".into()));
+        assert_eq!(resolve_key_token("literal", &env), Some("literal".into()));
+        assert_eq!(resolve_key_token("!cmd", &env), None);
+    }
+
+    #[test]
+    fn parses_openai_style_lists() {
+        let body = json!({"data": [
+            {"id": "a", "display_name": "A"},
+            {"id": "a"},
+            {"id": ""},
+            {"id": "b", "output_modalities": ["image"]}
+        ]});
+        let models = parse_models(&body, "openai-completions").expect("models");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "a");
+        assert_eq!(models[0].name.as_deref(), Some("A"));
+        assert_eq!(models[1].id, "b");
+        assert_eq!(models[1].image_model, Some(true));
+    }
+
+    #[test]
+    fn parses_gemini_lists_and_skips_embeddings() {
+        let body = json!({"models": [
+            {"name": "models/g1", "displayName": "G1", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/embed", "supportedGenerationMethods": ["embedContent"]}
+        ]});
+        let models = parse_models(&body, "google-generative-ai").expect("models");
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "g1");
+        assert_eq!(models[0].name.as_deref(), Some("G1"));
+    }
+
+    #[test]
+    fn detects_new_api_image_models() {
+        let entry = json!({"supported_endpoint_types": ["openai", "image-generation"]});
+        assert_eq!(listed_as_image(entry.as_object().unwrap()), Some(true));
+        let entry = json!({"output_modalities": ["image"]});
+        assert_eq!(listed_as_image(entry.as_object().unwrap()), Some(true));
+        let entry = json!({"output_modalities": ["text", "image"]});
+        assert_eq!(listed_as_image(entry.as_object().unwrap()), Some(false));
+        let entry = json!({});
+        assert_eq!(listed_as_image(entry.as_object().unwrap()), None);
+    }
+
+    #[test]
+    fn summarizes_catalog_with_vendor_preference() {
+        let body = json!({
+            "moonshotai": {"models": {"moonshotai/kimi": {"reasoning": true, "modalities": {"input": ["text", "image"], "output": ["text"]}, "limit": {"context": 200000}}}},
+            "other": {"models": {"moonshotai/kimi": {"reasoning": false, "modalities": {"input": ["text"], "output": ["text"]}, "limit": {"context": 1000}}}},
+            "other2": {"models": {"moonshotai/kimi": {"reasoning": false, "modalities": {"input": ["text"], "output": ["text"]}, "limit": {"context": 1000}}}}
+        });
+        let table = summarize_catalog(&body);
+        let caps = table.get("kimi").expect("kimi");
+        assert!(caps.reasoning);
+        assert!(caps.images);
+        assert_eq!(caps.context_window, Some(200000));
+    }
+
+    #[test]
+    fn catalog_keys_use_last_segment() {
+        assert_eq!(catalog_key("moonshotai/Kimi-K3"), "kimi-k3");
+        assert_eq!(catalog_key("plain"), "plain");
+    }
+
+    #[test]
+    fn escapes_curl_config_values() {
+        assert_eq!(curl_escape("a\\b\"c"), "a\\\\b\\\"c");
+    }
+}
+
+// ---------- 模型目录（omp models --json） ----------
+
+const MODELS_CACHE_TTL: Duration = Duration::from_secs(30);
+
+type ModelsCache = Option<(std::time::Instant, Vec<Value>)>;
+static MODELS_CACHE: OnceLock<Mutex<ModelsCache>> = OnceLock::new();
+
+fn models_cache() -> &'static Mutex<ModelsCache> {
+    MODELS_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn finite(value: Option<&Value>) -> Option<f64> {
+    value.and_then(Value::as_f64).filter(|number| number.is_finite())
+}
+
+fn model_option(model: &Value) -> Option<Value> {
+    let provider = model.get("provider")?.as_str()?;
+    let id = model.get("id")?.as_str()?;
+    let kind = model.get("kind").and_then(Value::as_str).unwrap_or("chat");
+    if kind != "chat" {
+        return None;
+    }
+    let cost = model.get("cost").cloned().unwrap_or_else(|| json!({}));
+    let thinking = model
+        .get("thinking")
+        .and_then(Value::as_array)
+        .map(|efforts| {
+            Value::Array(
+                efforts
+                    .iter()
+                    .filter_map(|effort| effort.as_str().map(|text| json!(text)))
+                    .collect(),
+            )
+        })
+        .unwrap_or(Value::Null);
+    Some(json!({
+        "key": { "provider": provider, "modelId": id },
+        "name": model.get("name").and_then(Value::as_str).unwrap_or(id),
+        "contextWindow": model.get("contextWindow").cloned().unwrap_or(Value::Null),
+        "reasoning": model.get("reasoning").and_then(Value::as_bool).unwrap_or(false),
+        "acceptsImages": model
+            .get("input")
+            .and_then(Value::as_array)
+            .map(|inputs| inputs.iter().any(|input| input.as_str() == Some("image")))
+            .unwrap_or(false),
+        "maxTokens": model.get("maxTokens").cloned().unwrap_or(Value::Null),
+        "thinkingEfforts": thinking,
+        "cost": {
+            "input": finite(cost.get("input")).unwrap_or(0.0),
+            "output": finite(cost.get("output")).unwrap_or(0.0),
+            "cacheRead": finite(cost.get("cacheRead")).unwrap_or(0.0),
+            "cacheWrite": finite(cost.get("cacheWrite")).unwrap_or(0.0),
+        },
+        "intelligence": model
+            .get("int")
+            .or_else(|| model.get("intelligence"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        "catalogTps": finite(model.get("tps")).filter(|tps| *tps > 0.0).map(Value::from).unwrap_or(Value::Null),
+    }))
+}
+
+/// 输入框模型选择器的目录：`omp models --json`。refresh = false 时 30 秒内复用上次结果。
+pub fn handle_list(state: &AppState, refresh: bool) -> Result<Value, String> {
+    if !refresh {
+        if let Some((at, models)) = models_cache().lock().as_ref() {
+            if at.elapsed() < MODELS_CACHE_TTL {
+                return Ok(Value::Array(models.clone()));
+            }
+        }
+    }
+    let ready = super::omp_ready(state)?;
+    let cwd = super::service_cwd(state)?;
+    let output = super::run_omp(
+        &ready.path,
+        &cwd,
+        vec!["models".into(), "--json".into()],
+        Duration::from_secs(60),
+    )?;
+    require_success("omp models", &output)?;
+    let value: Value = serde_json::from_str(&output.stdout_text())
+        .map_err(|error| format!("omp models --json returned invalid JSON: {error}"))?;
+    let models: Vec<Value> = value
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|models| models.iter().filter_map(model_option).collect())
+        .unwrap_or_default();
+    *models_cache().lock() = Some((std::time::Instant::now(), models.clone()));
+    Ok(Value::Array(models))
+}
+
+/// 非对话模型（tiny / search / image / tts / stt / judge…），给设置里的角色选。
+pub fn handle_runner_models(state: &AppState) -> Result<Value, String> {
+    let ready = super::omp_ready(state)?;
+    let cwd = super::service_cwd(state)?;
+    let output = super::run_omp(
+        &ready.path,
+        &cwd,
+        vec!["models".into(), "--kind".into(), "all".into(), "--json".into()],
+        Duration::from_secs(60),
+    )?;
+    require_success("omp models --kind all", &output)?;
+    let value: Value = serde_json::from_str(&output.stdout_text())
+        .map_err(|error| format!("omp models --json returned invalid JSON: {error}"))?;
+    let models: Vec<Value> = value
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|models| {
+            models
+                .iter()
+                .filter_map(|model| {
+                    let kind = model.get("kind")?.as_str()?;
+                    if kind == "chat" {
+                        return None;
+                    }
+                    Some(json!({
+                        "kind": kind,
+                        "key": {
+                            "provider": model.get("provider")?.as_str()?,
+                            "modelId": model.get("id")?.as_str()?,
+                        },
+                        "name": model.get("name").and_then(Value::as_str).unwrap_or_default(),
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(Value::Array(models))
+}

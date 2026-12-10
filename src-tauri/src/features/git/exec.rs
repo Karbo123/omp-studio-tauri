@@ -1,0 +1,395 @@
+// 运行 git / gh / omp：参数数组、不经 shell；输出按字节收（diff 和文件内容不一定是 UTF-8）。
+// 和 crate::process 的差别：这里需要区分"PATH 上没有这个命令"（getGitStatus 的类型化结果）、
+// stdout 上限（diff 超过 GIT_DIFF_MAX_BYTES 就结束进程）和取消（生成提交信息）。
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+const STDERR_TAIL: usize = 64 * 1024;
+pub const DEFAULT_STDOUT_CAP: usize = 64 * 1024 * 1024;
+
+pub struct Output {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+pub enum RunError {
+    NotFound(String),
+    TooLarge,
+    TimedOut(String),
+    Cancelled,
+    Failed(String),
+}
+
+impl RunError {
+    pub fn message(&self) -> String {
+        match self {
+            RunError::NotFound(program) => format!("{program} was not found on PATH"),
+            RunError::TooLarge => "command output is too large".into(),
+            RunError::TimedOut(program) => format!("{program} timed out"),
+            RunError::Cancelled => "cancelled".into(),
+            RunError::Failed(message) => message.clone(),
+        }
+    }
+}
+
+pub struct RunOptions<'a> {
+    pub program: &'a str,
+    pub args: Vec<String>,
+    pub cwd: Option<&'a str>,
+    pub env: Vec<(String, String)>,
+    pub input: Option<Vec<u8>>,
+    pub timeout: Duration,
+    pub stdout_cap: usize,
+    pub cancel: Option<&'a AtomicBool>,
+}
+
+fn push_tail(buffer: &mut Vec<u8>, chunk: &[u8], limit: usize) {
+    buffer.extend_from_slice(chunk);
+    if buffer.len() > limit {
+        let drop = buffer.len() - limit;
+        buffer.drain(..drop);
+    }
+}
+
+fn terminate(child: &mut std::process::Child) {
+    // Windows 上 child.kill() 只杀外壳；git / omp 可能还有子进程，按进程树结束。
+    crate::tsp::session::kill_tree(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub fn run(options: RunOptions<'_>) -> Result<Output, RunError> {
+    let mut command = Command::new(options.program);
+    command
+        .args(&options.args)
+        .stdin(if options.input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(cwd) = options.cwd {
+        command.current_dir(cwd);
+    }
+    for (key, value) in &options.env {
+        command.env(key, value);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            RunError::NotFound(options.program.to_string())
+        } else {
+            RunError::Failed(format!("failed to start {}: {error}", options.program))
+        }
+    })?;
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let overflow = Arc::new(AtomicBool::new(false));
+    let cap = options.stdout_cap;
+    let overflow_flag = Arc::clone(&overflow);
+    let stdout_reader = stdout.map(|mut stream| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        if bytes.len().saturating_add(read) > cap {
+                            let room = cap.saturating_sub(bytes.len());
+                            bytes.extend_from_slice(&chunk[..room]);
+                            overflow_flag.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        bytes.extend_from_slice(&chunk[..read]);
+                    }
+                }
+            }
+            bytes
+        })
+    });
+    let stderr_reader = stderr.map(|mut stream| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => push_tail(&mut bytes, &chunk[..read], STDERR_TAIL),
+                }
+            }
+            bytes
+        })
+    });
+    if let Some(input) = options.input {
+        if let Some(mut stdin) = child.stdin.take() {
+            std::thread::spawn(move || {
+                let _ = stdin.write_all(&input);
+            });
+        }
+    }
+
+    let deadline = Instant::now() + options.timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if options.cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                    terminate(&mut child);
+                    return Err(RunError::Cancelled);
+                }
+                if overflow.load(Ordering::SeqCst) {
+                    terminate(&mut child);
+                    return Err(RunError::TooLarge);
+                }
+                if Instant::now() >= deadline {
+                    terminate(&mut child);
+                    return Err(RunError::TimedOut(options.program.to_string()));
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(error) => return Err(RunError::Failed(format!("waiting for {} failed: {error}", options.program))),
+        }
+    };
+
+    let stdout = stdout_reader
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    if overflow.load(Ordering::SeqCst) {
+        return Err(RunError::TooLarge);
+    }
+    Ok(Output {
+        code: status.code().unwrap_or(-1),
+        stdout,
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    })
+}
+
+pub enum GitError {
+    Missing,
+    TooLarge,
+    Failed(String),
+}
+
+impl GitError {
+    pub fn message(&self) -> String {
+        match self {
+            GitError::Missing => "git was not found on PATH".into(),
+            GitError::TooLarge => "command output is too large".into(),
+            GitError::Failed(message) => message.clone(),
+        }
+    }
+}
+
+fn git_env() -> Vec<(String, String)> {
+    vec![
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+        ("GCM_INTERACTIVE".into(), "never".into()),
+        ("GIT_EDITOR".into(), "true".into()),
+        ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
+        ("LC_ALL".into(), "C".into()),
+    ]
+}
+
+/// 运行 git，不检查退出码。全局参数：路径不转义、pathspec 按字面。
+pub fn git_raw(
+    cwd: &str,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    stdout_cap: usize,
+) -> Result<Output, GitError> {
+    let mut all: Vec<String> = vec![
+        "-c".into(),
+        "core.quotepath=off".into(),
+        "--literal-pathspecs".into(),
+    ];
+    all.extend(args.iter().map(|arg| (*arg).to_string()));
+    match run(RunOptions {
+        program: "git",
+        args: all,
+        cwd: Some(cwd),
+        env: git_env(),
+        input,
+        timeout,
+        stdout_cap,
+        cancel: None,
+    }) {
+        Ok(output) => Ok(output),
+        Err(RunError::NotFound(_)) => Err(GitError::Missing),
+        Err(RunError::TooLarge) => Err(GitError::TooLarge),
+        Err(error) => Err(GitError::Failed(error.message())),
+    }
+}
+
+pub fn failure_message(output: &Output) -> String {
+    let stderr = output.stderr.trim();
+    let message = if !stderr.is_empty() {
+        stderr.to_string()
+    } else {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let text = stdout.trim();
+        if text.is_empty() {
+            format!("exit code {}", output.code)
+        } else {
+            text.to_string()
+        }
+    };
+    message.chars().take(4000).collect()
+}
+
+/// 运行 git，非 0 退出返回 stderr（没有则 stdout）的原话。
+pub fn git(cwd: &str, args: &[&str]) -> Result<Vec<u8>, GitError> {
+    let output = git_raw(cwd, args, None, DEFAULT_TIMEOUT, DEFAULT_STDOUT_CAP)?;
+    if output.code != 0 {
+        return Err(GitError::Failed(failure_message(&output)));
+    }
+    Ok(output.stdout)
+}
+
+fn strip_one_eol(text: &str) -> &str {
+    if let Some(text) = text.strip_suffix("\r\n") {
+        text
+    } else if let Some(text) = text.strip_suffix('\n') {
+        text
+    } else {
+        text
+    }
+}
+
+/// 运行 git，返回去掉末尾换行的 UTF-8 文本。
+pub fn git_text(cwd: &str, args: &[&str]) -> Result<String, GitError> {
+    let bytes = git(cwd, args)?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(strip_one_eol(&text).to_string())
+}
+
+#[derive(Debug)]
+pub enum RepoLookup {
+    GitMissing,
+    NotGit,
+    Ok { root: String },
+}
+
+/// 定位仓库根。目录不存在时 spawn 也会报 ENOENT，会被误认成"没有 git"，所以先确认目录在。
+pub fn find_repo(cwd: &str) -> Result<RepoLookup, String> {
+    std::fs::metadata(cwd).map_err(|error| error.to_string())?;
+    let output = match git_raw(
+        cwd,
+        &["rev-parse", "--show-toplevel"],
+        None,
+        DEFAULT_TIMEOUT,
+        DEFAULT_STDOUT_CAP,
+    ) {
+        Ok(output) => output,
+        Err(GitError::Missing) => return Ok(RepoLookup::GitMissing),
+        Err(error) => return Err(error.message()),
+    };
+    if output.code == 0 {
+        let root = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return Ok(RepoLookup::Ok { root });
+    }
+    if output.stderr.contains("not a git repository") {
+        return Ok(RepoLookup::NotGit);
+    }
+    Err(failure_message(&output))
+}
+
+pub fn require_repo_root(cwd: &str) -> Result<String, String> {
+    match find_repo(cwd)? {
+        RepoLookup::GitMissing => Err("git was not found on PATH".into()),
+        RepoLookup::NotGit => Err("the task directory is not a git repository".into()),
+        RepoLookup::Ok { root } => Ok(root),
+    }
+}
+
+/// 当前分支名；detached HEAD 返回 null。
+pub fn current_branch(root: &str) -> Result<Option<String>, String> {
+    let output = git_raw(
+        root,
+        &["symbolic-ref", "--short", "-q", "HEAD"],
+        None,
+        DEFAULT_TIMEOUT,
+        DEFAULT_STDOUT_CAP,
+    )
+    .map_err(|error| error.message())?;
+    if output.code == 0 {
+        Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string()))
+    } else {
+        Ok(None)
+    }
+}
+
+/// 推送用的 remote：分支已配置 remote 就用它；否则只有一个 remote 用它，多个时取 origin；都没有是 null。
+pub fn push_remote(root: &str, branch: &str) -> Result<(Option<String>, bool), String> {
+    let key = format!("branch.{branch}.remote");
+    let configured = git_raw(
+        root,
+        &["config", "--get", &key],
+        None,
+        DEFAULT_TIMEOUT,
+        DEFAULT_STDOUT_CAP,
+    )
+    .map_err(|error| error.message())?;
+    if configured.code == 0 {
+        return Ok((
+            Some(String::from_utf8_lossy(&configured.stdout).trim().to_string()),
+            true,
+        ));
+    }
+    let text = git_text(root, &["remote"]).map_err(|error| error.message())?;
+    let remotes: Vec<&str> = text.split('\n').filter(|line| !line.is_empty()).collect();
+    let remote = if remotes.len() == 1 {
+        Some(remotes[0].to_string())
+    } else if remotes.contains(&"origin") {
+        Some("origin".to_string())
+    } else {
+        None
+    };
+    Ok((remote, false))
+}
+
+/// HEAD 是否指向一个提交（新仓库还没有任何提交时为 false）。
+pub fn has_commits(root: &str) -> Result<bool, String> {
+    let output = git_raw(
+        root,
+        &["rev-parse", "--verify", "-q", "HEAD"],
+        None,
+        DEFAULT_TIMEOUT,
+        DEFAULT_STDOUT_CAP,
+    )
+    .map_err(|error| error.message())?;
+    Ok(output.code == 0)
+}
+
+pub fn head_commit(root: &str) -> Result<String, String> {
+    git_text(root, &["rev-parse", "HEAD"]).map_err(|error| error.message())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_one_trailing_newline() {
+        assert_eq!(strip_one_eol("main\n"), "main");
+        assert_eq!(strip_one_eol("main\r\n"), "main");
+        assert_eq!(strip_one_eol("main"), "main");
+        assert_eq!(strip_one_eol("a\n\n"), "a\n");
+    }
+}

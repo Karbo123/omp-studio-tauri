@@ -19,6 +19,18 @@ fn at(args: &[Value], index: usize) -> Value {
 }
 
 pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -> Result<Value, String> {
+    for handler in [
+        crate::features::files::dispatch,
+        crate::features::git::dispatch,
+        crate::features::history::dispatch,
+        crate::features::omp_config::dispatch,
+        crate::features::shell::dispatch,
+        crate::features::terminal::dispatch,
+    ] {
+        if let Some(result) = handler(app, state, name, args) {
+            return result;
+        }
+    }
     match name {
         // ── 应用和设置 ──
         "getAppInfo" => Ok(app::app_info(state)),
@@ -36,12 +48,14 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "exportDiagnostics" => Err("exportDiagnostics is not implemented yet".into()),
         "getShellState" => app::get_shell_state(state),
         "setShellState" => app::set_shell_state(state, &at(args, 0)),
-        "setTitleBarDimmed" | "setTitleBarTheme" | "editField" => Ok(Value::Null),
+        "setTitleBarDimmed" => app::set_title_bar_dimmed(app, &at(args, 0), &at(args, 1)),
+        "setTitleBarTheme" => Ok(Value::Null),
+        "editField" => app::edit_field(app, &at(args, 0)),
         "windowReady" => app::window_ready(app),
 
         // ── 启动数据 ──
         "getStartupSnapshot" => Ok(app::get_startup_snapshot()),
-        "getDefaultModel" => Ok(app::get_default_model()),
+        "getDefaultModel" => app::get_default_model(state),
         "getModelDefaults" => Ok(app::get_model_defaults()),
         "getModelRoles" => Ok(serde_json::json!({})),
         "getApprovalMode" => Ok(app::get_approval_mode()),

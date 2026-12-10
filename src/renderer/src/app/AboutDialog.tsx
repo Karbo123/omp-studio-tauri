@@ -37,9 +37,9 @@ export function AboutDialog({ onExited }: { onExited(): void }) {
     const lines = [
       `omp-studio: ${version}`,
       `omp: ${ompVersion ?? "not found"}`,
-      `Electron: ${appInfo?.runtime.electron ?? "—"}`,
-      `Chromium: ${appInfo?.runtime.chromium ?? "—"}`,
-      `Node: ${appInfo?.runtime.node ?? "—"}`,
+      `Tauri: ${appInfo?.runtime.tauri ?? "—"}`,
+      `WebView2: ${appInfo?.runtime.webview ?? "—"}`,
+      `Rust: ${appInfo?.runtime.rust ?? "—"}`,
       `OS: ${appInfo?.platform ?? "—"}`,
     ];
     void navigator.clipboard.writeText(lines.join("\n")).then(

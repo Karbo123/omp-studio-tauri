@@ -11,6 +11,7 @@ import { useMainView, useSelectedTaskId, useTask } from "../store/index.ts";
 import { IconButton } from "../ui/controls.tsx";
 import { PixelLogo } from "../ui/PixelLogo.tsx";
 import { TaskTabs } from "../features/tabs/index.ts";
+import { WindowControls } from "./WindowControls.tsx";
 
 interface TopBarProps {
   sidebarShown: boolean;
@@ -38,9 +39,9 @@ function TaskTools() {
 export function TopBar(props: TopBarProps) {
   const t = useT();
   return (
-    <header className="topbar" data-testid="topbar">
+    <header className="topbar" data-testid="topbar" data-tauri-drag-region>
       <div className="topbar-left">
-        <span className="topbar-brand" data-testid="topbar-brand">
+        <span className="topbar-brand" data-testid="topbar-brand" data-tauri-drag-region>
           <PixelLogo unit={2} />
         </span>
         <IconButton
@@ -55,6 +56,7 @@ export function TopBar(props: TopBarProps) {
       </div>
       <TaskTabs />
       <TaskTools />
+      <WindowControls />
     </header>
   );
 }

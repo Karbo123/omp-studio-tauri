@@ -55,11 +55,11 @@ Electron 版在 `C:\Users\Karbo\dev-omp-studio-dynamic-workflows\omp-studio-refe
 
 ## 怎么干活
 
-- 先读对应 `docs/architecture/<功能>.md`；改界面先读 `docs/design/spec.md` 索引里那一节。
+- 先读对应 `docs/architecture/<功能>.md`；移植状态和未接功能见 `docs/architecture/port-status.md`；改界面先读 `docs/design/spec.md` 索引里那一节。
 - 先判断大小：小改直接做；跨模块、改协议或数据格式、改界面结构先写计划。
 - 沿整条路径查：渲染进程 → bridge → Rust 命令 → omp → 界面。
 - 回归测试要撤掉修复跑一次，确认会失败；只读代码不算验证。
-- 交付带证据：跑了什么、结果、没试什么。
+- 交付带证据：跑了什么、结果、没试什么。真实 omp 冒烟只用 DeepSeek 的小请求（默认模型 `local/deepseek-v4.1-flash`），不要用别的模型跑长文本，节省费用。
 - 改完同步更新对应的 `docs/architecture/<功能>.md`；写"现在是什么、为什么这样"，改动经过留给 git。
 - 提交：`feat(scope): …` / `fix(scope): …` / `docs:` / `test:` / `chore:`，一次提交只做一件事。
 

@@ -1,0 +1,40 @@
+# Rust + Tauri 移植状态
+
+参考实现固定在 `../omp-studio-reference`（commit `fb33fdc0`）。这份文档只记**现在是什么、还缺什么**；逐项改动看 git。
+
+## 已落地
+
+| 子系统 | Rust 位置 | 验证 |
+|---|---|---|
+| 任务、TSP 文档、伪终端、Job Object | `src-tauri/src/tasks/`、`src-tauri/src/tsp/` | 现有任务状态机 / 文档 / 解析单测；真实 omp 任务跑过 |
+| 输入框卡片派生状态（模型、思考强度、上下文、费用） | `src-tauri/src/tsp/composer.rs` | 纯函数单测；界面显示 DeepSeek V4.1 Flash |
+| git 状态、diff、stage/unstage/discard、提交、push、PR、worktree | `src-tauri/src/features/git*` | 39 个单测 + 8 个真实 git 检查（agent 隔离验证） |
+| 会话列表、恢复、归档、会话树、压缩前历史、聊天图、用量 | `src-tauri/src/features/history*` | 35 个单测；真实 `~/.omp/agent/sessions` 只读冒烟 |
+| 终端（pwsh / powershell / ComSpec / Git Bash / WSL / POSIX） | `src-tauri/src/features/terminal*` | 22 个纯逻辑单测；真实 pwsh 冒烟（echo 回显） |
+| omp 设置、模型角色、自定义模型、MCP、Skills、SSH、插件 | `src-tauri/src/features/omp_config*` | 69 个单测；真实 omp 配置 / agent.db 探针 |
+| 文件树、`@` 补全、预览、路径链接、右键菜单 | `src-tauri/src/features/files.rs`、`src-tauri/src/previews.rs` | 5 个单测；界面里读过目录和 AGENTS.md |
+| 无边框窗口、三键、拖拽区、窗口位置记忆、托盘 | `src-tauri/src/window_state.rs`、`src/renderer/src/app/WindowControls.tsx`、`src-tauri/src/lib.rs` | 界面里最大化和还原过；关闭隐藏到托盘 |
+| 模型目录和默认模型 | `src-tauri/src/features/omp_config/fetch_models.rs` | `omp models --json` 36 个模型；默认选 DeepSeek V4.1 Flash |
+
+## 还没接
+
+按用户可见程度排：
+
+1. **会话变更**：`deleteSession`、`forkTask` / `forkSession`、`branchTask`、`labelTreeEntry`、`setShowPreCompactionHistory`。读取和列表已实现；写会话文件 / 起临时 omp 的逻辑还没移植。
+2. **登录和客户端账号**：`login`、账号切换、OAuth 扩展（`src/main/client-accounts`）整块。
+3. **内置浏览器面板**：CDP、browser manager、页面预览（`src/main/browser`）。
+4. **宠物窗口**：透明窗口、精灵图、成长数据、`window.pet` 桥。
+5. **工作流面板**：`workflowsAvailable`、工作流 Web Console、工作流设置；当前返回不可用。
+6. **自动更新**：`getUpdateState` / `checkForUpdate` / `installUpdate`。
+7. **分享**：`getShareSettings` / `shareTask` 明确返回“不支持”，不伪造上传。
+8. **会话请求记录**：`getTaskSessionTrace` 的 `stats.db` 读取（没有 SQLite 依赖），现在返回空请求表。
+9. **额外工作区根**：`/add-dir` 的文件树和预览根下标；现在只认任务 cwd。
+10. **路径链接图标**：`getPathIcon` 返回 null（Tauri 没有 Electron 的 `app.getFileIcon`），界面用内置图标。
+11. **omp 服务进程 RPC**：默认模型用 `omp models --json` + DeepSeek 回退，不是 omp 服务进程 `get_state`；模型目录的实时重载没有 `defaultModel` / `ompConfigChanged` 的完整推送。
+12. **macOS / Linux**：当前只在 Windows 上编译和冒烟；平台分支代码已按条件编译保留，但没有在真机验证。
+
+## 测试和成本
+
+- 默认模型选 `local/deepseek-v4.1-flash`，任何真实 omp 冒烟都只发 DeepSeek 的小请求；不要用别的模型跑长文本。
+- `cargo test --lib`：210 个测试；`npm run typecheck`、`npm run build` 通过。
+- 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。

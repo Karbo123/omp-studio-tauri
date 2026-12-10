@@ -3,7 +3,7 @@ use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::events::emit_settings;
+use crate::events::{self, emit_settings};
 use crate::omp;
 use crate::settings::{
     normalize_proxy_url, StudioSettings, FONT_SIZE_STEPS, PROMPT_ENHANCE_CUSTOM_MAX_CHARS,
@@ -35,9 +35,9 @@ pub fn app_info(state: &AppState) -> Value {
         "whatsNew": null,
         "releaseNotes": null,
         "runtime": {
-            "electron": format!("tauri {}", tauri::VERSION),
-            "chromium": webview_version(),
-            "node": "—"
+            "tauri": format!("Tauri {}", tauri::VERSION),
+            "webview": webview_version(),
+            "rust": env!("RUSTC_VERSION")
         }
     })
 }
@@ -372,8 +372,39 @@ pub fn choose_backdrop_image(app: &AppHandle, state: &AppState) -> Result<Value,
     crate::backdrop::import(app, state, &path)
 }
 
-pub fn get_default_model() -> Value {
-    Value::Null
+pub fn get_default_model(state: &AppState) -> Result<Value, String> {
+    let models = crate::features::omp_config::fetch_models::handle_list(state, false)?;
+    let Some(models) = models.as_array() else {
+        return Ok(Value::Null);
+    };
+    let pick = models
+        .iter()
+        .find(|model| {
+            model
+                .get("key")
+                .and_then(|key| key.get("modelId"))
+                .and_then(Value::as_str)
+                == Some("deepseek-v4.1-flash")
+        })
+        .or_else(|| {
+            models.iter().find(|model| {
+                model
+                    .get("key")
+                    .and_then(|key| key.get("modelId"))
+                    .and_then(Value::as_str)
+                    .map(|id| id.to_ascii_lowercase().contains("deepseek"))
+                    .unwrap_or(false)
+            })
+        });
+    Ok(pick
+        .map(|model| {
+            json!({
+                "key": model.get("key").cloned().unwrap_or(Value::Null),
+                "name": model.get("name").cloned().unwrap_or(Value::Null),
+                "thinkingLevel": Value::Null,
+            })
+        })
+        .unwrap_or(Value::Null))
 }
 
 pub fn get_model_defaults() -> Value {
@@ -399,4 +430,36 @@ pub fn noop() -> Value {
 pub fn omp_discover(state: &AppState) -> Value {
     let _ = state;
     omp::discover_status()
+}
+
+/// 无边框窗口没有系统三键；渲染进程的遮罩打开时发这个事件，界面里的三键跟着变暗。
+pub fn set_title_bar_dimmed(app: &AppHandle, dimmed: &Value, fade: &Value) -> Result<Value, String> {
+    let dimmed = dimmed.as_bool().ok_or("dimmed must be a boolean")?;
+    let fade = fade.as_str().ok_or("fade must be a string")?;
+    if !matches!(fade, "scrim" | "palette" | "zoom") {
+        return Err("unknown title bar fade".into());
+    }
+    events::emit(
+        app,
+        "titleBarDimmed",
+        json!({ "dimmed": dimmed, "fade": fade }),
+    );
+    Ok(Value::Null)
+}
+
+/// 输入框右键菜单的编辑命令：WebView2 没有 webContents 的 edit 方法，注入一段只动当前焦点元素的脚本。
+pub fn edit_field(app: &AppHandle, command: &Value) -> Result<Value, String> {
+    let command = arg::string(command, "command")?;
+    let js = match command.as_str() {
+        "undo" => "document.execCommand('undo')".to_string(),
+        "cut" => "document.execCommand('cut')".to_string(),
+        "copy" => "document.execCommand('copy')".to_string(),
+        "selectAll" => "document.execCommand('selectAll')".to_string(),
+        "paste" => "navigator.clipboard.readText().then((text) => { if (text) document.execCommand('insertText', false, text); })".to_string(),
+        _ => return Err("unknown edit command".into()),
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        window.eval(&js).map_err(|error| error.to_string())?;
+    }
+    Ok(Value::Null)
 }

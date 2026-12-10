@@ -1,0 +1,298 @@
+// 模型角色 / 默认值 / 审批模式：omp 的设置就是 studio 的设置，按项目解析（项目 .omp/config.yml 盖过全局）。
+// 写入一律经 `omp config set modelRoles` 写全局。
+use serde_json::{json, Map, Value};
+
+use crate::state::AppState;
+
+use super::config_service::{config_list, reset_config, set_config_value};
+use super::{arg_array, arg_string, project_path};
+use super::model_perf;
+
+/// `omp config list --json` 结果里某个键的 value；键不存在或形状不对是 None。
+pub fn value_of<'a>(listed: &'a Value, key: &str) -> Option<&'a Value> {
+    listed
+        .as_object()
+        .and_then(|map| map.get(key))
+        .and_then(Value::as_object)
+        .and_then(|entry| entry.get("value"))
+}
+
+fn as_record(value: Option<&Value>) -> Map<String, Value> {
+    match value {
+        Some(Value::Object(map)) => map.clone(),
+        _ => Map::new(),
+    }
+}
+
+pub fn read_model_defaults(state: &AppState, project: Option<&str>) -> Result<Value, String> {
+    let listed = config_list(state, project)?;
+    let role = value_of(&listed, "modelRoles")
+        .and_then(|roles| roles.get("default"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let thinking = value_of(&listed, "defaultThinkingLevel")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok(json!({ "model": role, "thinkingLevel": thinking }))
+}
+
+pub fn read_model_roles(state: &AppState, project: Option<&str>) -> Result<Value, String> {
+    let listed = config_list(state, project)?;
+    let roles = as_record(value_of(&listed, "modelRoles"));
+    let mut out = Map::new();
+    for (role, value) in roles {
+        if let Value::String(text) = value {
+            out.insert(role, Value::String(text));
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+/// 给任意角色指定模型和思考强度（`provider/model:level`；model 为 null = 去掉角色）。写全局。
+pub fn write_model_role(
+    state: &AppState,
+    role: &str,
+    model: Option<&Value>,
+    thinking: Option<&Value>,
+) -> Result<Value, String> {
+    let role = arg_string(&Value::String(role.to_string()), "role", 64, false)?;
+    let model = match model {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(parse_model_key(value)?),
+    };
+    let thinking = match thinking {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(arg_string(value, "thinking", 16, true)?),
+    };
+    let listed = config_list(state, None)?;
+    let mut roles = as_record(value_of(&listed, "modelRoles"));
+    match model {
+        None => {
+            roles.remove(&role);
+        }
+        Some((provider, model_id)) => {
+            let selector = format!("{provider}/{model_id}");
+            let value = match thinking {
+                Some(level) if !level.is_empty() => format!("{selector}:{level}"),
+                _ => selector,
+            };
+            roles.insert(role, Value::String(value));
+        }
+    }
+    if roles.is_empty() {
+        reset_config(state, "modelRoles")?;
+    } else {
+        set_config_value(state, "modelRoles", &Value::Object(roles))?;
+    }
+    Ok(Value::Null)
+}
+
+pub fn parse_model_key(value: &Value) -> Result<(String, String), String> {
+    let record = value
+        .as_object()
+        .ok_or_else(|| "model 必须是对象".to_string())?;
+    let provider = arg_string(
+        record.get("provider").unwrap_or(&Value::Null),
+        "model.provider",
+        200,
+        false,
+    )?;
+    let model_id = arg_string(
+        record.get("modelId").unwrap_or(&Value::Null),
+        "model.modelId",
+        500,
+        false,
+    )?;
+    Ok((provider, model_id))
+}
+
+const APPROVAL_MODES: [&str; 4] = ["always-ask", "always-ask-cached", "write", "yolo"];
+
+pub fn to_approval_mode(value: Option<&Value>) -> Option<&'static str> {
+    let text = value?.as_str()?;
+    APPROVAL_MODES.iter().copied().find(|mode| *mode == text)
+}
+
+/// 项目文件不存在是正常的（false）；存在但 YAML 解析不了就报错，不当成"没设"。
+fn project_sets(cwd: &str) -> Result<bool, String> {
+    let file = std::path::Path::new(cwd).join(".omp").join("config.yml");
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    let doc: serde_yaml::Value = serde_yaml::from_str(&text)
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    let value = doc
+        .get("tools")
+        .and_then(|tools| tools.get("approvalMode"));
+    Ok(matches!(value, Some(serde_yaml::Value::String(_))))
+}
+
+pub fn read_approval_mode(state: &AppState, project: Option<&str>) -> Result<Value, String> {
+    let listed = config_list(state, project)?;
+    let mode = to_approval_mode(value_of(&listed, "tools.approvalMode"));
+    let source = match project {
+        Some(cwd) if project_sets(cwd)? => "project",
+        _ => "global",
+    };
+    Ok(json!({ "mode": mode, "source": source }))
+}
+
+fn finite_number(value: Option<&Value>) -> Option<f64> {
+    value.and_then(Value::as_f64).filter(|number| number.is_finite())
+}
+
+/// `listed` 是在项目目录里读的；`global` 是中性目录里读的，没有项目时为 None。
+pub fn compaction_settings(listed: &Value, global: Option<&Value>) -> Value {
+    let thresholds = value_of(listed, "compaction.modelThresholds");
+    let mut model_thresholds = Map::new();
+    if let Some(Value::Object(map)) = thresholds {
+        for (pattern, value) in map {
+            if value.is_number() || value.is_string() {
+                model_thresholds.insert(pattern.clone(), value.clone());
+            }
+        }
+    }
+    let keys = [
+        "compaction.thresholdTokens",
+        "compaction.thresholdPercent",
+        "compaction.reserveTokens",
+        "compaction.modelThresholds",
+        "compaction.modelThresholdsEnabled",
+    ];
+    let differs = match global {
+        Some(global) => keys.iter().any(|key| {
+            value_of(listed, key).map(|value| value.to_string())
+                != value_of(global, key).map(|value| value.to_string())
+        }),
+        None => false,
+    };
+    let reserve = finite_number(value_of(listed, "compaction.reserveTokens"));
+    json!({
+        "thresholdTokens": finite_number(value_of(listed, "compaction.thresholdTokens")).unwrap_or(-1.0),
+        "thresholdPercent": finite_number(value_of(listed, "compaction.thresholdPercent")).unwrap_or(-1.0),
+        "reserveTokens": match reserve { Some(value) if value > 0.0 => Value::from(value), _ => Value::Null },
+        "modelThresholds": Value::Object(model_thresholds),
+        "modelThresholdsEnabled": value_of(listed, "compaction.modelThresholdsEnabled") != Some(&Value::Bool(false)),
+        "source": if differs { "project" } else { "global" },
+    })
+}
+
+pub fn read_model_insights(
+    state: &AppState,
+    project: Option<&str>,
+    keys: &[Value],
+) -> Result<Value, String> {
+    let listed = config_list(state, project)?;
+    let global = match project {
+        Some(_) => Some(config_list(state, None)?),
+        None => None,
+    };
+    let compaction = compaction_settings(&listed, global.as_ref());
+    let perf = match model_perf::read_model_perf(&super::agent_dir(state), keys) {
+        Ok(perf) => perf,
+        Err(error) => {
+            log::warn!("model insights: cannot read agent.db: {error}");
+            json!({})
+        }
+    };
+    Ok(json!({ "perf": perf, "compaction": compaction }))
+}
+
+/// getModelDefaults(projectId) / getModelRoles(projectId) / getApprovalMode(projectId) / setModelRole。
+pub fn handle_model_defaults(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let project = project_path(state, args.first().unwrap_or(&Value::Null))?;
+    read_model_defaults(state, project.as_deref())
+}
+
+pub fn handle_model_roles(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let project = project_path(state, args.first().unwrap_or(&Value::Null))?;
+    read_model_roles(state, project.as_deref())
+}
+
+pub fn handle_approval_mode(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let project = project_path(state, args.first().unwrap_or(&Value::Null))?;
+    read_approval_mode(state, project.as_deref())
+}
+
+pub fn handle_set_model_role(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let role = arg_string(args.first().unwrap_or(&Value::Null), "role", 64, false)?;
+    write_model_role(state, &role, args.get(1), args.get(2))
+}
+
+fn parse_keys(value: &Value, max: usize) -> Result<Vec<Value>, String> {
+    let items = arg_array(value, "keys")?;
+    if items.len() > max {
+        return Err(format!("keys 必须是不超过 {max} 项的数组"));
+    }
+    for item in items {
+        parse_model_key(item)?;
+    }
+    Ok(items.clone())
+}
+
+pub fn handle_model_perf(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let keys = parse_keys(args.first().unwrap_or(&Value::Null), 10_000)?;
+    model_perf::read_model_perf(&super::agent_dir(state), &keys)
+}
+
+pub fn handle_model_insights(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let project = project_path(state, args.first().unwrap_or(&Value::Null))?;
+    let keys = parse_keys(args.get(1).unwrap_or(&Value::Null), 10_000)?;
+    read_model_insights(state, project.as_deref(), &keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_defaults_and_roles() {
+        let listed = json!({
+            "modelRoles": {"value": {"default": "anthropic/x:high", "smol": 3, "task": "openai/y"}},
+            "defaultThinkingLevel": {"value": "medium"}
+        });
+        assert_eq!(
+            value_of(&listed, "modelRoles").and_then(|roles| roles.get("default")),
+            Some(&json!("anthropic/x:high"))
+        );
+        let roles = as_record(value_of(&listed, "modelRoles"));
+        assert_eq!(roles.len(), 3);
+    }
+
+    #[test]
+    fn maps_known_approval_modes_only() {
+        assert_eq!(to_approval_mode(Some(&json!("yolo"))), Some("yolo"));
+        assert_eq!(to_approval_mode(Some(&json!("write"))), Some("write"));
+        assert_eq!(to_approval_mode(Some(&json!("unknown"))), None);
+        assert_eq!(to_approval_mode(None), None);
+    }
+
+    #[test]
+    fn shapes_compaction_settings() {
+        let listed = json!({
+            "compaction.thresholdTokens": {"value": -1},
+            "compaction.thresholdPercent": {"value": 80},
+            "compaction.reserveTokens": {"value": 0},
+            "compaction.modelThresholds": {"value": {"a/b": 100, "c/*": "50%", "bad": true}},
+            "compaction.modelThresholdsEnabled": {"value": false}
+        });
+        let settings = compaction_settings(&listed, None);
+        assert_eq!(settings["thresholdTokens"], json!(-1.0));
+        assert_eq!(settings["thresholdPercent"], json!(80.0));
+        assert_eq!(settings["reserveTokens"], Value::Null);
+        assert_eq!(settings["modelThresholds"], json!({"a/b": 100, "c/*": "50%"}));
+        assert_eq!(settings["modelThresholdsEnabled"], json!(false));
+        assert_eq!(settings["source"], json!("global"));
+    }
+
+    #[test]
+    fn compaction_source_is_project_when_values_differ() {
+        let listed = json!({"compaction.thresholdTokens": {"value": 10}});
+        let global = json!({"compaction.thresholdTokens": {"value": 20}});
+        assert_eq!(compaction_settings(&listed, Some(&global))["source"], json!("project"));
+        let same = json!({"compaction.thresholdTokens": {"value": 10}});
+        assert_eq!(compaction_settings(&listed, Some(&same))["source"], json!("global"));
+    }
+}

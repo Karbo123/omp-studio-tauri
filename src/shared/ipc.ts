@@ -195,7 +195,7 @@ export interface AppInfo {
   /** 当前版本在界面语言的更新日志（CHANGELOG.md / CHANGELOG.en.md，英文没有这一版时用中文）里的那一节（设置 → 关于 → 更新日志）；没有这一节（测试用的临时版本）时为 null。 */
   releaseNotes: ReleaseNotes | null;
   /** 运行时版本（process.versions），关于对话框显示。 */
-  runtime: { electron: string; chromium: string; node: string };
+  runtime: { tauri: string; webview: string; rust: string };
 }
 
 export interface ReleaseNotes {
@@ -2038,7 +2038,21 @@ export const backdropFilePattern = /^[0-9a-f]{64}\.(?:png|jpe?g|webp|gif|avif)$/
 
 /** 文件预览的协议（主进程 window/preview-protocol.ts）：网页和位图；地址 = `studio-preview://<token>/`。 */
 export const previewScheme = "studio-preview";
-export const previewUrl = (token: string) => `${previewScheme}://${token}/`;
+
+/**
+ * Tauri 的自定义协议地址：Windows 上 WebView2 只认 `http://<scheme>.localhost/...`，
+ * 其它平台是 `<scheme>://localhost/...`（Electron 版的 `scheme://<token>/` 在 Tauri 里不通用）。
+ */
+const tauriCustomScheme = (scheme: string, path: string): string => {
+  const windows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+  return windows ? `http://${scheme}.localhost${path}` : `${scheme}://localhost${path}`;
+};
+
+/** 文件预览的位图 / 网页：token 是主进程登记的 id，协议响应见 src-tauri 的协议注册。 */
+export const previewUrl = (token: string) => tauriCustomScheme(previewScheme, `/${token}/`);
+
+/** 自选背景图：`<文件名>` 是 sha256 + 扩展名，主进程只放行这种名字。 */
+export const backdropUrl = (name: string) => tauriCustomScheme("app", `/@backdrop/${name}`);
 
 /**
  * StudioInvokeApi 的全部函数名（运行时可枚举；preload 靠它生成转发）。

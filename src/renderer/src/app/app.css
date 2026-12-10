@@ -497,3 +497,40 @@ html[data-platform="darwin"] .topbar-left {
     transform: translateY(var(--travel-sm)) scale(var(--scale-pop));
   }
 }
+
+/* 无边框窗口的三键（Tauri 没有 titleBarOverlay）：46×40，和 Windows 11 一样；关闭悬停红。 */
+.window-controls {
+  display: flex;
+  flex: none;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.window-control {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: default;
+}
+
+.window-control:hover {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+.window-control.close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+.window-controls {
+  transition: opacity 180ms ease;
+}
+
+.window-controls.dimmed {
+  opacity: 0.55;
+}

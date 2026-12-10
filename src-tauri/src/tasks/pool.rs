@@ -49,6 +49,21 @@ impl RunnerHost for PoolHost {
         events::emit(&self.app, "tspBatch", batch);
     }
 
+    fn model_catalog(&self) -> Vec<Value> {
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return Vec::new();
+        };
+        crate::features::omp_config::fetch_models::handle_list(&state, false)
+            .ok()
+            .and_then(|value| value.as_array().cloned())
+            .unwrap_or_default()
+    }
+
+    fn default_model(&self) -> Option<Value> {
+        let state = self.app.try_state::<AppState>()?;
+        crate::commands::app::get_default_model(&state).ok().filter(|model| !model.is_null())
+    }
+
     fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String> {
         let status = self.omp.read().clone();
         if status.get("state").and_then(Value::as_str) != Some("ready") {
@@ -398,4 +413,91 @@ pub fn emit_task_removed(app: &AppHandle, id: &str) {
 
 pub fn path_key_of(path: &str) -> String {
     path_key(path)
+}
+
+impl TaskPool {
+    /// 从一条历史会话恢复任务（侧栏历史点开）：已有任务就复用（归档的恢复成未归档），没有就新建并 `--resume`。
+    pub fn resume_session(
+        &self,
+        session_file: &str,
+        cwd: &str,
+        title: Option<&str>,
+        modified_at: i64,
+    ) -> Result<Value, String> {
+        let project = self.ensure_project(cwd)?;
+        if let Some(existing) = self.registry.lock().find_task_by_session_file(session_file) {
+            if let Some(runner) = self.runners.lock().get(&existing.id).cloned() {
+                return Ok(runner.state_json());
+            }
+            let record = self.registry.lock().update_task(
+                &existing.id,
+                json!({ "archived": false, "projectId": project.id }),
+            )?;
+            let runner = TspRunner::new(record, project, self.host());
+            self.runners
+                .lock()
+                .insert(runner.id.clone(), Arc::clone(&runner));
+            let state = runner.state_json();
+            events::emit(&self.app, "taskState", state.clone());
+            let start = Arc::clone(&runner);
+            std::thread::spawn(move || {
+                if let Err(error) = start.start() {
+                    log::warn!("task {} failed to start: {error}", start.id);
+                }
+            });
+            return Ok(state);
+        }
+        std::fs::metadata(cwd).map_err(|error| format!("project directory is missing: {error}"))?;
+        let mut fields = Map::new();
+        fields.insert("projectId".into(), json!(project.id));
+        fields.insert("sessionFile".into(), json!(session_file));
+        fields.insert("title".into(), json!(title.unwrap_or("")));
+        fields.insert("model".into(), Value::Null);
+        fields.insert("thinkingLevel".into(), Value::Null);
+        fields.insert("updatedAt".into(), json!(modified_at));
+        let record = self.registry.lock().add_task(fields)?;
+        let runner = TspRunner::new(record, project, self.host());
+        self.runners
+            .lock()
+            .insert(runner.id.clone(), Arc::clone(&runner));
+        let state = runner.state_json();
+        events::emit(&self.app, "taskState", state.clone());
+        let start = Arc::clone(&runner);
+        std::thread::spawn(move || {
+            if let Err(error) = start.start() {
+                log::warn!("task {} failed to start: {error}", start.id);
+            }
+        });
+        Ok(state)
+    }
+
+    /// 归档一条还没挂在任务上的历史会话：建一条已归档的任务记录，不起进程。
+    pub fn archive_session(
+        &self,
+        session_file: &str,
+        cwd: &str,
+        title: Option<&str>,
+        modified_at: i64,
+    ) -> Result<(), String> {
+        if let Some(existing) = self.registry.lock().find_task_by_session_file(session_file) {
+            if self.runners.lock().contains_key(&existing.id) {
+                return self.archive_task(&existing.id);
+            }
+            if !existing.archived {
+                self.registry.lock().update_task(&existing.id, json!({ "archived": true }))?;
+            }
+            return Ok(());
+        }
+        let project = self.ensure_project(cwd)?;
+        let mut fields = Map::new();
+        fields.insert("projectId".into(), json!(project.id));
+        fields.insert("sessionFile".into(), json!(session_file));
+        fields.insert("title".into(), json!(title.unwrap_or("")));
+        fields.insert("model".into(), Value::Null);
+        fields.insert("thinkingLevel".into(), Value::Null);
+        fields.insert("updatedAt".into(), json!(modified_at));
+        let record = self.registry.lock().add_task(fields)?;
+        self.registry.lock().update_task(&record.id, json!({ "archived": true }))?;
+        Ok(())
+    }
 }

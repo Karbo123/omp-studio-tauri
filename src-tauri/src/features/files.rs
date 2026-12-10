@@ -1,0 +1,1098 @@
+// 文件树、`@` 补全、右侧预览、对话路径链接和“用系统程序打开”。
+// 渲染进程不传根路径：任务只给 id，根目录由主进程从任务池取；额外工作区根（/add-dir）暂时只有 cwd。
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use serde_json::{json, Value};
+use tauri::menu::{Menu, MenuItem};
+use tauri::AppHandle;
+use tauri::Manager;
+use walkdir::WalkDir;
+
+use crate::state::AppState;
+use crate::tasks::pool::TaskPool;
+
+const MAX_DIR_ENTRIES: usize = 20_000;
+const MAX_INDEXED_FILES: usize = 10_000;
+const MAX_WALK_DIRS: usize = 5_000;
+const MAX_RESULTS: usize = 20;
+const MAX_QUERY_CHARS: usize = 256;
+const PREVIEW_TEXT_MAX_BYTES: u64 = 2 * 1024 * 1024;
+const PREVIEW_IMAGE_MAX_BYTES: u64 = 20 * 1024 * 1024;
+const HTML_PREVIEW_MAX_CHARS: usize = 20 * 1024 * 1024;
+
+pub fn dispatch(
+    app: &AppHandle,
+    state: &AppState,
+    name: &str,
+    args: &[Value],
+) -> Option<Result<Value, String>> {
+    let result = match name {
+        "listDirectory" => list_directory(state, &args[0], &args[1]),
+        "listProjectFiles" => list_project_files(state, &args[0], &args[1]),
+        "readPreviewFile" => read_preview_file(state, &args[0], &args[1]),
+        "readLinkedPreviewFile" => read_linked_preview_file(state, &args[0], &args[1]),
+        "resolvePathLinks" => resolve_path_links(state, &args[0], &args[1]),
+        "openPathWithSystem" => open_path_with_system(&args[0]),
+        "getPathIcon" => Ok(Value::Null),
+        "showFileContextMenu" => show_file_context_menu(app, state, &args[0], &args[1]),
+        "registerHtmlPreview" => register_html_preview(state, &args[0]),
+        "releaseHtmlPreview" => release_html_preview(state, &args[0]),
+        "openTaskFile" => open_task_file(state, &args[0], &args[1], args.get(2)),
+        "revealTaskFile" => reveal_task_file(state, &args[0], &args[1], args.get(2)),
+        "openTaskFolder" => open_task_folder(state, &args[0]),
+        _ => return None,
+    };
+    Some(result)
+}
+
+fn arg(args: &[Value], index: usize) -> Value {
+    args.get(index).cloned().unwrap_or(Value::Null)
+}
+
+fn string_arg(value: &Value, field: &str, max: usize) -> Result<String, String> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| format!("{field} must be a string"))?;
+    if text.len() > max {
+        return Err(format!("{field} is too long"));
+    }
+    if text.contains('\0') {
+        return Err(format!("{field} contains NUL"));
+    }
+    Ok(text.to_string())
+}
+
+fn record_arg<'a>(value: &'a Value, field: &str) -> Result<&'a serde_json::Map<String, Value>, String> {
+    value
+        .as_object()
+        .ok_or_else(|| format!("{field} must be an object"))
+}
+
+fn pool(state: &AppState) -> Result<&TaskPool, String> {
+    state
+        .pool
+        .get()
+        .map(|pool| pool.as_ref())
+        .ok_or_else(|| "task pool is not ready".to_string())
+}
+
+fn task_cwd(state: &AppState, task_id: &Value) -> Result<String, String> {
+    let id = string_arg(task_id, "taskId", 128)?;
+    pool(state)?.task_cwd(&id)
+}
+
+fn project_cwd(state: &AppState, project_id: &Value) -> Result<String, String> {
+    let id = string_arg(project_id, "projectId", 128)?;
+    let pool = pool(state)?;
+    pool.list_projects()
+        .into_iter()
+        .find(|project| project.id == id)
+        .map(|project| project.path)
+        .ok_or_else(|| "unknown project".to_string())
+}
+
+/// 文件面板 / 预览的根：task（root 0 = cwd）、project、defaultFolder（chats 目录）、path（对话里打开的绝对目录）。
+fn target_cwd(state: &AppState, target: &Value) -> Result<String, String> {
+    let record = record_arg(target, "target")?;
+    let kind = record
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "target.kind must be a string".to_string())?;
+    match kind {
+        "task" => {
+            let root = record.get("root").and_then(Value::as_i64).unwrap_or(0);
+            if root != 0 {
+                return Err("unknown workspace directory (the list changed; refresh the file panel)".into());
+            }
+            task_cwd(state, record.get("taskId").unwrap_or(&Value::Null))
+        }
+        "project" => project_cwd(state, record.get("projectId").unwrap_or(&Value::Null)),
+        "defaultFolder" => Ok(state.paths.chats_dir.to_string_lossy().to_string()),
+        "path" => {
+            let path = string_arg(record.get("path").unwrap_or(&Value::Null), "target.path", 2048)?;
+            assert_local_path(&path)?;
+            Ok(path)
+        }
+        _ => Err("target.kind must be task, project, defaultFolder or path".into()),
+    }
+}
+
+fn target_is_task(target: &Value) -> bool {
+    target
+        .as_object()
+        .and_then(|record| record.get("kind"))
+        .and_then(Value::as_str)
+        == Some("task")
+}
+
+// ---------- 路径校验 ----------
+
+fn has_unc_prefix(path: &str) -> bool {
+    path.starts_with("\\\\") || path.starts_with("//")
+}
+
+fn has_drive_relative(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes.len() == 2 || (bytes[2] != b'\\' && bytes[2] != b'/'))
+}
+
+fn assert_local_path(path: &str) -> Result<(), String> {
+    if path.is_empty() || path.contains('\0') {
+        return Err("invalid local path".into());
+    }
+    if has_unc_prefix(path) {
+        return Err("file preview only supports local absolute paths".into());
+    }
+    if has_drive_relative(path) {
+        return Err("file preview only supports local absolute paths".into());
+    }
+    Ok(())
+}
+
+fn is_inside(root: &Path, file: &Path) -> bool {
+    file.starts_with(root)
+}
+
+/// 词法上把相对路径限制在 root 内：拒绝绝对路径和越界的 `..`；不碰磁盘。
+fn resolve_inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let candidate = Path::new(rel);
+    if candidate.is_absolute() || has_unc_prefix(rel) || has_drive_relative(rel) {
+        return Err("path must be relative to the task directory".into());
+    }
+    let mut out = root.to_path_buf();
+    let mut depth: i32 = 0;
+    for component in candidate.components() {
+        match component {
+            Component::Normal(part) => {
+                out.push(part);
+                depth += 1;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err("path escapes the task directory".into());
+                }
+                out.pop();
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err("path must be relative to the task directory".into())
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn to_relative(root: &Path, input: &str) -> Result<String, String> {
+    let path = Path::new(input);
+    if path.is_absolute() {
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| "path escapes the task directory".to_string())?;
+        Ok(relative.to_string_lossy().replace('\\', "/"))
+    } else {
+        Ok(input.replace('\\', "/"))
+    }
+}
+
+fn real_inside(root: &Path, file: &Path) -> Result<PathBuf, String> {
+    let real_root = std::fs::canonicalize(root).map_err(|_| "path escapes the task directory".to_string())?;
+    let real_file = std::fs::canonicalize(file).map_err(|_| "path escapes the task directory".to_string())?;
+    if !is_inside(&real_root, &real_file) {
+        return Err("path escapes the task directory".into());
+    }
+    Ok(real_file)
+}
+
+fn can_open_directly(file: &Path) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "txt", "md", "markdown", "log", "csv", "tsv", "json", "jsonc", "yaml", "yml", "toml",
+        "ini", "cfg", "conf", "lock", "css", "scss", "less", "ts", "tsx", "jsx", "mts", "cts",
+        "rs", "go", "java", "kt", "c", "h", "cpp", "hpp", "cs", "sql", "diff", "patch", "png",
+        "jpg", "jpeg", "gif", "webp", "bmp", "ico", "pdf", "docx", "xlsx", "pptx",
+    ];
+    file.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ai = a.chars().peekable();
+    let mut bi = b.chars().peekable();
+    loop {
+        match (ai.peek().copied(), bi.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let mut an = String::new();
+                let mut bn = String::new();
+                while let Some(c) = ai.peek().copied().filter(|c| c.is_ascii_digit()) {
+                    an.push(c);
+                    ai.next();
+                }
+                while let Some(c) = bi.peek().copied().filter(|c| c.is_ascii_digit()) {
+                    bn.push(c);
+                    bi.next();
+                }
+                let av = an.trim_start_matches('0');
+                let bv = bn.trim_start_matches('0');
+                let cmp = av.len().cmp(&bv.len()).then_with(|| av.cmp(bv));
+                if cmp != std::cmp::Ordering::Equal {
+                    return cmp;
+                }
+            }
+            (Some(x), Some(y)) => {
+                let xl = x.to_ascii_lowercase();
+                let yl = y.to_ascii_lowercase();
+                if xl != yl {
+                    return xl.cmp(&yl);
+                }
+                ai.next();
+                bi.next();
+            }
+        }
+    }
+}
+
+// ---------- 目录 ----------
+
+fn git_ignored(dir: &Path, names: &[String]) -> HashSet<String> {
+    if names.is_empty() {
+        return HashSet::new();
+    }
+    let Some(cwd) = dir.to_str() else {
+        return HashSet::new();
+    };
+    let mut input = Vec::new();
+    for name in names {
+        input.extend_from_slice(name.as_bytes());
+        input.push(0);
+    }
+    let mut spec = crate::process::CommandSpec::new(
+        "git",
+        ["check-ignore", "-z", "--stdin"].map(ToString::to_string).to_vec(),
+    );
+    spec.cwd = Some(cwd);
+    spec.env = vec![
+        ("GIT_OPTIONAL_LOCKS".into(), "0".into()),
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+    ];
+    spec.input = Some(input);
+    spec.timeout = Duration::from_secs(5);
+    match crate::process::run(spec) {
+        Ok(output) if output.code == 0 => String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter(|name| !name.is_empty())
+            .map(ToString::to_string)
+            .collect(),
+        _ => HashSet::new(),
+    }
+}
+
+fn list_directory(state: &AppState, target: &Value, rel_dir: &Value) -> Result<Value, String> {
+    let cwd = target_cwd(state, target)?;
+    let rel = string_arg(rel_dir, "relDir", 1024)?;
+    let root = Path::new(&cwd);
+    let normalized = if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        resolve_inside(root, &rel)?
+    };
+    let real_root = match std::fs::canonicalize(root) {
+        Ok(path) => path,
+        Err(_) => return Ok(json!({ "entries": [], "truncated": false })),
+    };
+    let dir = match std::fs::canonicalize(&normalized) {
+        Ok(path) => path,
+        Err(_) => return Ok(json!({ "entries": [], "truncated": false })),
+    };
+    if !is_inside(&real_root, &dir) {
+        return Err("path escapes the task directory".into());
+    }
+    let read = match std::fs::read_dir(&dir) {
+        Ok(read) => read,
+        Err(_) => return Ok(json!({ "entries": [], "truncated": false })),
+    };
+    let mut entries: Vec<Value> = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == ".git" {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            Ok(kind) => kind,
+            Err(_) => continue,
+        };
+        let kind = if file_type.is_dir() {
+            Some("dir")
+        } else if file_type.is_file() {
+            Some("file")
+        } else if file_type.is_symlink() {
+            match std::fs::canonicalize(entry.path()) {
+                Ok(real) if is_inside(&real_root, &real) => {
+                    if real.is_dir() {
+                        Some("dir")
+                    } else if real.is_file() {
+                        Some("file")
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            entries.push(json!({ "name": name, "kind": kind, "ignored": false }));
+        }
+    }
+    entries.sort_by(|a, b| {
+        let ad = a["kind"] == "dir";
+        let bd = b["kind"] == "dir";
+        let order = bd.cmp(&ad);
+        if order != std::cmp::Ordering::Equal {
+            return order;
+        }
+        natural_cmp(a["name"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or(""))
+    });
+    let truncated = entries.len() > MAX_DIR_ENTRIES;
+    entries.truncate(MAX_DIR_ENTRIES);
+    let names: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry["name"].as_str().map(ToString::to_string))
+        .collect();
+    let ignored = git_ignored(&dir, &names);
+    for entry in &mut entries {
+        if let Some(name) = entry["name"].as_str() {
+            entry["ignored"] = Value::Bool(ignored.contains(name));
+        }
+    }
+    Ok(json!({ "entries": entries, "truncated": truncated }))
+}
+
+// ---------- `@` 补全 ----------
+
+fn parse_file_query(value: &Value) -> Result<String, String> {
+    let raw = string_arg(value, "query", MAX_QUERY_CHARS)?;
+    let query = raw.replace('\\', "/");
+    let bytes = query.as_bytes();
+    if query.starts_with('/') || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':') {
+        return Err("query must be relative to the project directory".into());
+    }
+    if query.split('/').any(|segment| segment == "..") {
+        return Err("query escapes the project directory".into());
+    }
+    Ok(query)
+}
+
+fn usable_file(name: &str) -> bool {
+    !name.is_empty() && !name.chars().any(char::is_whitespace)
+}
+
+fn git_files(cwd: &Path) -> Option<Vec<String>> {
+    let cwd = cwd.to_str()?;
+    let mut spec = crate::process::CommandSpec::new(
+        "git",
+        ["ls-files", "-co", "--exclude-standard", "-z"].map(ToString::to_string).to_vec(),
+    );
+    spec.cwd = Some(cwd);
+    spec.timeout = Duration::from_secs(10);
+    let output = crate::process::run(spec).ok()?;
+    if output.code != 0 {
+        return None;
+    }
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in String::from_utf8_lossy(&output.stdout).split('\0') {
+        if !usable_file(entry) || !seen.insert(entry.to_string()) {
+            continue;
+        }
+        files.push(entry.to_string());
+        if files.len() >= MAX_INDEXED_FILES {
+            break;
+        }
+    }
+    Some(files)
+}
+
+fn walk_files(cwd: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut dirs = 0usize;
+    for entry in WalkDir::new(cwd)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            let name = entry.file_name().to_string_lossy();
+            !(entry.file_type().is_dir() && (name == "node_modules" || name == ".git"))
+        })
+        .flatten()
+    {
+        if entry.file_type().is_dir() {
+            dirs += 1;
+            if dirs >= MAX_WALK_DIRS {
+                break;
+            }
+            continue;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(relative) = entry.path().strip_prefix(cwd) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if !usable_file(&relative) {
+            continue;
+        }
+        files.push(relative);
+        if files.len() >= MAX_INDEXED_FILES {
+            break;
+        }
+    }
+    files
+}
+
+type FileCache = HashMap<String, (Instant, Vec<String>)>;
+static FILE_CACHE: OnceLock<Mutex<FileCache>> = OnceLock::new();
+
+fn indexed_files(cwd: &Path) -> Vec<String> {
+    let key = cwd.to_string_lossy().to_string();
+    let cache = FILE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let cache = cache.lock();
+        if let Some((at, files)) = cache.get(&key) {
+            if at.elapsed() < Duration::from_secs(10) {
+                return files.clone();
+            }
+        }
+    }
+    let files = git_files(cwd).unwrap_or_else(|| walk_files(cwd));
+    let mut cache = cache.lock();
+    if cache.len() >= 8 {
+        cache.clear();
+    }
+    cache.insert(key, (Instant::now(), files.clone()));
+    files
+}
+
+fn subsequence(haystack: &str, needle: &str) -> bool {
+    let mut chars = haystack.chars();
+    needle.chars().all(|target| chars.any(|c| c == target))
+}
+
+fn score_file(path: &str, query: &str) -> Option<(u8, usize, usize)> {
+    let path_lower = path.to_lowercase();
+    let name = path_lower.rsplit('/').next().unwrap_or(&path_lower);
+    let depth = path_lower.matches('/').count();
+    if query.is_empty() {
+        return Some((0, path_lower.len(), depth));
+    }
+    let rank = if path_lower.starts_with(query) {
+        0
+    } else if name.starts_with(query) {
+        1
+    } else if name.contains(query) {
+        2
+    } else if path_lower.contains(query) {
+        3
+    } else if subsequence(&path_lower, query) {
+        4
+    } else {
+        return None;
+    };
+    Some((rank, path_lower.len(), depth))
+}
+
+fn list_project_files(state: &AppState, target: &Value, query: &Value) -> Result<Value, String> {
+    let cwd = target_cwd(state, target)?;
+    let query = parse_file_query(query)?.to_lowercase();
+    let root = Path::new(&cwd);
+    if !root.is_dir() {
+        return Ok(json!([]));
+    }
+    let files = indexed_files(root);
+    let mut scored: Vec<(u8, usize, usize, String)> = files
+        .into_iter()
+        .filter_map(|file| score_file(&file, &query).map(|(rank, len, depth)| (rank, len, depth, file)))
+        .collect();
+    scored.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    scored.truncate(MAX_RESULTS);
+    Ok(json!(scored.into_iter().map(|(_, _, _, file)| file).collect::<Vec<_>>()))
+}
+
+// ---------- 预览 ----------
+
+fn image_mime(ext: &str) -> Option<&'static str> {
+    match ext {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "ico" => Some("image/x-icon"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+fn preview_url(token: &str) -> String {
+    if cfg!(windows) {
+        format!("http://studio-preview.localhost/{token}/")
+    } else {
+        format!("studio-preview://localhost/{token}/")
+    }
+}
+
+fn missing_preview(path: &str) -> Value {
+    json!({ "kind": "missing", "path": path, "size": 0, "canOpen": false })
+}
+
+fn preview_at(state: &AppState, cwd: &Path, input: &str) -> Result<Value, String> {
+    let rel = to_relative(cwd, input)?;
+    // 词法校验先于磁盘访问：越界直接抛错，不泄露文件是否存在。
+    let lexical = resolve_inside(cwd, &rel)?;
+    let real = match std::fs::canonicalize(&lexical) {
+        Ok(path) => path,
+        Err(_) => return Ok(missing_preview(&rel)),
+    };
+    let real_root = match std::fs::canonicalize(cwd) {
+        Ok(path) => path,
+        Err(_) => return Ok(missing_preview(&rel)),
+    };
+    if !is_inside(&real_root, &real) {
+        return Err("path escapes the task directory".into());
+    }
+    let info = match std::fs::metadata(&real) {
+        Ok(info) => info,
+        Err(_) => return Ok(missing_preview(&rel)),
+    };
+    let can_open = info.is_file() && can_open_directly(&real);
+    if !info.is_file() {
+        return Ok(json!({
+            "kind": "missing",
+            "path": rel,
+            "size": info.len(),
+            "canOpen": false,
+        }));
+    }
+    let ext = real
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if let Some(mime) = image_mime(&ext) {
+        if info.len() > PREVIEW_IMAGE_MAX_BYTES {
+            return Ok(json!({ "kind": "too_large", "path": rel, "size": info.len(), "canOpen": can_open }));
+        }
+        if ext != "svg" {
+            let token = state.previews.register_image(real.clone(), mime.to_string());
+            return Ok(json!({
+                "kind": "image",
+                "path": rel,
+                "size": info.len(),
+                "canOpen": can_open,
+                "imageUrl": preview_url(&token),
+            }));
+        }
+        let bytes = std::fs::read(&real).map_err(|error| error.to_string())?;
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        return Ok(json!({
+            "kind": "image",
+            "path": rel,
+            "size": info.len(),
+            "canOpen": can_open,
+            "imageUrl": format!("data:{mime};base64,{encoded}"),
+        }));
+    }
+    if info.len() > PREVIEW_TEXT_MAX_BYTES {
+        return Ok(json!({ "kind": "too_large", "path": rel, "size": info.len(), "canOpen": can_open }));
+    }
+    let bytes = std::fs::read(&real).map_err(|error| error.to_string())?;
+    if bytes.iter().take(8000).any(|byte| *byte == 0) {
+        return Ok(json!({ "kind": "binary", "path": rel, "size": info.len(), "canOpen": can_open }));
+    }
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    let kind = if ext == "html" || ext == "htm" { "html" } else { "text" };
+    Ok(json!({
+        "kind": kind,
+        "path": rel,
+        "size": info.len(),
+        "canOpen": can_open,
+        "text": text,
+    }))
+}
+
+fn read_preview_file(state: &AppState, target: &Value, rel_path: &Value) -> Result<Value, String> {
+    let cwd = target_cwd(state, target)?;
+    let input = string_arg(rel_path, "relPath", 1024)?;
+    // 任务内允许绝对路径（路径链接带过来的）；其它目标只收相对路径。
+    if Path::new(&input).is_absolute() && !target_is_task(target) {
+        return Err("path must be relative to the task directory".into());
+    }
+    preview_at(state, Path::new(&cwd), &input)
+}
+
+fn register_html_preview(state: &AppState, html: &Value) -> Result<Value, String> {
+    let html = string_arg(html, "html", HTML_PREVIEW_MAX_CHARS)?;
+    let token = state.previews.register_page(html);
+    Ok(Value::String(token))
+}
+
+fn release_html_preview(state: &AppState, token: &Value) -> Result<Value, String> {
+    let token = string_arg(token, "token", 64)?;
+    state.previews.release_page(&token);
+    Ok(Value::Null)
+}
+
+fn read_linked_preview_file(state: &AppState, task_id: &Value, input: &Value) -> Result<Value, String> {
+    let cwd = task_cwd(state, task_id)?;
+    let mut requested = string_arg(input, "path", 1024)?;
+    if cfg!(windows) && (requested.starts_with('/') || requested.starts_with('\\')) {
+        let bytes = requested.as_bytes();
+        if bytes.len() >= 4 && bytes[0] == b'/' && bytes[2] == b':' && (bytes[3] == b'/' || bytes[3] == b'\\') {
+            requested = requested[1..].to_string();
+        }
+    }
+    assert_local_path(&requested)?;
+    if has_drive_relative(&requested) {
+        return Err("file preview only supports local absolute paths".into());
+    }
+    let root = Path::new(&cwd);
+    let file = if Path::new(&requested).is_absolute() {
+        PathBuf::from(&requested)
+    } else {
+        root.join(&requested)
+    };
+    if is_inside(root, &file) {
+        let mut preview = preview_at(state, root, &file.to_string_lossy())?;
+        preview["path"] = Value::String(file.to_string_lossy().to_string());
+        return Ok(preview);
+    }
+    if file.is_file() {
+        let parent = file.parent().unwrap_or(root);
+        let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let mut preview = preview_at(state, parent, &name)?;
+        preview["path"] = Value::String(file.to_string_lossy().to_string());
+        preview["external"] = Value::Bool(true);
+        preview["canOpen"] = Value::Bool(false);
+        return Ok(preview);
+    }
+    // 原路径不在：按路径尾段在任务目录的索引里找唯一的那个。
+    let files = indexed_files(root);
+    let segments: Vec<&str> = requested
+        .split(['/', '\\'])
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect();
+    if segments.len() >= 2 {
+        for length in (2..=segments.len()).rev() {
+            let suffix = segments[segments.len() - length..].join("/").to_lowercase();
+            let hits: Vec<&String> = files
+                .iter()
+                .filter(|file| file.to_lowercase().ends_with(&suffix))
+                .collect();
+            if hits.len() == 1 {
+                let found = root.join(hits[0]);
+                let mut preview = preview_at(state, root, &found.to_string_lossy())?;
+                preview["path"] = Value::String(found.to_string_lossy().to_string());
+                return Ok(preview);
+            }
+        }
+    }
+    Ok(missing_preview(&requested))
+}
+
+// ---------- 对话路径链接 ----------
+
+fn normalize_path_input(input: &str, cwd: &Path) -> Option<String> {
+    let mut value = input.trim().to_string();
+    if value.is_empty() || value.len() > 2048 {
+        return None;
+    }
+    if let Some(stripped) = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .or_else(|| value.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')))
+        .or_else(|| value.strip_prefix('`').and_then(|rest| rest.strip_suffix('`')))
+    {
+        value = stripped.trim().to_string();
+    }
+    if value.is_empty() {
+        return None;
+    }
+    value = strip_selector(&value);
+    if value.is_empty() {
+        return None;
+    }
+    if let Some(rest) = value.strip_prefix("file://") {
+        let decoded = percent_encoding::percent_decode_str(rest).decode_utf8_lossy();
+        value = decoded.to_string();
+        if cfg!(windows) {
+            if let Some(stripped) = value.strip_prefix('/') {
+                if stripped.as_bytes().get(1) == Some(&b':') {
+                    value = stripped.to_string();
+                }
+            }
+        }
+    }
+    if value == "~" || value.starts_with("~/") || value.starts_with("~\\") {
+        let rest = if value == "~" { "" } else { &value[1..] };
+        let rest = rest.trim_start_matches(['/', '\\']);
+        let home = dirs::home_dir()?;
+        value = if rest.is_empty() {
+            home.to_string_lossy().to_string()
+        } else {
+            home.join(rest).to_string_lossy().to_string()
+        };
+    }
+    if cfg!(windows) {
+        if let Some(rest) = value.strip_prefix("/mnt/").or_else(|| value.strip_prefix("\\mnt\\")) {
+            let mut chars = rest.chars();
+            if let (Some(drive), Some(rest)) = (chars.next(), Some(chars.as_str())) {
+                value = format!("{}:{}", drive.to_ascii_uppercase(), rest);
+            }
+        }
+        if value.starts_with('/') || value.starts_with('\\') {
+            let bytes = value.as_bytes();
+            if bytes.len() >= 3 && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+                value = value[1..].to_string();
+            }
+        }
+        if has_drive_relative(&value) {
+            return None;
+        }
+    }
+    let path = Path::new(&value);
+    if path.is_absolute() {
+        Some(path.to_string_lossy().to_string())
+    } else {
+        Some(cwd.join(path).to_string_lossy().to_string())
+    }
+}
+
+fn strip_selector(value: &str) -> String {
+    let re = regex::Regex::new(r"(?i)(?::\d+(?::\d+)?(?:-\d+)?|#L\d+(?:C\d+)?|\(\d+(?:,\d+)?\))$").unwrap();
+    re.replace(value, "").trim_end().to_string()
+}
+
+fn selector_fields(input: &str) -> (Option<u64>, Option<u64>, Option<u64>) {
+    let trimmed = input.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`' | '“' | '”' | '‘' | '’'));
+    let colon = regex::Regex::new(r"(?i):(\d+)(?::(\d+))?(?:-(\d+))?$").unwrap();
+    if let Some(caps) = colon.captures(trimmed) {
+        let line = caps.get(1).and_then(|m| m.as_str().parse().ok());
+        let column = caps.get(2).and_then(|m| m.as_str().parse().ok());
+        let end = caps.get(3).and_then(|m| m.as_str().parse().ok());
+        return (line, end, column);
+    }
+    let hash = regex::Regex::new(r"(?i)#L(\d+)(?:C(\d+))?$").unwrap();
+    if let Some(caps) = hash.captures(trimmed) {
+        return (
+            caps.get(1).and_then(|m| m.as_str().parse().ok()),
+            None,
+            caps.get(2).and_then(|m| m.as_str().parse().ok()),
+        );
+    }
+    let paren = regex::Regex::new(r"\((\d+)(?:,(\d+))?\)$").unwrap();
+    if let Some(caps) = paren.captures(trimmed) {
+        return (
+            caps.get(1).and_then(|m| m.as_str().parse().ok()),
+            None,
+            caps.get(2).and_then(|m| m.as_str().parse().ok()),
+        );
+    }
+    (None, None, None)
+}
+
+fn previewable(file: &Path, size: u64) -> bool {
+    let ext = file
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if image_mime(&ext).is_some() {
+        return size <= PREVIEW_IMAGE_MAX_BYTES;
+    }
+    if size > PREVIEW_TEXT_MAX_BYTES {
+        return false;
+    }
+    const BINARY: &[&str] = &[
+        "pdf", "docx", "xlsx", "pptx", "zip", "gz", "tar", "7z", "rar", "exe", "dll", "bin",
+        "woff", "woff2", "ttf", "otf", "mp3", "mp4", "mov", "avi", "mkv", "wasm", "class",
+        "jar", "pyc",
+    ];
+    if BINARY.contains(&ext.as_str()) {
+        return false;
+    }
+    match std::fs::read(file) {
+        Ok(bytes) => !bytes.iter().take(8000).any(|byte| *byte == 0),
+        Err(_) => false,
+    }
+}
+
+fn resolve_path_links(state: &AppState, task_id: &Value, paths: &Value) -> Result<Value, String> {
+    let cwd = task_cwd(state, task_id)?;
+    let list = paths.as_array().ok_or_else(|| "paths must be an array".to_string())?;
+    if list.len() > 64 {
+        return Err("at most 64 paths".into());
+    }
+    let root = Path::new(&cwd);
+    let real_root = std::fs::canonicalize(root).ok();
+    let mut out = Vec::with_capacity(list.len());
+    for value in list {
+        let input = string_arg(value, "path", 2048)?;
+        let (line, end_line, column) = selector_fields(&input);
+        let missing = |path: &str| {
+            json!({
+                "input": input,
+                "path": path,
+                "kind": "missing",
+                "root": null,
+                "relative": null,
+                "previewable": false,
+                "line": line,
+                "endLine": end_line,
+                "column": column,
+            })
+        };
+        let Some(absolute) = normalize_path_input(&input, root) else {
+            out.push(missing(""));
+            continue;
+        };
+        if assert_local_path(&absolute).is_err() {
+            out.push(missing(""));
+            continue;
+        }
+        let file = Path::new(&absolute);
+        let info = match std::fs::metadata(file) {
+            Ok(info) => info,
+            Err(_) => {
+                out.push(missing(&absolute));
+                continue;
+            }
+        };
+        if !info.is_file() && !info.is_dir() {
+            out.push(missing(&absolute));
+            continue;
+        }
+        let (root_index, relative) = match &real_root {
+            Some(real_root) => match std::fs::canonicalize(file) {
+                Ok(real) if is_inside(real_root, &real) => {
+                    let relative = real
+                        .strip_prefix(real_root)
+                        .map(|path| path.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default();
+                    (Value::from(0), Value::String(relative))
+                }
+                _ => (Value::Null, Value::Null),
+            },
+            None => (Value::Null, Value::Null),
+        };
+        let kind = if info.is_dir() {
+            "directory"
+        } else {
+            "file"
+        };
+        let previewable = info.is_file() && previewable(file, info.len());
+        out.push(json!({
+            "input": input,
+            "path": absolute,
+            "kind": kind,
+            "root": root_index,
+            "relative": relative,
+            "previewable": previewable,
+            "line": line,
+            "endLine": end_line,
+            "column": column,
+        }));
+    }
+    Ok(Value::Array(out))
+}
+
+// ---------- 系统打开 ----------
+
+fn open_path_with_system(input: &Value) -> Result<Value, String> {
+    let raw = string_arg(input, "path", 2048)?;
+    let file = normalize_path_input(&raw, &std::env::current_dir().unwrap_or_default())
+        .ok_or_else(|| "invalid local path".to_string())?;
+    assert_local_path(&file)?;
+    if !Path::new(&file).exists() {
+        return Err("path does not exist".into());
+    }
+    open::that(&file).map_err(|error| error.to_string())?;
+    Ok(Value::Null)
+}
+
+fn open_task_file(state: &AppState, task_id: &Value, rel_path: &Value, root: Option<&Value>) -> Result<Value, String> {
+    if root.and_then(Value::as_i64).unwrap_or(0) != 0 {
+        return Err("unknown workspace directory (the list changed; refresh the file panel)".into());
+    }
+    let cwd = task_cwd(state, task_id)?;
+    let rel = string_arg(rel_path, "relPath", 1024)?;
+    let file = real_inside(Path::new(&cwd), &resolve_inside(Path::new(&cwd), &rel)?)?;
+    if !can_open_directly(&file) {
+        return Err("only plain text, code, image and document files are opened directly; reveal them in the folder instead".into());
+    }
+    open::that(&file).map_err(|error| error.to_string())?;
+    Ok(Value::Null)
+}
+
+fn reveal_task_file(state: &AppState, task_id: &Value, rel_path: &Value, root: Option<&Value>) -> Result<Value, String> {
+    if root.and_then(Value::as_i64).unwrap_or(0) != 0 {
+        return Err("unknown workspace directory (the list changed; refresh the file panel)".into());
+    }
+    let cwd = task_cwd(state, task_id)?;
+    let rel = string_arg(rel_path, "relPath", 1024)?;
+    let file = real_inside(Path::new(&cwd), &resolve_inside(Path::new(&cwd), &rel)?)?;
+    reveal_in_file_manager(&file);
+    Ok(Value::Null)
+}
+
+fn open_task_folder(state: &AppState, task_id: &Value) -> Result<Value, String> {
+    let cwd = task_cwd(state, task_id)?;
+    open::that(&cwd).map_err(|error| error.to_string())?;
+    Ok(Value::Null)
+}
+
+fn reveal_in_file_manager(file: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("explorer.exe")
+            .arg(format!("/select,{}", file.to_string_lossy()))
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("open").args(["-R", &file.to_string_lossy()]).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open")
+            .arg(file.parent().unwrap_or(file))
+            .spawn();
+    }
+}
+
+// 文件树和对话链接共用的原生菜单：复制路径、在文件管理器中打开。
+// 菜单弹出后命令立即返回；点击由 lib.rs 的全局 on_menu_event 转给 handle_context_menu_event。
+static CONTEXT_FILE: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+
+fn context_file() -> &'static Mutex<Option<PathBuf>> {
+    CONTEXT_FILE.get_or_init(|| Mutex::new(None))
+}
+
+fn show_file_context_menu(app: &AppHandle, state: &AppState, target: &Value, path: &Value) -> Result<Value, String> {
+    let cwd = target_cwd(state, target)?;
+    let rel = string_arg(path, "path", 1024)?;
+    let file = resolve_inside(Path::new(&cwd), &rel)?;
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window is not available".to_string())?;
+    let zh = state.locale().starts_with("zh");
+    let copy = MenuItem::with_id(
+        app,
+        "ctx-copy",
+        if zh { "复制路径" } else { "Copy path" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|error| error.to_string())?;
+    let reveal = MenuItem::with_id(
+        app,
+        "ctx-reveal",
+        if zh { "在文件管理器中打开" } else { "Open in file manager" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|error| error.to_string())?;
+    let menu = Menu::with_items(app, &[&copy, &reveal]).map_err(|error| error.to_string())?;
+    *context_file().lock() = Some(file);
+    window.popup_menu(&menu).map_err(|error| error.to_string())?;
+    Ok(Value::Null)
+}
+
+/// lib.rs 的全局菜单事件：只处理文件菜单的两项，其它菜单项忽略。
+pub fn handle_context_menu_event(_app: &AppHandle, id: &str) {
+    if id != "ctx-copy" && id != "ctx-reveal" {
+        return;
+    }
+    let Some(file) = context_file().lock().take() else {
+        return;
+    };
+    if id == "ctx-copy" {
+        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+            let _ = clipboard.set_text(file.to_string_lossy().to_string());
+        }
+    } else {
+        let actual = std::fs::canonicalize(&file).unwrap_or(file);
+        reveal_in_file_manager(&actual);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_inside_rejects_escapes() {
+        let root = Path::new("C:/work/project");
+        assert!(resolve_inside(root, "src/main.ts").is_ok());
+        assert!(resolve_inside(root, "src/../package.json").is_ok());
+        assert!(resolve_inside(root, "../outside.txt").is_err());
+        assert!(resolve_inside(root, "src/../../outside.txt").is_err());
+        assert!(resolve_inside(root, "C:/Windows/system.ini").is_err());
+        assert!(resolve_inside(root, "/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn natural_sort_orders_numbers() {
+        assert_eq!(natural_cmp("file2.txt", "file10.txt"), std::cmp::Ordering::Less);
+        assert_eq!(natural_cmp("file10.txt", "file2.txt"), std::cmp::Ordering::Greater);
+        assert_eq!(natural_cmp("README.md", "readme.md"), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn selector_fields_parses_common_forms() {
+        assert_eq!(selector_fields("src/main.ts:12"), (Some(12), None, None));
+        assert_eq!(selector_fields("src/main.ts:12:7"), (Some(12), None, Some(7)));
+        assert_eq!(selector_fields("src/main.ts:12-20"), (Some(12), Some(20), None));
+        assert_eq!(selector_fields("src/main.ts#L12C5"), (Some(12), None, Some(5)));
+        assert_eq!(selector_fields("src/main.ts(12,5)"), (Some(12), None, Some(5)));
+        assert_eq!(selector_fields("src/main.ts"), (None, None, None));
+    }
+
+    #[test]
+    fn file_query_rejects_absolute_and_parent() {
+        assert!(parse_file_query(&json!("src/main.ts")).is_ok());
+        assert!(parse_file_query(&json!("../secret")).is_err());
+        assert!(parse_file_query(&json!("C:/Windows")).is_err());
+        assert!(parse_file_query(&json!("/etc/passwd")).is_err());
+    }
+
+    #[test]
+    fn previewable_rejects_binary_extensions() {
+        assert!(!previewable(Path::new("a.pdf"), 10));
+        assert!(!previewable(Path::new("a.png"), PREVIEW_IMAGE_MAX_BYTES + 1));
+        assert!(!previewable(Path::new("a.txt"), PREVIEW_TEXT_MAX_BYTES + 1));
+    }
+}

@@ -30,6 +30,10 @@ pub trait RunnerHost: Send + Sync {
     fn on_state(&self, state: Value);
     fn on_batch(&self, batch: Value);
     fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String>;
+    /// 模型目录（omp models --json），任务状态里的模型名按它换成完整 ModelOption。
+    fn model_catalog(&self) -> Vec<Value>;
+    /// omp 的默认模型（输入框卡片和任务记录都没有模型时显示）。
+    fn default_model(&self) -> Option<Value>;
     fn assert_can_start(&self) -> Result<(), String>;
     fn appearance(&self) -> (bool, bool);
 }
@@ -55,6 +59,9 @@ pub struct TspRunner {
     signal: Mutex<RunSignal>,
     last_nodes: Mutex<TspStatusInfo>,
     pending_session_file: Mutex<Option<String>>,
+    composer: Mutex<Option<crate::tsp::composer::ComposerInfo>>,
+    catalog: Mutex<Vec<Value>>,
+    default_model: Mutex<Option<Value>>,
     disposed: AtomicBool,
     start_lock: Mutex<()>,
 }
@@ -68,6 +75,55 @@ fn now_ms() -> i64 {
 
 fn task_error(kind: &str, message: impl Into<String>) -> Value {
     json!({ "kind": kind, "message": message.into() })
+}
+
+fn resolve_model(
+    record: &TaskRecord,
+    composer: Option<&crate::tsp::composer::ComposerInfo>,
+    catalog: &[Value],
+) -> Option<Value> {
+    let record_key = record.model.as_ref();
+    if let Some(name) = composer.and_then(|info| info.model_name.as_deref()) {
+        if let Some(record_key) = record_key {
+            if let Some(found) = catalog.iter().find(|model| {
+                let key = model.get("key");
+                key.and_then(|key| key.get("provider")).and_then(Value::as_str) == Some(record_key.provider.as_str())
+                    && key.and_then(|key| key.get("modelId")).and_then(Value::as_str) == Some(record_key.model_id.as_str())
+                    && model
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|catalog_name| crate::tsp::composer::shown_name_matches(catalog_name, name))
+            }) {
+                return Some(found.clone());
+            }
+        }
+        if let Some(found) = catalog.iter().find(|model| {
+            model
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|catalog_name| crate::tsp::composer::shown_name_matches(catalog_name, name))
+        }) {
+            return Some(found.clone());
+        }
+    }
+    let record_key = record_key?;
+    catalog.iter().find(|model| {
+        let key = model.get("key");
+        key.and_then(|key| key.get("provider")).and_then(Value::as_str) == Some(record_key.provider.as_str())
+            && key.and_then(|key| key.get("modelId")).and_then(Value::as_str) == Some(record_key.model_id.as_str())
+    }).cloned()
+}
+
+fn thinking_levels_of(model: &Value) -> Value {
+    let Some(efforts) = model.get("thinkingEfforts").and_then(Value::as_array) else {
+        return Value::Null;
+    };
+    if efforts.is_empty() {
+        return Value::Null;
+    }
+    let mut levels = vec![json!("auto"), json!("off")];
+    levels.extend(efforts.iter().cloned());
+    Value::Array(levels)
 }
 
 impl TspRunner {
@@ -89,6 +145,9 @@ impl TspRunner {
             signal: Mutex::new(RunSignal::default()),
             last_nodes: Mutex::new(TspStatusInfo::default()),
             pending_session_file: Mutex::new(session_file),
+            composer: Mutex::new(None),
+            catalog: Mutex::new(Vec::new()),
+            default_model: Mutex::new(None),
             disposed: AtomicBool::new(false),
             start_lock: Mutex::new(()),
         })
@@ -134,6 +193,32 @@ impl TspRunner {
         let machine = self.machine.lock().clone();
         let nodes = self.last_nodes.lock().clone();
         let working = machine.working;
+        let composer = self.composer.lock().clone();
+        let model = resolve_model(&record, composer.as_ref(), &self.catalog.lock())
+            .or_else(|| self.default_model.lock().clone());
+        let thinking_level = composer
+            .as_ref()
+            .and_then(|info| info.effort.clone())
+            .or_else(|| record.thinking_level.clone());
+        let thinking_levels = model.as_ref().map(thinking_levels_of).unwrap_or(Value::Null);
+        let context_usage = composer.as_ref().and_then(|info| info.context.as_ref()).and_then(|context| {
+            Some(json!({
+                "tokens": context.tokens?,
+                "contextWindow": context.context_window?,
+                "percent": context.percent,
+            }))
+        });
+        let session_usage = composer.as_ref().and_then(|info| {
+            let cost = info.cost?;
+            Some(json!({
+                "tokens": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 },
+                "cost": cost,
+                "subagentCost": info.subagent_cost.unwrap_or(0.0),
+                "premiumRequests": 0,
+                "requests": 0,
+            }))
+        });
+        let fast = composer.as_ref().map(|info| info.fast).unwrap_or(false);
         json!({
             "id": record.id,
             "projectId": record.project_id,
@@ -144,17 +229,17 @@ impl TspRunner {
             "error": machine.error,
             "createdAt": record.created_at,
             "updatedAt": self.last_active.load(Ordering::SeqCst),
-            "model": Value::Null,
-            "thinkingLevel": record.thinking_level,
-            "thinkingLevels": Value::Null,
-            "contextUsage": Value::Null,
-            "sessionUsage": Value::Null,
+            "model": model.unwrap_or(Value::Null),
+            "thinkingLevel": thinking_level,
+            "thinkingLevels": thinking_levels,
+            "contextUsage": context_usage.unwrap_or(Value::Null),
+            "sessionUsage": session_usage.unwrap_or(Value::Null),
             "dialogs": machine.dialogs,
             "todoPhases": [],
             "cwd": self.cwd(),
             "worktreeBranch": record.worktree_branch,
             "runStartedAt": if working { json!(self.run_started_at.load(Ordering::SeqCst)) } else { Value::Null },
-            "fastMode": { "enabled": false, "active": false },
+            "fastMode": { "enabled": fast, "active": fast },
             "slowMode": { "supported": true, "enabled": false, "scope": Value::Null },
             "goal": Value::Null,
             "sessionToggles": {
@@ -231,6 +316,16 @@ impl TspRunner {
         }
         self.apply(MachineInput::Start);
         self.publish();
+        if self.default_model.lock().is_none() {
+            *self.default_model.lock() = self.host.default_model();
+        }
+        if self.catalog.lock().is_empty() {
+            let catalog = self.host.model_catalog();
+            if !catalog.is_empty() {
+                *self.catalog.lock() = catalog;
+                self.publish();
+            }
+        }
 
         let record = self.record.lock().clone();
         let launch = match self.host.build_launch(&record, &self.project) {
@@ -438,6 +533,19 @@ impl TspRunner {
         *self.last_nodes.lock() = nodes.clone();
         self.persist_session_file();
         self.sync_status(&nodes);
+        let next = crate::tsp::composer::derive_composer_info(doc);
+        let changed = {
+            let mut composer = self.composer.lock();
+            if *composer != next {
+                *composer = next;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.publish();
+        }
         if self.status() == "idle" && !has_running_work(doc) {
             // 重开按钮的可用状态可能变了。
         }
