@@ -147,6 +147,27 @@ pub fn user_entry_text(entry: &Map<String, Value>) -> Option<String> {
     Some(super::index::truncate_chars(first_line, MAX_TEXT_CHARS))
 }
 
+fn is_assistant_message(entry: &Map<String, Value>) -> bool {
+    entry.get("type").and_then(Value::as_str) == Some("message")
+        && is_record(entry.get("message"))
+            .and_then(|message| message.get("role"))
+            .and_then(Value::as_str)
+            == Some("assistant")
+}
+
+/// 条目 id 是不是能打标签的节点：用户消息、助手消息、压缩点、分支摘要
+/// （和 Electron 版 session-tree-file.ts 的 isLabellableEntry 一致）。
+pub fn is_labellable_entry(entries: &[SessionEntry], entry_id: &str) -> bool {
+    let Some(entry) = entries.iter().find(|candidate| candidate.id == entry_id) else {
+        return false;
+    };
+    let kind = entry.raw.get("type").and_then(Value::as_str);
+    kind == Some("compaction")
+        || kind == Some("branch_summary")
+        || user_entry_full_text(&entry.raw).is_some()
+        || is_assistant_message(&entry.raw)
+}
+
 /// 助手消息的正常文本回答：只看 text 块；没有文字返回 None。
 fn assistant_entry_text(entry: &Map<String, Value>) -> Option<String> {
     if entry.get("type").and_then(Value::as_str) != Some("message") {

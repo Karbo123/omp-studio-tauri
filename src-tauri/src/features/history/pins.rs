@@ -1,5 +1,6 @@
 // omp 的会话置顶（`/pin`）：`<agentDir>/session-pins.json`，内容是会话 id 的数组（`[]` = 没有置顶）。
-// 只读：写入（切换）一律经 omp 的 `/pin`。文件不存在 = 没有置顶；读不了照常报错；
+// 切换置顶一律经 omp 的 `/pin`；唯一的直接写入是删掉会话时清掉它的置顶（remove_session_pin）。
+// 文件不存在 = 没有置顶；读不了照常报错；
 // 内容不是字符串数组时按"没有置顶"处理并记一条 WARN（格式不是 omp 的契约，升级后可能变，不能因此让历史列表打不开）。
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -40,6 +41,41 @@ pub fn read_session_pins(agent_dir: &Path) -> Result<HashSet<String>, String> {
             Ok(HashSet::new())
         }
     }
+}
+
+/// 删除会话时清掉它的置顶。文件不存在、内容不是字符串数组时什么也不做（和读取一样按没有置顶处理）。
+pub fn remove_session_pin(agent_dir: &Path, session_id: &str) -> Result<(), String> {
+    let file = session_pins_path(agent_dir);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("reading {} failed: {error}", file.display())),
+    };
+    let mut value: Value = match serde_json::from_str(&text) {
+        Ok(value) => value,
+        Err(_) => {
+            log::warn!(
+                "session-pins.json is not valid JSON; leaving it untouched: {}",
+                file.display()
+            );
+            return Ok(());
+        }
+    };
+    let Some(list) = value.as_array_mut() else {
+        log::warn!(
+            "session-pins.json is not an array of session ids; leaving it untouched: {}",
+            file.display()
+        );
+        return Ok(());
+    };
+    let before = list.len();
+    list.retain(|item| item.as_str() != Some(session_id));
+    if list.len() == before {
+        return Ok(());
+    }
+    let text = serde_json::to_string(&value).map_err(|error| error.to_string())?;
+    crate::settings::write_text_atomic(&file, &text)
+        .map_err(|error| format!("writing {} failed: {error}", file.display()))
 }
 
 #[cfg(test)]

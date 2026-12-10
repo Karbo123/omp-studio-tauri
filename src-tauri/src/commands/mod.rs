@@ -26,6 +26,7 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         crate::features::omp_config::dispatch,
         crate::features::shell::dispatch,
         crate::features::terminal::dispatch,
+        crate::pet::dispatch,
     ] {
         if let Some(result) = handler(app, state, name, args) {
             return result;
@@ -209,7 +210,63 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             let file = pool(state)?.session_file_of(&task_id)?;
             Ok(serde_json::json!({ "taskId": task_id, "sessionFile": file }))
         }
-        "listTaskModels" | "listModels" | "listRunnerModels" | "listLoginProviders" | "listAccounts"
+
+        "setTaskModel" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.set_task_model(&task_id, &at(args, 1))?;
+            Ok(Value::Null)
+        }
+        "setTaskThinkingLevel" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let level = arg::string(&at(args, 1), "level")?;
+            pool(state)?.set_task_thinking_level(&task_id, &level)?;
+            Ok(Value::Null)
+        }
+        "setTaskFastMode" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let enabled = arg::boolean(&at(args, 1), "enabled")?;
+            pool(state)?.set_task_fast_mode(&task_id, enabled)?;
+            Ok(Value::Null)
+        }
+        "setTaskSlowMode" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let enabled = arg::boolean(&at(args, 1), "enabled")?;
+            pool(state)?.set_task_slow_mode(&task_id, enabled)?;
+            Ok(Value::Null)
+        }
+        "compactTask" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.compact_task(&task_id)?;
+            Ok(Value::Null)
+        }
+        "submitQueuedMessages" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.submit_queued_messages(&task_id)?;
+            Ok(Value::Null)
+        }
+        "runTaskCommand" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.run_task_command(&task_id, &at(args, 1))
+        }
+        "listTaskModels" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.list_task_models(&task_id)
+        }
+        "taskGoal" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.task_goal(&task_id, &at(args, 1), &at(args, 2))
+        }
+        "readTspContext" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.read_tsp_context(&task_id)
+        }
+        "readTspContextDetail" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.read_tsp_context_detail(&task_id)
+        }
+        "runBuiltin" => Err("runBuiltin is not implemented yet (omp service RPC is not ported)".into()),
+
+        "listModels" | "listRunnerModels" | "listLoginProviders" | "listAccounts"
         | "listSlashCommands" | "listTerminalShells" => Ok(serde_json::json!([])),
         "listSessions" => Ok(serde_json::json!([])),
         "getTspSessionExtras" => Ok(serde_json::json!({ "turns": [] })),

@@ -3,7 +3,7 @@
 use regex::Regex;
 use serde_json::Value;
 
-use super::document::{find_node, live_surfaces, plain_text, DocNode, TspDocument};
+use super::document::{find_node, live_surfaces, plain_text, tree_nodes, DocNode, DocSurface, TspDocument};
 
 pub const COMPOSER_ROLE: &str = "omp.editor";
 const MODEL_ROLE: &str = "omp.composer.model";
@@ -11,6 +11,47 @@ const EFFORT_ROLE: &str = "omp.composer.model.effort";
 const CONTEXT_ROLE: &str = "omp.composer.context";
 const USAGE_ROLE: &str = "omp.composer.usage";
 const FAST_ICON: char = '\u{F0E7}';
+const WORKING_ROLE: &str = "omp.working";
+const QUEUE_ITEM_ROLE: &str = "omp.queue.item";
+const CHIP_ROLE: &str = "omp.composer.chip";
+const FOCUS_ROLE: &str = "omp.composer.focus";
+
+/// 提问/审批把输入框换掉时，切模型、切思考强度、发命令都没有可操作的节点：主进程立刻用这条消息报错，
+/// 渲染进程按 `composer_unavailable` 识别后给文案，不用等超时。
+pub const TSP_COMPOSER_UNAVAILABLE: &str =
+    "composer_unavailable: omp is waiting for an answer to its question or approval; answer it first";
+
+/// omp 的 action 名：点模型胶囊、点思考强度。
+pub const ACTION_PICK_MODEL: &str = "status.model";
+pub const ACTION_CYCLE_THINKING: &str = "thinking.cycle";
+
+/// composer 上能接收 action 的节点（`action` 事件的 sf / id）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposerTargets {
+    pub sf: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// 上下文 meter（`actions.click` 是 `status.context`，打开 omp 的 /context 报告）。
+    pub context: Option<String>,
+}
+
+/// layer 里的选择器（omp 的模型选择器）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picker {
+    pub sf: String,
+    pub id: String,
+    /// `provider/model`。
+    pub items: Vec<String>,
+    pub current: Vec<String>,
+}
+
+/// 输入框里的编辑器节点（发送、空提交用）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposerEditor {
+    pub sf: String,
+    pub id: String,
+    pub text: String,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContextInfo {
@@ -121,15 +162,22 @@ fn parse_subagent_cost(text: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// 文档里的 omp 输入框卡片：dock 里 role `omp.editor` 的节点。composer 被提问/审批替换时没有。
+fn find_composer_card<'a>(doc: &'a TspDocument) -> Option<(&'a DocSurface, &'a DocNode)> {
+    for surface in live_surfaces(doc) {
+        if !surface.nodes.contains_key("dock") {
+            continue;
+        }
+        if let Some(card) = find_node(surface, "dock", |node| node.role() == Some(COMPOSER_ROLE)) {
+            return Some((surface, card));
+        }
+    }
+    None
+}
+
 /// 输入框卡片上的状态；composer 当前不在文档里（还没出现、被提问/审批替换）时为 None。
 pub fn derive_composer_info(doc: &TspDocument) -> Option<ComposerInfo> {
-    let (surface, card) = live_surfaces(doc).into_iter().find_map(|surface| {
-        if !surface.nodes.contains_key("dock") {
-            return None;
-        }
-        find_node(surface, "dock", |node| node.role() == Some(COMPOSER_ROLE))
-            .map(|card| (surface, card))
-    })?;
+    let (surface, card) = find_composer_card(doc)?;
     let model_node = find_node(surface, &card.id, |node| node.role() == Some(MODEL_ROLE));
     let name_node = model_node.and_then(|model| {
         find_node(surface, &model.id, |node| node.k == "text" && node.id != model.id)
@@ -172,9 +220,219 @@ pub fn shown_name_matches(catalog: &str, shown: &str) -> bool {
     catalog == shown || catalog.strip_prefix("Claude ").is_some_and(|rest| rest == shown)
 }
 
+/// 模型胶囊和思考强度节点（给 `action` 事件用）；composer 不在文档里为 None。
+pub fn find_composer_targets(doc: &TspDocument) -> Option<ComposerTargets> {
+    let (surface, card) = find_composer_card(doc)?;
+    let target = |role: &str| {
+        find_node(surface, &card.id, |node| node.role() == Some(role)).map(|node| node.id.clone())
+    };
+    Some(ComposerTargets {
+        sf: surface.id.clone(),
+        model: target(MODEL_ROLE),
+        effort: target(EFFORT_ROLE),
+        context: target(CONTEXT_ROLE),
+    })
+}
+
+/// layer 里的选择器（omp 的模型选择器）；没有为 None。
+pub fn find_picker(doc: &TspDocument) -> Option<Picker> {
+    for surface in live_surfaces(doc) {
+        if !surface.nodes.contains_key("layer") {
+            continue;
+        }
+        let Some(node) = find_node(surface, "layer", |node| node.k == "picker") else {
+            continue;
+        };
+        let items = node
+            .p
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get("id").and_then(Value::as_str))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current = node
+            .p
+            .get("current")
+            .and_then(Value::as_array)
+            .map(|current| {
+                current
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Some(Picker {
+            sf: surface.id.clone(),
+            id: node.id.clone(),
+            items,
+            current,
+        });
+    }
+    None
+}
+
+/// layer / main 里 omp 的状态 toast（role `omp.toast*`）的文字；切模型成功时是 "Session-only model: <id>. …"。
+/// 也读 `DocSurface.status_notes`：omp 复用同一个 toast 节点原地换文字，节点下一帧就没了，两条路都读。
+pub fn status_toast_texts(doc: &TspDocument) -> Vec<String> {
+    let mut texts = Vec::new();
+    for surface in live_surfaces(doc) {
+        for node in tree_nodes(surface, &surface.id) {
+            if node.k == "toast" && node.role().is_some_and(|role| role.starts_with("omp.toast")) {
+                texts.push(plain_text(node));
+            }
+        }
+        texts.extend(surface.status_notes.iter().map(|note| note.text.clone()));
+    }
+    texts
+}
+
+/// dock 里的 `omp.working` 行正在压缩上下文（有一个 `progress` 子节点）：切模型时 omp 先压缩再换。
+pub fn compaction_in_progress(doc: &TspDocument) -> bool {
+    for surface in live_surfaces(doc) {
+        if !surface.nodes.contains_key("dock") {
+            continue;
+        }
+        for node in tree_nodes(surface, "dock") {
+            if node.role() != Some(WORKING_ROLE) {
+                continue;
+            }
+            if tree_nodes(surface, &node.id).iter().any(|child| child.k == "progress") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 有没有还活着的全屏 surface（`mode: "screen"`，如 `/settings`）。
+pub fn live_screen_open(doc: &TspDocument) -> bool {
+    live_surfaces(doc).iter().any(|surface| surface.mode == "screen")
+}
+
+/// Agent Hub 的列表（layer 里带 `agents` 页的 picker）：开着时输入框不是发送目标。
+pub fn agent_hub_open(doc: &TspDocument) -> bool {
+    for surface in live_surfaces(doc) {
+        if !surface.nodes.contains_key("layer") {
+            continue;
+        }
+        let hub = find_node(surface, "layer", |node| {
+            node.k == "picker"
+                && node
+                    .p
+                    .get("tabs")
+                    .and_then(Value::as_array)
+                    .is_some_and(|tabs| {
+                        tabs.iter()
+                            .any(|tab| tab.get("id").and_then(Value::as_str) == Some("agents"))
+                    })
+        });
+        if hub.is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// 输入框的编辑器节点：dock 下 role `omp.editor` 的卡片里可发送（`sendable`）的 `editor`。
+pub fn find_composer_editor(doc: &TspDocument) -> Option<ComposerEditor> {
+    let (surface, card) = find_composer_card(doc)?;
+    let editor = find_node(surface, &card.id, |node| {
+        node.k == "editor" && node.p.get("sendable").and_then(Value::as_bool) == Some(true)
+    })?;
+    Some(ComposerEditor {
+        sf: surface.id.clone(),
+        id: editor.id.clone(),
+        text: editor
+            .p
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
+/// omp 的排队区里现在有没有等着发的消息（dock 下 role `omp.queue.item`）。
+pub fn has_queued_messages(doc: &TspDocument) -> bool {
+    for surface in live_surfaces(doc) {
+        if !surface.nodes.contains_key("dock") {
+            continue;
+        }
+        if find_node(surface, "dock", |node| node.role() == Some(QUEUE_ITEM_ROLE)).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+/// 输入框上方挂着的待发送图片数（dock 里带 `image` 子节点的 `omp.composer.chip`）。
+pub fn pending_image_count(doc: &TspDocument) -> usize {
+    let mut count = 0;
+    for surface in live_surfaces(doc) {
+        if !surface.nodes.contains_key("dock") {
+            continue;
+        }
+        for node in tree_nodes(surface, &surface.id) {
+            if node.role() == Some(CHIP_ROLE)
+                && find_node(surface, &node.id, |child| child.k == "image").is_some()
+            {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+/// 输入框正聚焦在某个子代理上（`omp.composer.focus` 行）：空提交会落到那个子代理，不提交。
+pub fn composer_focused(doc: &TspDocument) -> bool {
+    let Some((surface, card)) = find_composer_card(doc) else {
+        return false;
+    };
+    find_node(surface, &card.id, |node| node.role() == Some(FOCUS_ROLE)).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tsp::document::DocMessage;
+
+    fn replay_lines(jsonl: &str, lines: usize) -> TspDocument {
+        let mut document = TspDocument::new();
+        for line in jsonl.lines().take(lines) {
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let Some(body) = value.get("body").cloned() else {
+                continue;
+            };
+            match value.get("verb").and_then(Value::as_str) {
+                Some("o") => {
+                    document.apply(&DocMessage::Open(body));
+                }
+                Some("f") => {
+                    document.apply(&DocMessage::Frame(body));
+                }
+                Some("x") => {
+                    document.apply(&DocMessage::Close(body));
+                }
+                _ => {}
+            }
+        }
+        document
+    }
+
+    fn replay(jsonl: &str) -> TspDocument {
+        replay_lines(jsonl, usize::MAX)
+    }
+
+    const PICKER: &str = include_str!("../../../fixtures/tsp/picker.jsonl");
+    const SWITCH_COMPACT: &str = include_str!("../../../fixtures/tsp/switch-compact.jsonl");
+    const INTERRUPTED: &str = include_str!("../../../fixtures/tsp/composer-interrupted.jsonl");
 
     #[test]
     fn parses_token_counts() {
@@ -209,5 +467,55 @@ mod tests {
         assert!(shown_name_matches("DeepSeek V4.1 Flash", "DeepSeek V4.1 Flash"));
         assert!(shown_name_matches("Claude Opus 5.5", "Opus 5.5"));
         assert!(!shown_name_matches("Claude Opus 5.5", "Opus"));
+    }
+
+    #[test]
+    fn reads_composer_targets_from_picker_fixture() {
+        let document = replay_lines(PICKER, 17);
+        let targets = find_composer_targets(&document).expect("composer");
+        assert_eq!(targets.sf, "s:1");
+        assert!(targets.model.is_some());
+        assert!(targets.effort.is_some());
+        assert!(targets.context.is_some());
+        let info = derive_composer_info(&document).expect("composer info");
+        assert_eq!(info.effort.as_deref(), Some("high"));
+        assert!(info.model_name.is_some());
+    }
+
+    #[test]
+    fn reads_and_closes_picker() {
+        let open = replay_lines(PICKER, 17);
+        let picker = find_picker(&open).expect("picker");
+        assert_eq!(picker.id, "p");
+        assert_eq!(picker.sf, "s:1");
+        assert!(picker
+            .items
+            .iter()
+            .any(|item| item == "deepseek/deepseek-v4-flash"));
+        assert_eq!(picker.current, vec!["deepseek/deepseek-v4-flash".to_string()]);
+
+        let closed = replay(PICKER);
+        assert!(find_picker(&closed).is_none());
+        let toasts = status_toast_texts(&closed);
+        assert!(toasts
+            .iter()
+            .any(|text| text.contains("Session-only model: deepseek/deepseek-v4-flash")));
+    }
+
+    #[test]
+    fn tracks_compaction_progress() {
+        let compacting = replay_lines(SWITCH_COMPACT, 17);
+        assert!(compaction_in_progress(&compacting));
+        let switched = replay(SWITCH_COMPACT);
+        assert!(!compaction_in_progress(&switched));
+    }
+
+    #[test]
+    fn only_sendable_editors_are_targets() {
+        assert!(find_composer_editor(&replay_lines(INTERRUPTED, 6)).is_none());
+        let ready = replay(INTERRUPTED);
+        let editor = find_composer_editor(&ready).expect("sendable editor");
+        assert_eq!(editor.sf, "s:1");
+        assert!(editor.text.is_empty());
     }
 }

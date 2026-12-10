@@ -1,5 +1,6 @@
 // 宠物窗口的入口（pet.html）：只用主题 token、studio 的控件样式（确认框、按钮）和自己的样式，不载入主界面的 store；
-// 数据全由主进程推（window.pet）。
+// 数据全由主进程推（window.pet，Tauri 版在 src/bridge/pet.ts）。
+import "../../../bridge/pet.ts";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "../../styles/tokens.css";

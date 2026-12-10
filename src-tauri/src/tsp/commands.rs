@@ -1,0 +1,1758 @@
+// 任务级 TSP 会话命令：切模型 / 思考强度 / 快慢模式、压缩、斜杠命令、/context 报告。
+// 和 Electron 版 src/main/tasks/tsp-commands.ts 对齐：都往 omp 的输入框发命令（或点输入框卡片上的控件）再等 omp 的回应，
+// 一律串在任务的界面操作队列里（TspRunner 的 ui_lock），由 TspRunner 调用。
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use regex::Regex;
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use super::composer::{
+    agent_hub_open, compaction_in_progress, composer_focused, derive_composer_info,
+    find_composer_editor, find_composer_targets, find_picker, has_queued_messages,
+    live_screen_open, pending_image_count, status_toast_texts, ComposerInfo, ACTION_CYCLE_THINKING,
+    ACTION_PICK_MODEL, TSP_COMPOSER_UNAVAILABLE,
+};
+use super::document::{
+    find_node, live_surfaces, plain_text, tree_nodes, DocNode, DocSurface, TspDocument,
+};
+use super::session::TspSession;
+
+/// 切模型、切思考强度时等 omp 响应的上限：选择器（要读模型目录）打开、确认提示出现。
+pub const PICKER_TIMEOUT_MS: u64 = 8_000;
+pub const CONFIRM_TIMEOUT_MS: u64 = 5_000;
+pub const ESC_KEY: &str = "\x1b";
+/// `run_quiet_command` 观察 toast 的时长；到点没有 toast 就算成功。
+const QUIET_SETTLE_MS: u64 = 1_500;
+/// `/compact` 要调模型：等压缩结局的上限。
+const COMPACT_TIMEOUT_MS: u64 = 5 * 60_000;
+/// 思考强度循环的最多步数（omp 最多 8 个级别，转满一圈就不会再有新的）。
+const MAX_THINKING_CYCLES: usize = 10;
+/// 读 /context 分类详情时，逐条拉全文的总预算：超时就把还没拉到的条目留成预览。
+const DETAIL_BUDGET_MS: u64 = 12_000;
+/// 单条全文的上限（字符）：再长就截断并留提示，免得 IPC 和 DOM 被撑爆。
+const DETAIL_TEXT_MAX_CHARS: usize = 200_000;
+
+const THINKING_LEVELS: [&str; 8] = ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+const ACTION_CONTEXT_REPORT: &str = "status.context";
+const REPORT_ROLE: &str = "omp.overlay.report";
+const CONTEXT_ROLE: &str = "omp.context";
+const CATS_ROLE: &str = "omp.context.cats";
+const ROW_ROLE: &str = "omp.context.cat";
+const USED_ROLE: &str = "omp.context.used";
+const CATEGORIES_SUFFIX: &str = "/categories";
+const BUTTON_ROLE: &str = "omp.btn";
+const NOTICE_ERROR_ROLE: &str = "omp.notice.error";
+
+/// 任务运行时给命令层的依赖（TspRunner 实现）。
+pub trait TspCommandsHost: Send + Sync {
+    fn start(&self) -> Result<(), String>;
+    fn session(&self) -> Option<Arc<TspSession>>;
+    /// 等输入框就绪（不往审批里发）。
+    fn await_composer(&self) -> Result<(String, String), String>;
+    fn working(&self) -> bool;
+    fn composer_info(&self) -> Option<ComposerInfo>;
+    /// 刚在选择器里选的模型（读 / 写）。
+    fn chosen_key(&self) -> Option<(String, String)>;
+    fn set_chosen_key(&self, key: Option<(String, String)>);
+    /// 按当前文档重读输入框卡片。
+    fn sync_composer(&self);
+    /// `/slow` 确认之后：记下状态并发布。
+    fn set_slow_enabled(&self, enabled: bool);
+    /// 切思考强度时转满一圈看到的档位：记成当前模型的档位（界面的档位列表跟着改正）。
+    fn set_observed_thinking_levels(&self, levels: Vec<String>);
+}
+
+pub struct TspCommands {
+    host: Arc<dyn TspCommandsHost>,
+}
+
+/// omp 的状态 toast 文字命中成功判据；函数指针让闭包能跨线程保存。
+pub type ToastTest = fn(&str) -> bool;
+
+impl TspCommands {
+    pub fn new(host: Arc<dyn TspCommandsHost>) -> Self {
+        Self { host }
+    }
+
+    fn composer_targets(&self) -> Result<(super::composer::ComposerTargets, Arc<TspSession>), String> {
+        self.host.start()?;
+        self.host.await_composer()?;
+        let session = self
+            .host
+            .session()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        let targets = session
+            .probe(find_composer_targets)?
+            .ok_or_else(|| TSP_COMPOSER_UNAVAILABLE.to_string())?;
+        Ok((targets, session))
+    }
+
+    /// 切模型：点 omp 输入框上的模型胶囊（action `status.model` = Alt+P）打开选择器，在选择器里 `activate` 那一项
+    /// （item id 就是 `provider/model`）；omp 关掉选择器并给出 "Session-only model: <id>" 的提示（或输入框的模型名变了）才算完成。
+    /// 会话上下文比目标模型的窗口大时，omp 先用当前模型压缩、压缩完才切：选择器当场关掉、dock 里出现压缩行，这时改按压缩的上限等。
+    /// omp 写出的错误行原文抛出，模型没换。
+    pub fn set_model(&self, provider: &str, model_id: &str) -> Result<(), String> {
+        let id = format!("{provider}/{model_id}");
+        let (targets, session) = self.composer_targets()?;
+        let model = targets
+            .model
+            .ok_or_else(|| "omp's model switcher is not available".to_string())?;
+        let name_before = self.host.composer_info().and_then(|info| info.model_name);
+        session.send_event(json!({ "ev": "action", "sf": targets.sf, "id": model, "act": ACTION_PICK_MODEL }));
+        let picker = session.wait_for(
+            find_picker,
+            Duration::from_millis(PICKER_TIMEOUT_MS),
+            "omp's model picker did not open in time",
+        )?;
+        if !picker.items.iter().any(|item| item == &id) {
+            session.send_keys(ESC_KEY.to_string());
+            return Err(format!("model {id} is not available in omp"));
+        }
+        let previous_choice = self.host.chosen_key();
+        self.host
+            .set_chosen_key(Some((provider.to_string(), model_id.to_string())));
+        let errors_before: Vec<(String, String)> = session.probe(error_lines)?;
+        let marker = format!("Session-only model: {id}");
+        session.send_event(json!({ "ev": "activate", "sf": picker.sf, "id": picker.id, "item": id }));
+        let outcome = {
+            let marker = marker.clone();
+            let name_before = name_before.clone();
+            let errors_before = errors_before.clone();
+            move |document: &TspDocument| -> Option<ModelOutcome> {
+                if let Some(error) = new_error_line(document, &errors_before) {
+                    return Some(ModelOutcome::Settled(Err(error)));
+                }
+                if find_picker(document).is_some() {
+                    return None;
+                }
+                let confirmed = status_toast_texts(document)
+                    .iter()
+                    .any(|text| text.contains(&marker));
+                let renamed = derive_composer_info(document).and_then(|info| info.model_name);
+                let changed = renamed.is_some() && renamed != name_before;
+                if confirmed || changed {
+                    return Some(ModelOutcome::Settled(Ok(())));
+                }
+                compaction_in_progress(document).then_some(ModelOutcome::Compacting)
+            }
+        };
+        let settle = {
+            let outcome = outcome.clone();
+            move |document: &TspDocument| match outcome(document) {
+                Some(ModelOutcome::Settled(result)) => Some(ModelOutcome::Settled(result)),
+                _ => None,
+            }
+        };
+        let first = session.wait_for(
+            outcome,
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            &format!("omp did not confirm switching to {id}"),
+        );
+        let settled = match first {
+            Ok(ModelOutcome::Settled(result)) => result,
+            Ok(ModelOutcome::Compacting) => match session.wait_for(
+                settle,
+                Duration::from_millis(COMPACT_TIMEOUT_MS),
+                &format!("omp did not finish compacting before switching to {id}"),
+            ) {
+                Ok(ModelOutcome::Settled(result)) => result,
+                _ => Err(format!("omp did not finish compacting before switching to {id}")),
+            },
+            Err(error) => Err(error),
+        };
+        match settled {
+            Ok(()) => {
+                self.host.sync_composer();
+                Ok(())
+            }
+            Err(error) => {
+                // 别的错误（没有 key 等）选择器可能还开着：关掉它，别挡着输入框。
+                self.host.set_chosen_key(previous_choice);
+                if session.probe(|document| find_picker(document).is_some()).unwrap_or(false) {
+                    session.send_keys(ESC_KEY.to_string());
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// 切思考强度：反复点 omp 的思考强度节点（action `thinking.cycle` = ⇧⇥）直到显示目标级别。
+    /// omp 按模型支持的级别循环，转满一圈还没有就是这个模型不支持：这一圈看到的档位交给宿主改正界面的档位列表。
+    pub fn set_thinking_level(&self, level: &str) -> Result<(), String> {
+        if !THINKING_LEVELS.contains(&level) {
+            return Err(format!("unknown thinking level {level}"));
+        }
+        let (targets, session) = self.composer_targets()?;
+        let effort = targets
+            .effort
+            .ok_or_else(|| "omp's thinking effort control is not available".to_string())?;
+        let start = self.host.composer_info().and_then(|info| info.effort);
+        if start.as_deref() == Some(level) {
+            return Ok(());
+        }
+        let mut seen: Vec<String> = start.iter().cloned().collect();
+        let mut shown = start.clone();
+        for _ in 0..MAX_THINKING_CYCLES {
+            let before = shown.clone();
+            session.send_event(
+                json!({ "ev": "action", "sf": targets.sf, "id": effort, "act": ACTION_CYCLE_THINKING }),
+            );
+            let check = move |document: &TspDocument| {
+                let current = derive_composer_info(document).and_then(|info| info.effort);
+                match current {
+                    Some(current) if Some(&current) != before.as_ref() => Some(current),
+                    _ => None,
+                }
+            };
+            shown = Some(session.wait_for(
+                check,
+                Duration::from_millis(CONFIRM_TIMEOUT_MS),
+                "omp did not change the thinking effort",
+            )?);
+            if shown.as_deref() == Some(level) {
+                self.host.sync_composer();
+                return Ok(());
+            }
+            if shown == start {
+                break;
+            }
+            if let Some(current) = &shown {
+                if !seen.contains(current) {
+                    seen.push(current.clone());
+                }
+            }
+        }
+        // 转回了起点 = 看全了这一圈；起点读不到时转满步数也算。
+        let levels: Vec<String> = seen
+            .iter()
+            .filter(|text| THINKING_LEVELS.contains(&text.as_str()))
+            .cloned()
+            .collect();
+        log::warn!(
+            "thinking level {level} is not in omp's cycle for this model: {}",
+            seen.join(", ")
+        );
+        self.host.set_observed_thinking_levels(levels);
+        Err(format!(
+            "thinking level {level} is not available for this model (omp offers: {})",
+            seen.join(", ")
+        ))
+    }
+
+    /// `/fast on|off`。模型不支持时 omp 的 toast 原文作为错误抛出。
+    pub fn set_fast_mode(&self, enabled: bool) -> Result<(), String> {
+        if enabled && self.host.composer_info().is_some_and(|info| info.fast) {
+            return Ok(());
+        }
+        self.run_slash(
+            if enabled { "/fast on" } else { "/fast off" },
+            Some(if enabled { fast_enabled_toast } else { fast_disabled_toast }),
+        )?;
+        self.host.sync_composer();
+        Ok(())
+    }
+
+    /// `/slow on|off`。omp 的界面上没有慢速模式的状态节点，状态按它的 toast（"Slow mode on: …" / "Slow mode off: …"）记。
+    pub fn set_slow_mode(&self, enabled: bool) -> Result<(), String> {
+        let text = self.run_slash(
+            if enabled { "/slow on" } else { "/slow off" },
+            Some(slow_mode_toast),
+        )?;
+        self.host.set_slow_enabled(slow_mode_enabled(&text) == Some(true));
+        Ok(())
+    }
+
+    /// `/compact`：成功 = main 里新增 `omp.compaction` 分隔，失败 = 新增 "Error: Compaction failed: …"（原文抛出）。
+    pub fn compact(&self) -> Result<(), String> {
+        self.run_compaction("/compact")
+    }
+
+    /// `/handoff`：总结会话成交接文档并就地压缩，结局的判定和 `/compact` 相同。
+    pub fn handoff(&self) -> Result<(), String> {
+        self.run_compaction("/handoff")
+    }
+
+    fn run_compaction(&self, text: &str) -> Result<(), String> {
+        self.host.start()?;
+        let target = self.host.await_composer()?;
+        let session = self
+            .host
+            .session()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        let before = session.probe(compaction_mark)?;
+        session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
+        let check = move |document: &TspDocument| compaction_outcome(document, &before);
+        let outcome = session.wait_for(
+            check,
+            Duration::from_millis(COMPACT_TIMEOUT_MS),
+            &format!("omp did not finish {text}"),
+        )?;
+        match outcome {
+            CompactionOutcome::Ok => Ok(()),
+            CompactionOutcome::Failed(error) => Err(error),
+        }
+    }
+
+    /// 运行中按空提交（CLI 再按一次 Enter）：omp 中断并消费排队消息。没有排队 / 不在跑时什么也不做。
+    pub fn submit_queued_messages(&self) -> Result<(), String> {
+        if !self.host.working() {
+            return Ok(());
+        }
+        self.host.start()?;
+        let session = self
+            .host
+            .session()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        let target = session.probe(|document| {
+            if !has_queued_messages(document) || composer_focused(document) {
+                return None;
+            }
+            if pending_image_count(document) > 0 {
+                return None;
+            }
+            let editor = find_composer_editor(document)?;
+            // 有草稿时提交会把草稿也发出去：只有输入框空着才提交。
+            editor.text.is_empty().then_some((editor.sf, editor.id))
+        })?;
+        let Some((sf, id)) = target else {
+            return Ok(());
+        };
+        session.send_event(json!({ "ev": "action", "sf": sf, "id": id, "act": "submit" }));
+        session.wait_for(
+            |document| (!has_queued_messages(document)).then_some(true),
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            "omp has not confirmed delivery of the queued messages; check the task before sending again",
+        )?;
+        Ok(())
+    }
+
+    /// 会话级斜杠命令：发 `text`，等 omp 的状态 toast，返回它的原文。
+    /// `success` 给定时只认满足它的 toast，出现新的、不满足的 toast 就当失败（原文抛出）。
+    pub fn run_session_command(&self, text: &str, success: Option<ToastTest>) -> Result<String, String> {
+        self.run_slash(text, success)
+    }
+
+    fn run_slash(&self, text: &str, success: Option<ToastTest>) -> Result<String, String> {
+        self.host.start()?;
+        let target = self.host.await_composer()?;
+        let session = self
+            .host
+            .session()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        let before = session.probe(status_toast_texts)?;
+        session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
+        let check = {
+            let before = before.clone();
+            move |document: &TspDocument| -> Option<SlashOutcome> {
+                let texts = status_toast_texts(document);
+                if let Some(success) = success {
+                    if let Some(hit) = texts.iter().find(|candidate| success(candidate)) {
+                        return Some(SlashOutcome::Hit(hit.clone()));
+                    }
+                }
+                match fresh_toast_texts(document, &before) {
+                    Some(fresh) if success.is_some() => Some(SlashOutcome::Failed(fresh)),
+                    Some(fresh) => Some(SlashOutcome::Hit(fresh)),
+                    None => None,
+                }
+            }
+        };
+        match session.wait_for(
+            check,
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            &format!("omp did not confirm {text}"),
+        )? {
+            SlashOutcome::Hit(text) => Ok(text),
+            SlashOutcome::Failed(error) => Err(error),
+        }
+    }
+
+    /// 成功时 omp 不发 toast、出错才发的会话命令（`/jobs kill`、`/retry`）：观察 1.5 秒，没出现新 toast 算成功。
+    pub fn run_quiet_command(&self, text: &str) -> Result<String, String> {
+        self.host.start()?;
+        let target = self.host.await_composer()?;
+        let session = self
+            .host
+            .session()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        let before = session.probe(status_toast_texts)?;
+        session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
+        let deadline = Instant::now() + Duration::from_millis(QUIET_SETTLE_MS);
+        loop {
+            let fresh = session.probe({
+                let before = before.clone();
+                move |document| fresh_toast_texts(document, &before)
+            })?;
+            if let Some(fresh) = fresh {
+                return Err(fresh);
+            }
+            if Instant::now() >= deadline {
+                return Ok(String::new());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// `TaskCommand` → omp 的 `/命令` 文本，按命令的结局等不同的信号；返回 omp 的 toast 原文（没有时为空串）。
+    pub fn run_task_command(&self, cmd: &Value) -> Result<String, String> {
+        let text = task_command_text(cmd)?;
+        match cmd.get("kind").and_then(Value::as_str).unwrap_or_default() {
+            "compact" => {
+                self.compact()?;
+                Ok(String::new())
+            }
+            "handoff" => {
+                self.handoff()?;
+                Ok(String::new())
+            }
+            "todo" => self.run_todo_command(&text),
+            // 成功时 omp 没有 toast，只有出错才发。
+            "jobsKill" | "retry" => self.run_quiet_command(&text),
+            _ => {
+                let reply = self.run_session_command(&text, None)?;
+                // 用户在斜杠菜单里跑 `/slow on|off` 时状态也跟上（omp 没有慢速模式的状态节点）。
+                if let Some(on) = slow_mode_enabled(&reply) {
+                    self.host.set_slow_enabled(on);
+                }
+                Ok(reply)
+            }
+        }
+    }
+
+    /// `/todo <动词>`：成功 = 一条新的状态 toast，失败 = 对话里新增一行 `Error: …`（原文抛出）。
+    fn run_todo_command(&self, text: &str) -> Result<String, String> {
+        self.host.start()?;
+        let target = self.host.await_composer()?;
+        let session = self
+            .host
+            .session()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        let toasts_before = session.probe(status_toast_texts)?;
+        let errors_before = session.probe(error_lines)?;
+        session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
+        let check = move |document: &TspDocument| -> Option<Result<String, String>> {
+            if let Some(error) = new_error_line(document, &errors_before) {
+                return Some(Err(error));
+            }
+            fresh_toast_texts(document, &toasts_before).map(Ok)
+        };
+        session.wait_for(
+            check,
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            &format!("omp did not confirm {text}"),
+        )?
+    }
+
+    /// omp 现算的上下文构成：点输入框上的上下文 meter（action `status.context`），读完点报告的 Close。
+    /// 没有进程、输入框被提问 / 审批占着时为 None。
+    pub fn read_context(&self) -> Result<Option<ContextReport>, String> {
+        let Some(opened) = self.open_context_report()? else {
+            return Ok(None);
+        };
+        self.close_context_report(&opened)?;
+        Ok(Some(opened.shown.report))
+    }
+
+    /// /context 的分类详情：报告打开后逐个分类 activate，读分类视图里的条目预览，再 Back 回概览；最后关报告。
+    pub fn read_context_detail(&self) -> Result<Option<ContextDetail>, String> {
+        let Some(opened) = self.open_context_report()? else {
+            return Ok(None);
+        };
+        let OpenedContext { session, shown } = opened;
+        let mut categories = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(DETAIL_BUDGET_MS);
+        if let Some(overview) = &shown.overview {
+            for (index, row) in shown.report.rows.iter().enumerate() {
+                if row.key == "free" || row.key == "buffer" || row.tokens == 0 {
+                    continue;
+                }
+                let Some(item) = overview.items.get(index) else {
+                    continue;
+                };
+                session.send_event(
+                    json!({ "ev": "activate", "sf": shown.sf, "id": overview.id, "item": item }),
+                );
+                let Ok(view) = session.wait_for(
+                    find_context_category,
+                    Duration::from_millis(CONFIRM_TIMEOUT_MS),
+                    "omp did not open the context category",
+                ) else {
+                    break;
+                };
+                let entries = expand_context_entries(&session, &view, deadline);
+                categories.push(ContextDetailCategory {
+                    key: row.key.clone(),
+                    label: row.label.clone(),
+                    tokens: row.tokens,
+                    entries,
+                });
+                let Some(back) = &view.back else {
+                    break;
+                };
+                session.send_event(json!({ "ev": "action", "sf": view.sf, "id": back.id, "act": back.act }));
+                if session
+                    .wait_for(
+                        find_context_report,
+                        Duration::from_millis(CONFIRM_TIMEOUT_MS),
+                        "omp did not return to the context overview",
+                    )
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }
+        self.close_context_report(&OpenedContext {
+            session,
+            shown: shown.clone(),
+        })?;
+        Ok(Some(ContextDetail {
+            report: shown.report,
+            categories,
+        }))
+    }
+
+    fn open_context_report(&self) -> Result<Option<OpenedContext>, String> {
+        self.host.start()?;
+        let session = self
+            .host
+            .session()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        let Some(targets) = session.probe(|document| {
+            // 全屏面板、提问 / 审批、Agent Hub 盖着时报告会盖住它们：读不到。
+            if live_screen_open(document) || agent_hub_open(document) {
+                return None;
+            }
+            let info = crate::tsp::task_status::derive_task_status(document);
+            if info.ask.is_some() {
+                return None;
+            }
+            find_composer_targets(document)
+        })? else {
+            return Ok(None);
+        };
+        let Some(context) = targets.context else {
+            return Ok(None);
+        };
+        session.send_event(
+            json!({ "ev": "action", "sf": targets.sf, "id": context, "act": ACTION_CONTEXT_REPORT }),
+        );
+        let shown = session.wait_for(
+            find_context_report,
+            Duration::from_millis(PICKER_TIMEOUT_MS),
+            "omp did not show its context report",
+        )?;
+        Ok(Some(OpenedContext { session, shown }))
+    }
+
+    fn close_context_report(&self, opened: &OpenedContext) -> Result<(), String> {
+        let close = opened
+            .shown
+            .close
+            .as_ref()
+            .ok_or_else(|| "omp's context report has no Close button".to_string())?;
+        opened.session.send_event(
+            json!({ "ev": "action", "sf": opened.shown.sf, "id": close.id, "act": close.act }),
+        );
+        opened.session.wait_for(
+            |document| (!has_context_viewer(document)).then_some(true),
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            "omp did not close its context report",
+        )?;
+        Ok(())
+    }
+}
+
+enum ModelOutcome {
+    Settled(Result<(), String>),
+    Compacting,
+}
+
+enum SlashOutcome {
+    Hit(String),
+    Failed(String),
+}
+
+struct OpenedContext {
+    session: Arc<TspSession>,
+    shown: OmpContextReport,
+}
+
+fn fast_enabled_toast(text: &str) -> bool {
+    text.starts_with("Fast mode enabled")
+}
+
+fn fast_disabled_toast(text: &str) -> bool {
+    text.starts_with("Fast mode disabled")
+}
+
+fn slow_mode_toast(text: &str) -> bool {
+    text.starts_with("Slow mode on") || text.starts_with("Slow mode off")
+}
+
+/// "Slow mode on: …" → Some(true)，"Slow mode off: …" → Some(false)。
+fn slow_mode_enabled(text: &str) -> Option<bool> {
+    if text.starts_with("Slow mode on") {
+        Some(true)
+    } else if text.starts_with("Slow mode off") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// omp 自己冒出来、和刚发的命令无关的状态 toast：新进程起来约一秒后的 MCP 挂载通知、后台作业结束。
+fn is_ambient_toast(text: &str) -> bool {
+    text.starts_with("xdev: ") || (text.starts_with("Background task ") && text.ends_with(" completed"))
+}
+
+/// 发送后新出现的、不是 omp 自发通知的状态 toast。
+fn fresh_toast_texts(document: &TspDocument, before: &[String]) -> Option<String> {
+    status_toast_texts(document)
+        .into_iter()
+        .find(|text| !before.contains(text) && !is_ambient_toast(text))
+}
+
+// ───── 错误行、压缩结局 ─────
+
+fn notice_text(surface: &DocSurface, node: &DocNode) -> String {
+    node.c
+        .iter()
+        .filter_map(|id| surface.nodes.get(id))
+        .filter(|child| child.k == "text")
+        .map(plain_text)
+        .collect()
+}
+
+/// 文档里所有 omp 错误行（文档顺序）：`<surface>/<节点 id>` → 文字。
+fn error_lines(document: &TspDocument) -> Vec<(String, String)> {
+    let mut lines = Vec::new();
+    for surface in live_surfaces(document) {
+        for node in tree_nodes(surface, &surface.id) {
+            if node.k == "row" && node.role() == Some(NOTICE_ERROR_ROLE) {
+                let text = notice_text(surface, node);
+                if !text.is_empty() {
+                    lines.push((format!("{}/{}", surface.id, node.id), text));
+                }
+                continue;
+            }
+            if node.k != "text" {
+                continue;
+            }
+            let Some(spans) = node.p.get("spans").and_then(Value::as_array) else {
+                continue;
+            };
+            let text: String = spans
+                .iter()
+                .filter_map(|span| span.get("t").and_then(Value::as_str))
+                .collect();
+            let is_error = spans.iter().any(|span| {
+                span.get("s")
+                    .and_then(Value::as_str)
+                    .is_some_and(|style| style.split_whitespace().any(|word| word == "error"))
+            });
+            if is_error && text.starts_with("Error: ") {
+                lines.push((format!("{}/{}", surface.id, node.id), text));
+            }
+        }
+    }
+    lines
+}
+
+/// `before` 里没有的第一条错误文字。
+fn new_error_line(document: &TspDocument, before: &[(String, String)]) -> Option<String> {
+    error_lines(document)
+        .into_iter()
+        .find(|(key, _)| !before.iter().any(|(known, _)| known == key))
+        .map(|(_, text)| text)
+}
+
+/// 发 `/compact` 之前文档里已经有的压缩分隔和错误（按节点 id），之后只看新增的。
+#[derive(Clone)]
+struct CompactionMark {
+    sections: Vec<String>,
+    errors: Vec<String>,
+}
+
+enum CompactionOutcome {
+    Ok,
+    Failed(String),
+}
+
+fn compaction_mark(document: &TspDocument) -> CompactionMark {
+    let mut sections = Vec::new();
+    for surface in live_surfaces(document) {
+        for node in tree_nodes(surface, &surface.id) {
+            if node.k == "section" && node.p.get("role").and_then(Value::as_str) == Some("omp.compaction") {
+                sections.push(format!("{}/{}", surface.id, node.id));
+            }
+        }
+    }
+    let errors = error_lines(document)
+        .into_iter()
+        .filter(|(_, text)| compaction_failure(text))
+        .map(|(key, _)| key)
+        .collect();
+    CompactionMark { sections, errors }
+}
+
+fn compaction_failure(text: &str) -> bool {
+    let text = text.strip_prefix("Error: ").unwrap_or(text);
+    text.starts_with("Compaction failed") || text.starts_with("Handoff failed")
+}
+
+fn compaction_outcome(document: &TspDocument, before: &CompactionMark) -> Option<CompactionOutcome> {
+    for (key, text) in error_lines(document) {
+        if compaction_failure(&text) && !before.errors.contains(&key) {
+            return Some(CompactionOutcome::Failed(text));
+        }
+    }
+    for surface in live_surfaces(document) {
+        for node in tree_nodes(surface, &surface.id) {
+            if node.k == "section" && node.p.get("role").and_then(Value::as_str) == Some("omp.compaction") {
+                let key = format!("{}/{}", surface.id, node.id);
+                if !before.sections.contains(&key) {
+                    return Some(CompactionOutcome::Ok);
+                }
+            }
+        }
+    }
+    None
+}
+
+// ───── /context 报告 ─────
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextReportRow {
+    pub key: String,
+    pub label: String,
+    pub tokens: u64,
+}
+
+/// omp 现算的上下文构成（点输入框上的上下文 meter 弹出的报告），行序照 omp。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextReport {
+    pub rows: Vec<ContextReportRow>,
+    pub used: u64,
+    pub window: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextDetailEntry {
+    pub label: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextDetailCategory {
+    pub key: String,
+    pub label: String,
+    pub tokens: u64,
+    pub entries: Vec<ContextDetailEntry>,
+}
+
+/// /context 的展开详情。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ContextDetail {
+    pub report: ContextReport,
+    pub categories: Vec<ContextDetailCategory>,
+}
+
+#[derive(Clone, Debug)]
+struct Action {
+    id: String,
+    act: String,
+}
+
+#[derive(Clone, Debug)]
+struct ContextOverview {
+    id: String,
+    items: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+struct OmpContextReport {
+    sf: String,
+    close: Option<Action>,
+    report: ContextReport,
+    overview: Option<ContextOverview>,
+}
+
+#[derive(Clone, Debug)]
+struct ContextCategoryView {
+    sf: String,
+    entries: Vec<ContextEntry>,
+    back: Option<Action>,
+    close: Option<Action>,
+}
+
+#[derive(Clone, Debug)]
+struct ContextEntry {
+    label: String,
+    text: String,
+    truncated: bool,
+    open: Option<Action>,
+}
+
+#[derive(Clone, Debug)]
+struct ContextEntryView {
+    sf: String,
+    label: String,
+    text: String,
+    back: Option<Action>,
+    close: Option<Action>,
+}
+
+struct ParsedRows {
+    rows: Vec<ContextReportRow>,
+    used: Option<u64>,
+    overview: Option<ContextOverview>,
+}
+
+fn last_segment(id: &str) -> String {
+    id.rsplit('/').next().unwrap_or(id).to_string()
+}
+
+/// omp 18.13 的连字符 id 换成 18.12 的写法（`built-in-tools` -> `builtInTools`）。
+fn camel_case(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    let mut upper = false;
+    for ch in id.chars() {
+        if ch == '-' {
+            upper = true;
+            continue;
+        }
+        if upper {
+            if ch.is_ascii_lowercase() {
+                out.push(ch.to_ascii_uppercase());
+            } else {
+                out.push('-');
+                out.push(ch);
+            }
+            upper = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// spans（或直接是字符串）连成纯文字；`skip_first` 用来去掉 `■ ` 色块。
+fn spans_slice_text(value: Option<&Value>, skip_first: bool) -> String {
+    let Some(value) = value else {
+        return String::new();
+    };
+    if let Some(text) = value.as_str() {
+        return text.to_string();
+    }
+    let Some(list) = value.as_array() else {
+        return String::new();
+    };
+    let list = if skip_first && list.len() > 1 { &list[1..] } else { &list[..] };
+    list.iter()
+        .filter_map(|span| span.get("t").and_then(Value::as_str))
+        .collect()
+}
+
+fn node_text(node: &DocNode) -> String {
+    match node.p.get("spans") {
+        Some(spans) if spans.is_array() => spans_slice_text(Some(spans), false),
+        _ => node.p.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
+    }
+}
+
+fn action_of(node: &DocNode, key: &str) -> Option<Action> {
+    let act = node
+        .p
+        .get("actions")
+        .and_then(Value::as_object)
+        .and_then(|actions| actions.get(key))
+        .and_then(Value::as_str)?;
+    Some(Action {
+        id: node.id.clone(),
+        act: act.to_string(),
+    })
+}
+
+fn button_action(surface: &DocSurface, root: &DocNode, label: &str) -> Option<Action> {
+    let node = find_node(surface, &root.id, |candidate| {
+        candidate.role() == Some(BUTTON_ROLE)
+            && (node_text(candidate).trim().to_lowercase() == label
+                || candidate
+                    .p
+                    .get("actions")
+                    .and_then(Value::as_object)
+                    .and_then(|actions| actions.get("click"))
+                    .and_then(Value::as_str)
+                    == Some(label))
+    })?;
+    action_of(node, "click")
+}
+
+fn descendants<'a>(surface: &'a DocSurface, root: &DocNode) -> Vec<&'a DocNode> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&str> = root.c.iter().rev().map(String::as_str).collect();
+    while let Some(id) = stack.pop() {
+        let Some(node) = surface.nodes.get(id) else {
+            continue;
+        };
+        out.push(node);
+        for child in node.c.iter().rev() {
+            stack.push(child);
+        }
+    }
+    out
+}
+
+/// 文档里 omp 的 /context 报告；没打开、行还没画全（没有剩余空间那一行）时为 None。
+fn find_context_report(document: &TspDocument) -> Option<OmpContextReport> {
+    for surface in live_surfaces(document) {
+        if !surface.nodes.contains_key("layer") {
+            continue;
+        }
+        let Some(overlay) = find_node(surface, "layer", |node| {
+            node.k == "overlay" && node.role() == Some(REPORT_ROLE)
+        }) else {
+            continue;
+        };
+        let Some(body) = find_node(surface, &overlay.id, |node| node.role() == Some(CONTEXT_ROLE)) else {
+            continue;
+        };
+        let parsed = cat_rows(surface, body).or_else(|| list_rows(surface, body))?;
+        if !parsed.rows.iter().any(|row| row.key == "free") {
+            continue;
+        }
+        let used = parsed
+            .used
+            .unwrap_or_else(|| parsed.rows.iter().filter(|row| !is_non_category(&row.key)).map(|row| row.tokens).sum());
+        let reserved: u64 = parsed
+            .rows
+            .iter()
+            .filter(|row| is_non_category(&row.key))
+            .map(|row| row.tokens)
+            .sum();
+        let total = used + reserved;
+        let close = find_node(surface, &overlay.id, |node| node.role() == Some(BUTTON_ROLE))
+            .and_then(|button| action_of(button, "click"));
+        return Some(OmpContextReport {
+            sf: surface.id.clone(),
+            close,
+            report: ContextReport {
+                rows: parsed.rows,
+                used,
+                window: (total > used).then_some(total),
+            },
+            overview: parsed.overview,
+        });
+    }
+    None
+}
+
+fn is_non_category(key: &str) -> bool {
+    key == "free" || key == "buffer"
+}
+
+/// omp 18.12：`omp.context.cats` 下的行，title 里是精确的 token 数。
+fn cat_rows(surface: &DocSurface, body: &DocNode) -> Option<ParsedRows> {
+    let cats = find_node(surface, &body.id, |node| node.role() == Some(CATS_ROLE))?;
+    let re = Regex::new(r"^(.+) · ([\d,]+) tokens$").ok()?;
+    let mut rows = Vec::new();
+    let mut items = Vec::new();
+    for id in &cats.c {
+        let Some(node) = surface.nodes.get(id) else {
+            continue;
+        };
+        let Some(role) = node.role() else {
+            continue;
+        };
+        if role != ROW_ROLE && !role.starts_with("omp.context.cat.") {
+            continue;
+        }
+        let Some(title) = node.p.get("title").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(caps) = re.captures(title) else {
+            continue;
+        };
+        let Ok(tokens) = caps[2].replace(',', "").parse::<u64>() else {
+            continue;
+        };
+        let key = last_segment(&node.id);
+        rows.push(ContextReportRow {
+            key: key.clone(),
+            label: caps[1].to_string(),
+            tokens,
+        });
+        items.push(key);
+    }
+    Some(ParsedRows {
+        rows,
+        used: None,
+        overview: Some(ContextOverview {
+            id: cats.id.clone(),
+            items,
+        }),
+    })
+}
+
+/// omp 18.13：`…/categories` 列表的 item，value 是 `3.1K · 0.3%` 这样的缩写。
+fn list_rows(surface: &DocSurface, body: &DocNode) -> Option<ParsedRows> {
+    let list = find_node(surface, &body.id, |node| {
+        node.k == "list" && node.id.ends_with(CATEGORIES_SUFFIX)
+    })?;
+    let mut rows = Vec::new();
+    let mut items = Vec::new();
+    for id in &list.c {
+        let Some(node) = surface.nodes.get(id) else {
+            continue;
+        };
+        if node.k != "item" {
+            continue;
+        }
+        let label = spans_slice_text(node.p.get("label"), true).trim().to_string();
+        let value = spans_slice_text(node.p.get("value"), false);
+        let Some(tokens) = value.split(" · ").next().and_then(super::composer::parse_token_count) else {
+            continue;
+        };
+        if label.is_empty() {
+            continue;
+        }
+        let key = camel_case(&last_segment(&node.id));
+        rows.push(ContextReportRow {
+            key: key.clone(),
+            label,
+            tokens,
+        });
+        items.push(key);
+    }
+    let used = find_node(surface, &body.id, |node| node.role() == Some(USED_ROLE)).and_then(|node| {
+        node.p
+            .get("spans")
+            .and_then(Value::as_array)
+            .and_then(|spans| spans.first())
+            .and_then(|span| span.get("t"))
+            .and_then(Value::as_str)
+            .and_then(super::composer::parse_token_count)
+    });
+    Some(ParsedRows {
+        rows,
+        used,
+        overview: Some(ContextOverview {
+            id: list.id.clone(),
+            items,
+        }),
+    })
+}
+
+/// /context 查看器根（概览、分类、单条三种状态都有）。
+fn context_viewer<'a>(document: &'a TspDocument) -> Option<(&'a DocSurface, &'a DocNode)> {
+    for surface in live_surfaces(document) {
+        if !surface.nodes.contains_key("layer") {
+            continue;
+        }
+        if let Some(root) = find_node(surface, "layer", |node| node.role() == Some(CONTEXT_ROLE)) {
+            return Some((surface, root));
+        }
+    }
+    None
+}
+
+fn has_context_viewer(document: &TspDocument) -> bool {
+    context_viewer(document).is_some()
+}
+
+/// 分类视图里的条目：`…/entries` 列表里的 `col`（head + preview）；一类只有一条时 omp 直接打开单条。
+fn find_context_category(document: &TspDocument) -> Option<ContextCategoryView> {
+    let (surface, root) = context_viewer(document)?;
+    if let Some(list) = find_node(surface, &root.id, |node| {
+        node.k == "list" && node.id.ends_with("/entries")
+    }) {
+        let mut entries = Vec::new();
+        for node in descendants(surface, list) {
+            if node.k != "col" {
+                continue;
+            }
+            let texts: Vec<&DocNode> = node
+                .c
+                .iter()
+                .filter_map(|id| surface.nodes.get(id))
+                .filter(|child| child.k == "text")
+                .collect();
+            let head = texts.iter().find(|text| text.id.ends_with("/head")).copied();
+            let preview = texts.iter().find(|text| text.id.ends_with("/preview")).copied();
+            let hint = texts.iter().find(|text| text.id.ends_with("/hint")).copied();
+            if head.is_none() && preview.is_none() {
+                continue;
+            }
+            let label = head.map(|head| entry_label(&node_text(head))).unwrap_or_default();
+            let body = match preview {
+                Some(preview) => clean_entry_text(&node_text(preview)),
+                None => texts
+                    .iter()
+                    .filter(|text| {
+                        head.is_none_or(|head| head.id != text.id)
+                            && hint.is_none_or(|hint| hint.id != text.id)
+                    })
+                    .map(|text| clean_entry_text(&node_text(text)))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            };
+            let open = action_of(node, "dblclick");
+            if body.is_empty() && open.is_none() && head.is_none() {
+                continue;
+            }
+            let truncated = hint.is_some_and(|hint| {
+                let text = node_text(hint).to_lowercase();
+                text.contains("more") || text.contains("view content")
+            }) || (body.is_empty() && open.is_some());
+            entries.push(ContextEntry {
+                label: if label.is_empty() { "Content".into() } else { label },
+                text: if body.is_empty() {
+                    head.map(|head| node_text(head)).unwrap_or_default()
+                } else {
+                    body
+                },
+                truncated,
+                open,
+            });
+        }
+        return Some(ContextCategoryView {
+            sf: surface.id.clone(),
+            entries,
+            back: button_action(surface, root, "back"),
+            close: button_action(surface, root, "close"),
+        });
+    }
+    // 一类只有一条：omp 直接进入单条视图，没有 entries 列表。
+    let back = button_action(surface, root, "back")?;
+    let texts: Vec<String> = descendants(surface, root)
+        .into_iter()
+        .filter(|node| node.k == "text")
+        .map(|node| node_text(node).trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect();
+    if texts.is_empty() {
+        return None;
+    }
+    Some(ContextCategoryView {
+        sf: surface.id.clone(),
+        entries: vec![ContextEntry {
+            label: entry_label(&texts[0]),
+            text: texts[1..].join("\n\n"),
+            truncated: false,
+            open: None,
+        }],
+        back: Some(back),
+        close: button_action(surface, root, "close"),
+    })
+}
+
+/// 单条视图（分类里的一条被 `open-entry` 打开后）：`entry-<id>` 那个 col 下的全部文字。
+fn find_context_entry(document: &TspDocument) -> Option<ContextEntryView> {
+    let (surface, root) = context_viewer(document)?;
+    let entry = descendants(surface, root).into_iter().find(|node| {
+        node.k == "col" && (node.id.starts_with("entry-") || node.id.contains("/entry-"))
+    })?;
+    let mut lines = Vec::new();
+    for child in &entry.c {
+        collect_entry_lines(surface, child, &mut lines);
+    }
+    let text = lines.join("\n").trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    Some(ContextEntryView {
+        sf: surface.id.clone(),
+        label: entry_label(lines.first().map(String::as_str).unwrap_or_default()),
+        text,
+        back: button_action(surface, root, "back"),
+        close: button_action(surface, root, "close"),
+    })
+}
+
+fn collect_entry_lines(surface: &DocSurface, id: &str, lines: &mut Vec<String>) {
+    let Some(node) = surface.nodes.get(id) else {
+        return;
+    };
+    if node.k == "text" {
+        let text = clean_entry_text(&node_text(node));
+        if !text.is_empty() {
+            lines.push(text);
+        }
+        return;
+    }
+    // 按钮文案（Back / Close / Copy）不算条目正文。
+    if node.k == "button" || node.role() == Some(BUTTON_ROLE) {
+        return;
+    }
+    for child in &node.c {
+        collect_entry_lines(surface, child, lines);
+    }
+}
+
+/// `[System Block 1] 3,623 tokens` / `[X] 1 token` → 方括号里的名称；别的标题原样。
+fn entry_label(text: &str) -> String {
+    let text = text.trim();
+    let re = Regex::new(r"^\[(.+?)\]\s+[\d,]+ tokens?$").ok();
+    match re.and_then(|re| re.captures(text)) {
+        Some(caps) => caps[1].to_string(),
+        None => text.to_string(),
+    }
+}
+
+/// omp 的条目预览缩进两格：去掉每行开头的两个空格，保留换行。
+fn clean_entry_text(text: &str) -> String {
+    text.lines()
+        .map(|line| line.strip_prefix("  ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+fn expand_context_entries(
+    session: &TspSession,
+    view: &ContextCategoryView,
+    deadline: Instant,
+) -> Vec<ContextDetailEntry> {
+    let mut entries = Vec::new();
+    for entry in &view.entries {
+        let Some(open) = &entry.open else {
+            entries.push(preview_entry(entry));
+            continue;
+        };
+        if !entry.truncated || Instant::now() >= deadline {
+            entries.push(preview_entry(entry));
+            continue;
+        }
+        session.send_event(json!({ "ev": "action", "sf": view.sf, "id": open.id, "act": open.act }));
+        match session.wait_for(
+            find_context_entry,
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            "omp did not open the context entry",
+        ) {
+            Ok(full) => {
+                let clipped = full.text.chars().count() > DETAIL_TEXT_MAX_CHARS;
+                let text = if clipped {
+                    format!(
+                        "{}\n…",
+                        full.text.chars().take(DETAIL_TEXT_MAX_CHARS).collect::<String>()
+                    )
+                } else {
+                    full.text.clone()
+                };
+                entries.push(ContextDetailEntry {
+                    label: entry.label.clone(),
+                    text,
+                    truncated: clipped,
+                });
+                let Some(back) = &full.back else {
+                    continue;
+                };
+                session.send_event(json!({ "ev": "action", "sf": full.sf, "id": back.id, "act": back.act }));
+                let _ = session.wait_for(
+                    find_context_category,
+                    Duration::from_millis(CONFIRM_TIMEOUT_MS),
+                    "omp did not return to the context category",
+                );
+            }
+            Err(_) => {
+                entries.push(ContextDetailEntry {
+                    label: entry.label.clone(),
+                    text: entry.text.clone(),
+                    truncated: true,
+                });
+                back_to_category(session);
+            }
+        }
+    }
+    entries
+}
+
+fn preview_entry(entry: &ContextEntry) -> ContextDetailEntry {
+    ContextDetailEntry {
+        label: entry.label.clone(),
+        text: entry.text.clone(),
+        truncated: entry.truncated,
+    }
+}
+
+/// 单条视图没退回分类视图时尽力退回去：后面的条目还得靠分类视图里的 open-entry。
+fn back_to_category(session: &TspSession) {
+    let Some((sf, back)) = session
+        .probe(|document| {
+            let category = find_context_category(document);
+            let entry = find_context_entry(document);
+            let back = category
+                .as_ref()
+                .and_then(|category| category.back.clone())
+                .or_else(|| entry.as_ref().and_then(|entry| entry.back.clone()))?;
+            let sf = category.map(|category| category.sf).or_else(|| entry.map(|entry| entry.sf))?;
+            Some((sf, back))
+        })
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    session.send_event(json!({ "ev": "action", "sf": sf, "id": back.id, "act": back.act }));
+    let _ = session.wait_for(
+        find_context_category,
+        Duration::from_millis(CONFIRM_TIMEOUT_MS),
+        "omp did not return to the context category",
+    );
+}
+
+// ───── TaskCommand → 斜杠文本 ─────
+
+/// `TaskCommand`（渲染进程已校验过的 JSON）→ omp 的 `/命令` 文本。不认识的命令明确报错。
+pub fn task_command_text(cmd: &Value) -> Result<String, String> {
+    let kind = cmd
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "task command needs a kind".to_string())?;
+    let text = |name: &str| -> Result<String, String> {
+        cmd.get(name)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("task command {kind} needs {name}"))
+    };
+    let flag = |name: &str| -> Result<bool, String> {
+        cmd.get(name)
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("task command {kind} needs {name}"))
+    };
+    Ok(match kind {
+        "toggle" => {
+            let name = text("name")?;
+            let slash = match name.as_str() {
+                "skillful" => "skillful",
+                "extendedContext" => "extended-context",
+                "computer" => "computer",
+                "advisor" => "advisor",
+                "fast" => "fast",
+                "slow" => "slow",
+                other => return Err(format!("unknown toggle {other}")),
+            };
+            format!("/{slash} {}", if flag("on")? { "on" } else { "off" })
+        }
+        "pin" => "/pin".into(),
+        "trace" => "/trace".into(),
+        "retry" => "/retry".into(),
+        "compact" => "/compact".into(),
+        "jobsKill" => {
+            let id = text("id")?;
+            if id.is_empty() || id.chars().any(char::is_control) {
+                return Err("task command jobsKill needs a job id".into());
+            }
+            format!("/jobs kill {id}")
+        }
+        "reloadPlugins" => "/reload-plugins".into(),
+        "dirs" => "/dirs".into(),
+        "addDir" => format!("/add-dir {}", line_arg(&text("path")?, "path")?),
+        "removeDir" => format!("/remove-dir {}", line_arg(&text("path")?, "path")?),
+        "modelPreset" => {
+            let op = text("op")?;
+            match op.as_str() {
+                "list" => "/modelpreset list".into(),
+                "save" | "switch" | "delete" => {
+                    format!("/modelpreset {op} {}", preset_name(&op, &text("name")?)?)
+                }
+                other => return Err(format!("unknown model preset op {other}")),
+            }
+        }
+        "browserMode" => {
+            let mode = text("mode")?;
+            if mode != "headless" && mode != "visible" {
+                return Err(format!("unknown browser mode {mode}"));
+            }
+            format!("/browser {mode}")
+        }
+        "prewalk" => match text("op")?.as_str() {
+            "arm" => "/prewalk".into(),
+            "restart" => "/prewalk restart".into(),
+            "off" => "/prewalk off".into(),
+            other => return Err(format!("unknown prewalk op {other}")),
+        },
+        "todo" => todo_text(cmd, kind)?,
+        "handoff" => "/handoff".into(),
+        "plan" => "/plan".into(),
+        "planReview" => "/plan-review".into(),
+        "vibe" => "/vibe".into(),
+        "loopStop" => "/loop".into(),
+        "loopStart" => loop_start_text(cmd)?,
+        other => return Err(format!("unknown task command {other}")),
+    })
+}
+
+fn line_arg(value: &str, label: &str) -> Result<String, String> {
+    if value.trim().is_empty() || value.chars().count() > 4096 || value.chars().any(char::is_control) {
+        return Err(format!("{label} must be a non-empty single-line string"));
+    }
+    Ok(value.to_string())
+}
+
+fn preset_name(op: &str, value: &str) -> Result<String, String> {
+    if op == "save" {
+        let re = Regex::new(r"^[A-Za-z][A-Za-z0-9_-]{0,99}$").expect("static regex");
+        if !re.is_match(value) {
+            return Err("preset name must start with a letter, then letters, digits, _ or -".into());
+        }
+        return Ok(value.to_string());
+    }
+    if value.is_empty()
+        || value.chars().count() > 200
+        || value.chars().any(|ch| ch.is_control())
+        || value.chars().any(|ch| ch.is_whitespace() && ch != ' ')
+        || value.starts_with(' ')
+        || value.ends_with(' ')
+        || value.contains("  ")
+    {
+        return Err("preset name must be words separated by single spaces".into());
+    }
+    Ok(value.to_string())
+}
+
+/// omp 把 `/todo append` 的参数按空白切成词（`"…"` 里的空白不切，`\` 转义下一个字符），所以阶段和任务整个加引号。
+fn quote_todo_word(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn todo_text(cmd: &Value, kind: &str) -> Result<String, String> {
+    let op = cmd
+        .get("op")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("task command {kind} needs op"))?;
+    match op {
+        "start" => {
+            let target = cmd
+                .get("target")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "task command todo start needs target".to_string())?;
+            Ok(format!("/todo start {}", line_arg(target.trim(), "target")?))
+        }
+        "append" => {
+            let task = cmd
+                .get("task")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "task command todo append needs task".to_string())?;
+            let task = quote_todo_word(line_arg(task.trim(), "task")?.as_str());
+            match cmd.get("phase").and_then(Value::as_str) {
+                Some(phase) => Ok(format!(
+                    "/todo append {} {task}",
+                    quote_todo_word(line_arg(phase.trim(), "phase")?.as_str())
+                )),
+                None => Ok(format!("/todo append {task}")),
+            }
+        }
+        "done" | "drop" | "rm" => match cmd.get("target").and_then(Value::as_str) {
+            Some(target) => Ok(format!("/todo {op} {}", line_arg(target.trim(), "target")?)),
+            None => Ok(format!("/todo {op}")),
+        },
+        other => Err(format!("unknown todo op {other}")),
+    }
+}
+
+fn loop_limit_ok(limit: &str) -> bool {
+    let re = Regex::new(r"^(?:\d{1,6}|(?:\d{1,6}[smh])+)$").expect("static regex");
+    re.is_match(limit)
+}
+
+/// omp 用 shell 的切词规则读 `--while` / `--until` 后面的命令：没有单引号时用单引号包，
+/// 有单引号时用双引号包并转义 `\` `"` `$` `` ` ``。
+fn quote_loop_command(command: &str) -> String {
+    if command.contains('\'') {
+        let mut escaped = String::with_capacity(command.len() + 2);
+        escaped.push('"');
+        for ch in command.chars() {
+            if matches!(ch, '\\' | '"' | '$' | '`') {
+                escaped.push('\\');
+            }
+            escaped.push(ch);
+        }
+        escaped.push('"');
+        escaped
+    } else {
+        format!("'{command}'")
+    }
+}
+
+fn loop_start_text(cmd: &Value) -> Result<String, String> {
+    let mut parts = vec!["/loop".to_string()];
+    let limit = cmd.get("limit").and_then(Value::as_str);
+    if let Some(limit) = limit {
+        if !loop_limit_ok(limit) {
+            return Err("limit must be a count (10) or a duration (90s, 10m, 1h30m)".into());
+        }
+        parts.push(limit.to_string());
+    }
+    if let Some(condition) = cmd.get("condition") {
+        let until = condition
+            .get("until")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "task command loopStart needs condition.until".to_string())?;
+        let command = condition
+            .get("command")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "task command loopStart needs condition.command".to_string())?;
+        let command = line_arg(command.trim(), "condition.command")?;
+        if command.chars().count() > 500 {
+            return Err("condition.command must be at most 500 characters".into());
+        }
+        parts.push(if until { "--until".into() } else { "--while".into() });
+        parts.push(quote_loop_command(&command));
+    }
+    if let Some(prompt) = cmd.get("prompt").and_then(Value::as_str) {
+        let prompt = line_arg(prompt.trim(), "prompt")?;
+        if prompt.starts_with('-') || (limit.is_none() && !cmd.get("condition").is_some_and(|c| !c.is_null()) && prompt.starts_with(|ch: char| ch.is_ascii_digit()))
+        {
+            return Err(
+                "prompt must not start with '-' (or with a digit when no count, duration or condition is given)"
+                    .into(),
+            );
+        }
+        parts.push(prompt);
+    }
+    Ok(parts.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn replay_lines(jsonl: &str, lines: usize) -> TspDocument {
+        let mut document = TspDocument::new();
+        for line in jsonl.lines().take(lines) {
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let Some(body) = value.get("body").cloned() else {
+                continue;
+            };
+            match value.get("verb").and_then(Value::as_str) {
+                Some("o") => {
+                    document.apply(&super::super::document::DocMessage::Open(body));
+                }
+                Some("f") => {
+                    document.apply(&super::super::document::DocMessage::Frame(body));
+                }
+                Some("x") => {
+                    document.apply(&super::super::document::DocMessage::Close(body));
+                }
+                _ => {}
+            }
+        }
+        document
+    }
+
+    fn replay(jsonl: &str) -> TspDocument {
+        replay_lines(jsonl, usize::MAX)
+    }
+
+    const CONTEXT_18_12: &str = include_str!("../../../fixtures/tsp/context-report.jsonl");
+    const CONTEXT_18_13: &str = include_str!("../../../fixtures/tsp/context-report-18.13.jsonl");
+    const COMPACT_OK: &str = include_str!("../../../fixtures/tsp/compact-ok.jsonl");
+    const COMPACT_ERROR: &str = include_str!("../../../fixtures/tsp/compact-error.jsonl");
+    const PICKER: &str = include_str!("../../../fixtures/tsp/picker.jsonl");
+
+    #[test]
+    fn reads_context_report_rows() {
+        let document = replay_lines(CONTEXT_18_12, 11);
+        assert!(has_context_viewer(&document));
+        let report = find_context_report(&document).expect("report");
+        assert_eq!(report.sf, "s:1");
+        assert!(report.close.is_some());
+        let row = |key: &str| {
+            report
+                .report
+                .rows
+                .iter()
+                .find(|row| row.key == key)
+                .unwrap_or_else(|| panic!("missing row {key}"))
+                .tokens
+        };
+        assert_eq!(row("systemPrompt"), 2_958);
+        assert_eq!(row("systemTools"), 4_543);
+        assert_eq!(row("skills"), 549);
+        assert_eq!(row("free"), 161_835);
+        assert_eq!(report.report.used, 2_958 + 4_543 + 115 + 549);
+        assert_eq!(report.report.window, Some(200_000));
+        let overview = report.overview.expect("overview");
+        assert!(overview.items.contains(&"free".to_string()));
+    }
+
+    #[test]
+    fn reads_context_report_18_13_rows() {
+        let document = replay_lines(CONTEXT_18_13, 10);
+        let report = find_context_report(&document).expect("report");
+        let key = |name: &str| report.report.rows.iter().any(|row| row.key == name);
+        assert!(key("systemPrompt"));
+        assert!(key("builtInTools"));
+        assert!(key("free"));
+        assert_eq!(report.report.used, 8_200);
+        assert!(report.report.window.is_some_and(|window| window > report.report.used));
+    }
+
+    #[test]
+    fn recognises_compaction_outcomes() {
+        let before = replay_lines(COMPACT_OK, 784);
+        let mark = compaction_mark(&before);
+        assert!(compaction_outcome(&before, &mark).is_none());
+        let after = replay_lines(COMPACT_OK, 785);
+        assert!(matches!(
+            compaction_outcome(&after, &mark),
+            Some(CompactionOutcome::Ok)
+        ));
+
+        let before = replay_lines(COMPACT_ERROR, 10);
+        let mark = compaction_mark(&before);
+        let after = replay_lines(COMPACT_ERROR, 11);
+        match compaction_outcome(&after, &mark) {
+            Some(CompactionOutcome::Failed(text)) => assert!(text.contains("Compaction failed")),
+            _ => panic!("expected a compaction failure"),
+        }
+    }
+
+    #[test]
+    fn maps_task_commands_to_slash_text() {
+        assert_eq!(
+            task_command_text(&json!({"kind":"toggle","name":"fast","on":true})).unwrap(),
+            "/fast on"
+        );
+        assert_eq!(
+            task_command_text(&json!({"kind":"toggle","name":"extendedContext","on":false})).unwrap(),
+            "/extended-context off"
+        );
+        assert_eq!(task_command_text(&json!({"kind":"compact"})).unwrap(), "/compact");
+        assert_eq!(task_command_text(&json!({"kind":"retry"})).unwrap(), "/retry");
+        assert_eq!(
+            task_command_text(&json!({"kind":"jobsKill","id":"bg_1"})).unwrap(),
+            "/jobs kill bg_1"
+        );
+        assert_eq!(
+            task_command_text(&json!({"kind":"addDir","path":"C:/work"})).unwrap(),
+            "/add-dir C:/work"
+        );
+        assert_eq!(
+            task_command_text(&json!({"kind":"todo","op":"append","phase":"Alpha","task":"do it"}))
+                .unwrap(),
+            "/todo append \"Alpha\" \"do it\""
+        );
+        assert_eq!(
+            task_command_text(&json!({"kind":"todo","op":"done"})).unwrap(),
+            "/todo done"
+        );
+        assert_eq!(
+            task_command_text(&json!({"kind":"loopStart","limit":"10","condition":{"until":true,"command":"echo ok"},"prompt":"go"}))
+                .unwrap(),
+            "/loop 10 --until 'echo ok' go"
+        );
+        assert_eq!(
+            task_command_text(&json!({"kind":"loopStart","condition":{"until":false,"command":"echo 'x'"}}))
+                .unwrap(),
+            "/loop --while \"echo 'x'\""
+        );
+        assert_eq!(
+            task_command_text(&json!({"kind":"modelPreset","op":"switch","name":"my preset"})).unwrap(),
+            "/modelpreset switch my preset"
+        );
+        assert!(task_command_text(&json!({"kind":"modelPreset","op":"save","name":"my preset"})).is_err());
+        assert!(task_command_text(&json!({"kind":"bogus"})).is_err());
+        assert!(task_command_text(&json!({"kind":"addDir","path":"  "})).is_err());
+        assert!(task_command_text(&json!({"kind":"toggle","name":"nope","on":true})).is_err());
+    }
+
+    #[test]
+    fn reads_context_category_and_entry_views() {
+        let mut document = TspDocument::new();
+        document.apply(&super::super::document::DocMessage::Open(
+            json!({"id":"s:1","mode":"inline","title":"omp","role":"omp.session"}),
+        ));
+        document.apply(&super::super::document::DocMessage::Frame(json!({
+            "sf":"s:1","s":1,
+            "ops":[["add","layer","s:1",null,{"id":"layer","k":"col","p":{}}]]
+        })));
+        document.apply(&super::super::document::DocMessage::Frame(json!({
+            "sf":"s:1","s":2,
+            "ops":[["add","ctx","layer",null,{
+                "id":"ctx","k":"col","p":{"role":"omp.context"},
+                "c":[
+                    {"id":"ctx/entries","k":"list","p":{},"c":[
+                        {"id":"ctx/entries/e1","k":"col","p":{"actions":{"dblclick":"open-entry"}},"c":[
+                            {"id":"ctx/entries/e1/head","k":"text","p":{"text":"[System Block 1] 3,623 tokens"}},
+                            {"id":"ctx/entries/e1/preview","k":"text","p":{"text":"  hello\n  world"}},
+                            {"id":"ctx/entries/e1/hint","k":"text","p":{"text":"1 more"}}
+                        ]}
+                    ]},
+                    {"id":"ctx/back","k":"button","p":{"role":"omp.btn","actions":{"click":"back"},"text":"Back"}},
+                    {"id":"ctx/close","k":"button","p":{"role":"omp.btn","actions":{"click":"close"},"text":"Close"}}
+                ]
+            }]]
+        })));
+        assert!(has_context_viewer(&document));
+        let view = find_context_category(&document).expect("category view");
+        assert_eq!(view.sf, "s:1");
+        assert_eq!(view.entries.len(), 1);
+        assert_eq!(view.entries[0].label, "System Block 1");
+        assert_eq!(view.entries[0].text, "hello\nworld");
+        assert!(view.entries[0].truncated);
+        assert_eq!(
+            view.entries[0].open.as_ref().map(|open| open.act.as_str()),
+            Some("open-entry")
+        );
+        assert_eq!(view.back.as_ref().map(|back| back.act.as_str()), Some("back"));
+        assert_eq!(view.close.as_ref().map(|close| close.act.as_str()), Some("close"));
+
+        document.apply(&super::super::document::DocMessage::Frame(json!({
+            "sf":"s:1","s":3,
+            "ops":[
+                ["del","ctx/entries"],
+                ["add","ctx/entry-e1","ctx",null,{
+                    "id":"ctx/entry-e1","k":"col","p":{},
+                    "c":[
+                        {"id":"ctx/entry-e1/t1","k":"text","p":{"text":"  [System Block 1] 3,623 tokens"}},
+                        {"id":"ctx/entry-e1/t2","k":"text","p":{"text":"  hello\n  world"}},
+                        {"id":"ctx/entry-e1/back","k":"button","p":{"role":"omp.btn","actions":{"click":"back"},"text":"Back"}}
+                    ]
+                }]
+            ]
+        })));
+        let entry = find_context_entry(&document).expect("entry view");
+        assert_eq!(entry.label, "System Block 1");
+        assert_eq!(entry.text, "[System Block 1] 3,623 tokens\nhello\nworld");
+    }
+
+    #[test]
+    fn skips_ambient_toasts() {
+        let document = replay(PICKER);
+        let fresh = fresh_toast_texts(&document, &[]).expect("toast");
+        assert!(fresh.starts_with("Session-only model:"));
+    }
+
+    #[test]
+    fn parses_slow_mode_toasts() {
+        assert_eq!(slow_mode_enabled("Slow mode on: 2x"), Some(true));
+        assert_eq!(slow_mode_enabled("Slow mode off"), Some(false));
+        assert_eq!(slow_mode_enabled("Fast mode enabled"), None);
+    }
+
+    #[test]
+    fn camel_cases_context_keys() {
+        assert_eq!(camel_case("built-in-tools"), "builtInTools");
+        assert_eq!(camel_case("system-prompt"), "systemPrompt");
+        assert_eq!(camel_case("messages"), "messages");
+    }
+
+    #[test]
+    fn labels_context_entries() {
+        assert_eq!(entry_label("[System Block 1] 3,623 tokens"), "System Block 1");
+        assert_eq!(entry_label("plain title"), "plain title");
+    }
+}

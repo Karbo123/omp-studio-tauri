@@ -1,7 +1,9 @@
-// 会话历史：只读 omp 的会话目录建索引（history/ 子模块），恢复会话交给任务池；会话树、压缩前历史、项目会话图只读会话文件。
+// 会话历史：omp 的会话目录建索引（history/ 子模块），恢复会话交给任务池；会话树、压缩前历史、项目会话图只读会话文件。
+// 变更在 history/mutations.rs：删除会话（移进回收站、清置顶）和给会话树条目追加标签；分叉 / 回溯还没接。
 // 参数一律是未知值，先校验再用（和 Electron 版 src/main/ipc/history-handlers.ts、session-info-handlers.ts 对齐）。
 mod chat_graph;
 mod index;
+mod mutations;
 mod pins;
 mod session_file;
 mod session_header;
@@ -48,6 +50,47 @@ fn parse_bool(value: &Value, name: &str) -> Result<bool, String> {
     value
         .as_bool()
         .ok_or_else(|| format!("{name} 必须是布尔值"))
+}
+
+fn parse_optional_string(value: &Value, name: &str, max_chars: usize) -> Result<Option<String>, String> {
+    match value {
+        Value::Null => Ok(None),
+        value => parse_string(value, name, max_chars).map(Some),
+    }
+}
+
+fn parse_optional_bool(value: &Value, name: &str) -> Result<Option<bool>, String> {
+    match value {
+        Value::Null => Ok(None),
+        value => parse_bool(value, name).map(Some),
+    }
+}
+
+/// 标签：null 或空串 = 清除；其余去掉首尾空白，最多 200 字（和 Electron 版 parseString(label, 200, allowEmpty) 一致）。
+fn parse_label(value: &Value) -> Result<Option<String>, String> {
+    match value {
+        Value::Null => Ok(None),
+        Value::String(text) => {
+            if text.chars().count() > 200 {
+                return Err("label 超过 200 个字符".to_string());
+            }
+            let text = text.trim();
+            Ok(if text.is_empty() {
+                None
+            } else {
+                Some(text.to_string())
+            })
+        }
+        _ => Err("label 必须是字符串或 null".to_string()),
+    }
+}
+
+fn parse_fork_mode(value: &Value) -> Result<(), String> {
+    match value.as_str() {
+        Some("before-user" | "after-answer" | "before-entry" | "at-entry") => Ok(()),
+        Some(other) => Err(format!("unknown fork mode: {other}")),
+        None => Err("mode 必须是字符串".to_string()),
+    }
 }
 
 fn agent_dir(state: &AppState) -> PathBuf {
@@ -126,6 +169,46 @@ fn archive_session(state: &AppState, session_id: &Value) -> Result<Value, String
         session.title.as_deref(),
         session.modified_at,
     )?;
+    Ok(Value::Null)
+}
+
+/// 删除一条历史会话：挂在任务上的拒绝（任务有自己的 omp 进程，删除要经 omp 的 `/delete`，这个移植版还没接）；
+/// 没挂的移进系统回收站，并清掉 `session-pins.json` 里的置顶。文件已经不在时什么也不做。
+fn delete_session(state: &AppState, session_id: &Value) -> Result<Value, String> {
+    let session_id = parse_string(session_id, "sessionId", 200)?;
+    let session = find_session(state, &session_id)?;
+    if let Some(task_id) = pool(state)?.task_for_session(&session.file) {
+        return Err(format!(
+            "这个会话正挂在任务 {task_id} 上；请先关闭或删除那个任务"
+        ));
+    }
+    mutations::delete_session_file(
+        Path::new(&session.file),
+        &agent_dir(state),
+        &session.id,
+        |file| {
+            trash::delete(file).map_err(|error| {
+                format!("moving {} to the trash failed: {error}", file.display())
+            })
+        },
+    )?;
+    Ok(Value::Null)
+}
+
+/// 给会话树条目打标签：直接往任务的会话文件末尾追加 `label` 条目（和 omp `/tree` 写的形状一致）。
+fn label_tree_entry(
+    state: &AppState,
+    task_id: &Value,
+    entry_id: &Value,
+    label: &Value,
+) -> Result<Value, String> {
+    let task_id = parse_string(task_id, "taskId", 200)?;
+    let entry_id = parse_string(entry_id, "entryId", 200)?;
+    let label = parse_label(label)?;
+    let Some(file) = pool(state)?.session_file_of(&task_id)? else {
+        return Err("这个任务还没有会话文件".to_string());
+    };
+    mutations::append_label_entry(Path::new(&file), &entry_id, label.as_deref())?;
     Ok(Value::Null)
 }
 
@@ -311,6 +394,35 @@ fn share_task(task_id: &Value, gist: &Value) -> Result<Value, String> {
     Err("sharing is not supported in this build".to_string())
 }
 
+// 分叉和就地回溯要起 omp 进程（`--fork`）并在进程里驱动 `/tree`，任务池（tasks/pool.rs、tasks/runner.rs）
+// 还没有这些接口；这个切片只拥有 history 模块，不能安全地自己起进程、改任务表。先明确报"不支持"，不伪造结果。
+fn fork_task(task_id: &Value, entry_id: &Value, mode: &Value) -> Result<Value, String> {
+    let _ = parse_string(task_id, "taskId", 200)?;
+    let _ = parse_optional_string(entry_id, "entryId", 200)?;
+    parse_fork_mode(mode)?;
+    Err("forking is not supported in this build".to_string())
+}
+
+fn fork_session(session_id: &Value, entry_id: &Value, mode: &Value) -> Result<Value, String> {
+    let _ = parse_string(session_id, "sessionId", 200)?;
+    let _ = parse_optional_string(entry_id, "entryId", 200)?;
+    parse_fork_mode(mode)?;
+    Err("forking is not supported in this build".to_string())
+}
+
+fn branch_task(
+    task_id: &Value,
+    entry_id: &Value,
+    summarize: &Value,
+    include: &Value,
+) -> Result<Value, String> {
+    let _ = parse_string(task_id, "taskId", 200)?;
+    let _ = parse_string(entry_id, "entryId", 200)?;
+    let _ = parse_optional_bool(summarize, "summarize")?;
+    let _ = parse_optional_bool(include, "include")?;
+    Err("branching is not supported in this build".to_string())
+}
+
 pub fn dispatch(
     app: &AppHandle,
     state: &AppState,
@@ -323,6 +435,7 @@ pub fn dispatch(
         "resumeSession" => resume_session(state, &at(args, 0)),
         "ensureSessionProject" => ensure_session_project(state, &at(args, 0)),
         "archiveSession" => archive_session(state, &at(args, 0)),
+        "deleteSession" => delete_session(state, &at(args, 0)),
         "revealProject" => reveal_project(app, state, &at(args, 0)),
         "revealTaskSession" => reveal_task_session(app, state, &at(args, 0)),
         "getTaskSessionRef" => get_task_session_ref(state, &at(args, 0)),
@@ -332,10 +445,14 @@ pub fn dispatch(
         "getTaskSessionTrace" => get_task_session_trace(state, &at(args, 0), &at(args, 1)),
         "getShareSettings" => share_settings(&at(args, 0)),
         "shareTask" => share_task(&at(args, 0), &at(args, 1)),
-        // ── 会话树、压缩前历史、项目会话图（只读） ──
+        // ── 会话树、压缩前历史、项目会话图 ──
         "getSessionTree" => get_session_tree(state, &at(args, 0)),
         "getPreCompactionHistory" => get_pre_compaction_history(state, &at(args, 0)),
         "getProjectChatGraph" => get_project_chat_graph(state, &at(args, 0)),
+        "labelTreeEntry" => label_tree_entry(state, &at(args, 0), &at(args, 1), &at(args, 2)),
+        "forkTask" => fork_task(&at(args, 0), &at(args, 1), &at(args, 2)),
+        "forkSession" => fork_session(&at(args, 0), &at(args, 1), &at(args, 2)),
+        "branchTask" => branch_task(&at(args, 0), &at(args, 1), &at(args, 2), &at(args, 3)),
         _ => return None,
     };
     Some(result)

@@ -9,6 +9,7 @@ use crate::composer_files::ComposerFileRegistry;
 use crate::drafts::DraftStore;
 use crate::input_history::InputHistoryStore;
 use crate::paths::Paths;
+use crate::pet::PetService;
 use crate::previews::PreviewRegistry;
 use crate::settings::SettingsStore;
 use crate::shell_state::ShellStore;
@@ -21,6 +22,8 @@ pub struct AppState {
     pub input_history: InputHistoryStore,
     pub composer_files: ComposerFileRegistry,
     pub previews: PreviewRegistry,
+    /// 桌面宠物的 pet.json（成长、位置、魂、花费）。
+    pub pet: PetService,
     pub omp: Arc<RwLock<Value>>,
     pub app_version: String,
     pub is_packaged: bool,
@@ -37,6 +40,7 @@ impl AppState {
         let input_history = InputHistoryStore::new(paths.user_data.join("input-history.json"));
         let composer_files = ComposerFileRegistry::new();
         let previews = PreviewRegistry::new();
+        let pet = PetService::load(paths.user_data.join("pet.json"));
         Self {
             paths,
             settings,
@@ -45,6 +49,7 @@ impl AppState {
             input_history,
             composer_files,
             previews,
+            pet,
             omp: Arc::new(RwLock::new(json!({ "state": "discovering" }))),
             app_version,
             is_packaged,

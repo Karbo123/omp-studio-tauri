@@ -1,4 +1,5 @@
 // TSP（Tern Surface Protocol）：伪终端里的交互式 omp 把界面描述成节点树，这里解析、应用并推给渲染进程。
+pub mod commands;
 pub mod composer;
 pub mod document;
 pub mod osc7;

@@ -2,6 +2,7 @@
 // 职责：起 pty、回 hello 和 DA1、把 o/f/t/x/b 应用到自己的文档（权威副本）、按规范回 ack 和 error 事件、
 // 把应用过的消息合批推给任务层、解析 OSC（会话文件、标题、当前目录、程序状态），以及关进程树。
 // 和 Electron 版 src/main/tsp/tsp-session.ts 对齐。
+use std::any::Any;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -89,6 +90,9 @@ pub struct TspSessionOptions {
     pub callbacks: TspSessionCallbacks,
 }
 
+/// 在会话线程里读活文档：不复制整篇文档，只带回检查函数算出的值。
+type ProbeFn = Box<dyn FnOnce(&TspDocument) -> Box<dyn Any + Send> + Send>;
+
 enum Command {
     Data(Vec<u8>),
     ReaderClosed,
@@ -97,6 +101,7 @@ enum Command {
     Resize(u16),
     SetAppearance(Appearance),
     Snapshot(Sender<(u64, DocumentSnapshot)>),
+    Probe(ProbeFn, Sender<Box<dyn Any + Send>>),
     Blob(String, Sender<Option<Value>>),
     Flush(Sender<u64>),
     Close(Sender<()>),
@@ -267,6 +272,45 @@ impl TspSession {
             .map_err(|_| "the omp process has exited".to_string())?;
         rx.recv_timeout(Duration::from_secs(5))
             .map_err(|_| "tsp snapshot timed out".to_string())
+    }
+
+    /// 在会话线程里对活文档跑一次检查（不复制整篇文档）。
+    pub fn probe<T: Send + 'static>(
+        &self,
+        check: impl FnOnce(&TspDocument) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let (tx, rx) = bounded(1);
+        self.tx
+            .send(Command::Probe(Box::new(move |doc| Box::new(check(doc))), tx))
+            .map_err(|_| "the omp process has exited".to_string())?;
+        let value = rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "tsp document probe timed out".to_string())?;
+        value
+            .downcast::<T>()
+            .map(|value| *value)
+            .map_err(|_| "tsp document probe returned an unexpected type".to_string())
+    }
+
+    /// 每 25ms 对活文档跑一次检查，直到它给出值；超时返回 `timeout_message`。
+    pub fn wait_for<T: Send + 'static>(
+        &self,
+        check: impl Fn(&TspDocument) -> Option<T> + Send + Sync + 'static,
+        timeout: Duration,
+        timeout_message: &str,
+    ) -> Result<T, String> {
+        let check = Arc::new(check);
+        let deadline = Instant::now() + timeout;
+        loop {
+            let probe = Arc::clone(&check);
+            if let Some(value) = self.probe(move |doc| probe(doc))? {
+                return Ok(value);
+            }
+            if Instant::now() >= deadline {
+                return Err(timeout_message.to_string());
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
     }
 
     pub fn blob(&self, id: String) -> Option<Value> {
@@ -464,6 +508,10 @@ impl SessionInner {
             Command::Snapshot(reply) => {
                 self.flush();
                 let _ = reply.send((self.seq, self.doc.snapshot()));
+                false
+            }
+            Command::Probe(check, reply) => {
+                let _ = reply.send(check(&self.doc));
                 false
             }
             Command::Blob(id, reply) => {

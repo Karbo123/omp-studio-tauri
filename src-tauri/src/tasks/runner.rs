@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
+use crate::tsp::commands::{TspCommands, TspCommandsHost};
+use crate::tsp::composer::{agent_hub_open, live_screen_open, ComposerInfo};
 use crate::tsp::document::{DocBlob, DocumentSnapshot, TspDocument};
 use crate::tsp::run_status::{apply_run_status, begin_run, observe_gate, turn_result, RunSignal};
 use crate::tsp::session::{LaunchSpec, TspSession, TspSessionBatch, TspSessionCallbacks, TspSessionExit, TspSessionOptions};
@@ -20,6 +22,9 @@ use super::registry::{Project, TaskRecord};
 pub const TSP_ASK_DIALOG_ID: &str = "tsp-ask";
 pub const TSP_APPROVAL_DIALOG_ID: &str = "tsp-approval";
 pub const TSP_MODAL_DIALOG_ID: &str = "tsp-modal";
+/// 面板开着时往 omp 发消息的 reject 消息（渲染进程按 `screen_open` 识别后给文案）。
+pub const TSP_SCREEN_OPEN: &str =
+    "screen_open: an omp panel (such as the Agent Hub) is open; close it before sending";
 const INITIAL_COLS: u16 = 100;
 const COMPOSER_TIMEOUT_MS: u64 = 30_000;
 
@@ -59,9 +64,17 @@ pub struct TspRunner {
     signal: Mutex<RunSignal>,
     last_nodes: Mutex<TspStatusInfo>,
     pending_session_file: Mutex<Option<String>>,
-    composer: Mutex<Option<crate::tsp::composer::ComposerInfo>>,
+    composer: Mutex<Option<ComposerInfo>>,
     catalog: Mutex<Vec<Value>>,
     default_model: Mutex<Option<Value>>,
+    /// 刚在选择器里选的模型：目录里有重名的显示名时以它为准。
+    chosen_key: Mutex<Option<(String, String)>>,
+    /// 切思考强度时实际转过一圈看到的档位（`provider/model-id` → 档位）。
+    observed_levels: Mutex<HashMap<String, Vec<String>>>,
+    /// `/slow` 的状态：omp 没有状态节点，按 toast 记；一开始未知，当关。
+    slow_enabled: AtomicBool,
+    /// 界面操作队列（切模型、切思考强度、压缩……一次只做一个）。
+    ui_lock: Mutex<()>,
     disposed: AtomicBool,
     start_lock: Mutex<()>,
 }
@@ -77,18 +90,40 @@ fn task_error(kind: &str, message: impl Into<String>) -> Value {
     json!({ "kind": kind, "message": message.into() })
 }
 
+fn matches_model_key(model: &Value, provider: &str, model_id: &str) -> bool {
+    let key = model.get("key");
+    key.and_then(|key| key.get("provider")).and_then(Value::as_str) == Some(provider)
+        && key.and_then(|key| key.get("modelId")).and_then(Value::as_str) == Some(model_id)
+}
+
+fn model_key(model: &Value) -> Option<(String, String)> {
+    let key = model.get("key")?;
+    Some((
+        key.get("provider")?.as_str()?.to_string(),
+        key.get("modelId")?.as_str()?.to_string(),
+    ))
+}
+
 fn resolve_model(
     record: &TaskRecord,
-    composer: Option<&crate::tsp::composer::ComposerInfo>,
+    composer: Option<&ComposerInfo>,
     catalog: &[Value],
+    chosen: Option<&(String, String)>,
 ) -> Option<Value> {
+    // 刚在选择器里选的模型最准：同名模型可能来自不同 provider。
+    if let Some((provider, model_id)) = chosen {
+        if let Some(found) = catalog
+            .iter()
+            .find(|model| matches_model_key(model, provider, model_id))
+        {
+            return Some(found.clone());
+        }
+    }
     let record_key = record.model.as_ref();
     if let Some(name) = composer.and_then(|info| info.model_name.as_deref()) {
         if let Some(record_key) = record_key {
             if let Some(found) = catalog.iter().find(|model| {
-                let key = model.get("key");
-                key.and_then(|key| key.get("provider")).and_then(Value::as_str) == Some(record_key.provider.as_str())
-                    && key.and_then(|key| key.get("modelId")).and_then(Value::as_str) == Some(record_key.model_id.as_str())
+                matches_model_key(model, &record_key.provider, &record_key.model_id)
                     && model
                         .get("name")
                         .and_then(Value::as_str)
@@ -107,11 +142,10 @@ fn resolve_model(
         }
     }
     let record_key = record_key?;
-    catalog.iter().find(|model| {
-        let key = model.get("key");
-        key.and_then(|key| key.get("provider")).and_then(Value::as_str) == Some(record_key.provider.as_str())
-            && key.and_then(|key| key.get("modelId")).and_then(Value::as_str) == Some(record_key.model_id.as_str())
-    }).cloned()
+    catalog
+        .iter()
+        .find(|model| matches_model_key(model, &record_key.provider, &record_key.model_id))
+        .cloned()
 }
 
 fn thinking_levels_of(model: &Value) -> Value {
@@ -148,6 +182,10 @@ impl TspRunner {
             composer: Mutex::new(None),
             catalog: Mutex::new(Vec::new()),
             default_model: Mutex::new(None),
+            chosen_key: Mutex::new(None),
+            observed_levels: Mutex::new(HashMap::new()),
+            slow_enabled: AtomicBool::new(false),
+            ui_lock: Mutex::new(()),
             disposed: AtomicBool::new(false),
             start_lock: Mutex::new(()),
         })
@@ -194,13 +232,17 @@ impl TspRunner {
         let nodes = self.last_nodes.lock().clone();
         let working = machine.working;
         let composer = self.composer.lock().clone();
-        let model = resolve_model(&record, composer.as_ref(), &self.catalog.lock())
+        let model = self
+            .resolve_current_model(&record, composer.as_ref())
             .or_else(|| self.default_model.lock().clone());
         let thinking_level = composer
             .as_ref()
             .and_then(|info| info.effort.clone())
             .or_else(|| record.thinking_level.clone());
-        let thinking_levels = model.as_ref().map(thinking_levels_of).unwrap_or(Value::Null);
+        let thinking_levels = model
+            .as_ref()
+            .map(|model| self.thinking_levels_for(model))
+            .unwrap_or(Value::Null);
         let context_usage = composer.as_ref().and_then(|info| info.context.as_ref()).and_then(|context| {
             Some(json!({
                 "tokens": context.tokens?,
@@ -240,7 +282,7 @@ impl TspRunner {
             "worktreeBranch": record.worktree_branch,
             "runStartedAt": if working { json!(self.run_started_at.load(Ordering::SeqCst)) } else { Value::Null },
             "fastMode": { "enabled": fast, "active": fast },
-            "slowMode": { "supported": true, "enabled": false, "scope": Value::Null },
+            "slowMode": { "supported": true, "enabled": self.slow_enabled.load(Ordering::SeqCst), "scope": Value::Null },
             "goal": Value::Null,
             "sessionToggles": {
                 "skillful": Value::Null,
@@ -270,6 +312,65 @@ impl TspRunner {
             return;
         }
         self.host.on_state(self.state_json());
+    }
+
+    fn resolve_current_model(&self, record: &TaskRecord, composer: Option<&ComposerInfo>) -> Option<Value> {
+        let catalog = self.catalog.lock();
+        let chosen = self.chosen_key.lock();
+        resolve_model(record, composer, &catalog, chosen.as_ref())
+    }
+
+    /// 当前模型的档位列表：切思考强度转满一圈看到的优先，其次目录里报的 efforts。
+    fn thinking_levels_for(&self, model: &Value) -> Value {
+        let observed = model_key(model)
+            .and_then(|(provider, model_id)| {
+                self.observed_levels
+                    .lock()
+                    .get(&format!("{provider}/{model_id}"))
+                    .cloned()
+            });
+        match observed {
+            Some(levels) => Value::Array(levels.into_iter().map(Value::String).collect()),
+            None => thinking_levels_of(model),
+        }
+    }
+
+    /// 切思考强度转满一圈看到的档位：记成当前模型的档位并重算（变了会发布）。
+    fn set_observed_levels(&self, levels: Vec<String>) {
+        let record = self.record.lock().clone();
+        let composer = self.composer.lock().clone();
+        let Some(model) = self.resolve_current_model(&record, composer.as_ref()) else {
+            return;
+        };
+        let Some((provider, model_id)) = model_key(&model) else {
+            return;
+        };
+        self.observed_levels
+            .lock()
+            .insert(format!("{provider}/{model_id}"), levels);
+        self.publish();
+    }
+
+    /// 按当前文档重读输入框卡片（命令改完 omp 的控件之后）。
+    fn sync_composer(&self) {
+        let Some(session) = self.session.lock().clone() else {
+            return;
+        };
+        let Ok(next) = session.probe(crate::tsp::composer::derive_composer_info) else {
+            return;
+        };
+        let changed = {
+            let mut composer = self.composer.lock();
+            if *composer != next {
+                *composer = next;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.publish();
+        }
     }
 
     pub fn mark_read(&self) {
@@ -436,6 +537,10 @@ impl TspRunner {
             self.publish();
             return Err(message);
         }
+
+        // `/slow`、刚选的模型是会话（进程）级的：新进程从记录里的模型和"关"开始。
+        *self.chosen_key.lock() = None;
+        self.slow_enabled.store(false, Ordering::SeqCst);
 
         let previous_seq = self
             .final_snapshot
@@ -718,7 +823,7 @@ impl TspRunner {
             .lock()
             .clone()
             .ok_or_else(|| "the omp process exited".to_string())?;
-        let target = self.await_composer(&session)?;
+        let target = self.await_composer(&session, true)?;
         if self.record.lock().title.is_empty() {
             let title = first_line(&text);
             if let Ok(record) = self.host.persist(&self.id, json!({ "title": title })) {
@@ -733,18 +838,148 @@ impl TspRunner {
         Ok(())
     }
 
-    fn await_composer(&self, session: &Arc<TspSession>) -> Result<(String, String), String> {
+    fn await_composer(
+        &self,
+        session: &Arc<TspSession>,
+        allow_approval: bool,
+    ) -> Result<(String, String), String> {
         let deadline = Instant::now() + Duration::from_millis(COMPOSER_TIMEOUT_MS);
         loop {
-            let (_, snapshot) = session.snapshot()?;
-            if let Some(target) = find_composer_editor(&snapshot) {
-                return Ok(target);
+            let state = session.probe(move |document| {
+                if live_screen_open(document) || agent_hub_open(document) {
+                    return Some(Err(TSP_SCREEN_OPEN.to_string()));
+                }
+                let info = derive_task_status(document);
+                if let Some(ask) = &info.ask {
+                    // 审批在等时用户消息照发（omp 会拒绝审批并把消息当插话）；切模型、斜杠命令不碰它。
+                    if !(allow_approval && ask.approval) {
+                        return Some(Err(crate::tsp::composer::TSP_COMPOSER_UNAVAILABLE.to_string()));
+                    }
+                }
+                crate::tsp::composer::find_composer_editor(document)
+                    .map(|editor| Ok((editor.sf, editor.id)))
+            })?;
+            match state {
+                Some(Ok(target)) => return Ok(target),
+                Some(Err(error)) => return Err(error),
+                None => {}
             }
             if Instant::now() >= deadline {
                 return Err("omp's input box is not available".into());
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    // ───── 会话命令（切模型、思考强度、快慢模式、压缩、斜杠命令） ─────
+
+    fn commands(self: &Arc<Self>) -> TspCommands {
+        TspCommands::new(Arc::new(RunnerCommands {
+            runner: Arc::clone(self),
+        }))
+    }
+
+    pub fn set_model(self: &Arc<Self>, provider: &str, model_id: &str) -> Result<(), String> {
+        if provider.trim().is_empty() || model_id.trim().is_empty() {
+            return Err("model key is empty".into());
+        }
+        if provider.chars().any(char::is_control) || model_id.chars().any(char::is_control) {
+            return Err("model key contains control characters".into());
+        }
+        let result = {
+            let _guard = self.ui_lock.lock();
+            self.commands().set_model(provider, model_id)
+        };
+        if result.is_ok() {
+            // 下次 `--resume` 用这个模型：和 Electron 版一样记进任务记录。
+            if let Ok(record) = self
+                .host
+                .persist(&self.id, json!({ "model": { "provider": provider, "modelId": model_id } }))
+            {
+                *self.record.lock() = record;
+                self.publish();
+            }
+        }
+        result
+    }
+
+    pub fn set_thinking_level(self: &Arc<Self>, level: &str) -> Result<(), String> {
+        let result = {
+            let _guard = self.ui_lock.lock();
+            self.commands().set_thinking_level(level)
+        };
+        if result.is_ok() {
+            // omp 会把档位钳到模型支持的档位：记它实际显示的，下次 `--resume` 用。
+            let effective = self
+                .composer
+                .lock()
+                .as_ref()
+                .and_then(|info| info.effort.clone())
+                .unwrap_or_else(|| level.to_string());
+            if let Ok(record) = self
+                .host
+                .persist(&self.id, json!({ "thinkingLevel": effective }))
+            {
+                *self.record.lock() = record;
+                self.publish();
+            }
+        }
+        result
+    }
+
+    pub fn set_fast_mode(self: &Arc<Self>, enabled: bool) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().set_fast_mode(enabled)
+    }
+
+    pub fn set_slow_mode(self: &Arc<Self>, enabled: bool) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().set_slow_mode(enabled)
+    }
+
+    pub fn compact(self: &Arc<Self>) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().compact()
+    }
+
+    pub fn handoff(self: &Arc<Self>) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().handoff()
+    }
+
+    pub fn submit_queued_messages(self: &Arc<Self>) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().submit_queued_messages()
+    }
+
+    pub fn run_task_command(self: &Arc<Self>, cmd: &Value) -> Result<String, String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().run_task_command(cmd)
+    }
+
+    /// 模型目录（omp models --json 的缓存；还没读过时现读一次）。
+    pub fn list_models(&self) -> Vec<Value> {
+        let cached = self.catalog.lock().clone();
+        if !cached.is_empty() {
+            return cached;
+        }
+        let catalog = self.host.model_catalog();
+        if !catalog.is_empty() {
+            *self.catalog.lock() = catalog.clone();
+        }
+        catalog
+    }
+
+    pub fn read_context(self: &Arc<Self>) -> Result<Option<Value>, String> {
+        let _guard = self.ui_lock.lock();
+        let report = self.commands().read_context()?;
+        Ok(report.map(|report| serde_json::to_value(report).unwrap_or(Value::Null)))
+    }
+
+    pub fn read_context_detail(self: &Arc<Self>) -> Result<Option<Value>, String> {
+        let _guard = self.ui_lock.lock();
+        let detail = self.commands().read_context_detail()?;
+        Ok(detail.map(|detail| serde_json::to_value(detail).unwrap_or(Value::Null)))
     }
 
     pub fn stop(&self) {
@@ -832,6 +1067,57 @@ impl TspRunner {
     }
 }
 
+/// 命令层对运行时的依赖（`TspCommandsHost`）；持有 Arc 才能起进程。
+struct RunnerCommands {
+    runner: Arc<TspRunner>,
+}
+
+impl TspCommandsHost for RunnerCommands {
+    fn start(&self) -> Result<(), String> {
+        self.runner.start()
+    }
+
+    fn session(&self) -> Option<Arc<TspSession>> {
+        self.runner.session.lock().clone()
+    }
+
+    fn await_composer(&self) -> Result<(String, String), String> {
+        let session = self
+            .session()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        self.runner.await_composer(&session, false)
+    }
+
+    fn working(&self) -> bool {
+        self.runner.machine.lock().working
+    }
+
+    fn composer_info(&self) -> Option<ComposerInfo> {
+        self.runner.composer.lock().clone()
+    }
+
+    fn chosen_key(&self) -> Option<(String, String)> {
+        self.runner.chosen_key.lock().clone()
+    }
+
+    fn set_chosen_key(&self, key: Option<(String, String)>) {
+        *self.runner.chosen_key.lock() = key;
+    }
+
+    fn sync_composer(&self) {
+        self.runner.sync_composer();
+    }
+
+    fn set_slow_enabled(&self, enabled: bool) {
+        self.runner.slow_enabled.store(enabled, Ordering::SeqCst);
+        self.runner.publish();
+    }
+
+    fn set_observed_thinking_levels(&self, levels: Vec<String>) {
+        self.runner.set_observed_levels(levels);
+    }
+}
+
 fn first_line(text: &str) -> String {
     text.lines()
         .next()
@@ -848,49 +1134,4 @@ fn empty_snapshot() -> DocumentSnapshot {
         blob_ids: Vec::new(),
         reveal_seq: 0,
     }
-}
-
-/// 输入框的编辑器：活着的 surface 里 dock 下 role `omp.editor` 的卡片里的 `editor` 节点。
-fn find_composer_editor(snapshot: &DocumentSnapshot) -> Option<(String, String)> {
-    for surface in &snapshot.surfaces {
-        if !surface.live {
-            continue;
-        }
-        let nodes: HashMap<&str, &crate::tsp::document::DocNode> =
-            surface.nodes.iter().map(|node| (node.id.as_str(), node)).collect();
-        if !nodes.contains_key("dock") {
-            continue;
-        }
-        // 按文档顺序从 dock 往下找；快照的 nodes 顺序是插入顺序，这里按 children 深度优先。
-        let mut stack = vec!["dock".to_string()];
-        let mut card = None;
-        while let Some(current) = stack.pop() {
-            let Some(node) = nodes.get(current.as_str()) else {
-                continue;
-            };
-            if node.role() == Some("omp.editor") {
-                card = Some(node.id.clone());
-                break;
-            }
-            for child in node.c.iter().rev() {
-                stack.push(child.clone());
-            }
-        }
-        let Some(card) = card else {
-            continue;
-        };
-        let mut stack = vec![card];
-        while let Some(current) = stack.pop() {
-            let Some(node) = nodes.get(current.as_str()) else {
-                continue;
-            };
-            if node.k == "editor" {
-                return Some((surface.id.clone(), node.id.clone()));
-            }
-            for child in node.c.iter().rev() {
-                stack.push(child.clone());
-            }
-        }
-    }
-    None
 }

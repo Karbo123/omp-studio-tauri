@@ -367,6 +367,66 @@ impl TaskPool {
         self.runner(id)?.send_keys(data.to_string())
     }
 
+    // ───── 任务级 TSP 命令（切模型 / 思考强度 / 快慢模式、压缩、斜杠命令、/context） ─────
+
+    pub fn set_task_model(&self, id: &str, model: &Value) -> Result<(), String> {
+        let provider = model
+            .get("provider")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "model.provider must be a string".to_string())?;
+        let model_id = model
+            .get("modelId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "model.modelId must be a string".to_string())?;
+        self.runner(id)?.set_model(provider, model_id)
+    }
+
+    pub fn set_task_thinking_level(&self, id: &str, level: &str) -> Result<(), String> {
+        self.runner(id)?.set_thinking_level(level)
+    }
+
+    pub fn set_task_fast_mode(&self, id: &str, enabled: bool) -> Result<(), String> {
+        self.runner(id)?.set_fast_mode(enabled)
+    }
+
+    pub fn set_task_slow_mode(&self, id: &str, enabled: bool) -> Result<(), String> {
+        self.runner(id)?.set_slow_mode(enabled)
+    }
+
+    pub fn compact_task(&self, id: &str) -> Result<(), String> {
+        self.runner(id)?.compact()
+    }
+
+    pub fn submit_queued_messages(&self, id: &str) -> Result<(), String> {
+        self.runner(id)?.submit_queued_messages()
+    }
+
+    pub fn run_task_command(&self, id: &str, cmd: &Value) -> Result<Value, String> {
+        let text = self.runner(id)?.run_task_command(cmd)?;
+        Ok(json!({ "text": text }))
+    }
+
+    pub fn list_task_models(&self, id: &str) -> Result<Value, String> {
+        Ok(Value::Array(self.runner(id)?.list_models()))
+    }
+
+    /// 目标模式还没移植：读返回 null（和任务状态一致），写操作明确报错，不假装改过目标。
+    pub fn task_goal(&self, id: &str, op: &Value, _objective: &Value) -> Result<Value, String> {
+        let _ = self.runner(id)?;
+        match op.as_str() {
+            Some("get") => Ok(Value::Null),
+            _ => Err("goal mode is not implemented yet".into()),
+        }
+    }
+
+    pub fn read_tsp_context(&self, id: &str) -> Result<Value, String> {
+        Ok(self.runner(id)?.read_context()?.unwrap_or(Value::Null))
+    }
+
+    pub fn read_tsp_context_detail(&self, id: &str) -> Result<Value, String> {
+        Ok(self.runner(id)?.read_context_detail()?.unwrap_or(Value::Null))
+    }
+
     pub fn resize_tsp(&self, id: &str, cols: u16) -> Result<(), String> {
         self.runner(id)?.resize(cols);
         Ok(())

@@ -11,6 +11,7 @@ mod input_history;
 mod logging;
 mod omp;
 mod paths;
+mod pet;
 mod previews;
 mod settings;
 mod shell_state;
@@ -65,6 +66,8 @@ pub fn run() {
             );
             let _ = state.pool.set(std::sync::Arc::clone(&pool));
             pool.init();
+            // 桌面宠物：按 settings.petEnabled 打开透明置顶窗口；之后跟着 settings 事件开关。
+            pet::start(app.handle());
 
             // omp 发现在后台做，不挡首帧；界面先拿到 discovering，结果到了推 ompStatus。
             let handle = app.handle().clone();
@@ -135,13 +138,23 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::studio_invoke,
             commands::studio_composer_files,
-            commands::studio_drop_paths
+            commands::studio_drop_paths,
+            pet::pet_invoke
         ])
-        .on_menu_event(|app, event| crate::features::files::handle_context_menu_event(app, event.id().as_ref()))
+        .on_menu_event(|app, event| {
+            crate::features::files::handle_context_menu_event(app, event.id().as_ref());
+            crate::pet::handle_menu_event(app, event.id().as_ref());
+        })
         .on_window_event(|window, event| {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
                     // 常驻托盘：关窗口只隐藏（任务继续跑）；真正的退出走托盘 / 菜单。
+                    if window.label() == "pet" {
+                        // 宠物窗口按设置开关，不写主窗口的位置记忆。
+                        api.prevent_close();
+                        let _ = window.hide();
+                        return;
+                    }
                     if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
                         window_state::track(&webview, true);
                     }
@@ -149,8 +162,11 @@ pub fn run() {
                     let _ = window.hide();
                 }
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
-                    if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
-                        window_state::track(&webview, false);
+                    // window-state.json 只记主窗口；宠物的位置在 pet.json。
+                    if window.label() == "main" {
+                        if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                            window_state::track(&webview, false);
+                        }
                     }
                 }
                 _ => {}
