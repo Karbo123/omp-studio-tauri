@@ -463,3 +463,8 @@ pub fn edit_field(app: &AppHandle, command: &Value) -> Result<Value, String> {
     }
     Ok(Value::Null)
 }
+
+pub fn set_show_pre_compaction_history(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let on = arg::boolean(value, "showPreCompactionHistory")?;
+    update_settings(app, state, |settings| settings.show_pre_compaction_history = on)
+}

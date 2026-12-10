@@ -43,6 +43,17 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "setGlass" => app::set_glass(app, state, &at(args, 0)),
         "setFontSize" => app::set_font_size(app, state, &at(args, 0)),
         "setProxy" => app::set_proxy(app, state, &at(args, 0)),
+        "setReduceMotion" => app::set_reduce_motion(app, state, &at(args, 0)),
+        "setEnterWhileRunning" => app::set_enter_while_running(app, state, &at(args, 0)),
+        "setSoundOnDone" => app::set_sound_on_done(app, state, &at(args, 0)),
+        "setCopyOnSelect" => app::set_copy_on_select(app, state, &at(args, 0)),
+        "setToolHeadsOnly" => app::set_tool_heads_only(app, state, &at(args, 0)),
+        "setGroupToolCalls" => app::set_group_tool_calls(app, state, &at(args, 0)),
+        "setPetEnabled" => app::set_pet_enabled(app, state, &at(args, 0)),
+        "setPetTalk" => app::set_pet_talk(app, state, &at(args, 0)),
+        "setYoloConfirmed" => app::set_yolo_confirmed(app, state),
+        "setPromptEnhanceSettings" => app::set_prompt_enhance_settings(app, state, &at(args, 0)),
+        "setShowPreCompactionHistory" => app::set_show_pre_compaction_history(app, state, &at(args, 0)),
         "openExternal" => app::open_external(app, &at(args, 0)),
         "openLogsFolder" => app::open_logs_folder(app, state),
         "exportDiagnostics" => Err("exportDiagnostics is not implemented yet".into()),
@@ -155,6 +166,7 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             pool(state)?.delete_task(&task_id)?;
             Ok(Value::Null)
         }
+        "releaseTspDocument" => Ok(Value::Null),
         "getTspSnapshot" => {
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.get_tsp_snapshot(&task_id)
