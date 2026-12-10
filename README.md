@@ -11,7 +11,7 @@
   </p>
 </div>
 
-omp-studio 是 omp 的桌面端：每个任务在伪终端里跑官方、未修改的 omp，窗口按 TSP 协议画它发来的节点树；登录、设置、会话留在 `~/.omp`，和终端版共用。这个仓库把它的主进程从 Electron / Node 重写成 Rust，窗口换成 Tauri 2 + WebView2，界面沿用同一套 React 代码，视觉和交互按 `docs/design/spec.md` 对齐。
+omp-studio 是 omp 的桌面端：每个任务在伪终端里跑官方、未修改的 omp，窗口按 TSP 协议画它发来的节点树；登录、设置、会话留在 `~/.omp`，和终端版共用。这个仓库把它的主进程从 Electron / Node 重写成 Rust，窗口换成 Tauri 2 + WebView2，界面沿用同一套 React 代码，视觉和交互按 `docs/design/spec.md` 对齐；参考实现固定在 `../omp-studio-reference`（commit fb33fdc0）。
 
 ## 为什么是 Rust + Tauri
 

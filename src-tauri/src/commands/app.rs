@@ -1,18 +1,18 @@
 // 应用和设置相关的命令：读写走 settings-store（userData/settings.json）；外壳状态走 window-state.json。
 use serde_json::{json, Map, Value};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::events::{emit, emit_settings};
+use crate::events::emit_settings;
 use crate::omp;
 use crate::settings::{
-    normalize_proxy_url, StudioSettings, DEFAULT_FONT_SIZE, FONT_SIZE_STEPS, PROMPT_ENHANCE_CUSTOM_MAX_CHARS,
+    normalize_proxy_url, StudioSettings, FONT_SIZE_STEPS, PROMPT_ENHANCE_CUSTOM_MAX_CHARS,
     PROMPT_ENHANCE_STYLES, THEME_NAMES,
 };
-use crate::shell_state::{ShellState, CONVERSATION_WIDTH_RANGE, SIDEBAR_FILES_SHARE_RANGE, SIDEBAR_WIDTH_RANGE, TERMINAL_HEIGHT_RANGE};
+use crate::shell_state::{CONVERSATION_WIDTH_RANGE, SIDEBAR_FILES_SHARE_RANGE, SIDEBAR_WIDTH_RANGE, TERMINAL_HEIGHT_RANGE};
 use crate::state::AppState;
 
-use super::arg::{self, Arg};
+use super::arg;
 
 pub fn platform() -> &'static str {
     if cfg!(windows) {

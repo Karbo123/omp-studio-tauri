@@ -3,6 +3,7 @@
 use serde_json::Value;
 use tauri::{AppHandle, State};
 
+use crate::events;
 use crate::state::AppState;
 
 pub mod app;

@@ -1,6 +1,10 @@
 # AGENTS.md
 
-omp-studio-tauri：oh-my-pi（omp）桌面端 omp-studio 的 **Rust + Tauri 2** 移植版。产品、界面和交互与 `../omp-studio`（Electron 版）逐项对齐；主进程用 Rust 重写，渲染进程沿用同一套 React 代码，经 `src/bridge/` 的 Tauri 适配层调用 Rust 命令。代码由 agent 写，产品和设计由仓库所有者定；用户当前这句话优先于本文件。
+omp-studio-tauri：oh-my-pi（omp）桌面端 omp-studio 的 **Rust + Tauri 2** 移植版。产品、界面和交互与 Electron 版逐项对齐；主进程用 Rust 重写，渲染进程沿用同一套 React 代码，经 `src/bridge/` 的 Tauri 适配层调用 Rust 命令。代码由 agent 写，产品和设计由仓库所有者定；用户当前这句话优先于本文件。
+
+## 参考仓库（只读，固定 commit）
+
+Electron 版在 `C:\Users\Karbo\dev-omp-studio-dynamic-workflows\omp-studio-reference`，是一个 detach 的 git worktree，固定在 commit `fb33fdc047ab2e138c9e7a9e59fe563cd354bfb0`（2026-12-11）。所有者可能同时在 `omp-studio` 主工作区开发，那里的文件会变；**读参考代码、对照行为一律从这个 worktree 读**，不要读 `omp-studio`。worktree 里的文件只读，不改、不提交。
 
 ## 仓库结构
 
