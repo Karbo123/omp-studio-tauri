@@ -26,6 +26,7 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         crate::features::omp_config::dispatch,
         crate::features::shell::dispatch,
         crate::features::terminal::dispatch,
+        crate::features::workflows::dispatch,
         crate::pet::dispatch,
     ] {
         if let Some(result) = handler(app, state, name, args) {

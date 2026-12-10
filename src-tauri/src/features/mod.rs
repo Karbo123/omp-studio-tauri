@@ -5,3 +5,4 @@ pub mod history;
 pub mod omp_config;
 pub mod shell;
 pub mod terminal;
+pub mod workflows;
