@@ -1,0 +1,279 @@
+/* 空状态：输入框贴主区底部（和对话时同一位置），上方是从顶部排下来的概览：标志 + 标题、本周用量（spec §4.7）。 */
+.empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  min-height: 0;
+  padding: 0 var(--gutter);
+  overflow-y: auto;
+}
+
+/* 新任务页顶部中间一片很淡的主题色光晕（spec §4.7）：只是氛围，不压字；跟着 .empty 滚走。加载中 / 出错不画。 */
+.empty:is([data-kind="project"], [data-kind="no-project"]) {
+  background: radial-gradient(ellipse 62% 38% at 50% 0, color-mix(in srgb, var(--accent) 9%, transparent), transparent);
+}
+
+/* 加载中 / 出错：没有输入框，引导卡片在面板中间 */
+.empty[data-kind="loading"],
+.empty[data-kind="error"] {
+  justify-content: center;
+  gap: var(--space-6);
+}
+
+.empty > * {
+  width: min(100%, var(--content-w));
+  flex: none;
+}
+
+/* 概览在输入框上方的空间里竖直居中；比窗口高时整个 .empty 滚动（不缩，safe 保证不从顶上被切掉），输入框 sticky 贴底 */
+.empty-main {
+  display: flex;
+  flex: 1 0 auto !important;
+  flex-direction: column;
+  justify-content: safe center;
+  gap: var(--space-6);
+  padding: var(--space-8) 0 var(--space-6);
+}
+
+.pixel-logo {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+/* 新任务页顶部一行：π | 标题；"最近更新"在第二行，和标题左对齐（不在 π 下面） */
+.empty-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--space-3);
+}
+
+.empty-mark {
+  display: block;
+}
+
+.empty-head > .whats-new {
+  grid-column: 2;
+}
+
+.empty-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-xl);
+  line-height: var(--lh-xl);
+  font-weight: 600;
+  letter-spacing: var(--ls-tight);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* ───────── 本周用量：不铺底、不描边，标签淡色小字 + 大数字 + 点阵自己就是一块（2026-11-15 所有者批准的界面体检方案） ───────── */
+.eu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.eu-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.eu-head > div {
+  min-width: 0;
+}
+
+.eu-label {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+.eu-figures {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-2);
+  min-height: 36px;
+}
+
+.eu-total {
+  font-size: 28px;
+  line-height: 36px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.eu-cost {
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 加载中：数字的位置放一条同高的灰条，不闪 */
+.eu-placeholder {
+  align-self: center;
+  width: 160px;
+  max-width: 100%;
+  height: 28px;
+  background: var(--bg-hover);
+  border-radius: var(--radius-md);
+}
+
+/* 没有统计库时只有"标题 + 一句说明"：说明比标题轻一档，两行贴在一起（2026-10-29：原来说明 --fs-base 比标题还重，卡片空出 100 高） */
+.eu-note {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+  text-wrap: pretty;
+}
+
+.eu[data-state="no-database"] {
+  gap: var(--space-1);
+}
+
+/* 点阵：每天一列，从下往上亮，铺满卡片宽（SVG 按 viewBox 等比缩放，点保持圆）。没用量的格子是很淡的点，
+   较早的日子是淡灰，最近 7 天是淡一档的强调色，只有今天是满强调色 */
+.eu-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.eu-dot {
+  fill: var(--border-subtle);
+}
+
+.eu-dot[data-on] {
+  fill: color-mix(in srgb, var(--text-3) 55%, transparent);
+}
+
+.eu-dot[data-on][data-recent] {
+  fill: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.eu-dot[data-on][data-today] {
+  fill: var(--accent);
+}
+
+/* 最近更新（照 omp 的 What's New）：标志下面一行；窄了截断（title 里有全文） */
+.whats-new {
+  max-width: 100%;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: opacity calc(var(--dur-slow) * 4) var(--ease-in-out);
+}
+/* 显示 5 秒后慢慢淡出（WhatsNew.tsx），位置留着，标志不跳 */
+.whats-new[data-fading] {
+  opacity: 0;
+}
+
+.empty-card {
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  width: min(100%, var(--dialog-w-md));
+  padding: var(--space-8) var(--space-6);
+  text-align: center;
+  background: var(--bg-raised);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-xl);
+}
+
+/* 工具行里审批胶囊右边的项目标签：纯文字（文件夹图标 + 文件夹路径），不画成胶囊，不能点 */
+.empty-project {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  padding: 0 var(--space-1);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+/* 工具行挤的时候先缩路径文字，文件夹图标始终保留 */
+.empty-project > svg {
+  flex: none;
+}
+
+/* 路径太长时省略开头（rtl + 里面的 bdi），末尾的文件夹名总看得见 */
+.empty-project-name {
+  min-width: 0;
+  max-width: 40ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+
+.empty-error {
+  margin: 0;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  color: var(--st-error);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+/* ───────── 拖入文件夹覆盖层 ───────── */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: var(--accent-soft);
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius-lg);
+  animation: fade-in var(--dur-fade) var(--ease-out);
+}
+
+.drop-overlay-label {
+  padding: var(--space-3) var(--space-5);
+  font-size: var(--fs-lg);
+  line-height: var(--lh-lg);
+  color: var(--text);
+  background: var(--bg-overlay);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-2);
+}
+
+/* 输入框自带 gutter 内缩的列宽；把外层撑开 gutter，让它和标题、继续列表左右对齐。
+   概览比窗口高时 .empty 滚动，输入框 sticky 贴底（输入框自己的 ::before 让内容从它后面淡出）；
+   sticky 会建层叠上下文，层级照输入框（composer.css .composer-stack）给，弹出菜单不被盖住 */
+.empty-draft {
+  position: sticky;
+  bottom: 0;
+  z-index: calc(var(--z-sticky) + 1);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: calc(min(100%, var(--content-w)) + 2 * var(--gutter));
+  margin-inline: calc(var(--gutter) * -1);
+}

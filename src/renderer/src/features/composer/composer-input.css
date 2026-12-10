@@ -1,0 +1,267 @@
+/* 输入框本体：附件卡片、占位符芯片（文本框下面垫一层同字体的底）、顶边拖拽条。只用 tokens.css 里的变量。 */
+
+.composer-input {
+  position: relative;
+}
+
+/* ───── 附件卡片（输入框顶部）───── */
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+.attachment {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-sunken);
+}
+.attachment-thumb {
+  flex: none;
+  width: var(--space-8);
+  height: var(--space-8);
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+}
+.attachment-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  line-height: 1.3;
+}
+.attachment-file-icon {
+  display: grid;
+  place-items: center;
+  background: var(--bg-hover);
+  color: var(--text-2);
+}
+.attachment-name {
+  display: inline-block;
+  max-width: 18ch;
+  overflow: hidden;
+  font-weight: var(--fw-regular);
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  white-space: nowrap;
+}
+.attachment-n {
+  max-width: 100%;
+  font-weight: var(--fw-medium);
+  color: var(--text);
+}
+.attachment-size {
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+/* 卡片右上角的 ✕：压在卡片边上的小图标键（20 高 = Badge 一档，--radius-control，1px --border + --shadow-xs 浮起）；
+   悬停 --text + 叠一层 --bg-hover（底色保持不透明，不透出下面的卡片）。键盘焦点走全局 :focus-visible。 */
+.attachment-remove {
+  position: absolute;
+  top: calc(var(--space-1) * -1);
+  right: calc(var(--space-1) * -1);
+  display: grid;
+  place-items: center;
+  width: calc(var(--control-h-xs) - var(--space-1));
+  height: calc(var(--control-h-xs) - var(--space-1));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-overlay);
+  box-shadow: var(--shadow-xs);
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    color var(--dur-instant) var(--ease-out);
+}
+.attachment:hover .attachment-remove,
+.attachment-remove:focus-visible {
+  opacity: 1;
+}
+.attachment-remove:hover {
+  color: var(--text);
+  background-image: linear-gradient(var(--bg-hover), var(--bg-hover));
+}
+/* 大段粘贴的卡片（Attachments.tsx）：整张卡片（除了 ✕）是一个按钮，点开预览浮层；第二行是第一行非空文字，单行省略。 */
+.attachment-open {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.attachment-open:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 0;
+  border-radius: var(--radius-sm);
+}
+.attachment-line {
+  max-width: 24ch;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 预览：只读、等宽，最多 min(40vh, 20 行)，再多就在里面滚动；底下一行次要按钮靠右。 */
+.paste-preview {
+  max-height: min(40vh, calc(20 * var(--lh-code-sm)));
+  margin: 0;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-code-sm);
+  line-height: var(--lh-code-sm);
+  color: var(--text);
+  white-space: pre;
+}
+.paste-preview:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 0;
+}
+.paste-preview-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-2);
+}
+
+/* ───── 文本区 + 芯片底层 ───── */
+.composer-field-wrap {
+  position: relative;
+}
+/* 和 .composer-field 逐项一致（字体、行高、换行规则），文字透明，只有芯片画底色；宽度由脚本（ResizeObserver）设成文本框的 clientWidth。 */
+.composer-backdrop {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  overflow: hidden;
+  padding: 0;
+  font: inherit;
+  font-size: var(--fs-prose);
+  line-height: var(--lh-prose);
+  color: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  pointer-events: none;
+}
+.composer-field-wrap > .composer-field {
+  position: relative;
+  /* 底层看得到：文本框本身不画底 */
+  background: transparent;
+  /* 没拖过时按内容自动增高，上下限是 .composer-field 的 min-height / max-height（不用每次按键量 scrollHeight） */
+  field-sizing: content;
+}
+/* 拖过：拖到的高度是下限，内容再多照样往上长，到主区 60% 为止（行内 style 的 min-height / max-height）。
+   之前是定高：拖过一次（高度存在 localStorage 里）以后输入框再也不随内容增高（2026-11-10 仓库所有者）。 */
+.composer-field[data-sized] {
+  max-height: none;
+}
+/* 提示词优化流式预览：保留底层 textarea 挂载和焦点以不破坏原生撤销栈，视觉上只展示流式层。 */
+.composer-field-wrap[data-streaming] > .composer-backdrop {
+  visibility: hidden;
+}
+.composer-field-wrap[data-streaming] > .composer-field {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.composer-stream {
+  min-height: var(--lh-prose);
+  max-height: calc(10 * var(--lh-prose));
+  overflow-y: auto;
+  font: inherit;
+  font-size: var(--fs-prose);
+  line-height: var(--lh-prose);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  cursor: text;
+}
+.composer-stream::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.14em;
+  border-radius: 1px;
+  background: var(--accent);
+  animation: composer-stream-caret var(--dur-caret) var(--tick-caret) infinite;
+  animation-play-state: var(--play-state);
+}
+@keyframes composer-stream-caret {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+.composer-chip {
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+.composer-chip[data-kind="file"] {
+  background: var(--bg-hover);
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+.composer-chip[data-kind="paste"] {
+  background: var(--bg-sunken);
+  box-shadow: 0 0 0 1px var(--border-subtle);
+}
+
+/* ───── 顶边拖拽条：盖在输入框上边线上，悬停 / 聚焦时露出一根短横线 ───── */
+.composer-grip {
+  position: absolute;
+  top: calc((var(--space-1-5) + 1px + var(--space-1)) * -1);
+  right: var(--space-6);
+  left: var(--space-6);
+  z-index: var(--z-sticky);
+  height: var(--space-2);
+  cursor: ns-resize;
+  touch-action: none;
+}
+.composer-grip::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--space-8);
+  height: var(--space-0-5);
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.composer-grip:hover::after,
+.composer-grip:focus-visible::after,
+.composer-grip:active::after {
+  opacity: 1;
+}
+.composer-grip:focus-visible {
+  outline: none;
+}

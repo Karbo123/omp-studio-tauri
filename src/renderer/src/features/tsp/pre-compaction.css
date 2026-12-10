@@ -1,0 +1,79 @@
+/* 压缩前历史：对话列最前面的历史区。节点一律 data-role="studio.history.*"，不参与 omp.user 的轮次统计。
+   用户气泡和 AI 回复直接复用 .tsp-card / .tsp-md 的视觉，这里只补历史区自己的分隔与整体弱化。 */
+.tsp-history-banner {
+  margin: var(--space-3) 0 var(--space-1);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+/* 压缩点 / 分支摘要：一条中间带文字的细线，读起来像"这里断过一次"。 */
+.tsp-history-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.tsp-history-divider::before,
+.tsp-history-divider::after {
+  flex: 1 1 auto;
+  height: 1px;
+  content: "";
+  background: var(--border-subtle);
+}
+.tsp-history-divider-text {
+  flex: none;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 有摘要时这段文字是 <button>（点开折叠正文）：去掉原生按钮的边框、底色和字体，长得和纯文字一样。 */
+button.tsp-history-divider-text {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button.tsp-history-divider-text:hover {
+  color: var(--text-2);
+}
+/* 历史里的回复：和主对话的回复同样的排版，只是整体略淡，一眼看出是"之前"的内容。 */
+.tsp-history-answer {
+  opacity: 0.92;
+}
+
+/* 历史区的用户消息复刻主聊天气泡：右对齐、bg-tool 底、同一套圆角。
+   值取自 tsp.css 的 .tsp-card[data-role="omp.user"]，角色名不同所以不能共用那条规则。 */
+.tsp-card[data-role="studio.history.user"] {
+  align-self: flex-end;
+  max-width: 85%;
+  margin-top: var(--space-2);
+  background: var(--bg-tool);
+  box-shadow: none;
+  border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-sm) var(--radius-bubble);
+}
+.tsp-card[data-role="studio.history.user"] .tsp-card-body {
+  gap: var(--space-1);
+  padding: 0;
+}
+.tsp-card[data-role="studio.history.user"] .tsp-user-clamp {
+  padding: var(--space-2-5) var(--space-3-5);
+}
+/* 压缩点 / 分支摘要的折叠正文：和分隔线同一层级，等宽小字，长摘要自己滚。 */
+.tsp-history-summary {
+  max-height: min(30vh, 260px);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow-y: auto;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: pre-wrap;
+  background: var(--bg-tool);
+  border-radius: var(--radius-sm);
+}

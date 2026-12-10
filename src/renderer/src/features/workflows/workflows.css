@@ -1,0 +1,677 @@
+/* Dynamic workflow panel: reuses the file-preview frame, agents rows and
+   disclosure/reveal controls. Only the execution graph and transcript blocks
+   are new. Tokens only. */
+.workflows-panel {
+  container-type: inline-size;
+}
+
+.workflows-panel .file-preview-head .ui-tabs {
+  align-self: stretch;
+  border-bottom: 0;
+}
+
+.workflows-panel .file-preview-head .ui-tab {
+  height: 100%;
+}
+
+.workflows-panel .file-preview-head .ui-tabs-bar {
+  bottom: 0;
+}
+
+/* Run picker / status strip */
+.workflows-runbar {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.workflows-runbar .ui-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.workflows-run-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflows-run-state {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
+  align-items: center;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.workflows-run-time {
+  flex: none;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+/* Tabs own the remaining height; the graph tab is a canvas card, the
+   sessions tab is a full-height transcript list. */
+.workflows-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workflows-pane-graph {
+  padding: var(--space-2) var(--space-3) var(--space-3);
+}
+
+.workflows-empty-pane {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.workflows-graph-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.workflows-graph {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-app);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.workflows-graph-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+.workflows-graph .react-flow {
+  background: transparent;
+}
+
+.workflows-graph .react-flow__node {
+  font-family: inherit;
+}
+
+.workflows-graph .react-flow__attribution {
+  display: none;
+}
+
+.workflows-graph-tools {
+  display: flex;
+  flex: none;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  min-width: 0;
+  padding-top: var(--space-2);
+}
+
+.workflows-graph-tools > .ui-btn {
+  flex: none;
+  margin-left: auto;
+}
+
+/* Graph nodes */
+.workflows-flow-phase {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-tool);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+}
+
+.workflows-flow-phase[data-active="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+
+.workflows-flow-phase-head {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  min-width: 0;
+  padding: var(--space-1-5) var(--space-2) 0;
+}
+
+.workflows-flow-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflows-flow-meta {
+  flex: none;
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+.workflows-flow-agent {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: var(--space-1-5);
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  padding: var(--space-1) var(--space-2);
+  overflow: hidden;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.workflows-flow-agent:hover {
+  background-image: linear-gradient(var(--bg-hover), var(--bg-hover));
+  border-color: var(--border-strong);
+}
+
+.workflows-flow-agent[data-selected="true"] {
+  background-image: linear-gradient(var(--bg-active), var(--bg-active));
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+
+.workflows-flow-agent .agents-dot {
+  grid-row: 1 / span 2;
+}
+
+.workflows-flow-agent-label {
+  grid-row: 1;
+  grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflows-flow-agent-tokens {
+  grid-row: 1;
+  grid-column: 3;
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
+.workflows-flow-agent-model {
+  grid-row: 2;
+  grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-2xs);
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Compact stats between graph and list; the web console action sits at the
+   right edge of the same row. */
+.workflows-stats {
+  display: flex;
+  flex: none;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.workflows-stats-values {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.workflows-web-console {
+  flex: none;
+  white-space: nowrap;
+}
+
+.workflows-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.workflows-stat-label {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.workflows-stat-value {
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Sessions tab: independent subagent picker, then one full-height transcript. */
+.workflows-agent-picker {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.workflows-agent-picker .ui-select {
+  width: 100%;
+}
+
+.workflows-session-pane {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-3);
+  overflow: auto;
+}
+
+.workflows-session-detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.workflows-session-head {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.workflows-session-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflows-session-status {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.workflows-session-meta {
+  display: flex;
+  gap: var(--space-2);
+  min-width: 0;
+  margin-top: 2px;
+  margin-bottom: var(--space-3);
+  overflow: hidden;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.workflows-session-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workflows-session-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.workflows-agent-error {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--st-error);
+  overflow-wrap: anywhere;
+}
+
+@container (max-width: 380px) {
+  .workflows-stats {
+    flex-wrap: wrap;
+  }
+
+  .workflows-stats-values {
+    flex-basis: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .workflows-web-console {
+    margin-left: auto;
+  }
+}
+
+/* Agent-centric logic graph (meta.graph) */
+.workflows-graph-hint {
+  flex: none;
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.workflows-logic-node {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--space-2);
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  padding: var(--space-1-5) var(--space-2);
+  overflow: hidden;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.workflows-logic-node:hover {
+  background-image: linear-gradient(var(--bg-hover), var(--bg-hover));
+  border-color: var(--border-strong);
+}
+
+.workflows-logic-node[data-status="idle"] {
+  background: var(--bg-tool);
+  border-color: var(--border-subtle);
+  border-style: dashed;
+  cursor: default;
+}
+
+.workflows-logic-node[data-status="idle"] .workflows-logic-label {
+  color: var(--text-2);
+}
+
+.workflows-logic-node[data-selected="true"] {
+  background-image: linear-gradient(var(--bg-active), var(--bg-active));
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-soft);
+}
+
+.workflows-logic-node .agents-dot[data-status="idle"] {
+  background: transparent;
+  border-color: var(--text-3);
+  box-shadow: none;
+  opacity: 0.6;
+}
+
+.workflows-logic-main {
+  min-width: 0;
+}
+
+.workflows-logic-head {
+  display: flex;
+  gap: var(--space-1-5);
+  align-items: center;
+  min-width: 0;
+}
+
+.workflows-logic-label {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflows-logic-meta {
+  display: flex;
+  gap: var(--space-1-5);
+  align-items: center;
+  min-width: 0;
+  margin-top: var(--space-0-5);
+  overflow: hidden;
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-2xs);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.workflows-logic-phase {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workflows-logic-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workflows-logic-note {
+  flex: none;
+  margin-top: var(--space-2);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-2xs);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.workflows-edge-label {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 0 var(--space-1-5);
+  overflow: hidden;
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-2xs);
+  color: var(--text-2);
+  text-align: center;
+  white-space: nowrap;
+  background: var(--bg-raised);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+}
+
+.workflows-edge-label > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflows-logic-legend {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  min-width: 0;
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-2xs);
+  color: var(--text-3);
+}
+
+.workflows-logic-legend span {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  white-space: nowrap;
+}
+
+.workflows-logic-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--text-3);
+  border-radius: var(--radius-xs);
+}
+
+.workflows-logic-swatch[data-kind="decision"] {
+  background: var(--st-waiting-soft);
+  border-color: var(--st-waiting-text);
+}
+
+.workflows-logic-swatch[data-kind="loop"] {
+  width: 14px;
+  height: 0;
+  background: none;
+  border: 0;
+  border-top: 2px dashed var(--st-waiting-text);
+  border-radius: 0;
+}
+
+/* Trigger settings popover: the header sits at the top of the panel, so the
+   popover opens downward (fitInside reads the auto bottom). */
+.workflows-trigger-anchor {
+  flex: none;
+}
+
+.workflows-trigger-popover {
+  top: calc(100% + var(--space-2));
+  bottom: auto;
+}
+
+.workflows-trigger-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-1);
+}
+
+.workflows-trigger-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.workflows-trigger-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.workflows-trigger-label {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+/* Four mode segments share the popover width; keep the labels on one line. */
+.workflows-trigger-form .ui-seg {
+  display: flex;
+  width: 100%;
+}
+
+.workflows-trigger-form .ui-seg > button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 var(--space-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workflows-trigger-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.workflows-trigger-word {
+  display: inline-flex;
+  gap: var(--space-0-5);
+  align-items: center;
+  max-width: 100%;
+  height: var(--control-h-sm);
+  padding: 0 var(--space-0-5) 0 var(--space-2);
+  background: var(--bg-active);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+
+.workflows-trigger-word-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflows-trigger-word .ui-icon-btn {
+  width: var(--space-4);
+  height: var(--space-4);
+}
+
+.workflows-trigger-word-add {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+}
+
+.workflows-trigger-word-add .ui-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.workflows-trigger-word-add .ui-btn {
+  flex: none;
+}
+
+/* 触发设置浮层的标题行：左边标题，右边自动保存状态（保存中… / 已保存），高度固定不跳。 */
+.workflows-trigger-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--lh-base);
+}
+.workflows-save-state {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  transition: color var(--dur-fast) var(--ease-out);
+}
+.workflows-save-state[data-state="saved"] {
+  color: var(--st-done);
+}

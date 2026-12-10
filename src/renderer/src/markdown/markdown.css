@@ -1,0 +1,405 @@
+/* Markdown 渲染样式（spec 4.9 / 4.10）。只用 tokens.css 里的变量。 */
+.md {
+  font-size: var(--fs-prose);
+  line-height: var(--lh-prose);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.md-block > :first-child {
+  margin-top: 0;
+}
+.md-block > :last-child {
+  margin-bottom: 0;
+}
+.md-block + .md-block {
+  margin-top: var(--space-3);
+}
+
+.md p {
+  margin: 0;
+}
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  margin: var(--space-5) 0 var(--space-1-5);
+  font-weight: var(--fw-strong);
+  font-size: var(--fs-prose);
+  line-height: var(--lh-prose);
+}
+.md h1 {
+  font-size: var(--fs-lg);
+  line-height: var(--lh-lg);
+}
+.md h1,
+.md h2 {
+  letter-spacing: var(--ls-tight);
+}
+.md h3 {
+  letter-spacing: var(--ls-snug);
+}
+.md .md-block:first-child > h1:first-child,
+.md .md-block:first-child > h2:first-child,
+.md .md-block:first-child > h3:first-child {
+  margin-top: 0;
+}
+
+.md ul,
+.md ol {
+  margin: 0;
+  padding-left: var(--space-5);
+}
+.md li + li {
+  margin-top: var(--space-1);
+}
+.md li::marker {
+  color: var(--text-3);
+}
+/* 有序列表的序号是 li 里的真文字（render.ts 的 .md-ol-n），复制选中文字时带得上；位置照原生 ::marker：右对齐贴在内容左边。 */
+.md ol > li {
+  position: relative;
+  list-style: none;
+}
+.md-ol-n {
+  position: absolute;
+  right: 100%;
+  white-space: pre;
+  padding-right: var(--space-1);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.md li > ul,
+.md li > ol {
+  margin-top: var(--space-1);
+}
+.md li.md-task {
+  list-style: none;
+  margin-left: calc(var(--space-5) * -1);
+  padding-left: var(--space-5);
+  position: relative;
+}
+.md li.md-task > input {
+  position: absolute;
+  left: 0;
+  top: calc((var(--lh-prose) - var(--icon-sm)) / 2);
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  margin: 0;
+  accent-color: var(--accent);
+  pointer-events: none;
+}
+
+.md blockquote {
+  margin: 0;
+  padding-left: var(--space-3-5);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-2);
+}
+
+.md hr {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: var(--space-5) 0;
+}
+
+.md-link {
+  color: var(--link);
+  text-decoration: none;
+  text-shadow: var(--accent-glow);
+  cursor: pointer;
+}
+.md-link:hover {
+  text-decoration: underline;
+}
+
+.md-code-inline {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding: 1px 5px;
+  background: var(--bg-active);
+  border-radius: var(--radius-xs);
+}
+
+/* 公式：KaTeX 输出，颜色继承正文，字号跟正文一致；块级居中，太宽时横向滚动。 */
+.md-math,
+.md-math-block {
+  color: var(--text);
+  overflow-wrap: normal;
+}
+.md-math .katex,
+.md-math-block .katex {
+  font-size: 1.1em;
+}
+.md-math-block {
+  margin: var(--space-3) 0;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+.md-math-block .katex-display {
+  margin: 0;
+}
+.md-math-error {
+  color: var(--st-error);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  white-space: pre-wrap;
+}
+/* 复制含公式的选区时临时放内容取 innerText 的容器（copy-math.ts）：要排版才有块级换行，放在视口外。 */
+.md-copy-host {
+  position: fixed;
+  top: 0;
+  left: -100000px;
+  white-space: normal;
+}
+
+.md-image {
+  max-width: 100%;
+  border-radius: var(--radius-md);
+}
+/* 回答里的本地图片：整张图可点（在右侧预览打开），不画链接的下划线；最高半屏，长图在预览里看全 */
+.md-image-frame {
+  display: inline-block;
+  max-width: 100%;
+  cursor: zoom-in;
+}
+.md-image-frame > .md-image {
+  display: block;
+  max-height: 50vh;
+  object-fit: contain;
+}
+/* 读不到的本地图片：图片图标 + 说明文字的链接，悬停看完整路径 */
+.md-image-link {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+}
+.md-image-link > svg {
+  flex: none;
+}
+
+.md-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.md-table table {
+  border-collapse: collapse;
+  min-width: 100%;
+}
+.md-table th,
+.md-table td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  vertical-align: top;
+  /* `.md` 是 overflow-wrap: anywhere，会让自动表格布局的最小内容宽度变成 1 个字（/tools 的名字列被挤成竖排）；
+     break-word 不影响最小内容宽度，整词保持完整，实在放不下才折。不带空格的文件名、路径靠 render.ts 在 _ / \ . 后插的 <wbr> 折行。
+     中文没有词间空格，每个字都是断点：keep-all 让一串中文只在标点、空格处折（窄窗口里「只读」「新建」不再一字一行，2026-11-14 体检）。 */
+  overflow-wrap: break-word;
+  word-break: keep-all;
+}
+/* 不带空格的短行内代码（render.ts 的 shortCode）整段不折：`3-5=-2` 不在连字符处断成 `3-` / `5=-2` */
+.md-table .md-code-inline[data-nowrap] {
+  white-space: nowrap;
+}
+.md-table th {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-2);
+  font-weight: var(--fw-strong);
+}
+
+/* 流式光标：末尾 2px 强调色竖条。0% 帧即静态终态（reduced-motion 下常亮）。 */
+@keyframes md-caret-pulse {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+.md[data-streaming] .md-block:last-child > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+.md[data-streaming] .md-block:last-child li[data-caret]::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--accent);
+  animation: md-caret-pulse var(--dur-caret) var(--tick-caret) infinite;
+  animation-play-state: var(--play-state);
+}
+
+/* 代码块：和过程区的工具卡片同一套外观（浅底 `--bg-tool`、不描边、`--radius-lg`、头高 28），头和正文同底，不再分白头灰身（2026-10-25） */
+.md-codeblock {
+  position: relative;
+  margin: var(--space-3) 0;
+  border-radius: var(--radius-lg);
+  background: var(--bg-tool);
+  overflow: hidden;
+}
+.md-codehead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--row-tool);
+  padding: 0 var(--space-1) 0 var(--space-3);
+}
+.md-codelang {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+}
+.md-codeactions {
+  display: flex;
+  gap: var(--space-0-5);
+}
+/* 代码块头部的图标键：同 .ui-icon-btn 的样子（--text-2，悬停 --text + --bg-hover，按下 / 切到源码 --bg-active），
+   压在 28 高的代码块头里用 --control-h-xs 一档；平时隐藏，悬停代码块或键盘聚焦时出现（焦点环走全局 :focus-visible）。 */
+.md-codebtn {
+  display: grid;
+  place-items: center;
+  width: var(--control-h-xs);
+  height: var(--control-h-xs);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-2);
+  opacity: 0;
+  cursor: pointer;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    background-color var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out);
+}
+.md-codeblock:hover .md-codebtn,
+.md-codeblock:focus-within .md-codebtn,
+.md-codebtn:focus-visible {
+  opacity: 1;
+}
+.md-codebtn:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.md-codebtn:active,
+.md-codebtn[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--bg-active);
+}
+/* 助手画的 svg 图：不铺底色（omp 约定画布就是读者的主题），1 个单位 ≈ 1px，宽了按比例缩到列宽 */
+.md-figure {
+  padding: var(--space-1) var(--space-3) var(--space-3);
+}
+.md-figure img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.md-figure-note {
+  margin: 0;
+  padding: var(--space-1) var(--space-3) 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+}
+/* 画成图的代码块带一份源码，平时不显示；回答右键"复制纯文本"时容器挂 data-copying（同步取 innerText 后就摘掉，不重绘），
+   这时只留正文：代码块头（语言名、按钮）和画出来的图不要，图换成它的源码。 */
+.md-figure-source {
+  display: none;
+}
+[data-copying] .md-figure-source {
+  display: block;
+}
+[data-copying] .md-codehead,
+[data-copying] .md-figure,
+[data-copying] .md-figure-note {
+  display: none;
+}
+
+.md-codebody {
+  margin: 0;
+  padding: var(--space-0-5) var(--space-3) var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-code);
+  tab-size: 2;
+  /* 长行折行，不出横向滚动条（2026-10-20） */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.md-codebody code {
+  font: inherit;
+}
+.md-line {
+  display: inline;
+}
+.md-line[data-focus] {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+/* 文件预览的行号栏：每行两列（行号 + 代码）；行号只做视觉参考，划选复制不带出。 */
+.md-codebody[data-line-numbers] .md-line-row {
+  display: grid;
+  grid-template-columns: var(--line-gutter-w) minmax(0, 1fr);
+  min-height: var(--lh-code);
+}
+.md-line-num {
+  padding-right: var(--space-2);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+  user-select: none;
+}
+.md-line-code {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* 行号范围高亮：整行一层很淡的主题色，行号左侧一条更实的指示条；亮色 / 暗色都柔和。 */
+.md-codebody[data-line-numbers] .md-line-row[data-focus] {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  box-shadow: none;
+}
+.md-codebody[data-line-numbers] .md-line-row[data-focus] .md-line-num {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 65%, transparent);
+}
+.md-diff-add {
+  color: var(--diff-add-fg);
+}
+.md-diff-del {
+  color: var(--diff-del-fg);
+}
+
+/* 对话里的路径链接：只有主进程确认存在的路径才加这个类。 */
+.md-path-link {
+  color: var(--link);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.md-path-link:hover {
+  background: var(--accent-soft);
+}
+
+.md-path-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.md-path-link-code {
+  color: inherit;
+  text-decoration-color: var(--link);
+}

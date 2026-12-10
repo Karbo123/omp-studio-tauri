@@ -1,0 +1,87 @@
+// 应用级状态：路径、设置、外壳状态、omp 状态。命令层只通过这里读写。
+use parking_lot::{Mutex, RwLock};
+use serde_json::{json, Value};
+
+use crate::composer_files::ComposerFileRegistry;
+use crate::drafts::DraftStore;
+use crate::input_history::InputHistoryStore;
+use crate::paths::Paths;
+use crate::settings::SettingsStore;
+use crate::shell_state::ShellStore;
+
+pub struct AppState {
+    pub paths: Paths,
+    pub settings: SettingsStore,
+    pub shell: Mutex<ShellStore>,
+    pub drafts: DraftStore,
+    pub input_history: InputHistoryStore,
+    pub composer_files: ComposerFileRegistry,
+    pub omp: RwLock<Value>,
+    pub app_version: String,
+    pub is_packaged: bool,
+    /// 正在退出：新的任务进程不再启动（和 Electron 版的 assertCanStart 一致）。
+    pub shutting_down: std::sync::atomic::AtomicBool,
+}
+
+impl AppState {
+    pub fn new(paths: Paths, app_version: String, is_packaged: bool) -> Self {
+        let settings = SettingsStore::load(paths.settings_file());
+        let shell = ShellStore::load(paths.window_state_file());
+        let drafts = DraftStore::new(paths.user_data.join("drafts.json"));
+        let input_history = InputHistoryStore::new(paths.user_data.join("input-history.json"));
+        let composer_files = ComposerFileRegistry::new();
+        Self {
+            paths,
+            settings,
+            shell: Mutex::new(shell),
+            drafts,
+            input_history,
+            composer_files,
+            omp: RwLock::new(json!({ "state": "discovering" })),
+            app_version,
+            is_packaged,
+            shutting_down: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub fn locale(&self) -> String {
+        let settings = self.settings.get();
+        if settings.locale != "system" {
+            return settings.locale;
+        }
+        // 和 Electron 版 resolveLocale 一致：系统语言以 zh 开头就是中文。
+        let system = std::env::var("LANG")
+            .or_else(|_| std::env::var("LC_ALL"))
+            .unwrap_or_default();
+        if system.to_ascii_lowercase().starts_with("zh") {
+            "zh-CN".into()
+        } else {
+            "en".into()
+        }
+    }
+
+    pub fn glass_supported(&self) -> bool {
+        #[cfg(windows)]
+        {
+            windows_build() >= Some(22621)
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_build() -> Option<u32> {
+    let output = std::process::Command::new("cmd")
+        .args(["/c", "ver"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    // "Microsoft Windows [Version 10.0.22631.5189]"
+    let start = text.find("10.0.")? + 5;
+    let rest = &text[start..];
+    let build: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    build.parse().ok()
+}

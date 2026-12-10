@@ -1,0 +1,121 @@
+/* toast（spec 4.17）。只用 tokens.css 里的变量。 */
+
+/* toast：气泡，悬浮在主区面板上沿正中，向下叠放，不占布局。
+   left / width 由 Toasts.tsx 按主区面板（侧栏之外的区域）量出来写进 --toasts-left / --toasts-width。
+   有遮罩的弹窗开着时（data-place="bottom"）挪到窗口底部正中、向上叠放：对话框居中、上下各留 48px，气泡在它下面，不压住它（2026-10-29）。
+   studio 的 toast 和 omp 的 `omp.toast*` 节点（features/tsp/interactive/Toast.tsx portal 进 .toasts-host）共用这一套。 */
+.toasts {
+  position: fixed;
+  top: calc(var(--titlebar-h) + var(--space-2));
+  left: var(--toasts-left, 0px);
+  z-index: var(--z-toast);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  width: var(--toasts-width, 100%);
+  padding: 0 var(--space-4);
+  pointer-events: none;
+  /* 进出场的位移方向：上沿时从上方滑入，底部时从下方 */
+  --toast-travel: calc(var(--travel-md) * -1);
+}
+.toasts[data-place="bottom"] {
+  top: auto;
+  bottom: var(--space-2);
+  left: 0;
+  flex-direction: column-reverse;
+  width: 100%;
+  --toast-travel: var(--travel-md);
+}
+.toasts-host {
+  display: contents;
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  max-width: min(100%, calc(var(--toast-w) * 2));
+  padding: var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-3-5);
+  border-radius: var(--radius-pill);
+  background: var(--bg-overlay-glass);
+  backdrop-filter: var(--overlay-filter);
+  color: var(--text);
+  box-shadow:
+    var(--overlay-edge),
+    var(--shadow-2),
+    0 0 0 1px var(--border-subtle);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  pointer-events: auto;
+  transition: transform var(--dur-fast) var(--ease-out);
+  animation: toast-in max(var(--dur-base), var(--dur-fade)) var(--ease-out);
+}
+.toast:hover {
+  transform: translateY(-1px);
+}
+/* 等级色：左侧一个小圆点；警告 / 错误再加一圈细框。普通消息（已归档等）的点是灰的：强调色只给状态（2026-10-29） */
+.toast::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--text-3);
+}
+.toast[data-level="success"]::before {
+  background: var(--st-done);
+}
+.toast[data-level="warning"]::before {
+  background: var(--st-waiting);
+}
+.toast[data-level="error"]::before {
+  background: var(--st-error);
+}
+.toast[data-level="warning"] {
+  box-shadow:
+    var(--shadow-2),
+    0 0 0 1px var(--st-waiting);
+}
+.toast[data-level="error"] {
+  box-shadow:
+    var(--shadow-2),
+    0 0 0 1px var(--st-error);
+}
+/* 进入：从上方（底部时从下方）滑入并淡入；退出：原路滑回并淡出。位移令牌在减少动效时为 0，只剩淡入淡出。 */
+:root .toast[data-closing] {
+  animation-name: toast-out;
+  animation-duration: max(var(--dur-base-exit), var(--dur-fade));
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--toast-travel));
+  }
+}
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(var(--toast-travel));
+  }
+}
+.toast-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toast-sub {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toast-count {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}

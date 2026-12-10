@@ -1,0 +1,50 @@
+import type { MessageEntry } from "../index.ts";
+import type { toggles as zhCN } from "../zh-CN/toggles.ts";
+
+export const toggles = {
+  button: "Session switches",
+  title: "Session switches",
+  session: "This session",
+  differs: "Differs from the configured default",
+  skillful: "Skill listing",
+  extendedContext: "Extended context",
+  "extendedContext.hint": "Larger context window; pricier on some models",
+  computer: "Computer use",
+  advisor: "Advisor",
+  browser: "Browser window",
+  "browser.visible": "Visible",
+  "browser.headless": "Background",
+  preCompactionHistory: "Show pre-compaction history",
+  "preCompactionHistory.hint":
+    "Restore the user messages and replies that were compacted away above the compaction point; the conversation line can jump to them",
+  prewalk: "Prewalk",
+  "prewalk.plan": "Plan with {from}, switch to {to} at the first file edit",
+  "prewalk.current": "the current model",
+  "prewalk.noSmol": "No smol model set (pick one under Roles)",
+  "prewalk.sameModel": "The smol model is the current model, so Prewalk has no effect",
+  "prewalk.arm": "Arm",
+  "prewalk.restart": "Restart",
+  "prewalk.off": "Disable",
+  computerConfirmTitle: "Turn on computer use?",
+  computerConfirmBody:
+    "The model can see your screen and use the keyboard and mouse, for this session only. Close windows you don't want it to see first.",
+  computerConfirmYes: "Turn on",
+  slashUsage: "Usage: {usage}",
+  presets: "Model presets",
+  "presets.choose": "Choose a preset…",
+  "presets.save": "Save current setup as a preset…",
+  "presets.name": "Preset name",
+  "presets.nameInvalid":
+    "Preset names start with a letter, then use only letters, digits, _ and - (up to 100 characters)",
+  "presets.nameUnusable":
+    "omp can't find this name from a command (consecutive spaces or leading/trailing whitespace); rename it in config.yml",
+  "presets.saveConfirm": "Save",
+  "presets.cancel": "Cancel",
+  skillfulDesc: "Turn the skill listing on or off (this session)",
+  extendedContextDesc: "Turn the extended context window on or off (saved to omp's config)",
+  computerDesc: "Turn computer use on or off (this session)",
+  advisorDesc: "Turn the advisor on or off (this session)",
+  browserDesc: "Browser window: visible or background (saved to omp's config)",
+  prewalkDesc: "Plan with the current model, switch to smol at the first edit",
+  modelpresetDesc: "Apply or save a model preset",
+} satisfies Record<keyof typeof zhCN, MessageEntry>;

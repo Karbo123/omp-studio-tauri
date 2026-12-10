@@ -1,0 +1,618 @@
+/*
+ * omp-studio 设计 token（定稿，来源：docs/design/spec.md）
+ *
+ * 规则：
+ *  - 本文件只含变量，不含任何组件样式、reset、字体声明（@font-face）。
+ *  - 组件里的颜色、字号、间距、圆角、阴影、时长、曲线、位移量一律引用这里的变量，不写字面值。
+ *  - 主题：未设置 data-theme 时跟随系统（prefers-color-scheme）；
+ *    <html data-theme="light|dark|…"> 显式覆盖（其余配色在 themes.css，名字登记在 src/shared/themes.ts）。
+ *    主题块不写 :root，设置页主题画廊的预览块挂同样的 data-theme 就地取色。主进程按 themes.ts 同步
+ *    BrowserWindow.backgroundColor 与 titleBarOverlay 颜色。
+ *  - 动效：prefers-reduced-motion: reduce 或 <html data-motion="reduced"> 生效。
+ *    应用内开关只能强制开启，不能在系统要求减少动效时关闭它。
+ *  - 下面“深色”色板出现两次（系统深色 / 显式深色），修改时两处必须逐行一致，
+ *    test/themes.test.ts 校验。
+ *  - 媒体查询不能使用变量，窄窗断点写在 spec.md §3.3：1000px 侧栏改为抽屉。
+ */
+
+/* ───────────────────────── 字体文件 ─────────────────────────
+   Geist / Geist Mono（Vercel，SIL OFL 1.1，许可证 fonts/OFL.txt，随安装包放在 resources/licenses/）：
+   取自 npm 包 geist@1.8.2 的 dist/fonts，只放直立的可变字体（100–900），斜体由浏览器倾斜生成。
+   Maple Mono CN（SIL OFL 1.1，许可证 fonts/MapleMono-OFL.txt）：等宽区的中文，汉字宽 1200、正好两个 Geist Mono 字符（600），
+   中英混排的表格和注释对得齐。取自 subframe7536/maple-font v7.9 的 MapleMono-CN-Regular.ttf，只转成 woff2、不改字形；
+   只放 Regular，粗体由浏览器加粗。unicode-range 只含它有字形的中日文区段，页面上出现这些字时才读这个 5 MB 的文件，
+   启动预加载（main.tsx）不读它；引号、省略号这类宽度有歧义的符号仍由 Geist Mono 画（和终端按一格算一致）。
+   字体从本地 app:// 读，几乎立即可用：font-display: block，启动时不先用回退字体画一遍再跳。 */
+@font-face {
+  font-family: "Geist";
+  src: url("./fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+@font-face {
+  font-family: "Maple Mono CN";
+  src: url("./fonts/MapleMono-CN-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+3000-312F, U+4E00-9FFF, U+FF00-FFEF;
+}
+
+/* ───────────────────────── 非颜色 token（深浅共用） ───────────────────────── */
+:root {
+  /* 字体（仓库所有者 2026-10-21 定，照 Tern）：正文 Geist，代码 Geist Mono，中文微软雅黑 UI；等宽区的中文是 Maple Mono CN（所有者定，2026-12-05）。
+     Latin 在前、CJK 在后，逐字符回退：Geist 没有的汉字落到微软雅黑 UI / 苹方；其余系统字体只在字体文件没读到时兜底 */
+  --font-sans:
+    "Geist", "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "SF Pro Text",
+    "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", "Segoe UI Emoji",
+    "Apple Color Emoji", "Noto Color Emoji", sans-serif;
+  --font-display:
+    "Geist", "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "SF Pro Display",
+    "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Segoe UI Emoji", "Apple Color Emoji",
+    "Noto Color Emoji", sans-serif;
+  --font-mono:
+    "Geist Mono", "Maple Mono CN", "Cascadia Code", "Cascadia Mono", Consolas, "SFMono-Regular", Menlo,
+    "Microsoft YaHei UI", "PingFang SC", "Noto Sans Mono CJK SC", "Segoe UI Emoji", "Apple Color Emoji",
+    "Noto Color Emoji", monospace;
+
+  /* 字号 / 行高（px，行高用像素值，避免嵌套漂移） */
+  --fs-2xs: 11px;
+  --lh-2xs: 16px;
+  --fs-xs: 12px;
+  --lh-xs: 16px;
+  --fs-sm: 13px;
+  --lh-sm: 20px;
+  --fs-base: 14px;
+  --lh-base: 20px;
+  --fs-prose: 15px;
+  --lh-prose: 24px;
+  --fs-lg: 17px;
+  --lh-lg: 26px;
+  --fs-xl: 20px;
+  --lh-xl: 28px;
+  --fs-code: 13px;
+  --lh-code: 20px;
+  --fs-code-sm: 12px;
+  --lh-code-sm: 18px;
+
+  /* 字重：雅黑 UI 只有 400 / 700 两档，状态不得靠字重表达；500 仅用于 Latin 文字标签 */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-strong: 600;
+  /* 标题收一点字距（所有者定，2026-11-26）：主要是给 Latin 收紧；中文跟着收不到 0.3px，看不出 */
+  --ls-tight: -0.015em; /* ≥17px 的标题、Markdown h1 / h2 */
+  --ls-snug: -0.008em; /* Markdown h3 */
+  --ls-label: 0.01em; /* 11–12px 的 Latin 小字 */
+
+  /* 间距：4px 栅格，--space-N = N × 4px；半档仅用于组件内边距 */
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-3-5: 14px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* 圆角 */
+  /* 方向 A：整体比 v1 收小一档（卡片 8、输入框 10、按钮 6） */
+  --radius-xs: 3px; /* 键帽、行内代码、勾选框 */
+  --radius-sm: 4px; /* 过程行 hover、小按钮、输入控件 */
+  --radius-md: 6px; /* 任务行、菜单项、代码块、徽标、悬停提示 */
+  --radius-lg: 8px; /* 卡片、门 */
+  --radius-xl: 10px; /* 命令面板、主区面板、菜单、下拉列表、popover */
+  /* 控件和对话框（2026-11-11 仓库所有者定：按 shadcn/ui 的样子，按钮 / 输入框 / 下拉 8，对话框 14） */
+  --radius-control: 8px;
+  --radius-dialog: 14px;
+  --radius-bubble: 14px; /* 你的消息气泡（右下角用 --radius-sm 当"尾巴"，3.0） */
+  --radius-composer: 22px; /* 输入框外框（3.0） */
+  --radius-pill: 999px;
+
+  /* 控件 / 行高 / 图标 */
+  --control-h-xs: 24px; /* 一行里的小控件：工作区目录胶囊、输入框上方状态行的药丸和文字按钮、终端头的图标按钮 */
+  --control-h-sm: 28px;
+  --control-h-md: 32px;
+  --row-task: 32px;
+  --row-tool: 28px;
+  --row-menu: 32px;
+  --icon-sm: 14px;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --icon-stroke: 1.5;
+
+  /* 版式 */
+  --titlebar-h: 40px;
+  --panel-head-h: 40px; /* 面板 / 评审的标题条（文件面板头、评审头、评审文件头） */
+  --sidebar-w: 240px; /* 任务行标题 + 尾部时间放得下：中文约 10 个字、英文带 "Just now" 约 14 个字符 */
+  --sidebar-w-min: 200px;
+  /* 对话列与输入框同宽同轴：默认约占主区面板 80%，最窄 840、最宽 1200（2026-10-30 仓库所有者：窗口放大时不能只有两边空白变宽）。
+     用户可以拖对话列右缘改这个比例（spec §3.2，存 window-state.json 的 conversationWidth）：--content-w 在 .panel 上定义（app.css），
+     cqi 相对主区面板（.panel 是 inline-size 容器）；用的地方再和 100% − 2×--gutter 取小。面板外（对话框）用不到它。 */
+  --content-w-min: 840px;
+  --content-w-max: 1200px;
+  --gutter: 24px; /* 对话区最小左右留白 */
+  --review-tree-w: 240px; /* 评审：文件树 */
+  --dialog-w-sm: 400px;
+  --dialog-w-md: 520px;
+  --dialog-w-lg: 720px;
+  --dialog-w-xl: 960px; /* 要横向空间的对话框：用量与额度（汇总四格、额度两列、一年热力图）、模型选择（左栏范围 + 表） */
+  --main-min-w: 480px; /* 主区（对话 + 输入框）的最小宽：右侧文件面板先让位，输入框工具行不被挤成三行 */
+  --chip-name-min-w: 9ch; /* 输入框模型胶囊里模型名的最小宽：更窄就先收思考强度和路径，名字不缩成 "D…" */
+  --palette-w: 600px;
+  --toast-w: 360px;
+  --scrollbar-hit: 10px; /* 自绘覆盖式滚动条命中区 */
+  --scrollbar-thumb-w: 6px;
+
+  /* 层级 */
+  --z-sticky: 10;
+  --z-popover: 40;
+  --z-dialog: 50;
+  /* 挂在 body 上的下拉列表和菜单（Select、Menu）：对话框里也会打开，要在遮罩和对话框上面 */
+  --z-menu: 60;
+  --z-palette: 70;
+  /* toast 在对话框、菜单、命令面板上面（2026-10-24 仓库所有者：气泡在全局最上方，弹窗里保存的结果也要看得见） */
+  --z-toast: 75;
+  /* 悬停提示在最上面：对话框、命令面板里的按钮也有提示，toast 的完整文字也在提示里 */
+  --z-tooltip: 80;
+
+  /* 动效：曲线 */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-in: cubic-bezier(0.64, 0, 0.78, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  /* 唯一的弹簧（ζ≈0.8，过冲约 1.5%，约 420ms 安定）：浮层出现、输入框落下、发送↔停止形变 */
+  --ease-spring: linear(
+    0,
+    0.117 6%,
+    0.344 12%,
+    0.57 19%,
+    0.749 25%,
+    0.873 31%,
+    0.949 38%,
+    0.99 44%,
+    1.009 50%,
+    1.015 56%,
+    1.014 62%,
+    1.011 69%,
+    1.008 75%,
+    1.005 81%,
+    1.002 88%,
+    1.001 94%,
+    1
+  );
+  /* 侧栏、右栏开合（所有者定，2026-11-26）：开、关同一条先快后慢的曲线 */
+  --ease-pane: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* 动效：时长（组件里的 transition / animation / Web Animations 都读这些变量） */
+  --dur-instant: 80ms; /* hover 背景、按压 */
+  --dur-fast: 140ms; /* 胶囊、菜单项、tooltip、状态点切换 */
+  --dur-base: 200ms; /* 折叠展开、popover、门出现 */
+  --dur-slow: 320ms; /* 对话框、命令面板 */
+  --dur-pane: 500ms; /* 侧栏收起 / 展开、抽屉、右栏开关（主区逐帧跟着变宽变窄） */
+  --dur-fade: 140ms; /* 必须保留的纯透明度渐变；reduced-motion 下为 100ms */
+  --dur-breathe: 2400ms; /* 进行中状态点呼吸 */
+  --dur-spin: 1100ms; /* 加载环 */
+  --dur-write: 2600ms; /* 状态行"正在思考"的 π 写出 + 停住 + 褪掉一整轮（减少动效时靠 --play-state 停在完整的 π） */
+  --dur-caret: 1200ms; /* 流式光标 */
+  --dur-sweep: 1400ms; /* 骨架占位的扫光（减少动效时靠 --play-state 停在 0% 帧：光带在框外） */
+  /* 循环动画按 steps 跳着播，每秒约 30 帧：steps 数 = 一段 keyframes 的时长 × 30（steps 按段算，0%→50%→100% 的呼吸是两段）。
+   * 不跳的话合成器按屏幕刷新率（144 / 300Hz）每帧都画：一个 16px 的转圈让 GPU 进程占约 20%，扫光文字连渲染进程一起占 20% 以上；
+   * 跳到每秒约 30 帧后分别约 8% 和 10%（2026-10-28 实测）。时长改了这里一起改。 */
+  --tick-spin: steps(33); /* --dur-spin 一整段 */
+  --tick-breathe: steps(36); /* --dur-breathe 的半段（呼吸 0%→50%→100%） */
+  --tick-caret: steps(18); /* --dur-caret 的半段 */
+  --tick-skeleton: steps(42); /* --dur-sweep 一整段 */
+  /* 退出比进入快：时长的 60% */
+  --dur-fast-exit: calc(var(--dur-fast) * 0.6);
+  --dur-base-exit: calc(var(--dur-base) * 0.6);
+  --dur-slow-exit: calc(var(--dur-slow) * 0.6);
+
+  /* 动效：位移与缩放量。reduced-motion 下归零，位移/缩放动画自动退化为纯淡入 */
+  --travel-sm: 4px; /* 菜单、tooltip */
+  --travel-md: 8px; /* toast、用户消息、卡片 */
+  --scale-pop: 0.98; /* 浮层出现起始缩放 */
+  --play-state: running; /* 循环动画（呼吸、旋转、光标）统一写 animation-play-state: var(--play-state) */
+
+  /* Shiki 的 CSS 变量主题接到语法色：全应用一份，深浅主题切换不用重新高亮（markdown/highlight.ts） */
+  --shiki-foreground: var(--text);
+  --shiki-background: transparent;
+  --shiki-token-constant: var(--syn-number);
+  --shiki-token-string: var(--syn-string);
+  --shiki-token-comment: var(--syn-comment);
+  --shiki-token-keyword: var(--syn-keyword);
+  --shiki-token-parameter: var(--text);
+  --shiki-token-function: var(--syn-func);
+  --shiki-token-string-expression: var(--syn-string);
+  --shiki-token-punctuation: var(--syn-punct);
+  --shiki-token-link: var(--link);
+}
+
+/* 高亮 token 的类名（markdown/highlight-tokens.ts 的 tokenProps）：一种颜色一条规则，代替每个 token 一个内联 style。
+   token-inserted / deleted / changed 没定义变量，和原来的内联写法一样继承所在行的颜色（diff 行的增删色）。 */
+.hl-foreground {
+  color: var(--shiki-foreground);
+}
+.hl-token-constant {
+  color: var(--shiki-token-constant);
+}
+.hl-token-string {
+  color: var(--shiki-token-string);
+}
+.hl-token-comment {
+  color: var(--shiki-token-comment);
+}
+.hl-token-keyword {
+  color: var(--shiki-token-keyword);
+}
+.hl-token-parameter {
+  color: var(--shiki-token-parameter);
+}
+.hl-token-function {
+  color: var(--shiki-token-function);
+}
+.hl-token-string-expression {
+  color: var(--shiki-token-string-expression);
+}
+.hl-token-punctuation {
+  color: var(--shiki-token-punctuation);
+}
+.hl-token-link {
+  color: var(--shiki-token-link);
+}
+.hl-token-inserted {
+  color: var(--shiki-token-inserted);
+}
+.hl-token-deleted {
+  color: var(--shiki-token-deleted);
+}
+.hl-token-changed {
+  color: var(--shiki-token-changed);
+}
+.hl-i {
+  font-style: italic;
+}
+.hl-b {
+  font-weight: var(--fw-strong);
+}
+
+/* 中文行高：正文 1.8 */
+:root:lang(zh) {
+  --lh-prose: 27px;
+  --lh-base: 22px;
+  --lh-sm: 22px;
+}
+
+/* ───────────────────────── 浅色（默认；data-theme="light" 显式） ───────────────────────── */
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* 表面（由低到高）。略暖的中性灰（2026-10-24 仓库所有者：原来带紫的灰换成中性灰，紫色只留给强调）；侧栏/顶栏比主区略深，层级靠明度不靠颜色 */
+  --bg-sidebar: #efefed;
+  --bg-app: #fafaf9;
+  --bg-raised: #ffffff; /* 输入框、卡片 */
+  --bg-overlay: #ffffff; /* 菜单、popover、对话框、命令面板（靠阴影区分） */
+  --bg-sunken: #f3f3f1; /* 过程展开区、键帽 */
+  --bg-tool: #f4f4f2; /* 过程卡片、中性卡片、Markdown 代码块的底：比主区深一点，不描边（2026-10-24 质感改版） */
+  --bg-hover: rgba(20, 20, 18, 0.05);
+  --bg-active: rgba(20, 20, 18, 0.085);
+  --bg-scrim: rgba(20, 20, 18, 0.32);
+  --bg-bubble: #ece8f8; /* 你的消息气泡（--text 在上 15.1:1） */
+
+  /* 线 */
+  --border-subtle: rgba(20, 20, 18, 0.08);
+  --border: rgba(20, 20, 18, 0.14);
+  --border-strong: rgba(20, 20, 18, 0.26);
+
+  /* 文本（在 --bg-app 上 17.3 / 7.7 / 5.7）。--text-3 只用于次要元信息，禁止用于可操作文字 */
+  --text: #161614;
+  --text-2: #51504c;
+  --text-3: #65645f;
+  --text-disabled: #908e89; /* 白底 3.3:1：禁用的按钮字也认得出 */
+  --text-on-accent: #ffffff;
+  --text-on-danger: #ffffff;
+  /* 分段控件的选中块 */
+  --control-on: #ffffff;
+
+  /* 强调（鸢尾紫，3.0）：只给进行中状态、链接、开关、选中；输入框聚焦和上下文圆环都是中性色（2026-10-24） */
+  --accent: #6b46d9;
+  --accent-soft: rgba(107, 70, 217, 0.1);
+  --selection-bg: rgba(107, 70, 217, 0.2);
+  --link: #6b46d9;
+
+  /* 主按钮：近黑底（深色主题近白底），不用强调色 */
+  --primary: #161614;
+  --primary-hover: #31312e;
+  --text-on-primary: #ffffff;
+
+  /* 状态：进行中 / 等你确认 / 完成 / 出错。完成是绿（和 diff 新增同一族），和紫、琥珀、红都分得开 */
+  --st-running: #6b46d9;
+  --st-waiting: #b76e00; /* 状态点（非文本，≥3:1） */
+  --st-waiting-text: #8e5a00; /* 文字用，5.5:1 */
+  --st-waiting-soft: rgba(183, 110, 0, 0.1);
+  --st-done: #1f7a3f;
+  --st-error: #b42e2e;
+  --st-error-soft: rgba(180, 46, 46, 0.08);
+
+  /* 图表系列色：助手画的 svg 图里 var(--c1)…var(--c6) 映射到这里（markdown/svg-figure.ts）。首色是主色，其余色相拉开 */
+  --chart-1: #6b46d9;
+  --chart-2: #2f6fd6;
+  --chart-3: #c8611d;
+  --chart-4: #2c8a4b;
+  --chart-5: #c23c86;
+  --chart-6: #13858a;
+
+  /* diff：改动卡片 +N / −N 文字色，评审里的行背景。新增用独立的绿，不跟主色 */
+  --diff-add-fg: #1f7a3f;
+  --diff-del-fg: #b42e2e;
+  --diff-add-bg: rgba(31, 122, 63, 0.1);
+  --diff-del-bg: rgba(180, 46, 46, 0.09);
+
+  /* 代码高亮 */
+  --syn-keyword: #6d3fd0;
+  --syn-string: #2f7d3e;
+  --syn-number: #a5500c;
+  --syn-comment: #6b6a65;
+  --syn-func: #2557c7;
+  --syn-type: #0f7c80;
+  --syn-punct: #5b5a56;
+
+  /* 阴影 */
+  --shadow-1: 0 1px 2px rgba(20, 20, 18, 0.06);
+  --shadow-2: 0 8px 24px rgba(20, 20, 18, 0.1), 0 0 0 1px var(--border-subtle);
+  --shadow-3: 0 24px 64px rgba(20, 20, 18, 0.18), 0 0 0 1px var(--border);
+  /* 盖在遮罩上的层（对话框、命令面板、看大图、omp 的选择面板）：浅色不画 1px 描边，靠阴影和遮罩分开；深色同 --shadow-3（2026-10-29 仓库所有者定） */
+  --shadow-modal: 0 24px 64px rgba(20, 20, 18, 0.18);
+  --shadow-composer:
+    0 1px 2px rgba(20, 20, 18, 0.04), 0 2px 6px rgba(20, 20, 18, 0.03); /* 贴着底色，靠边框分开，不做浮起 */
+
+  --scrollbar-thumb: rgba(20, 20, 18, 0.28);
+  --scrollbar-thumb-hover: rgba(20, 20, 18, 0.46);
+
+  /* 强调色上的静态发光（开关、选中竖条、链接）；只有炫酷类主题（themes.css）给值 */
+  --accent-glow: none;
+  /* 主题自带插图（themes.css 的 themes/<名字>.svg）；浅色、深色没有 */
+  --theme-art: none;
+}
+
+/* ───────────────────────── 深色：跟随系统（没有显式选主题时） ───────────────────────── */
+/* 与下方 [data-theme="dark"] 必须逐行一致。只认没有 data-theme 的根：选了别的主题时系统深色不能盖过它 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+
+    --bg-sidebar: #0f0f0e;
+    --bg-app: #181817;
+    --bg-raised: #232321;
+    --bg-overlay: #272725;
+    --bg-sunken: #121211;
+    --bg-tool: #1f1f1d;
+    --bg-hover: rgba(232, 232, 228, 0.05);
+    --bg-active: rgba(232, 232, 228, 0.085);
+    --bg-scrim: rgba(5, 5, 4, 0.56);
+    --bg-bubble: #251f38;
+
+    --border-subtle: rgba(232, 232, 228, 0.06);
+    --border: rgba(232, 232, 228, 0.11);
+    --border-strong: rgba(232, 232, 228, 0.2);
+
+    --text: #e9e9e6;
+    --text-2: #a8a7a2;
+    --text-3: #918f8a;
+    --text-disabled: #72716d;
+    --text-on-accent: #0e0e0d;
+    /* 深色的 --st-error 是浅红，白字对比度不够 */
+    --text-on-danger: #0e0e0d;
+    --control-on: #2c2c2a;
+
+    --accent: #a48bff;
+    --accent-soft: rgba(164, 139, 255, 0.14);
+    --selection-bg: rgba(164, 139, 255, 0.3);
+    --link: #bcaaff;
+
+    --primary: #e9e9e6;
+    --primary-hover: #f7f7f5;
+    --text-on-primary: #0e0e0d;
+
+    --st-running: #a48bff;
+    --st-waiting: #f0b545;
+    --st-waiting-text: #f0b545;
+    --st-waiting-soft: rgba(240, 181, 69, 0.12);
+    --st-done: #5fcb86;
+    --st-error: #f27373;
+    --st-error-soft: rgba(242, 115, 115, 0.12);
+
+    --chart-1: #a48bff;
+    --chart-2: #6aa5ff;
+    --chart-3: #f08c4a;
+    --chart-4: #5fcb86;
+    --chart-5: #f07ab8;
+    --chart-6: #4cc6c9;
+
+    --diff-add-fg: #5fcb86;
+    --diff-del-fg: #f27373;
+    --diff-add-bg: rgba(95, 203, 134, 0.14);
+    --diff-del-bg: rgba(242, 115, 115, 0.14);
+
+    --syn-keyword: #c4a7ff;
+    --syn-string: #9bd39b;
+    --syn-number: #f2b07a;
+    --syn-comment: #8a8984;
+    --syn-func: #8fb8ff;
+    --syn-type: #7fd1d1;
+    --syn-punct: #9d9c97;
+
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--border-subtle);
+    --shadow-3: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border);
+    --shadow-modal: var(--shadow-3);
+    --shadow-composer: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 1px 3px rgba(0, 0, 0, 0.3);
+
+    --scrollbar-thumb: rgba(232, 232, 228, 0.26);
+    --scrollbar-thumb-hover: rgba(232, 232, 228, 0.44);
+
+    --accent-glow: none;
+    --theme-art: none;
+  }
+}
+
+/* ───────────────────────── 深色：显式选择 ───────────────────────── */
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-sidebar: #0f0f0e;
+  --bg-app: #181817;
+  --bg-raised: #232321;
+  --bg-overlay: #272725;
+  --bg-sunken: #121211;
+  --bg-tool: #1f1f1d;
+  --bg-hover: rgba(232, 232, 228, 0.05);
+  --bg-active: rgba(232, 232, 228, 0.085);
+  --bg-scrim: rgba(5, 5, 4, 0.56);
+  --bg-bubble: #251f38;
+
+  --border-subtle: rgba(232, 232, 228, 0.06);
+  --border: rgba(232, 232, 228, 0.11);
+  --border-strong: rgba(232, 232, 228, 0.2);
+
+  --text: #e9e9e6;
+  --text-2: #a8a7a2;
+  --text-3: #918f8a;
+  --text-disabled: #72716d;
+  --text-on-accent: #0e0e0d;
+  --text-on-danger: #0e0e0d;
+  --control-on: #2c2c2a;
+
+  --accent: #a48bff;
+  --accent-soft: rgba(164, 139, 255, 0.14);
+  --selection-bg: rgba(164, 139, 255, 0.3);
+  --link: #bcaaff;
+
+  --primary: #e9e9e6;
+  --primary-hover: #f7f7f5;
+  --text-on-primary: #0e0e0d;
+
+  --st-running: #a48bff;
+  --st-waiting: #f0b545;
+  --st-waiting-text: #f0b545;
+  --st-waiting-soft: rgba(240, 181, 69, 0.12);
+  --st-done: #5fcb86;
+  --st-error: #f27373;
+  --st-error-soft: rgba(242, 115, 115, 0.12);
+
+  --chart-1: #a48bff;
+  --chart-2: #6aa5ff;
+  --chart-3: #f08c4a;
+  --chart-4: #5fcb86;
+  --chart-5: #f07ab8;
+  --chart-6: #4cc6c9;
+
+  --diff-add-fg: #5fcb86;
+  --diff-del-fg: #f27373;
+  --diff-add-bg: rgba(95, 203, 134, 0.14);
+  --diff-del-bg: rgba(242, 115, 115, 0.14);
+
+  --syn-keyword: #c4a7ff;
+  --syn-string: #9bd39b;
+  --syn-number: #f2b07a;
+  --syn-comment: #8a8984;
+  --syn-func: #8fb8ff;
+  --syn-type: #7fd1d1;
+  --syn-punct: #9d9c97;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-2: 0 8px 24px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--border-subtle);
+  --shadow-3: 0 24px 64px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border);
+  --shadow-modal: var(--shadow-3);
+  --shadow-composer: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 1px 3px rgba(0, 0, 0, 0.3);
+
+  --scrollbar-thumb: rgba(232, 232, 228, 0.26);
+  --scrollbar-thumb-hover: rgba(232, 232, 228, 0.44);
+
+  --accent-glow: none;
+  --theme-art: none;
+}
+
+/* ───────────────────────── 焦点环、输入框光环 ───────────────────────── */
+/* 中性灰，跟着每个主题的正文色走，不用强调色（2026-11-11 仓库所有者定：照 shadcn/ui）。
+ * --ring / --ring-soft：输入框、下拉聚焦时的描边和 3px 光环（鼠标点进去也画）；
+ * --focus-ring：按钮等 :focus-visible 的 3px 外环，最近一次输入是鼠标时（ui/input-modality.ts 写 <html data-input>）不画。
+ * 不进各主题块：从 --text 推出来，主题只管 --text。 */
+:root {
+  --ring: color-mix(in srgb, var(--text) 42%, transparent);
+  --ring-soft: color-mix(in srgb, var(--text) 16%, transparent);
+  --focus-ring: color-mix(in srgb, var(--text) 30%, transparent);
+  --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  /* 提示气泡：一层贴近的小阴影描出边，一层 16px 的软阴影浮起来 */
+  --shadow-tooltip: 0 1px 2px rgba(0, 0, 0, 0.12), 0 4px 16px rgba(0, 0, 0, 0.16);
+  --input-border: color-mix(in srgb, var(--text) 15%, transparent);
+  /* 主区、右栏这两张"纸"的发丝边（0.5px 内描边，盖在内容上面） */
+  --panel-edge: color-mix(in srgb, var(--text) 12%, transparent);
+}
+:root[data-input="pointer"] {
+  --focus-ring: transparent;
+}
+
+/* 磨砂浮层（菜单、下拉、popover、斜杠菜单、清单浮层、命令面板）：半透明浮层底色，背后的内容模糊加饱和；
+ * 顶边一条 1px 高光，外面一圈 4px 淡光环。对话流式输出时开着菜单实测：合成每帧多约 0.1ms，栅格化不变（2026-11-26）。
+ * 对话框不用（盖在遮罩上，遮罩已经压暗了底下）。从 --bg-overlay 推出来，主题只管 --bg-overlay。 */
+:root {
+  --bg-overlay-glass: color-mix(in srgb, var(--bg-overlay) 80%, transparent);
+  --overlay-filter: blur(24px) saturate(1.8);
+  --overlay-edge:
+    inset 0 1px 0 light-dark(rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.08)),
+    0 0 0 4px light-dark(rgb(10 10 12 / 0.04), rgb(255 255 255 / 0.03));
+}
+
+/* ───────────────────────── 减少动效 ───────────────────────── */
+/* 与下方 :root[data-motion="reduced"] 必须逐行一致。
+ * 规则：时长归零，位移/缩放量归零，循环动画暂停在 keyframes 的 0% 帧（0% 帧必须是静态的最终形态），
+ * 只保留 --dur-fade 的纯透明度渐变，避免“闪现”。 */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-instant: 0ms;
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-slow: 0ms;
+    --dur-pane: 0ms;
+    --dur-fade: 100ms;
+    --dur-breathe: 0ms;
+    --dur-spin: 0ms;
+    --dur-caret: 0ms;
+    --travel-sm: 0px;
+    --travel-md: 0px;
+    --scale-pop: 1;
+    --ease-spring: linear;
+    --play-state: paused;
+  }
+}
+
+:root[data-motion="reduced"] {
+  --dur-instant: 0ms;
+  --dur-fast: 0ms;
+  --dur-base: 0ms;
+  --dur-slow: 0ms;
+  --dur-pane: 0ms;
+  --dur-fade: 100ms;
+  --dur-breathe: 0ms;
+  --dur-spin: 0ms;
+  --dur-caret: 0ms;
+  --travel-sm: 0px;
+  --travel-md: 0px;
+  --scale-pop: 1;
+  --ease-spring: linear;
+  --play-state: paused;
+}

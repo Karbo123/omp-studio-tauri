@@ -1,0 +1,33 @@
+import type { MessageEntry } from "../index.ts";
+import type { board as zhCN } from "../zh-CN/board.ts";
+
+export const board = {
+  ctxAutoAt: "Auto-compacts at {p}%",
+  ctxSummary: "Compaction summary: {state}",
+  ctxSummaryRunning: "generating",
+  ctxSummaryReady: "ready",
+  compactNow: "Compact now",
+  handoff: "Hand off",
+  handoffTip: "Summarize into a handoff document and compact the context",
+  compactNeedIdle: "Available when the task is idle",
+  compactDone: "Context compacted",
+  handoffDone: "Handed off; context compacted",
+  shellTagShell: "Shell",
+  shellTagPython: "Python",
+  shellTagTipShell: "Runs as a shell command, without the model",
+  shellTagTipPython: "Runs as Python, without the model",
+  shellOptions: "Command options",
+  shellInContext: "Add the output to the context",
+  todoActions: "Task actions: {name}",
+  todoStart: "Start",
+  todoDone: "Complete",
+  todoDrop: "Abandon",
+  todoRemove: "Delete",
+  todoAdd: "Add task",
+  todoAddText: "New task",
+  todoAddPhase: "Phase",
+  todoAddSubmit: "Add",
+  todoCopyMarkdown: "Copy as Markdown",
+  todoExpandAll: "Expand all",
+  todoCollapseAll: "Collapse finished phases",
+} satisfies Record<keyof typeof zhCN, MessageEntry>;

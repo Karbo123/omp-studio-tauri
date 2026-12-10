@@ -1,0 +1,10 @@
+import type { MessageEntry } from "../index.ts";
+
+export const conversation = {
+  todoTitle: "进度",
+  "todo.pending": "未开始",
+  "todo.in_progress": "进行中",
+  "todo.completed": "已完成",
+  "todo.abandoned": "已放弃",
+  resizeColumn: "对话列宽度",
+} satisfies Record<string, MessageEntry>;

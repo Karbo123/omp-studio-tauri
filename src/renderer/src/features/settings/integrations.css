@@ -1,0 +1,102 @@
+/* 设置 → 集成（MCP 服务器、SSH 主机）。只有布局；控件样式在 ui/controls.css。 */
+
+.ig-scope-icon {
+  display: inline-flex;
+  color: var(--text-3);
+}
+
+.ig-note {
+  margin: var(--space-1) 0 var(--space-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+  text-wrap: pretty;
+}
+
+/* 添加 skill 时选中的说明可能很长：最多两行，完整文字在 title 里 */
+.ig-clamp {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* MCP 卡片里元信息下面的说明：另起一行，但也只有一行，放不下省略号（悬停看全文，ListRow 的 data-tip-overflow）。
+   卡片里不许有会把卡片撑高的长文字（2026-11-06 仓库所有者：测试连接的工具列表曾经整串换行摊开）。 */
+.ig-card-note {
+  display: block;
+  margin-top: var(--space-1);
+}
+.ui-list-meta > .ig-card-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* omp 的原话：保留换行，长路径可以断开 */
+.ig-raw {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 等宽的原文输出（解析不了的行）：不当 HTML 渲染 */
+.ig-pre {
+  max-height: 320px;
+  margin: var(--space-2) 0;
+  overflow: auto;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 单列 minmax(0,1fr)：隐式的 auto 列会被不换行的子项（复选框说明、长路径）撑得比对话框宽，并排的字段跟着出界。 */
+.ig-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+/* Reserve 里每份内容的字段间距同表单（默认的 .ui-reserve 间距是字段内部的 space-1-5） */
+.ig-form .ig-reserve > * {
+  gap: var(--space-4);
+}
+
+.ig-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px;
+  gap: var(--space-3);
+}
+
+/* 添加 skill：选文件夹按钮 + 选中后的文件夹名、skill 名、说明（都可能很长） */
+.ig-pick {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+/* 选中的 skill：凹下去的一块，文件夹名（等宽、淡）在上，skill 名是主角，说明最多两行（2026-10-29 审计 SET-23：原来三行一样的灰字） */
+.ig-picked {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  justify-self: stretch;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  color: var(--text-2);
+  background: var(--bg-sunken);
+  border-radius: var(--radius-md);
+}
+.ig-picked-folder {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  color: var(--text-3);
+}
+.ig-picked-name {
+  font-weight: var(--fw-medium);
+  color: var(--text);
+}

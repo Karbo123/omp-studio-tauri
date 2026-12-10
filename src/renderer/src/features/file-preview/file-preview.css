@@ -1,0 +1,557 @@
+/* 右侧文件预览面板：和主区"纸面"贴在一起的另一张纸（停靠，所有者定 2026-11-26），默认占主区约 36%，左边缘可拖。只用 tokens.css 里的变量。 */
+
+/* 只在停靠时存在：左边两个角是直的，margin-left -1px 压住主区的右边线，两张纸之间只剩这里的左边线。
+   滑进 / 滑出时 margin-left 从 .body 右边留白的宽度过渡到 -1px（motion.css 的 panel-in / panel-out）。 */
+.file-preview {
+  position: relative;
+  display: flex;
+  flex: 0 1 36%;
+  flex-direction: column;
+  min-width: 280px;
+  max-width: 70%;
+  min-height: 0;
+  margin-left: -1px;
+  overflow: hidden;
+  background: var(--bg-app);
+  border-radius: 0 var(--radius-xl) var(--radius-xl) 0;
+  isolation: isolate;
+  animation: panel-in var(--dur-pane) var(--ease-pane);
+}
+/* 发丝边：同主区（app.css 的 .panel::after） */
+.file-preview::after {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-sticky);
+  pointer-events: none;
+  content: "";
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px var(--panel-edge);
+}
+.file-preview:focus {
+  outline: none;
+}
+
+/* 左边缘拖拽条：命中区 4px（浏览器面板的页面视图让开的就是这 4px，browser.css）；悬停 / 聚焦时中间亮一条 1px 线，不刷一整条色块（2026-10-29） */
+.file-preview-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: var(--z-sticky);
+  width: var(--space-1);
+  cursor: col-resize;
+}
+.file-preview-resizer::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 0.5px);
+  width: 1px;
+  content: "";
+  background: var(--border-strong);
+  opacity: 0;
+}
+.file-preview-resizer:hover::after,
+.file-preview-resizer:active::after,
+.file-preview-resizer:focus-visible::after {
+  opacity: 1;
+}
+.file-preview-resizer:focus-visible {
+  outline: none;
+}
+
+.file-preview-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--panel-head-h);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.file-preview-name {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 占满名字和右边控件之间的空隙（右边的控件靠它推到最右）；基准宽 0：换不换行只看名字和控件放不放得下，长路径只省略 */
+.file-preview-path {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-preview-spacer {
+  flex: 1;
+}
+
+/* 标签条：占满头部除关闭按钮外的宽度；放不下时标签先等比收窄（名字省略），收到最窄还放不下才横向滚动（不画滚动条，滚轮可滚）；
+   标签样子同 ui-tab：当前的 2px --text 下划线 */
+.file-preview-tabs {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-self: stretch;
+  gap: var(--space-3);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.file-preview-tabs::-webkit-scrollbar {
+  display: none;
+}
+.file-preview-tabs-bar {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  display: none;
+  height: 2px;
+  background: var(--text);
+  border-radius: 1px;
+  pointer-events: none;
+}
+.file-preview-tabs[data-sliding] > .file-preview-tabs-bar {
+  display: block;
+}
+.file-preview-tabs[data-ready] > .file-preview-tabs-bar {
+  transition:
+    transform var(--dur-base) var(--ease-out),
+    width var(--dur-base) var(--ease-out);
+}
+.file-preview-tab {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 6em;
+  align-items: center;
+  gap: var(--space-0-5);
+  max-width: 14em;
+  color: var(--text-2);
+}
+.file-preview-tab:hover,
+.file-preview-tab[data-active] {
+  color: var(--text);
+}
+.file-preview-tab[data-active]::after {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  content: "";
+  background: var(--text);
+  border-radius: 1px;
+}
+.file-preview-tabs[data-sliding] > .file-preview-tab[data-active]::after {
+  display: none;
+}
+.file-preview-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.file-preview-tab-main:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -3px;
+}
+.file-preview-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 关闭：当前标签一直显示，别的悬停时才出现（占位不变） */
+.file-preview-tab-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-h-xs);
+  height: var(--control-h-xs);
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-control);
+  opacity: 0;
+  transform: scale(var(--scale-pop));
+  cursor: pointer;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    background-color var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out);
+}
+.file-preview-tab:hover .file-preview-tab-close,
+.file-preview-tab[data-active] .file-preview-tab-close {
+  opacity: 1;
+  transform: none;
+}
+.file-preview-tab-close:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+@media (hover: hover) and (pointer: fine) {
+  .file-preview-tab-close:active:not(:focus-visible) {
+    transform: scale(0.94);
+  }
+}
+.file-preview-zoom {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+/* 预览页：工具栏 + 正文 */
+.file-preview-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.file-preview-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-height: var(--control-h-md);
+  padding: var(--space-0-5) var(--space-2) var(--space-0-5) var(--space-3);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+/* 预览 / 源码、缩放、打开、在文件夹中显示：面板窄得和文件名放不进一行时整组换到第二行，靠右；还放不下就组内再折行 */
+.file-preview-actions {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  margin-left: auto;
+}
+
+/* 文件页：虚拟化的树，行绝对定位在画布里 */
+.file-tree {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.file-tree[hidden] {
+  display: none;
+}
+.file-tree:focus {
+  outline: none;
+}
+.file-tree-canvas {
+  position: relative;
+}
+/* 行左右各缩进 4px、圆角同子代理列表的行：选中、悬停、键盘光标不顶到面板的圆角描边；
+   4px + 行内 8px = 12px，展开箭头和面板头的页签同一条左线（2026-10-29） */
+.file-tree-row {
+  position: absolute;
+  right: var(--space-1);
+  left: var(--space-1);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--row-tool);
+  padding: 0 var(--space-2) 0 calc(var(--space-2) + var(--depth) * var(--space-4));
+  font-size: var(--fs-sm);
+  color: var(--text);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--dur-instant) var(--ease-out);
+}
+.file-tree-row:hover {
+  background: var(--bg-hover);
+}
+.file-tree-row:active,
+.file-tree-row[aria-selected="true"] {
+  background: var(--bg-active);
+}
+.file-tree:focus-visible .file-tree-row[data-cursor] {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -3px;
+}
+.file-tree-row[data-ignored] {
+  color: var(--text-3);
+}
+/* 被 .gitignore 忽略的行整行变淡，彩色的类型图标跟着淡下去 */
+.file-tree-row[data-ignored] .file-type-icon {
+  opacity: 0.55;
+}
+.file-tree-row svg {
+  flex: none;
+  color: var(--text-3);
+}
+/* 目录箭头：折叠朝右，展开转 90° 朝下（和侧栏分组、工具卡片的箭头同一种做法） */
+.file-tree-chevron {
+  display: inline-flex;
+  flex: none;
+  width: 12px;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.file-tree-chevron[data-open] {
+  transform: rotate(90deg);
+}
+.file-tree-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 文件行的 @（插入到输入框）：靠右，悬停或键盘光标停在这一行时出现 */
+.file-tree-mention {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-h-xs);
+  height: var(--control-h-xs);
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  opacity: 0;
+  transform: scale(var(--scale-pop));
+  cursor: pointer;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    background-color var(--dur-instant) var(--ease-out);
+}
+.file-tree-row:hover .file-tree-mention,
+.file-tree:focus-visible .file-tree-row[data-cursor] .file-tree-mention {
+  opacity: 1;
+  transform: none;
+}
+.file-tree-row .file-tree-mention svg {
+  color: var(--text-2);
+}
+.file-tree-mention:hover {
+  background: var(--bg-active);
+}
+@media (hover: hover) and (pointer: fine) {
+  .file-tree-mention:active {
+    transform: scale(0.94);
+  }
+}
+.file-tree-row .file-tree-mention:hover svg {
+  color: var(--text);
+}
+.file-tree-more {
+  color: var(--text-3);
+  cursor: default;
+  font-size: var(--fs-xs);
+}
+.file-tree-more:hover {
+  background: transparent;
+}
+
+.file-preview-body {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* 不存在 / 二进制 / 太大：一句话（和打开按钮）放在预览区中间 */
+.file-preview-note {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-4);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  text-align: center;
+}
+
+.file-preview-md {
+  padding: var(--space-4) var(--space-5);
+}
+
+/* 源码：代码块贴满面板宽度。不收缩：代码块是 overflow: hidden（markdown.css），作为列方向的弹性子项最小高度会变成 0，
+   被压到预览区的高度、超出的行直接裁掉，外框没有可滚的内容，滚轮滚不动（2026-11-03）。 */
+.file-preview-body > .md-codeblock {
+  flex-shrink: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+/* 图片以外的内容按 Ctrl+滚轮整体缩放（PreviewPage 的 textZoom）；iframe 上的 zoom 连里面的网页一起缩放 */
+.file-preview-md,
+.file-preview-body > .md-codeblock,
+.file-preview-frame {
+  zoom: var(--preview-zoom);
+}
+
+.file-preview-image {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 0;
+  padding: var(--space-3);
+  overflow: auto;
+  background: var(--bg-sunken);
+  user-select: none;
+}
+.file-preview-image img {
+  display: block;
+  max-width: none;
+}
+/* 放大后按住拖动平移（PreviewContent.tsx 的 ImageView） */
+.file-preview-image:not([data-fit]) {
+  cursor: grab;
+}
+.file-preview-image:not([data-fit]):active {
+  cursor: grabbing;
+}
+/* 适应窗口：轨道写成 minmax(0, 1fr)，img 的 max-height: 100% 才有参照；默认的 auto 行会按原图撑开，高图只露出上半截（2026-11-09）。
+   放大时仍是 auto 轨道，图比框大才能滚动 / 拖动。 */
+.file-preview-image[data-fit] {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: hidden;
+}
+.file-preview-image[data-fit] img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+/* 网页预览：白底，和页面自己的配色互不干扰 */
+.file-preview-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  background: #fff;
+  border: 0;
+}
+
+/* 行内文件链接（工具卡、对话里的文件名） */
+.file-link {
+  display: inline;
+  padding: 0 var(--space-1);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  color: var(--link);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+.file-link:hover {
+  background: var(--accent-soft);
+  text-decoration: underline;
+}
+.file-link:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 0;
+}
+
+/* 文件页顶部的工作区目录行（/add-dir）：任务目录 + 额外目录 + 添加按钮；窄时折行 */
+.file-preview-roots {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--fs-xs);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.file-preview-root-group {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+/* 根目录胶囊：aria-pressed 单选，但每枚后面紧跟自己的 ×，不是一排连着的选项，所以不用 Segmented（spec §4.27「工作区目录」）。
+   样子同 Badge 一档（圆角、字号），未选描边，选中填 --bg-active */
+.file-preview-root {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 14em;
+  height: var(--control-h-xs);
+  padding: 0 var(--space-2);
+  font: inherit;
+  font-weight: var(--fw-medium);
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out);
+}
+.file-preview-root > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-preview-root:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.file-preview-root[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--bg-active);
+  border-color: transparent;
+}
+.file-preview-root:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+.file-preview-root:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 0;
+}
+/* 一行里的胶囊、移除、添加同高（--control-h-xs），添加按钮的字和胶囊同号。
+   选择器带上 .file-preview-roots：单个类和 controls.css 的 .ui-icon-btn 同级，后加载的那个会把 --btn-h 改回 28 */
+.file-preview-roots .file-preview-root-remove {
+  --btn-h: var(--control-h-xs);
+  margin-left: var(--space-0-5);
+}
+.file-preview-roots .file-preview-root-remove svg {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+.file-preview-roots .ui-btn[data-size="sm"] {
+  --btn-h: var(--control-h-xs);
+  font-size: var(--fs-xs);
+}
+
+.file-preview-root[data-static] {
+  cursor: default;
+}

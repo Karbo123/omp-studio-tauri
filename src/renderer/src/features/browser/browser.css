@@ -1,0 +1,22 @@
+/* 右栏的浏览器面板（spec §4.29）：外框沿用文件面板（.file-preview）。只用 tokens。
+   头部：后退 / 前进 / 刷新 + 地址栏（撑满）+ 关闭；下面的占位区由主进程的页面盖住。 */
+.browser-head {
+  gap: var(--space-1);
+  padding-left: var(--space-2);
+}
+
+.browser-address {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 页面没盖上来时（还在建、或被浮层挡住藏起来）露出的底。页面是原生视图，压住的地方点不到应用页面：
+   左边让出拖拽条（.file-preview-resizer）的宽度，拖拽条整条都拖得动，不只是头部那一段；右边和下边留同样宽，
+   圆角同主进程给页面设的 setBorderRadius（browser-manager.ts），页面不压住面板的圆角和描边（2026-10-29）。 */
+.browser-view {
+  flex: 1;
+  min-height: 0;
+  margin: 0 var(--space-1) var(--space-1);
+  background: var(--bg-app);
+  border-radius: var(--radius-md);
+}

@@ -1,0 +1,146 @@
+/* 命令面板样式（spec §4.18）：保持自己的外壳；出现只淡入（键盘高频，不弹簧、不位移、不缩放；动画在遮罩 .pl-root 上，面板跟着透明）；快捷键提示用 ui/controls.css 的 .ui-kbd（淡色小字）。 */
+.pl-root .icon {
+  flex: none;
+}
+
+.pl-root {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-palette);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 15vh;
+  background: linear-gradient(var(--bg-scrim), var(--bg-scrim)), color-mix(in srgb, var(--bg-app) 32%, transparent);
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  color: var(--text);
+  animation: pl-fade var(--dur-fast) var(--ease-out);
+}
+.pl-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(var(--palette-w), calc(100vw - var(--space-8)));
+  max-height: 70vh;
+  background: var(--bg-overlay-glass);
+  backdrop-filter: var(--overlay-filter);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--overlay-edge), var(--shadow-modal);
+  overflow: hidden;
+}
+@keyframes pl-fade {
+  from {
+    opacity: 0;
+  }
+}
+/* flex: none：列表比面板高时（空查询、只输 /），列压缩会先压扁输入行（2026-10-29 量到 29px） */
+.pl-input-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 52px;
+  padding: 0 var(--space-4);
+  color: var(--text-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+/* 不画聚焦环：面板开着时焦点一直在这里（焦点陷阱，spec §4.18 键盘），环会常亮；当前位置由列表的选中行表示，同 shadcn Command 的输入行 */
+.pl-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: var(--fs-lg);
+  line-height: var(--lh-lg);
+  color: var(--text);
+  background: none;
+  border: 0;
+  outline: none;
+}
+.pl-input::placeholder {
+  color: var(--text-3);
+}
+.pl-list-host {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.pl-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-1) var(--space-2);
+  scrollbar-width: none;
+}
+.pl-list::-webkit-scrollbar {
+  display: none;
+}
+.pl-group {
+  height: var(--control-h-sm);
+  padding: 0 var(--space-3);
+  display: flex;
+  align-items: center;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+}
+/* 行和菜单项同高（--row-menu）、当前行只铺 --bg-active，不画强调色竖条：和菜单、下拉的选中样子一致（2026-11-15 所有者定） */
+.pl-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--row-menu);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+.pl-row:hover:not([data-active="true"]) {
+  background: var(--bg-hover);
+}
+.pl-row[data-active="true"] {
+  background: var(--bg-active);
+}
+.pl-row .icon {
+  color: var(--text-3);
+}
+/* 斜杠命令没有图标：留一个同宽的空位，标题和其它行左对齐 */
+.pl-icon-slot {
+  flex: none;
+  width: var(--icon-md);
+}
+.pl-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pl-row-title mark {
+  background: none;
+  color: var(--accent);
+}
+.pl-row-meta {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+/* "无匹配"和分组标题同一种样子（同高、同字号），下面紧跟"在新任务中提问"一行 */
+.pl-empty p {
+  display: flex;
+  align-items: center;
+  height: var(--control-h-sm);
+  margin: 0;
+  padding: 0 var(--space-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+}

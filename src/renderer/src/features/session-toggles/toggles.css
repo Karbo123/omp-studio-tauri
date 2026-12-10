@@ -1,0 +1,166 @@
+/* 会话开关菜单（SessionTogglesMenu）和模型选择器里的 Prewalk / 预设两行（PrewalkSection、PresetSection）。只放布局；控件样式在 ui/controls.css。 */
+
+/* 工具行里的会话开关：ui-chip 的图标版（内边距同工具行的其它胶囊）。 */
+.ui-chip.tg-button {
+  position: relative;
+}
+/* 有开关和配置默认值不同：按钮角上一个强调色小圆点。 */
+.tg-button[data-differs]::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+
+.tg-menu {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1) 0;
+}
+.tg-note {
+  margin: var(--space-1-5) var(--space-2-5);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+  text-wrap: pretty;
+}
+.tg-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2-5);
+}
+.tg-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.tg-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+.tg-hint {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+}
+.tg-reply {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.tg-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+
+/* 模型选择器里的 Prewalk 一行：换模型说明（长了换行）+ 三个动作；omp 的回话在下一行。 */
+.tg-prewalk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.tg-prewalk-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.tg-prewalk-plan {
+  flex: 1;
+  min-width: 0;
+  text-wrap: pretty;
+}
+.tg-actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-1-5);
+}
+
+/* 模型选择器里的预设一行：下拉 + "存为预设…"；命名时换成输入框 + 取消 / 保存。 */
+.tg-presets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.tg-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.tg-preset-name {
+  flex: 1;
+  min-width: 160px;
+}
+
+/* 模式开关（ModeSection）：Plan / Vibe 用 .tg-row；Loop 的输入、其它模式的当前状态和动作成块排列。
+ * 块用 .tg-block，不能叫 .md-block：那是 markdown 每一块的 class（markdown.css），同名会给所有正文加内边距（2026-10-29）。 */
+.tg-section {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-1) 0;
+}
+.tg-loop,
+.tg-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2-5);
+}
+.tg-block .tg-note {
+  margin: 0;
+}
+.tg-block .tg-actions,
+.tg-loop-form .tg-actions {
+  justify-content: flex-end;
+}
+/* Loop 表单：标签一列（宽度取最长的标签），控件占剩下的；每个 .tg-field 用 display: contents 把标签和控件直接放进表单网格，各行的标签自然对齐。 */
+.tg-loop-form {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-2-5);
+}
+.tg-field {
+  display: contents;
+}
+.tg-loop-form .ui-seg {
+  justify-self: start;
+}
+/* 命令输入没有标签：跟在条件那一行下面，对齐控件列；校验提示和按钮占满整行。 */
+.tg-field-cmd {
+  grid-column: 2;
+}
+.tg-loop-form > .tg-invalid,
+.tg-loop-form > .tg-actions {
+  grid-column: 1 / -1;
+}
+.tg-invalid {
+  margin: 0;
+  color: var(--st-error);
+}
+
+/* 工具行里的模式胶囊（ModeChip）：不是默认状态，所以用强调色；暂停了的用警示色。 */
+.ui-chip.mode-chip {
+  color: var(--accent);
+}
+.ui-chip.mode-chip[data-paused] {
+  color: var(--st-waiting-text);
+}

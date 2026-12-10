@@ -1,0 +1,68 @@
+# AGENTS.md
+
+omp-studio-tauri：oh-my-pi（omp）桌面端 omp-studio 的 **Rust + Tauri 2** 移植版。产品、界面和交互与 `../omp-studio`（Electron 版）逐项对齐；主进程用 Rust 重写，渲染进程沿用同一套 React 代码，经 `src/bridge/` 的 Tauri 适配层调用 Rust 命令。代码由 agent 写，产品和设计由仓库所有者定；用户当前这句话优先于本文件。
+
+## 仓库结构
+
+| 路径 | 职责 |
+|---|---|
+| `src/shared/` | 渲染进程和主进程共用的契约、纯逻辑（从 Electron 版原样移植，改动要两边语义一致） |
+| `src/renderer/` | React 界面（从 Electron 版移植，视觉与交互不改；只允许为 Tauri 运行环境做最小适配） |
+| `src/bridge/` | `window.studio` / `window.pet` 的 Tauri 适配层：命令名、事件名、错误形状与 Electron preload 一致 |
+| `src-tauri/` | Rust 主进程：omp 发现与启动、PTY/TSP、任务池、git、文件、设置、窗口、托盘、更新 |
+| `docs/architecture/` | 子系统文档（来自 Electron 版，Rust 实现落地时同步改写） |
+| `docs/design/` | 界面规格（产品事实来源，不改） |
+| `fixtures/` | omp 的录制（TSP / RPC / 会话文件），测试回放用 |
+| `test/` | Rust 集成测试与前端单测 |
+
+## 命令
+
+环境：Node 24+、Rust stable（`D:\Rust\cargo\bin` 在 PATH 上）、MSVC 2022、WebView2。
+
+- 开发界面（Vite，端口 1420）：`npm run dev`
+- 开发整个应用：`npm run tauri:dev`（等价 `cargo tauri dev`）
+- 前端构建：`npm run build`（输出 `dist/`）
+- 类型检查：`npm run typecheck`（`tsc --noEmit`）
+- 前端单测：`npm test`（Vitest）
+- Rust 检查：`cd src-tauri && cargo check`
+- Rust 单测：`cd src-tauri && cargo test`
+- Rust 格式 / lint：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`
+- 出 exe：`npm run tauri:build`（NSIS 安装包在 `src-tauri/target/release/bundle/`；免安装 exe 是 `src-tauri/target/release/omp-studio.exe`）
+
+收工前至少：`npm run typecheck` + `cargo check` + 改动模块的测试。改了协议 / 任务运行时，必须用真实 omp 发一次 prompt 看到事件流跑完。
+
+## 移植规则
+
+1. **契约不动**：`src/shared/ipc.ts` 的函数名、事件名、参数顺序、返回类型、错误文案是 Electron 版和 Rust 版的共同契约。Rust 命令按 `studio_invoke` 的名字分发，事件名是 `studio:event:<name>`。
+2. **行为对齐**：状态机、持久化文件格式（`settings.json`、`tasks.json`、`window-state.json`、`drafts.json`、`input-history.json`）和 `~/.omp` 的读写边界与 Electron 版一致；同一份 userData 两边可接续使用。
+3. **界面不改**：渲染进程从 `../omp-studio` 移植，除 Tauri 运行环境差异（拖放、窗口三键、文件协议）外不重排、不改文案。视觉以 `docs/design/spec.md` 为准。
+4. **不留桩**：没有实现的命令返回明确的 `unknown command` / 错误，不返回假数据让界面看起来正常。每接入一个功能，同时接上它的测试。
+5. **一个功能一条路径**：渲染进程 → bridge → `studio_invoke` → Rust 模块；不要为单个功能另开一套 IPC 或事件。
+6. **删旧留新**：替换 Electron 实现时整段删除，不留兼容 shim；同一逻辑只有一份。
+
+## 红线
+
+- `~/.omp` 与终端版 omp 共用：默认只读；写入只经 omp 自己的命令（例外见 `docs/architecture/omp-boundaries.md`）。
+- PATH 上别人的 omp（Tern、install.ps1、npm）只读：不改目录、不换 exe。
+- 不碰装好的 omp-studio、所有者正在用的终端和全局 Node。
+- 不留孤儿进程：所有退出路径关掉 omp、终端、git 子进程；Windows 上任务进程进 Job Object。
+- 仓库公开：被跟踪的文件和提交信息里没有私人信息、密钥。
+- 多代理共用工作区时谁都不跑 `git checkout` / `restore` / `stash` / `reset` / `clean`；提交用 `commit` 工具，只提交自己改的行。
+
+## 怎么干活
+
+- 先读对应 `docs/architecture/<功能>.md`；改界面先读 `docs/design/spec.md` 索引里那一节。
+- 先判断大小：小改直接做；跨模块、改协议或数据格式、改界面结构先写计划。
+- 沿整条路径查：渲染进程 → bridge → Rust 命令 → omp → 界面。
+- 回归测试要撤掉修复跑一次，确认会失败；只读代码不算验证。
+- 交付带证据：跑了什么、结果、没试什么。
+- 改完同步更新对应的 `docs/architecture/<功能>.md`；写"现在是什么、为什么这样"，改动经过留给 git。
+- 提交：`feat(scope): …` / `fix(scope): …` / `docs:` / `test:` / `chore:`，一次提交只做一件事。
+
+## 代码看不出来的事
+
+- Windows 上 Tauri 自定义协议地址是 `http://<scheme>.localhost/…`，不是 `scheme://…`；预览协议和背景图地址要按这个拼。
+- WebView2 的拖放由 Tauri 接管（`onDragDropEvent`），页面里的 HTML5 `drop` 事件收不到路径；bridge 合成 DOM 事件只为视觉，路径经 Rust 校验。
+- Tauri 的命令参数按 camelCase → snake_case 自动转换；我们的分发器只收 `{ name, args }` 两个参数，不受影响。
+- Rust 的 `Error` 到渲染进程是字符串；bridge 统一包成 `Error`，保持 `instanceof Error` 和 `error.message` 的用法。
+- 关窗口默认只隐藏（托盘常驻）；真正退出要设 `shutting_down` 并关掉所有子进程。

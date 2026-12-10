@@ -1,0 +1,637 @@
+/* 子代理记录里的过程：工具块、Bash 卡片、文件胶囊、Todo、Ask（ProcessDetails 及其子组件）。只用 tokens.css 里的变量。 */
+
+/* 截断块用过程区的 Clamp（features/tsp/Clamp.tsx）：它按 --tsp-lh 数行，这里的代码都是 --lh-code-sm。 */
+.details {
+  --tsp-lh: var(--lh-code-sm);
+  display: flex;
+  flex-direction: column;
+  margin-top: var(--space-1);
+  padding: 0;
+  background: none;
+  border-radius: 0;
+}
+.details .tsp-more {
+  font-family: var(--font-sans);
+}
+.step-output .tsp-more {
+  margin-left: var(--space-2);
+}
+.details-earlier {
+  margin: 0 0 var(--space-1);
+  padding: 0 var(--space-2);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.step-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--row-tool);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+}
+.step-row:hover {
+  background: var(--bg-hover);
+}
+.step-row:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -3px;
+}
+.step-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--icon-sm);
+  color: var(--text-3);
+}
+.step-label {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 叙述：助手在调工具前说的话，全文（同 omp），和工具名同一列起头 */
+.step-say {
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-2);
+}
+/* 折叠的思考行：只写"思考"，和工具卡头部的工具名同一列 */
+.step-thinking {
+  color: var(--text-3);
+}
+.step-name {
+  flex: none;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-strong);
+}
+.step-info {
+  flex: none;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.step-add {
+  color: var(--diff-add-fg);
+  font-variant-numeric: tabular-nums;
+}
+.step-del {
+  color: var(--diff-del-fg);
+  font-variant-numeric: tabular-nums;
+}
+/* 运行中的工具调用（子代理记录里结果还没写进来的那次）：工具行右侧的小转圈（bash 卡片脚是 ui/RunGlyph.tsx）。 */
+.step-spin {
+  flex: none;
+  width: var(--space-2-5);
+  height: var(--space-2-5);
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  border-radius: var(--radius-pill);
+  animation: step-spin var(--dur-spin) var(--tick-spin) infinite;
+  animation-play-state: var(--play-state);
+}
+@keyframes step-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* —— Tern 风格工具块：头部一行（无底色、无折叠箭头），结果直接摆在下面 —— */
+.step-tool {
+  margin-top: var(--space-2);
+}
+.step-tool:first-child {
+  margin-top: 0;
+}
+.step-tool > :not(.step-head) {
+  margin: var(--space-1) var(--space-2) 0 var(--space-3);
+}
+.step-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: var(--row-tool);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-lg);
+}
+.step-tool[data-status="running"] .step-icon {
+  color: var(--accent);
+}
+.step-tool[data-status="error"] .step-icon {
+  color: var(--st-error);
+}
+.step-head .step-icon {
+  color: var(--text-2);
+}
+.step-arg {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+.step-arg .file-link {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.step-range {
+  color: var(--text-3);
+}
+/* 右侧数字：等宽、--text-3（匹配数、文件数、行数）。 */
+.step-meta {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.step-meta[data-failed] {
+  color: var(--st-error);
+}
+.step-tool[data-status="error"] .step-name {
+  color: var(--st-error);
+}
+/* 复制按钮的位置总是留着（没有可复制的内容也一样），右侧数字才在同一列对齐。 */
+.step-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-width: var(--control-h-sm);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.step-head:hover .step-actions,
+.step-head:focus-within .step-actions {
+  opacity: 1;
+}
+/* 复制键是 ui IconButton（.ui-icon-btn，sm 方形、悬停 --bg-hover），这里不另画 */
+.step-chevron {
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.step-chevron[data-open] {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .step-chevron,
+  .step-actions {
+    transition: none;
+  }
+}
+html[data-motion="reduced"] .step-chevron,
+html[data-motion="reduced"] .step-actions {
+  transition: none;
+}
+
+/* diff / 行号输出 / 纯文本：一个浅底框，超过 12 行底部渐隐（Clamp）。 */
+.step-output {
+  padding: var(--space-2) 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code-sm);
+  line-height: var(--lh-code-sm);
+}
+.step-tool[data-status="error"] .step-output {
+  border-color: var(--st-error);
+  background: var(--st-error-soft);
+}
+.step-ln {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
+  border-left: 2px solid transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.step-no {
+  flex: none;
+  min-width: var(--gutter, 2ch);
+  color: var(--text-3);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.step-sign {
+  flex: none;
+  width: 1ch;
+  color: var(--text-3);
+  user-select: none;
+}
+.step-code {
+  flex: 1;
+  min-width: 0;
+}
+.step-ln[data-kind="add"] {
+  background: var(--diff-add-bg);
+}
+.step-ln[data-kind="add"] .step-sign {
+  color: var(--diff-add-fg);
+}
+.step-ln[data-kind="del"] {
+  background: var(--diff-del-bg);
+}
+.step-ln[data-kind="del"] .step-sign {
+  color: var(--diff-del-fg);
+}
+.step-ln[data-kind="ctx"] .step-code {
+  color: var(--text-3);
+}
+.step-ln[data-kind="match"] {
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+.step-ln[data-kind="gap"] {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+/* Grep：按文件分组，文件胶囊头 + 带行号的命中行，整块超出渐隐。 */
+.step-grep {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code-sm);
+  line-height: var(--lh-code-sm);
+}
+.step-file + .step-file {
+  margin-top: var(--space-2);
+}
+.step-file-head {
+  display: flex;
+  padding-bottom: var(--space-1);
+}
+.step-grep .step-ln {
+  padding: 0 var(--space-2);
+}
+
+/* 文件胶囊（Read / Glob / Grep 文件头）：图标 + 淡色目录 + 正常色文件名，等宽。行高 = --row-tool。
+   点开文件预览的按钮，样子同带描边的徽标（--radius-md，1px --border-subtle），不是输入框工具条的胶囊；键盘焦点走全局 :focus-visible。 */
+.file-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  max-width: 100%;
+  height: calc(var(--row-tool) - var(--space-1));
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+.file-chip:hover {
+  background: var(--bg-hover);
+}
+.file-chip-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-chip-dir {
+  color: var(--text-3);
+}
+.file-chip-name {
+  color: var(--text);
+}
+.file-chip-count {
+  flex: none;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-md);
+  background: var(--bg-active);
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Bash 卡片：命令 / 输出（最后 10 行，最上一行渐隐）/ 状态脚。 */
+.bash-card {
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code-sm);
+  line-height: var(--lh-code-sm);
+}
+.bash-cmd {
+  padding: var(--space-2) var(--space-3);
+  color: var(--text);
+}
+.bash-code {
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bash-out {
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+/* "N 行更早的输出"：<Button variant="quiet" size="sm">；文字和输出左缘对齐（按钮左内边距挪进卡片留白），字体用正文字体（输出是等宽） */
+.bash-out > .bash-earlier {
+  margin: 0 0 var(--space-1) calc(-1 * var(--space-2-5));
+  font-family: var(--font-sans);
+}
+.bash-earlier-chevron {
+  transform: rotate(-90deg);
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.bash-earlier-chevron[data-open] {
+  transform: rotate(90deg);
+}
+.bash-pre {
+  margin: 0;
+  color: var(--text);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bash-pre[data-fade] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, var(--text) calc(var(--lh-code-sm) * 1.5));
+  mask-image: linear-gradient(to bottom, transparent, var(--text) calc(var(--lh-code-sm) * 1.5));
+}
+.bash-pre[data-all] {
+  max-height: calc(var(--lh-code-sm) * 30);
+  overflow-y: auto;
+}
+.bash-empty {
+  margin: 0;
+  color: var(--text-3);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+}
+.bash-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-2);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+}
+.bash-foot[data-status="failed"] {
+  color: var(--st-error);
+}
+.bash-time {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.bash-foot[data-status="failed"] .bash-time {
+  color: inherit;
+}
+
+/* Todo：阶段行（状态环 + 名字 + 右侧 完成/总数）+ 任务行。 */
+.step-todo-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.step-todo-phase + .step-todo-phase {
+  margin-top: var(--space-2-5);
+}
+.step-todo-phase-head,
+.step-todo-task {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: calc(var(--row-tool) - var(--space-1));
+  font-size: var(--fs-sm);
+}
+/* 外边距、字重、行高原来是从输入框待办（composer.css 的 .todo-phase-head）同名类漏过来的，改名后照原样写在这里。 */
+.step-todo-phase-head {
+  margin: 0 0 var(--space-1);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-xs);
+  color: var(--text);
+}
+.step-todo-phase-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--fw-medium);
+}
+.step-todo-phase-count {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.step-todo-task {
+  padding-left: var(--space-5);
+  color: var(--text-2);
+}
+.step-todo-task[data-status="completed"],
+.step-todo-task[data-status="abandoned"] {
+  color: var(--text-3);
+}
+.step-todo-task[data-status="abandoned"] .step-todo-task-text {
+  text-decoration: line-through;
+}
+.step-todo-task-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.step-todo-task-note {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.step-todo-ring {
+  display: grid;
+  place-items: center;
+  flex: none;
+  box-sizing: border-box;
+  width: var(--space-3-5);
+  height: var(--space-3-5);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  color: var(--text-2);
+}
+.step-todo-ring[data-state="active"] {
+  border-color: var(--accent);
+}
+.step-todo-ring[data-state="active"]::after {
+  content: "";
+  width: var(--space-1);
+  height: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+.step-todo-ring[data-state="done"] {
+  border-color: var(--text-3);
+}
+.step-todo-ring[data-state="abandoned"] {
+  border-color: var(--st-error);
+}
+
+/* Ask：回答后问题 + 全部选项，选中的带 ✓。 */
+.ask-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.ask-text {
+  margin: 0 0 var(--space-1);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.ask-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: calc(var(--row-tool) - var(--space-2));
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.ask-option[data-chosen] {
+  color: var(--text);
+}
+.ask-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--icon-sm);
+  color: var(--text-2);
+}
+.ask-note {
+  margin: var(--space-1) 0 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.step-full {
+  margin: 0 0 var(--space-1) calc(var(--icon-sm) + var(--space-4));
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* —— 主聊天风格的对话流（Transcript）：agents 记录与 workflow 会话共用 ——
+   用户气泡直接复用 tsp.css 的 .tsp-card[data-role="omp.user"]，这里只管轮次排版、
+   过程区退到底层（不再套一层灰底卡片），以及右侧面板里结论的字号。 */
+.transcript {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+}
+.transcript-turn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.transcript-process {
+  min-width: 0;
+}
+/* 过程块和主聊天一样不铺底色、不描边；工具卡之间用 --space-2 分隔。 */
+.transcript-process .details {
+  margin-top: 0;
+  padding: 0;
+  background: none;
+  border-radius: 0;
+}
+.transcript-process .step-tool {
+  margin-top: var(--space-2);
+}
+.transcript-process .step-tool:first-child {
+  margin-top: 0;
+}
+/* 工具卡头部和主聊天一致：文字与结论左缘对齐，悬停底色伸到两侧。 */
+.transcript-process .step-head {
+  margin-inline: calc(-1 * var(--space-2));
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-lg);
+}
+.transcript-process .step-head .step-icon {
+  color: var(--text-3);
+}
+.transcript-process .step-tool[data-status="running"] .step-head .step-icon {
+  color: var(--accent);
+}
+.transcript-process .step-tool[data-status="error"] .step-head .step-icon {
+  color: var(--st-error);
+}
+/* 思考行和主聊天一样是次要色的一行，展开后正文小一号。 */
+.transcript-process .step-thinking {
+  color: var(--text-3);
+}
+.transcript-process .step-full {
+  margin-left: calc(var(--icon-sm) + var(--space-2));
+  padding-left: 0;
+  color: var(--text-2);
+}
+/* 代码 / diff / 行号输出：和 .tsp-tool 里一样是浅底、细边框、可折行。 */
+.transcript-process .step-output {
+  margin-left: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-sunken);
+}
+.transcript-process .step-tool[data-status="error"] .step-output {
+  border-color: var(--st-error);
+  background: var(--st-error-soft);
+}
+.transcript-answer {
+  min-width: 0;
+}
+.agents-record .transcript-answer .md,
+.workflows-session-pane .transcript-answer .md {
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+.transcript-bash {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-code-sm);
+  line-height: var(--lh-code-sm);
+}
+.transcript-bash-cmd {
+  color: var(--text);
+}
+.transcript-bash-out {
+  margin: 0;
+  color: var(--text-2);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

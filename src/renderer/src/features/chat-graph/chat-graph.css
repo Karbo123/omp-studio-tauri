@@ -1,0 +1,239 @@
+/* 项目会话图（Chat Graph）：显示屏 90% 宽高的独立对话框。外壳复用 ui/Dialog；
+   画布是自绘 SVG：宏观分支曲线 + 选中分支后的局部轮次刻度，浮层卡片复用 Studio 控件。 */
+/* 尺寸 = 显示屏的 90%（Dialog 内联写入 --chat-graph-screen-*）；窗口比显示屏小时夹回视口，四周各留 8px。 */
+.ui-dialog.chat-graph-dialog[data-size] {
+  --chat-graph-w: min(calc(var(--chat-graph-screen-w, 100vw) * 0.9), calc(100vw - var(--space-4)));
+  --chat-graph-h: min(calc(var(--chat-graph-screen-h, 100vh) * 0.9), calc(100vh - var(--space-4)));
+  --dialog-w: var(--chat-graph-w);
+  width: var(--chat-graph-w);
+  max-width: var(--chat-graph-w);
+  height: var(--chat-graph-h);
+  max-height: var(--chat-graph-h);
+}
+.chat-graph-dialog .ui-dialog-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  /* 左右 24px：和 .ui-dialog-head 的标题左边距严格对齐。 */
+  padding: var(--space-3) var(--space-6) var(--space-4);
+  overflow: hidden;
+}
+.chat-graph-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ── 工具栏 ── */
+.chat-graph-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+}
+.chat-graph-toolbar .chat-graph-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 420px;
+}
+.chat-graph-toolbar .ui-btn {
+  flex: none;
+  white-space: nowrap;
+}
+/* "显示全部"是开关式按钮：按下态要一眼看出来，不再用 checkbox。 */
+.chat-graph-toolbar .ui-btn[aria-pressed="true"] {
+  background: var(--bg-active);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* ── 画布 ── */
+.chat-graph-canvas {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-sunken);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.chat-graph-canvas[data-dragging] {
+  cursor: grabbing;
+}
+.chat-graph-svg {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: visible;
+}
+.chat-graph-curve {
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    stroke-width var(--dur-fast) var(--ease-out);
+}
+.chat-graph-session-title {
+  font-family: var(--font-sans);
+  font-weight: var(--fw-medium);
+  user-select: none;
+}
+
+/* ── 轮次卡片 ── */
+.chat-graph-card-anchor {
+  position: absolute;
+  z-index: 2;
+  pointer-events: auto;
+}
+.chat-graph-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: min(420px, 55vh);
+  padding: var(--space-3);
+  /* 卡片本身不滚：只让正文区滚，避免出现两条嵌套滚动条。 */
+  overflow: hidden;
+  background: var(--bg-overlay-glass);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--overlay-edge), var(--shadow-2);
+  backdrop-filter: var(--overlay-filter);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+.chat-graph-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.chat-graph-card-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.chat-graph-card-session {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-weight: var(--fw-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-graph-card-turn {
+  flex: none;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--fw-strong);
+}
+.chat-graph-card-time {
+  flex: none;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.chat-graph-card-meta {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+.chat-graph-card-status {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.chat-graph-card-status[data-status="completed"] {
+  background: var(--st-done);
+}
+.chat-graph-card-status[data-status="error"] {
+  background: var(--st-error);
+}
+.chat-graph-card-status[data-status="pending"] {
+  background: var(--st-waiting);
+}
+.chat-graph-card-status[data-status="interrupted"],
+.chat-graph-card-status[data-status="aborted"] {
+  background: var(--text-3);
+}
+.chat-graph-card-body {
+  min-height: 0;
+  max-height: 7.5em;
+  overflow: auto;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-base);
+}
+.chat-graph-card-label-edit {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.chat-graph-card-label-edit .ui-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.chat-graph-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--border-subtle);
+}
+.chat-graph-card-grow {
+  flex: 1 1 auto;
+}
+/* 操作中的状态文案（正在分叉… / 正在摘要…）：卡片头部右侧，弱化处理。 */
+.chat-graph-card-busy {
+  flex: none;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+
+/* ── 提示行 / 空状态 ── */
+.chat-graph-hint {
+  display: flex;
+  flex: none;
+  gap: var(--space-3);
+  align-items: baseline;
+  min-height: var(--lh-sm);
+  margin: 0;
+  padding-top: var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.chat-graph-hint-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-graph-skipped {
+  flex: none;
+  color: var(--st-waiting);
+}
+.chat-graph-note {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}

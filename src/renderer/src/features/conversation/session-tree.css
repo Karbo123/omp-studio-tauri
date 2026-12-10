@@ -1,0 +1,253 @@
+/* 会话树：外壳是 ui/Dialog（标题 + ×），这里只管里面的列表。 */
+.tree-dialog .ui-dialog-body {
+  /* 左右 12px：搜索行自己再有 12px 外边距，两者相加正好和标题的 24px 左边距对齐。
+     正文区不滚，只有列表滚（避免出现内外两条滚动条）。 */
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  overflow: hidden;
+}
+/* 标题行与列表之间的节奏：默认上 24 显得顶部空旷，这里收到 20，并在标题下留 8 与搜索行分开。
+   关闭按钮是同一 flex 行里的兄弟，跟着标题首行一起下移，不需要另外加 margin。 */
+.tree-dialog .ui-dialog-head {
+  padding-top: var(--space-5);
+  padding-bottom: var(--space-2);
+}
+.tree-note {
+  margin: 0;
+  padding: var(--space-4);
+  color: var(--text-3);
+}
+.tree-list {
+  min-height: 0;
+  max-height: 50vh;
+  overflow-y: auto;
+  outline: none;
+}
+.tree-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--row-menu);
+  padding: 0 var(--space-2) 0 calc(var(--space-3) + var(--indent, 0) * var(--space-4));
+  border-radius: var(--radius-md);
+  color: var(--text-3);
+  font-weight: var(--fw-regular);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.tree-row[data-branch="true"] {
+  color: var(--text);
+}
+.tree-row[data-active="true"] {
+  background: var(--bg-active);
+}
+/* 高亮条常驻，只渐变透明度。 */
+.tree-row::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 2px;
+  height: var(--icon-md);
+  margin-top: calc(var(--icon-md) / -2);
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--accent-glow);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.tree-row[data-active="true"]::before {
+  opacity: 1;
+}
+/* Turn 行的主题高亮条和左侧轨道共用同一条 X 轴：高亮直接覆盖点亮这一行的轨道段。 */
+.tree-row[data-turn]::before {
+  left: calc(var(--space-2) + var(--indent, 0) * var(--space-4));
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  height: auto;
+  margin-top: 0;
+  border-radius: var(--radius-pill);
+  z-index: 2;
+}
+/* 同一个 Turn 的 User Input + AI Output 用左侧竖线连起来；Turn 标签只在 User Input 的左上角出现。 */
+.tree-row[data-turn] {
+  padding-left: calc(var(--space-3) + var(--indent, 0) * var(--space-4) + var(--space-2));
+}
+.tree-row[data-turn-start] {
+  /* 一轮的开头多留一格：和 .tree-turn-label 的 -10px 标签位对齐。 */
+  margin-top: var(--space-4);
+}
+.tree-turn-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--space-2) + var(--indent, 0) * var(--space-4));
+  width: 3px;
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  border-radius: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.tree-row[data-turn-start] .tree-turn-rail {
+  border-top-left-radius: var(--radius-pill);
+  border-top-right-radius: var(--radius-pill);
+}
+.tree-row[data-turn-end] .tree-turn-rail {
+  border-bottom-left-radius: var(--radius-pill);
+  border-bottom-right-radius: var(--radius-pill);
+}
+.tree-turn-label {
+  position: absolute;
+  top: -10px;
+  left: calc(var(--space-2) + var(--indent, 0) * var(--space-4) + 8px);
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+/* 深层分叉的垂直缩进参考线（每级 --space-4） */
+.tree-guides {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--space-3);
+  display: flex;
+  pointer-events: none;
+}
+.tree-guide {
+  width: var(--space-4);
+  height: 100%;
+  border-left: 1px solid var(--border-subtle);
+}
+/* User / AI 角色微标：只做视觉区分，不抢正文。 */
+.tree-role {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-medium);
+  line-height: 1;
+  color: var(--text-3);
+  background: var(--bg-hover);
+}
+.tree-role[data-role="user"] {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.tree-role[data-role="assistant"] {
+  color: var(--text-2);
+  background: var(--bg-hover);
+}
+.tree-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-row[data-kind="user"] .tree-text {
+  color: var(--text);
+}
+.tree-row[data-kind="assistant"] .tree-text {
+  color: var(--text-2);
+}
+.tree-row[data-current="true"] .tree-text {
+  color: var(--accent);
+}
+/* 标签胶囊只在有标签时出现，过长时在自己的宽度内省略，不挤正文。 */
+.tree-row [data-testid="session-tree-label"] {
+  flex: none;
+  max-width: 30%;
+}
+.tree-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 行尾唯一的 ⋯ 操作按钮：悬停 / 键盘选中这一行时平滑缩放淡入。 */
+.tree-row .tree-act {
+  opacity: 0;
+  transform: scale(var(--scale-pop));
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+.tree-row .tree-more {
+  flex: none;
+}
+.tree-row[data-active="true"] .tree-act,
+.tree-row:hover .tree-act {
+  opacity: 1;
+  transform: none;
+}
+.tree-row .tree-act:disabled {
+  opacity: 0.4;
+}
+.tree-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+/* 搜索框独占一行；它和标题、行文字同一条左边线
+   （对话框正文内边距 12 + 搜索行外边距 12 = 24，和标题的 24 对齐），和标题之间留 8（2026-10-29 审计 DLG-25）。 */
+.tree-search-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--space-3) 0;
+}
+.tree-search-row .tree-search {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+/* 提示行常驻占位（外框高度不跳），紧贴列表，不再和列表隔一整格 */
+.tree-hint {
+  margin: calc(-1 * var(--space-1)) 0 0;
+  padding: 0 var(--space-3);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.tree-label-edit {
+  flex: 1;
+  min-width: 0;
+}
+/* 压缩点和分支摘要是分隔 / 摘要节点，不是能回溯的消息：不可点的样子，文字用次要色。 */
+.tree-row[data-kind="compaction"],
+.tree-row[data-kind="branch_summary"] {
+  cursor: default;
+  font-size: var(--fs-xs);
+}
+.tree-row[data-kind="compaction"] .tree-text {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-3);
+  text-transform: none;
+}
+.tree-row[data-kind="compaction"] .tree-text::before,
+.tree-row[data-kind="compaction"] .tree-text::after {
+  content: "";
+  height: 1px;
+  background: var(--border-subtle);
+}
+.tree-row[data-kind="compaction"] .tree-text::before {
+  width: var(--space-4);
+  flex: none;
+}
+.tree-row[data-kind="compaction"] .tree-text::after {
+  flex: 1;
+}

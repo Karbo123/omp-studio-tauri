@@ -1,0 +1,217 @@
+// 助手消息的 Markdown：按顶层块渲染，已闭合的块按原文 memo，流式时只有最后一个块在变（spec 5.4）。
+// 流式时增量解析（parse.ts 的 parseStreaming）：前面不会再变的块直接复用，只重解析尾巴；结束（streaming=false）时整篇重解析一次。
+import { memo, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import type Katex from "katex";
+import type { TFunction } from "../../../shared/i18n/index.ts";
+import type { TaskId } from "../../../shared/ipc.ts";
+import { findPathCandidates, findWholePathCandidate } from "../../../shared/path-links.ts";
+import { useT } from "../i18n/use-t.ts";
+import { reportError } from "../ui/errors.ts";
+import { CodeBlock } from "./CodeBlock.tsx";
+import { LocalImage } from "./LocalImage.tsx";
+import { onCopyMath } from "./copy-math.ts";
+import { PathLinkSuppressions, PathText } from "./PathText.tsx";
+import { splitMarks, type TextMark } from "./marks.ts";
+import { parseBlocks, parseStreaming, stabilizeStreaming, type BlockParse, type MarkdownBlock } from "./parse.ts";
+import { renderBlock, type RenderContext } from "./render.ts";
+import "./markdown.css";
+
+// ───────── KaTeX 按需加载 ─────────
+// KaTeX 的 JS 和 CSS 不进首屏包：第一次遇到公式 token 才 import()（同源分包，CSP 允许）；加载完前公式按原文显示（render.ts）。
+
+type KatexApi = typeof Katex;
+
+let katex: KatexApi | null = null;
+let loading: Promise<void> | null = null;
+const katexListeners = new Set<() => void>();
+
+// 公式画出来后才有含公式的复制，copy 监听随 KaTeX 一起挂上（只挂一次：loading 成功后不再重来）。
+function loadKatex(): Promise<void> {
+  loading ??= Promise.all([import("katex"), import("katex/dist/katex.min.css")]).then(
+    ([module]) => {
+      katex = module.default;
+      document.addEventListener("copy", onCopyMath);
+      for (const listener of katexListeners) listener();
+    },
+    (error: unknown) => {
+      // 下一次遇到公式再试。
+      loading = null;
+      throw error;
+    },
+  );
+  return loading;
+}
+
+function subscribeKatex(listener: () => void): () => void {
+  katexListeners.add(listener);
+  return () => katexListeners.delete(listener);
+}
+
+/** 有公式时触发加载；返回已加载的 KaTeX，没加载完是 null。 */
+function useKatex(needed: boolean, t: TFunction): KatexApi | null {
+  const loaded = useSyncExternalStore(subscribeKatex, () => katex);
+  useEffect(() => {
+    if (needed && katex === null) loadKatex().catch((error: unknown) => reportError(t, error));
+  }, [needed, t]);
+  return loaded;
+}
+
+// ───────── 渲染 ─────────
+
+function createContext(
+  t: TFunction,
+  marks: readonly TextMark[] | undefined,
+  katex: KatexApi | null,
+  openFile: ((href: string) => void) | undefined,
+  loadImage: ((href: string) => Promise<string | null>) | undefined,
+  pathTaskId: TaskId | undefined,
+): RenderContext {
+  const renderText =
+    marks === undefined || marks.length === 0
+      ? undefined
+      : (text: string) =>
+          splitMarks(text, marks).map((piece, index) =>
+            piece.className === undefined ? (
+              piece.text
+            ) : (
+              <span key={index} className={piece.className}>
+                {piece.text}
+              </span>
+            ),
+          );
+  return {
+    openLink: (href) => {
+      window.studio.openExternal(href).catch((error: unknown) => reportError(t, error));
+    },
+    renderCode: ({ code, lang, closed }): ReactNode => (
+      <CodeBlock code={code} lang={lang} closed={closed} taskId={pathTaskId} />
+    ),
+    renderText,
+    renderPathText:
+      pathTaskId === undefined
+        ? undefined
+        : (text) =>
+            findPathCandidates(text).length === 0 ? (
+              (renderText ?? ((value: string) => value))(text)
+            ) : (
+              <PathText text={text} taskId={pathTaskId} renderPlain={renderText} />
+            ),
+    renderPathCode:
+      pathTaskId === undefined
+        ? undefined
+        : (text) =>
+            findWholePathCandidate(text) === null && findPathCandidates(text).length === 0 ? (
+              <code className="md-code-inline">{text}</code>
+            ) : (
+              <code className="md-code-inline">
+                <PathText text={text} taskId={pathTaskId} code />
+              </code>
+            ),
+    katex,
+    openFile,
+    renderImage:
+      loadImage === undefined || openFile === undefined
+        ? undefined
+        : ({ href, alt, width }) => <LocalImage href={href} alt={alt} width={width} load={loadImage} open={openFile} />,
+  };
+}
+
+const Block = memo(
+  function Block({
+    block,
+    t,
+    marks,
+    katex,
+    openFile,
+    loadImage,
+    pathTaskId,
+  }: {
+    block: MarkdownBlock;
+    t: TFunction;
+    marks: readonly TextMark[] | undefined;
+    katex: KatexApi | null;
+    openFile: ((href: string) => void) | undefined;
+    loadImage: ((href: string) => Promise<string | null>) | undefined;
+    pathTaskId: TaskId | undefined;
+  }) {
+    const context = useMemo(
+      () => createContext(t, marks, katex, openFile, loadImage, pathTaskId),
+      [t, marks, katex, openFile, loadImage, pathTaskId],
+    );
+    return (
+      <PathLinkSuppressions.Provider value={block.suppressedPaths}>
+        <div className="md-block" data-anchor>
+          {renderBlock(block, context)}
+        </div>
+      </PathLinkSuppressions.Provider>
+    );
+  },
+  // KaTeX 加载完只重画含公式的块。
+  (prev, next) =>
+    prev.t === next.t &&
+    prev.marks === next.marks &&
+    prev.openFile === next.openFile &&
+    prev.loadImage === next.loadImage &&
+    prev.pathTaskId === next.pathTaskId &&
+    prev.block.src === next.block.src &&
+    prev.block.closed === next.block.closed &&
+    (prev.katex === next.katex || !next.block.math),
+);
+
+/**
+ * `marks`：文字里的字面标记（要传稳定引用，变了所有块重画）。
+ * `openFile`：本地文件链接（`file:` 或相对路径）点了交给它（同样要稳定引用）；不给时这类链接按纯文字显示。
+ * `loadImage`：本地图片（`![alt](路径)`）读成图片地址（读不到给 null 或失败）；和 openFile 都给了才显示本地图片（LocalImage），否则按文件链接显示。
+ */
+export function Markdown({
+  source,
+  streaming = false,
+  marks,
+  openFile,
+  loadImage,
+  pathTaskId,
+}: {
+  source: string;
+  streaming?: boolean;
+  marks?: readonly TextMark[] | undefined;
+  openFile?: ((href: string) => void) | undefined;
+  loadImage?: ((href: string) => Promise<string | null>) | undefined;
+  pathTaskId?: TaskId | undefined;
+}) {
+  const t = useT();
+  // 上一次流式解析的结果，给下一次增量解析复用；不在流式时清掉。
+  const stream = useRef<BlockParse | null>(null);
+  const blocks = useMemo(() => {
+    if (!streaming) {
+      stream.current = null;
+      return parseBlocks(source);
+    }
+    stream.current = parseStreaming(stream.current, stabilizeStreaming(source));
+    return stream.current.blocks;
+  }, [source, streaming, stream]);
+  // 画完就放掉 token（约是原文的 5–10 倍，对话里每条回答都留着）：memo 跳过的块不再用它，少数重画的块按原文重解析（parse.ts 的 blockTokens）。
+  // 流式时下一次增量解析只看块的原文和块首位置，不看 token。
+  useEffect(() => {
+    for (const block of blocks) block.tokens = null;
+  }, [blocks]);
+  const katex = useKatex(
+    blocks.some((block) => block.math),
+    t,
+  );
+  return (
+    <div className="md" data-streaming={streaming || undefined}>
+      {blocks.map((block, index) => (
+        <Block
+          key={index}
+          block={block}
+          t={t}
+          marks={marks}
+          katex={katex}
+          openFile={openFile}
+          loadImage={loadImage}
+          pathTaskId={pathTaskId}
+        />
+      ))}
+    </div>
+  );
+}

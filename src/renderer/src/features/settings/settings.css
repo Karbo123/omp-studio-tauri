@@ -1,0 +1,840 @@
+/* 设置页和 omp 准备页的样式（spec §4.19–4.23）。控件（按钮、开关、分段、下拉、输入框、行、分组标题）全在 ui/controls.css，
+   这里只有设置页自己的布局：导航、页头、内容列、各节的栅格。颜色、字号、间距、圆角、时长全部取 tokens.css。 */
+
+/* ───────── 设置导航（占侧栏的位置） ───────── */
+
+.snav {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  height: 100%;
+  min-height: 0;
+  padding: var(--space-1) var(--space-2) var(--space-2);
+  overflow-y: auto;
+  font-size: var(--fs-base);
+  color: var(--text);
+  user-select: none;
+  scrollbar-width: none;
+}
+
+.snav::-webkit-scrollbar {
+  display: none;
+}
+
+.snav .snav-back {
+  justify-content: flex-start;
+  width: 100%;
+  margin-bottom: var(--space-1);
+  padding: 0 var(--space-2);
+}
+
+.snav .snav-back .ui-hint {
+  margin-left: auto;
+}
+
+.snav .ui-field {
+  margin-bottom: var(--space-2);
+}
+
+.snav .ui-field input[type="search"]::-webkit-search-cancel-button {
+  display: none;
+}
+
+.snav-item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--row-task);
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  font: inherit;
+  font-size: var(--fs-base);
+  color: var(--text-2);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+}
+
+.snav-item:hover {
+  background: var(--bg-hover);
+}
+
+.snav-item[aria-current="page"] {
+  color: var(--text);
+  background: var(--bg-active);
+}
+
+/* 版本号：和关于页里的版本一样用等宽（2026-10-29 审计 SET-16） */
+.snav-foot {
+  margin-top: auto;
+  padding: var(--space-2) var(--space-2) 0;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+/* 侧栏不可见时内容顶上的导航：节下拉 + 搜索框 */
+.snav-compact {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  margin-bottom: var(--space-4);
+}
+
+/* ───────── 内容 ───────── */
+
+.settings {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.settings-scroll-host {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.settings-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.settings-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.settings-content {
+  /* 不设宽度上限：内容随窗口变宽，格子靠下面的 container query 加列（不靠留白），右侧不再空着。 */
+  padding: var(--space-6) var(--space-10) var(--space-10);
+  container-type: inline-size; /* 格子（.st-cells、快捷键）按内容宽度增减列 */
+}
+
+.st-page-head {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  min-height: 36px;
+  margin-bottom: var(--space-3);
+}
+
+.settings-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-xl);
+  line-height: var(--lh-xl);
+  font-weight: var(--fw-strong);
+  letter-spacing: var(--ls-tight);
+}
+
+.settings-title:focus-visible,
+.st-section:focus-visible {
+  outline: none;
+}
+
+/* 页头右侧的槽（PageHeadActions） */
+.st-page-end {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  margin-left: auto;
+}
+
+/* 分区之间靠留白分开（--space-10），不铺底、不描边（2026-11-14 所有者批准的界面体检方案）。
+   分组标题自带上边距，但包在 section 里时它是第一个孩子（上边距被清掉），所以由 section 给 */
+.st-section {
+  margin-top: var(--space-10);
+}
+/* 插件详情里的小标题（功能 / 设置）在展开的一行里面，不算分区，保持 ui/controls.css 的间距 */
+.settings-section .ui-section-head:not(:first-child, .pl-details > *) {
+  margin-top: var(--space-10);
+}
+
+.settings-section > :first-child {
+  margin-top: 0;
+}
+/* 没有分组标题、直接是格子的页（子代理）：第一行和页标题之间补上分组标题那一段的空，各页内容起点一致（2026-10-29 审计 SET-22） */
+.settings-section > .st-cells:first-child {
+  margin-top: var(--space-3);
+}
+
+/* 行：标签列 200，控件紧跟（ui/Row；关于页的 omp 路径、记忆卡片的项目）。行之间靠留白，不画分隔线（同 .st-cells 的行） */
+.st-rows {
+  --row-label-w: 200px;
+  display: grid;
+  row-gap: var(--space-4);
+}
+.st-rows > .ui-row {
+  min-height: var(--control-h-sm);
+  padding: 0;
+  border-bottom: 0;
+}
+.st-cells + .st-rows {
+  margin-top: var(--space-4);
+}
+
+/* 格子（Cells.tsx，spec §4.19；2026-11-09 仓库所有者定）：列宽至少 --cell-min，能放几列放几列（不再按窗口宽度分档）；
+   每格是一条 ui/Row（或快捷键的一行），按不折行时的宽占一列或几列（Cells.tsx 设 grid-column: span N），
+   按原顺序往前面行的空位里填，宽的放不下才往后挪，行里不留空位。行之间 --space-4 的留白，不画分隔线。 */
+.st-cells,
+.st-groups {
+  --cell-min: 280px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--cell-min), 100%), 1fr));
+  column-gap: var(--space-6);
+}
+.st-cells {
+  row-gap: var(--space-4);
+}
+/* 分组（Groups / Group）：整页共用一套列，分组和它的格子是 subgrid，上下各组的列边界对齐（快捷键表也是）。
+   只占一行、没填满的小组只占用到的列（Cells.tsx 设在 .st-group 上），相邻的小组排进同一行，各自带小标题。 */
+.st-groups > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.st-group {
+  display: grid;
+  grid-template-columns: subgrid;
+  align-content: start;
+}
+.st-group > * {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.st-group > .st-cells {
+  grid-template-columns: subgrid;
+}
+/* 小标题是组里的第一个孩子，ui-section-head 的 :first-child 会清掉上边距：在组里补回来；整页第一行的组由容器往上收回同样的距离 */
+.st-group > .ui-section-head:first-child {
+  margin-top: var(--space-10);
+}
+.settings-section > .st-groups:first-child {
+  margin-top: calc(-1 * var(--space-10));
+}
+.settings-section > .st-groups:first-child > .st-group:first-child > .st-cells:first-child {
+  margin-top: calc(var(--space-10) + var(--space-3));
+}
+/* 没有小标题的组（omp 常用项里不归任何小块的那几项）是上一组的续行：上面留一行格子的间距，不贴着上一组的最后一行 */
+.st-groups > .st-group + .st-group:not(:has(> .ui-section-head)) {
+  margin-top: var(--space-4);
+}
+/* 格子里的行：标签在左，控件靠格子右边，同一列上下几行控件的右边线对齐，也和快捷键表右边的键对齐
+   （2026-11-15 所有者截图：控件紧跟标签时开关、分段、按钮的右边参差不齐）。"恢复默认"放在控件左边，出现时控件不动。
+   标签不定宽：标签列吃掉控件左边余下的宽，Cells.tsx 按"标签不折行 + 控件"的宽给格子分列，所以放得下时一格占一列、标签不折行
+   （2026-11-15 所有者截图：宠物花费那种明明一列放得下的占了整行）；整行都放不下时（窄窗口、omp 的长 key）标签自己折行（长 key 只在点后面断开），控件仍在右边。 */
+.st-cells {
+  --st-label-min: 128px;
+}
+.st-cells .ui-row {
+  /* 标签 | 恢复默认 | 控件。控件靠右，标签不用定宽对齐：标签列吃掉余下的宽，挤的时候标签折行。
+     控件列的下限写 min-content：.ui-row-control 的 min-width: 0 会让 auto 列在挤的时候缩到 0、控件越界 */
+  grid-template-columns: 1fr auto minmax(min-content, max-content);
+  min-height: var(--control-h-sm);
+  padding: 0;
+  border-bottom: 0;
+}
+.st-cells .ui-row > .ui-row-label {
+  grid-area: 1 / 1;
+}
+.st-cells .ui-row > :last-child {
+  grid-area: 1 / 2;
+}
+.st-cells .ui-row > .ui-row-control {
+  grid-area: 1 / 3;
+  justify-self: end;
+}
+.st-cells .ui-row[data-modified]::before {
+  top: var(--space-1);
+  bottom: var(--space-1);
+}
+/* 关于 → 版本：omp-studio 名字右边紧跟 GitHub 图标按钮（打开项目仓库） */
+.st-about-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.st-cells .ui-row-label {
+  overflow-wrap: anywhere;
+}
+/* 没改过时恢复默认的位置是个空 span：不占位，免得多一道间距 */
+.st-cells .ui-row > span:empty {
+  display: none;
+}
+/* 控件放在标签右边、标签就剩不到 --st-label-min（窄窗口、大字号下的宽分段控件）：Cells.tsx 标 data-stack，控件换到标签下面靠右，
+   标签占第一行的整宽，不被挤成一字一行、后面的 ⓘ 不会单独掉下去。 */
+.st-cells .ui-row[data-stack] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: var(--space-1);
+}
+.st-cells .ui-row[data-stack] > .ui-row-control {
+  grid-area: 2 / 1 / 3 / -1;
+}
+/* 文本框、标签输入：控件列占满标签后面余下的宽（至少原来的宽，Cells.tsx 按原宽分列），同一列上下几个框右边线一致 */
+.st-cells .ui-row:has(> .ui-row-control > .st-tags, > .ui-row-control > .ui-field:not(.ui-number, .ui-select)) {
+  grid-template-columns: minmax(var(--st-label-min), max-content) auto minmax(0, 1fr);
+}
+.st-cells
+  .ui-row:has(> .ui-row-control > .st-tags, > .ui-row-control > .ui-field:not(.ui-number, .ui-select))
+  > .ui-row-control {
+  justify-self: stretch;
+}
+/* Cells.tsx 量每格"不折行的宽"时（data-measuring，同一帧里量完就去掉）：标签和控件排成一行，标签按至少 --st-label-min 算，文本框、标签输入按原宽算。
+   不这样量的话控件列的 1fr 不算进内容宽，格子少占一列，框被挤窄（2026-11-09）。 */
+.st-cells[data-measuring] .ui-row {
+  display: flex;
+  flex-wrap: nowrap;
+}
+.st-cells[data-measuring] .ui-row-label {
+  flex: none;
+}
+.st-cells[data-measuring] .ui-row-control:has(> .st-tags) {
+  width: 360px;
+}
+.st-cells[data-measuring] .ui-row-control:has(> .ui-field:not(.ui-number, .ui-select)) {
+  width: 260px;
+}
+.st-cells .ui-row-control > .st-tags,
+.st-cells .ui-row-control > .ui-field:not(.ui-number, .ui-select) {
+  width: 100%;
+}
+/* 关于页的版本（omp-studio、omp 各一格）：最多两列（每列至少半宽）；内容宽（版本 + 徽标 + 说明 + 按钮），放不下时在控件列里折行。
+   两格左右并排、不上下叠，标签列不用对齐，按标签自己的宽，内容紧跟标签（版本号不推到格子最右）。 */
+.st-cells.st-pair {
+  --st-label-min: 0px;
+  grid-template-columns: repeat(auto-fill, minmax(max(min(var(--cell-min), 100%), calc(50% - var(--space-6))), 1fr));
+}
+.st-cells.st-pair .ui-row {
+  grid-template-columns: max-content auto minmax(0, 1fr);
+}
+.st-cells.st-pair .ui-row > .ui-row-control {
+  justify-self: start;
+}
+
+/* 模型页的角色表（ModelsSection）：一行两个角色格，按阅读顺序从左到右填；分隔线和格子一样。默认思考强度不在表里，是表上面的一格普通设置。
+   每格占外层四列（subgrid），同一列的格子共用列宽：角色名 | 模型 | 思考强度 | 删除。
+   角色名列定宽 88（两半、对话角色表和特定能力表都一样，下拉的左边线上下对齐；更长的自定义角色名折行），
+   思考强度列至少 104（同结构化编辑器的 .se-entry），左右两半一样宽，除非某个选项本身更长（2026-10-29 审计）。
+   格内第一行是主模型 + 它的思考强度；每个备用模型各占一行，模型和思考强度与第一行同列同宽；最后一行模型列里是"添加备用…"。
+   一格要约 500（模型列至少约 200，否则 role-local/role-three 这种名字就被截断），所以内容区窄过 860 就一行一格。
+   同一行左右两格高度不同（一边有备用模型）时，矮的那格内容靠上，和高的那格第一行对齐。 */
+.st-roles {
+  --role-label-w: 88px;
+  display: grid;
+  /* 删除列定宽（一个 sm 图标按钮）：没有自定义角色的表（特定能力）这一列也占位，上下两张表的列边界一致 */
+  grid-template-columns: repeat(2, var(--role-label-w) minmax(0, 1fr) minmax(104px, auto) var(--control-h-sm));
+  column-gap: var(--space-6);
+}
+.st-roles-row {
+  display: grid;
+  grid-column: span 4;
+  grid-template-columns: subgrid;
+  column-gap: var(--space-2);
+  row-gap: var(--space-1);
+  align-items: center;
+  align-content: start;
+  min-height: 40px;
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.st-role-label {
+  grid-column: 1;
+  overflow-wrap: anywhere;
+}
+.st-role-model {
+  grid-column: 2;
+  min-width: 0;
+}
+.st-role-level {
+  grid-column: 3;
+}
+/* 思考强度下拉按内容定宽（Select 不给 width），再撑满这一列：同一列上下几个下拉一样宽 */
+.st-role-level > .ui-select[data-fit] {
+  width: 100%;
+}
+.st-role-act {
+  grid-column: 4;
+}
+/* "添加备用…"是动作不是空字段：只有次要文字，不画框（一屏十几个虚线框太吵，spec §4.19「每个备用模型各占一行」）；悬停这一格或键盘到它时才出虚线框，悬停下拉本身才实起来 */
+.st-role-add > .ui-select:not(:hover, :focus-within) {
+  color: var(--text-3);
+  background: transparent;
+  border-style: dashed;
+  box-shadow: none;
+}
+.st-roles-row:not(:hover, :focus-within) .st-role-add > .ui-select {
+  border-color: transparent;
+}
+/* 添加自定义角色的对话框：名字、模型两个字段之间的距离同其他表单对话框 */
+.st-role-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+/* 对话角色表下面的"添加角色…"：和角色名那一列左对齐 */
+.st-roles-foot {
+  padding: var(--space-2) 0;
+}
+.ui-notice + .st-roles {
+  margin-top: var(--space-2);
+}
+@container (max-width: 860px) {
+  .st-roles {
+    grid-template-columns: var(--role-label-w) minmax(0, 1fr) minmax(104px, auto) var(--control-h-sm);
+  }
+}
+/* 表上面的"默认思考强度"：这一格和左半边角色格一样宽、到思考强度列为止，下拉的右边线对上下面各角色的思考强度下拉（2026-11-15 所有者截图：右侧不对齐）。
+   要减去的是删除列（--control-h-sm）和它两边的格内间距 */
+.st-cells:has([data-testid="setting-default-thinking"]) {
+  grid-template-columns: calc((100% - var(--space-6)) / 2 - var(--control-h-sm) - 2 * var(--space-2));
+}
+[data-testid="setting-default-thinking"] {
+  min-width: 104px;
+}
+@container (max-width: 860px) {
+  .st-cells:has([data-testid="setting-default-thinking"]) {
+    grid-template-columns: calc(100% - var(--control-h-sm) - 2 * var(--space-2));
+  }
+}
+
+/* 没有人话标签的行显示 key：等宽，不截断；长 key 只在点后面折行（ConfigRow 在每个点后面放 <wbr>），不从单词中间断开 */
+.st-key {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  overflow-wrap: break-word;
+}
+
+/* provider 的 logo（ProviderLogo）：ListRow 的 28px 图标格里 16px，卡片的 36px 图标块里 20px */
+.provider-logo {
+  width: 16px;
+  height: 16px;
+}
+.ui-cards .provider-logo {
+  width: 20px;
+  height: 20px;
+}
+
+/* 数组 / 对象行："编辑…"旁的等宽摘要 */
+.st-summary {
+  max-width: 280px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 格子只有半行宽："编辑…"后面的摘要收窄，悬停看全文 */
+.st-cells .st-summary {
+  max-width: 120px;
+}
+
+.st-mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-code);
+}
+
+.st-muted {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.st-error-text {
+  color: var(--st-error);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+}
+
+.st-raw {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 等宽的原文输出（记忆的 stats / diagnose、解析不了的行）：不当 HTML 渲染 */
+.st-pre {
+  max-height: 320px;
+  margin: var(--space-2) 0 0;
+  overflow: auto;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.st-tab-panel {
+  padding-top: var(--space-3);
+}
+
+.st-path {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-output {
+  margin: var(--space-1) 0 0;
+  white-space: pre-wrap;
+}
+
+.st-result {
+  margin-top: var(--space-2);
+  padding: 0 var(--space-1);
+  font-size: var(--fs-base);
+}
+
+/* ───────── 通用：快捷键表（列数同 .st-cells，见上） ───────── */
+
+/* 只读的一张表：比设置行排得密一点（行间 --space-2），同样不画分隔线。
+   名字放不下时折成两行，不省略（2026-10-24 溢出检查：英文的 omp 快捷键名在 900 宽被截断）；同一行几格等高。 */
+.st-kb-grid {
+  row-gap: var(--space-2);
+}
+
+.st-kb-row {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  min-height: var(--control-h-sm);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+}
+
+.st-kb-row > span:first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.st-kb-or {
+  color: var(--text-3);
+}
+
+/* ───────── 通用 → 外观：主题画廊（ThemeGallery.tsx） ───────── */
+
+/* 卡片约 112 宽，不按内容宽拉成大卡（2026-11-14 所有者批准的界面体检方案：拉伸的大卡一屏占半页），窄窗口自己少几张；
+   一行几张平分整行的宽（每张最多多出几像素），右边线和下面格子里的控件对齐（2026-11-15 所有者截图：没有右对齐）。
+   预览块挂 data-theme，下面的颜色都是那个主题自己的变量。 */
+.st-theme-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: var(--space-2);
+  margin: var(--space-2) 0 var(--space-4);
+}
+
+.st-theme-card {
+  /* 选中环用页面自己的 --accent：在这里先算好再继承下去，预览块挂了 data-theme，在它身上写 var(--accent) 会取到被预览主题的颜色 */
+  --st-theme-ring: var(--accent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-1);
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-2);
+  text-align: center;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-xl);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    transform var(--dur-instant) var(--ease-out);
+}
+
+.st-theme-card:hover {
+  background: var(--bg-hover);
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-theme-card:active:not(:focus-visible) {
+    transform: scale(0.98);
+  }
+}
+
+.st-theme-card:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 0;
+}
+
+.st-theme-card[aria-pressed="true"] {
+  color: var(--text);
+}
+
+/* 迷你界面：底色 = 侧栏 / 顶栏，主区面板在右下（主区底 + 主题插图），右上一个你的消息气泡，左下一个强调色点。
+   边上一道淡线只为看清预览块的边缘；选中只换成 2px 的强调色外圈，不加别的 */
+.st-theme-preview {
+  display: flex;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 1px var(--border-subtle);
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+.st-theme-card:hover .st-theme-preview {
+  transform: translateY(-1.5px);
+  box-shadow:
+    0 4px 10px rgba(0, 0, 0, 0.08),
+    0 0 0 1px var(--border);
+}
+.st-theme-card[aria-pressed="true"] .st-theme-preview {
+  box-shadow: 0 0 0 2px var(--st-theme-ring);
+}
+.st-theme-card[aria-pressed="true"]:hover .st-theme-preview {
+  box-shadow:
+    0 4px 10px rgba(0, 0, 0, 0.08),
+    0 0 0 2px var(--st-theme-ring);
+}
+
+.st-theme-mini {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-sidebar);
+}
+
+.st-theme-side {
+  flex: none;
+  width: 22%;
+}
+
+/* 插图是 ThemeGallery.tsx 内联的缩略图（不用 --theme-art 的 SVG，见那里的说明） */
+.st-theme-main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  margin: var(--space-2) var(--space-1) var(--space-1) 0;
+  background-color: var(--bg-app);
+  background-position: right bottom;
+  background-size: cover;
+  border-radius: var(--radius-sm);
+}
+
+.st-theme-bubble {
+  position: absolute;
+  top: 16%;
+  right: 10%;
+  width: 46%;
+  height: 18%;
+  background: var(--bg-bubble);
+  border-radius: var(--radius-sm);
+}
+
+.st-theme-dot {
+  position: absolute;
+  bottom: 14%;
+  left: 12%;
+  width: var(--space-2);
+  height: var(--space-2);
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--accent-glow);
+}
+
+.st-theme-name {
+  overflow-wrap: anywhere;
+}
+
+/* ───────── 工具与权限：工具网格，每格一样；格子之间靠留白，不描边（同 .st-cells） ───────── */
+
+.st-tools {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-4) var(--space-6);
+}
+
+.st-tool {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+  min-height: var(--control-h-sm);
+}
+
+.st-tool-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 格尾：开关或状态徽标，靠右，两种格子的右边线一致 */
+.st-tool-slot {
+  display: inline-flex;
+  flex: none;
+  justify-content: flex-end;
+}
+
+/* 列表行末尾唯一的删除 / 移除（RowMenu）：安静的垃圾桶，悬停或键盘聚焦才显出危险色 */
+.ui-icon-btn.st-quiet-danger:is(:hover, :focus-visible):not(:disabled) {
+  color: var(--st-error);
+  background: var(--st-error-soft);
+}
+
+/* ───────── 关于 ───────── */
+
+.st-update-bar {
+  flex: 1 0 100%;
+  width: 0;
+  min-width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--bg-active);
+}
+
+.st-update-bar-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transform-origin: left center;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+/* 更新日志：每项一行（箭头 + 名字 + 版本 + 日期，整行可点），点开后正文缩进到名字下面。 */
+.st-changelog {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.st-changelog .ui-disclosure {
+  gap: var(--space-2);
+  width: 100%;
+  min-height: var(--control-h-md);
+}
+
+.st-changelog .ui-disclosure:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -3px;
+  border-radius: var(--radius-md);
+}
+
+.st-changelog-name {
+  color: var(--text);
+}
+
+.st-changelog-version {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  color: var(--text-2);
+}
+
+.st-changelog-body {
+  padding: 0 0 var(--space-3) calc(var(--icon-sm) + var(--space-2));
+}
+
+/* ───────── 高级：页内目录 + 选中分组的行（平铺） ───────── */
+
+/* 目录吸顶的位置就是它不滚动时的位置（内容区上内边距 + 页头 36 + 页头下边距），点小组时目录不跟着上下跳；
+   小组标题滚到和目录顶端齐平（scroll-margin-top 同值）。 */
+.st-adv {
+  --st-adv-top: calc(var(--space-6) + 36px + var(--space-3));
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: var(--space-6);
+}
+
+.st-toc {
+  position: sticky;
+  top: var(--st-adv-top);
+  display: grid;
+  align-content: start;
+  align-self: start;
+  gap: 1px;
+  max-height: calc(100vh - 140px);
+  padding-top: 2px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+/* 小标题的上边距在分组里面（.st-group > .ui-section-head），跳到小组时扣掉它，标题落在原来的位置 */
+.st-adv-sub {
+  scroll-margin-top: calc(var(--st-adv-top) - var(--space-10));
+}
+
+.st-toc::-webkit-scrollbar {
+  display: none;
+}
+
+.st-toc button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+  background: transparent;
+  border: 0;
+}
+
+.st-toc .ui-count {
+  margin-left: auto;
+}
+
+.st-toc-group {
+  height: var(--control-h-sm);
+  padding: 0 var(--space-2);
+  font-size: var(--fs-base);
+  color: var(--text-2);
+  border-radius: var(--radius-md);
+}
+
+.st-toc-group:hover {
+  background: var(--bg-hover);
+}
+
+.st-toc-group[aria-current="true"] {
+  font-weight: var(--fw-strong);
+  color: var(--text);
+}
+
+.st-toc .st-toc-item {
+  width: calc(100% - var(--space-2));
+  height: 26px;
+  margin-left: var(--space-2);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  border-left: 1px solid var(--border);
+}
+
+.st-toc-item:hover {
+  background: var(--bg-hover);
+}
+
+.st-toc .st-toc-item[aria-current="true"] {
+  color: var(--text);
+  background: var(--bg-active);
+  border-left-color: var(--text);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+
+/* 高级的右栏是自己的一套列（Groups）：格子按右栏的宽增减列，目录占的那块不算。
+   标签是 omp 的英文 key（等宽、很长）：和其它格子一样按"key 不折行 + 控件"的宽分列，整行都放不下时 key 只在点后面折行，控件仍在右边。
+   各小组的上边距在组里的小标题上，第一行收回去，和目录顶端对齐。 */
+.st-adv-rows {
+  margin-top: calc(-1 * var(--space-10));
+}
+
+.st-adv-sub .ui-section-head .ui-count {
+  margin-left: auto;
+}

@@ -1,0 +1,35 @@
+import type { MessageEntry } from "../index.ts";
+import type { task as zhCN } from "../zh-CN/task.ts";
+
+export const task = {
+  untitled: "New task",
+  rename: "Rename",
+  pin: "Pin to top",
+  unpin: "Unpin",
+  pinned: "Pinned",
+  renameLabel: "Task title",
+  archive: "Archive",
+  archived: "Archived",
+  delete: "Delete conversation…",
+  deleteTitle: "Delete conversation?",
+  deleteBody:
+    "“{title}” will be deleted from disk, and omp in the terminal won’t find it either. This can’t be undone.",
+  deleteConfirm: "Delete",
+  deleteFailed: "Couldn’t delete the conversation: {message}",
+  undo: "Undo",
+  openFolder: "Open working folder",
+  reveal: "Show session file",
+  copyId: "Copy session ID",
+  copyPath: "Copy session file path",
+  stopped: "Stopped",
+  more: "More actions",
+  runningFor: "{n}m",
+  noSession: "This task has no session file yet.",
+  restart: "Restart session",
+  restartTip: "Reload the conversation from the session file, plus skills, MCP servers, plugins and settings",
+  restartBusyRunning: "Running; restart when it finishes",
+  restartBusyWaiting: "Waiting for your answer; answer it first",
+  restartBusyStarting: "The task is starting",
+  restartBusyBackground: "Background work is still running; restart when it finishes",
+  exportHtml: "Export as HTML…",
+} satisfies Record<keyof typeof zhCN, MessageEntry>;

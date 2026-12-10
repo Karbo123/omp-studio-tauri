@@ -1,0 +1,670 @@
+/* 全屏评审。只用 tokens.css 里的变量；配色全部来自 token，换色板只改 tokens.css。
+   层级靠留白、字重、字色（2026-11-15 所有者批准的界面体检方案）：分组和改动块不描边、不铺条；只有 diff 的增删行、
+   评论串、选中和"当前"状态铺底或描边。字号只用 --fs-xs / --fs-base / --fs-xl，代码 --fs-code。 */
+.review {
+  position: fixed;
+  inset: var(--titlebar-h) 0 0 0;
+  /* 比输入框栈（--z-sticky + 1）再高一层：评审盖住整个窗口，输入框不能透出来；仍低于菜单、对话框（--z-popover 起）。 */
+  z-index: calc(var(--z-sticky) + 2);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  background: var(--bg-app);
+  outline: none;
+  animation: rv-in var(--dur-fade) var(--ease-out);
+}
+
+@keyframes rv-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ───────── 头 ───────── */
+
+/* 控件一律 sm，彼此只隔 --space-2（分段、图标按钮、按钮同一个间距）。 */
+.rv-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--panel-head-h);
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.rv-title {
+  flex: none;
+  margin: 0;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  font-weight: var(--fw-strong);
+}
+
+/* 分支名是标题的补充：界面字体、淡色，不用等宽字。 */
+.rv-branch {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rv-spacer {
+  flex: 1;
+}
+
+/* "发给 agent 修改"没有评论时禁用：画成次要按钮的禁用样子（透明底 + 细框），不留一块灰色实底；发送中（loading）仍是主按钮。 */
+.rv-head .ui-btn[data-variant="primary"]:disabled:not([data-loading]) {
+  background: transparent;
+  border-color: var(--border);
+}
+
+/* "评论"按钮里的数字徽标：没有评论时占位隐藏，数字出现时工具条不横移。 */
+.rv-queue-count {
+  display: inline-flex;
+  /* 0 和 1 一样宽：数字变化时按钮宽度不变 */
+  font-variant-numeric: tabular-nums;
+}
+
+.rv-queue-count[data-empty] {
+  visibility: hidden;
+}
+
+.rv-file-row:focus-visible,
+.rv-no-btn:focus-visible,
+.rv-scroll:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 0;
+}
+
+.rv-scroll:focus-visible {
+  outline-offset: -2px;
+}
+
+/* ───────── 两栏（文件树 | diff） ───────── */
+
+.rv-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.rv-state {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-6);
+  color: var(--text-2);
+  text-align: center;
+}
+
+.rv-state p {
+  margin: 0;
+}
+
+.rv-side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: var(--review-tree-w);
+  min-height: 0;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.rv-tree {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-2);
+  overflow-y: auto;
+}
+
+/* 提交框：左栏底部，摘要 / 说明 / 提交。和文件列表之间只有一条细线。 */
+.rv-commit {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* 提交表单的头部（标题 + 工具行，git.css 的 .git-commit-head）：和文件树的分组标题（.rv-tree 8 + 标题 8）同一条左边线 */
+.rv-commit .git-commit-head {
+  padding: 0 var(--space-2);
+}
+
+.rv-commit-title {
+  margin: 0;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  font-weight: var(--fw-strong);
+}
+
+.rv-commit-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.rv-commit-foot > :first-child {
+  flex: 1 1 calc(var(--space-16) * 2);
+  min-width: 0;
+}
+.rv-commit-foot > .ui-btn {
+  margin-left: auto;
+}
+.rv-commit-foot .ui-choice {
+  max-width: 100%;
+}
+
+/* 提交框：勾选项。 */
+.rv-commit-opts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.rv-tree ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rv-group + .rv-group {
+  margin-top: var(--space-3);
+}
+
+/* 分组标题：小字加粗次级色，计数淡色；不铺底、不画线。 */
+.rv-group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-weight: var(--fw-strong);
+}
+
+.rv-group-count {
+  color: var(--text-3);
+  font-weight: var(--fw-regular);
+  font-variant-numeric: tabular-nums;
+}
+
+.rv-file-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  height: var(--row-tool);
+  padding: 0 var(--space-2);
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  cursor: default;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.rv-file-row:hover {
+  background: var(--bg-hover);
+}
+
+.rv-file-row:active,
+.rv-file-row[aria-current="true"] {
+  color: var(--text);
+  background: var(--bg-active);
+}
+
+.rv-file-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* 目录先让位，文件名再截断 */
+.rv-dir {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+}
+
+.rv-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 状态字母（U / M / D…）和行尾 +a −d：界面字体小字、等宽数字，不用等宽字体。 */
+.rv-kind {
+  flex: none;
+  width: var(--space-4);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.rv-kind[data-kind="added"],
+.rv-kind[data-kind="untracked"] {
+  color: var(--diff-add-fg);
+}
+
+.rv-kind[data-kind="deleted"] {
+  color: var(--diff-del-fg);
+}
+
+.rv-kind[data-kind="conflicted"] {
+  color: var(--st-waiting-text);
+}
+
+.rv-file-counts {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.rv-add {
+  color: var(--diff-add-fg);
+}
+
+.rv-del {
+  color: var(--diff-del-fg);
+}
+
+.rv-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.rv-file {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* 右内边距 = 滚动区的滚动条槽 + hunk 外边距 + hunk 头右内边距：文件级和 hunk 级按钮右缘对齐。 */
+.rv-file-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--panel-head-h);
+  padding: 0 calc(var(--scrollbar-hit) + var(--space-4) + var(--space-3)) 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+/* 文件标题：界面字体正文字号，文件名加粗，目录淡色。 */
+.rv-file-path {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.rv-file-path .rv-name {
+  font-weight: var(--fw-strong);
+}
+
+.rv-file-actions,
+.rv-hunk-actions {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-2);
+}
+
+.rv-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-3) 0 var(--space-6);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.rv-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-10) var(--space-4);
+  color: var(--text-2);
+}
+
+/* ───────── hunk 与行 ───────── */
+
+/* 改动块不描边：圆角裁出增删行的底色，块与块之间靠外边距和 @@ 那行小字分开。
+   当前块（N / P 停的那块）描一圈 --accent，表示键盘操作落在哪。 */
+.rv-hunk {
+  /* 行号列：4 位行号 + 左边留给悬停时的 ＋；符号列放 +/−。评论串（.rv-thread）按两列之和缩进，和代码列对齐。 */
+  --rv-no-w: calc(var(--space-10) + var(--space-4));
+  --rv-sign-w: var(--space-4);
+  margin: 0 var(--space-4) var(--space-3);
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  outline: 1px solid transparent;
+  transition: outline-color var(--dur-fast) var(--ease-out);
+}
+
+.rv-hunk[data-active] {
+  outline-color: var(--accent);
+}
+
+/* @@ 头：淡色小字，不铺底。 */
+.rv-hunk-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-h-md);
+  padding: var(--space-1) var(--space-3);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+
+.rv-hunk-range {
+  flex: none;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 区段名是代码（函数签名之类）：等宽字、代码字号，颜色同头部。 */
+.rv-hunk-section {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* hunk 级"暂存 / 丢弃"只在悬停、键盘焦点在头里、或它是当前块时出现：一屏不再常驻一排按钮。触屏（没有悬停）一直显示。 */
+.rv-hunk-head .rv-hunk-actions {
+  margin-left: auto;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.rv-hunk:hover .rv-hunk-actions,
+.rv-hunk[data-active] .rv-hunk-actions,
+.rv-hunk-head:focus-within .rv-hunk-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .rv-hunk-head .rv-hunk-actions {
+    opacity: 1;
+  }
+}
+
+.rv-lines {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-code);
+  font-variant-ligatures: none;
+  tab-size: 2;
+}
+
+.rv-row {
+  display: grid;
+  grid-template-columns: var(--rv-no-w) var(--rv-sign-w) minmax(0, 1fr);
+}
+
+.rv-row-split {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.rv-half {
+  display: grid;
+  grid-template-columns: var(--rv-no-w) minmax(0, 1fr);
+}
+
+.rv-half + .rv-half {
+  border-left: 1px solid var(--border-subtle);
+}
+
+.rv-row,
+.rv-half {
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+
+.rv-row[data-kind="add"],
+.rv-half[data-kind="add"] {
+  --rv-bar: var(--diff-add-fg);
+  background-color: var(--diff-add-bg);
+}
+
+.rv-row[data-kind="del"],
+.rv-half[data-kind="del"] {
+  --rv-bar: var(--diff-del-fg);
+  background-color: var(--diff-del-bg);
+}
+
+.rv-row[data-selected],
+.rv-half[data-selected] {
+  background-image: linear-gradient(var(--accent-soft), var(--accent-soft));
+}
+
+/* 左缘：新增 / 删除行有 2px 绿 / 红竖条；已评论的行在它外面再加一条 2px --accent（两条并排，不抢位置）。 */
+.rv-row,
+.rv-half {
+  box-shadow: inset 2px 0 0 var(--rv-bar, transparent);
+}
+
+.rv-row[data-commented],
+.rv-half[data-commented] {
+  box-shadow:
+    inset 2px 0 0 var(--accent),
+    inset 4px 0 0 var(--rv-bar, transparent);
+}
+
+/* "文件"视图里 n / p 停在哪块改动：块的第一行描一圈 --accent。 */
+.rv-row[data-block-active] {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+/* 行号列：数字右对齐、贴着第一行（长行折成好几行时不在垂直中间）；评论按钮的 ＋ 悬停时出现在数字左边，不替换数字。 */
+.rv-no {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 0 var(--space-2);
+  color: var(--text-3);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  background: transparent;
+  border: 0;
+  user-select: none;
+}
+
+.rv-no-btn {
+  cursor: default;
+}
+
+/* 12px = ＋ 图标的尺寸（HunkView 里 <Plus size={12}>），竖直方向和第一行文字居中。 */
+.rv-no-plus {
+  position: absolute;
+  top: calc((var(--lh-code) - 12px) / 2);
+  left: var(--space-1);
+  color: var(--accent);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.rv-no-btn:hover .rv-no-plus,
+.rv-no-btn:focus-visible .rv-no-plus {
+  opacity: 1;
+}
+
+.rv-no-btn:hover .rv-no-n,
+.rv-no-btn:focus-visible .rv-no-n {
+  color: var(--text);
+}
+
+.rv-sign {
+  color: var(--text-3);
+  text-align: center;
+  user-select: none;
+}
+
+.rv-row[data-kind="add"] .rv-sign {
+  color: var(--diff-add-fg);
+}
+
+.rv-row[data-kind="del"] .rv-sign {
+  color: var(--diff-del-fg);
+}
+
+.rv-code {
+  min-width: 0;
+  padding-right: var(--space-3);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rv-half .rv-code {
+  padding-left: var(--space-2);
+}
+
+/* 不折行：每个 hunk 自己横向滚动，行撑到最长一行那么宽（背景和变更竖条铺满）；评论框和 hunk 头贴在可见区左边。 */
+.rv-hunk[data-wrap="off"] {
+  overflow-x: auto;
+  container-type: inline-size;
+}
+
+.rv-hunk[data-wrap="off"] .rv-lines {
+  width: max-content;
+  min-width: 100%;
+}
+
+.rv-hunk[data-wrap="off"] .rv-code {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.rv-hunk[data-wrap="off"] .rv-thread,
+.rv-hunk[data-wrap="off"] .rv-hunk-head {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  width: 100cqw;
+}
+
+/* ───────── 评论 ───────── */
+
+/* 评论串插在代码行之间：凹底和代码区分开，不另画上下线。 */
+.rv-thread {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-2) calc(var(--rv-no-w) + var(--rv-sign-w));
+  font-family: var(--font-sans);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  background: var(--bg-sunken);
+}
+
+.rv-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.rv-box-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* 评论卡：正文 + 右上角 ⋯（编辑 / 删除在菜单里）。凸起的底色和凹底的评论串区分，不描边。 */
+.rv-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  background: var(--bg-raised);
+  border-radius: var(--radius-xl);
+}
+
+.rv-card-body {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rv-tag {
+  margin-right: var(--space-2);
+  padding: 0 var(--space-1);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  background: var(--bg-hover);
+  border-radius: var(--radius-md);
+}
+
+/* 窄窗口：文件树收窄给 diff 留位置；工具条里分支名先让位（视图选项已收成菜单，见 ViewControls） */
+@media (max-width: 999px) {
+  .rv-side {
+    width: var(--sidebar-w-min);
+  }
+}
+
+/* 按行选择：改动行可点，选中的行高亮；头部出现"已选 N 行"和对应操作。 */
+.rv-row[data-pickable],
+.rv-half[data-pickable] {
+  cursor: pointer;
+}
+
+.rv-row[data-picked],
+.rv-half[data-picked] {
+  background-image: linear-gradient(var(--accent-soft), var(--accent-soft));
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.rv-lines-bar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* "已选 N 行"是状态说明，不是操作：次级色，不用 --accent。 */
+.rv-lines-count {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}

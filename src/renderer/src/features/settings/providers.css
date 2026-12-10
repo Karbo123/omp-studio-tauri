@@ -1,0 +1,140 @@
+/* 设置 → 提供商与账号：登录 / 填 key 对话框的正文、选择对话框的列表。控件样式全在 ui/controls.css，这里只有布局。 */
+
+.pv-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.pv-line {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.pv-line > .ui-field {
+  flex: 1;
+  min-width: 0;
+}
+
+.pv-text {
+  margin: 0;
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.pv-muted {
+  color: var(--text-3);
+}
+
+.pv-error {
+  color: var(--st-error);
+}
+
+/* Tavily 每个 key 的用量：一个 key 一行（.uq-limit，样式在 composer/usage.css） */
+.pv-key-usage {
+  display: grid;
+  gap: var(--space-2);
+}
+
+/* 登录进度历史：按到达顺序一行一条，warning / error 着色，info 用次要色。 */
+.pv-progress {
+  display: grid;
+  gap: var(--space-1);
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.pv-progress-item {
+  color: var(--text-3);
+}
+
+.pv-progress-item[data-level="warning"] {
+  color: var(--st-waiting-text);
+}
+
+.pv-progress-item[data-level="error"] {
+  color: var(--st-error);
+}
+
+.pv-accounts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+}
+
+.pv-account {
+  display: flex;
+  gap: var(--space-3);
+  align-items: baseline;
+  justify-content: space-between;
+  min-height: var(--control-h-md);
+  padding: 0 var(--space-3);
+  font: inherit;
+  font-size: var(--fs-base);
+  color: var(--text);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-xs);
+  transition: background-color var(--dur-instant) var(--ease-out);
+}
+
+.pv-account:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.pv-account:active:not(:disabled) {
+  background: var(--bg-active);
+}
+
+.pv-account:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+
+.pv-pick-list {
+  max-height: 360px;
+  margin-top: var(--space-3);
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+}
+
+/* 应用内终端登录：对话框里只画 omp 登录窗（`omp.overlay.login`）的内容。omp 的弹窗是盖在过程区上的浮层（绝对定位、自带标题和阴影），
+   这里摊平成对话框正文的一部分：标题用对话框自己的、不要遮罩和浮起；omp 的 Cancel 按钮和页脚的"取消"是同一件事，只留页脚的。 */
+.pv-terminal {
+  display: block;
+  min-height: 96px;
+}
+
+.pv-terminal .tsp-surface,
+.pv-terminal .tsp-layer {
+  position: static;
+  display: block;
+}
+
+.pv-terminal .tspi-overlay.modal {
+  position: static;
+  padding: 0;
+}
+
+.pv-terminal .tspi-ov-dim,
+.pv-terminal .tspi-ov-head,
+.pv-terminal [data-id$="/actions/cancel"] {
+  display: none;
+}
+
+.pv-terminal .tspi-overlay.modal .tspi-ov-card {
+  width: auto;
+  background: transparent;
+  box-shadow: none;
+  animation: none;
+}
+
+.pv-terminal .tspi-ov-body {
+  padding: 0;
+  overflow: visible;
+}

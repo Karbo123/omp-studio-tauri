@@ -1,0 +1,402 @@
+// 应用和设置相关的命令：读写走 settings-store（userData/settings.json）；外壳状态走 window-state.json。
+use serde_json::{json, Map, Value};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::events::{emit, emit_settings};
+use crate::omp;
+use crate::settings::{
+    normalize_proxy_url, StudioSettings, DEFAULT_FONT_SIZE, FONT_SIZE_STEPS, PROMPT_ENHANCE_CUSTOM_MAX_CHARS,
+    PROMPT_ENHANCE_STYLES, THEME_NAMES,
+};
+use crate::shell_state::{ShellState, CONVERSATION_WIDTH_RANGE, SIDEBAR_FILES_SHARE_RANGE, SIDEBAR_WIDTH_RANGE, TERMINAL_HEIGHT_RANGE};
+use crate::state::AppState;
+
+use super::arg::{self, Arg};
+
+pub fn platform() -> &'static str {
+    if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    }
+}
+
+pub fn app_info(state: &AppState) -> Value {
+    json!({
+        "version": state.app_version,
+        "platform": platform(),
+        "locale": state.locale(),
+        "isPackaged": state.is_packaged,
+        "glassSupported": state.glass_supported(),
+        "chatsDir": state.paths.chats_dir,
+        "whatsNew": null,
+        "releaseNotes": null,
+        "runtime": {
+            "electron": format!("tauri {}", tauri::VERSION),
+            "chromium": webview_version(),
+            "node": "—"
+        }
+    })
+}
+
+fn webview_version() -> String {
+    // WebView2 的版本从注册表读会拖慢启动；这里给个稳定值，关于对话框只做展示。
+    "WebView2".to_string()
+}
+
+fn update_settings(
+    app: &AppHandle,
+    state: &AppState,
+    patch: impl FnOnce(&mut StudioSettings),
+) -> Result<Value, String> {
+    let next = state.settings.update_fields(patch);
+    emit_settings(app, &next);
+    Ok(serde_json::to_value(next).map_err(|error| error.to_string())?)
+}
+
+fn validate_theme(value: &Value) -> Result<String, String> {
+    let text = arg::string(value, "theme")?;
+    if text == "system" || THEME_NAMES.contains(&text.as_str()) {
+        Ok(text)
+    } else {
+        Err("theme 不是已知的主题".into())
+    }
+}
+
+fn validate_font_size(value: &Value) -> Result<i32, String> {
+    let size = arg::number(value, "fontSize")? as i32;
+    if FONT_SIZE_STEPS.contains(&size) {
+        Ok(size)
+    } else {
+        Err(format!("fontSize 必须是 {:?} 之一", FONT_SIZE_STEPS))
+    }
+}
+
+fn validate_one_of(value: &Value, name: &str, allowed: &[&str]) -> Result<String, String> {
+    let text = arg::string(value, name)?;
+    if allowed.contains(&text.as_str()) {
+        Ok(text)
+    } else {
+        Err(format!("{name} 必须是 {} 之一", allowed.join(" | ")))
+    }
+}
+
+pub fn get_app_info(state: &AppState) -> Value {
+    app_info(state)
+}
+
+pub fn get_settings(state: &AppState) -> Result<Value, String> {
+    serde_json::to_value(state.settings.get()).map_err(|error| error.to_string())
+}
+
+pub fn set_locale(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let locale = validate_one_of(value, "locale", &["system", "zh-CN", "en"])?;
+    update_settings(app, state, |settings| settings.locale = locale)
+}
+
+pub fn set_theme(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let theme = validate_theme(value)?;
+    update_settings(app, state, |settings| settings.theme = theme)
+}
+
+pub fn set_backdrop(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let backdrop = validate_one_of(value, "backdrop", &["theme", "custom", "none"])?;
+    if backdrop == "custom" && state.settings.get().custom_backdrop.is_none() {
+        return Err("no custom backdrop chosen yet".into());
+    }
+    update_settings(app, state, |settings| settings.backdrop = backdrop)
+}
+
+pub fn set_backdrop_strength(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let strength = validate_one_of(value, "backdropStrength", &["low", "medium", "high"])?;
+    update_settings(app, state, |settings| settings.backdrop_strength = strength)
+}
+
+pub fn set_glass(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let glass = arg::boolean(value, "glass")?;
+    update_settings(app, state, |settings| settings.glass = glass)
+}
+
+pub fn set_font_size(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let size = validate_font_size(value)?;
+    update_settings(app, state, |settings| settings.font_size = size)
+}
+
+pub fn set_proxy(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let proxy = match value {
+        Value::Null => None,
+        Value::String(text) => Some(
+            normalize_proxy_url(text)
+                .ok_or_else(|| "proxy 必须是 http / https / socks5 地址（不带账号密码和路径）".to_string())?,
+        ),
+        _ => return Err("proxy 必须是字符串或 null".into()),
+    };
+    update_settings(app, state, |settings| settings.proxy = proxy)
+}
+
+pub fn set_reduce_motion(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let on = arg::boolean(value, "reduceMotion")?;
+    update_settings(app, state, |settings| settings.reduce_motion = on)
+}
+
+pub fn set_enter_while_running(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let mode = validate_one_of(value, "enterWhileRunning", &["steer", "followUp"])?;
+    update_settings(app, state, |settings| settings.enter_while_running = mode)
+}
+
+pub fn set_sound_on_done(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let on = arg::boolean(value, "soundOnDone")?;
+    update_settings(app, state, |settings| settings.sound_on_done = on)
+}
+
+pub fn set_copy_on_select(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let on = arg::boolean(value, "copyOnSelect")?;
+    update_settings(app, state, |settings| settings.copy_on_select = on)
+}
+
+pub fn set_tool_heads_only(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let on = arg::boolean(value, "toolHeadsOnly")?;
+    update_settings(app, state, |settings| settings.tool_heads_only = on)
+}
+
+pub fn set_group_tool_calls(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let on = arg::boolean(value, "groupToolCalls")?;
+    update_settings(app, state, |settings| settings.group_tool_calls = on)
+}
+
+pub fn set_pet_enabled(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let on = arg::boolean(value, "petEnabled")?;
+    update_settings(app, state, |settings| settings.pet_enabled = on)
+}
+
+pub fn set_pet_talk(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let on = arg::boolean(value, "petTalk")?;
+    update_settings(app, state, |settings| settings.pet_talk = on)
+}
+
+pub fn set_yolo_confirmed(app: &AppHandle, state: &AppState) -> Result<Value, String> {
+    update_settings(app, state, |settings| settings.yolo_confirmed = true)
+}
+
+pub fn set_prompt_enhance_settings(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+    let patch = value.as_object().ok_or("promptEnhance 必须是对象")?;
+    update_settings(app, state, |settings| {
+        let target = &mut settings.prompt_enhance;
+        if let Some(style) = patch.get("style").and_then(Value::as_str) {
+            if PROMPT_ENHANCE_STYLES.contains(&style) {
+                target.style = style.to_string();
+            }
+        }
+        if let Some(text) = patch.get("customInstruction").and_then(Value::as_str) {
+            target.custom_instruction = text.chars().take(PROMPT_ENHANCE_CUSTOM_MAX_CHARS).collect();
+        }
+        if let Some(on) = patch.get("includeHistory").and_then(Value::as_bool) {
+            target.include_history = on;
+        }
+        if let Some(on) = patch.get("includeGit").and_then(Value::as_bool) {
+            target.include_git = on;
+        }
+    })
+}
+
+pub fn get_shell_state(state: &AppState) -> Result<Value, String> {
+    serde_json::to_value(state.shell.lock().get()).map_err(|error| error.to_string())
+}
+
+/// 渲染进程只发它负责的字段；每个字段单独校验，坏字段整个调用失败（和 Electron 版一致）。
+pub fn set_shell_state(state: &AppState, value: &Value) -> Result<Value, String> {
+    let record = value.as_object().ok_or("shellState 必须是对象")?;
+    let mut shell = state.shell.lock().get();
+    if let Some(width) = record.get("sidebarWidth") {
+        let width = arg::integer(width, "sidebarWidth")?;
+        if !(SIDEBAR_WIDTH_RANGE.0..=SIDEBAR_WIDTH_RANGE.1).contains(&width) {
+            return Err("sidebarWidth 必须是 200–360 的整数".into());
+        }
+        shell.sidebar_width = width;
+    }
+    if let Some(value) = record.get("sidebarCollapsed") {
+        shell.sidebar_collapsed = arg::boolean(value, "sidebarCollapsed")?;
+    }
+    if let Some(value) = record.get("terminalHeight") {
+        let height = arg::integer(value, "terminalHeight")?;
+        if !(TERMINAL_HEIGHT_RANGE.0..=TERMINAL_HEIGHT_RANGE.1).contains(&height) {
+            return Err("terminalHeight 必须是 120–4000 的整数".into());
+        }
+        shell.terminal_height = height;
+    }
+    if let Some(value) = record.get("historyOrder") {
+        shell.history_order = validate_one_of(value, "historyOrder", &["folder", "chats"])?;
+    }
+    if let Some(value) = record.get("conversationWidth") {
+        shell.conversation_width = match value {
+            Value::Null => None,
+            Value::Number(number) => {
+                let width = number.as_f64().unwrap_or_default();
+                if !(CONVERSATION_WIDTH_RANGE.0..=CONVERSATION_WIDTH_RANGE.1).contains(&width) {
+                    return Err("conversationWidth 必须是 null 或 10–100 的数".into());
+                }
+                Some((width * 100.0).round() / 100.0)
+            }
+            _ => return Err("conversationWidth 必须是 null 或数字".into()),
+        };
+    }
+    if let Some(value) = record.get("folderOrder") {
+        let list = value.as_array().ok_or("folderOrder 必须是数组")?;
+        let mut order = Vec::new();
+        for (index, item) in list.iter().enumerate() {
+            let key = arg::string(item, &format!("folderOrder[{index}]"))?;
+            if key.is_empty() || key.len() > 4096 {
+                return Err("folderOrder 里有空项或过长项".into());
+            }
+            if order.contains(&key) {
+                return Err("folderOrder 有重复项".into());
+            }
+            order.push(key);
+        }
+        if order.len() > 500 {
+            return Err("folderOrder 必须是不超过 500 项的数组".into());
+        }
+        shell.folder_order = order;
+    }
+    if let Some(value) = record.get("sidebarFilesOpen") {
+        shell.sidebar_files_open = arg::boolean(value, "sidebarFilesOpen")?;
+    }
+    if let Some(value) = record.get("sidebarFilesShare") {
+        shell.sidebar_files_share = match value {
+            Value::Null => None,
+            Value::Number(number) => {
+                let share = number.as_i64().unwrap_or(-1);
+                if !(SIDEBAR_FILES_SHARE_RANGE.0..=SIDEBAR_FILES_SHARE_RANGE.1).contains(&share) {
+                    return Err("sidebarFilesShare 必须是 null 或 15–85 的整数".into());
+                }
+                Some(share)
+            }
+            _ => return Err("sidebarFilesShare 必须是 null 或数字".into()),
+        };
+    }
+    if let Some(value) = record.get("openTabs") {
+        let list = value.as_array().ok_or("openTabs 必须是数组")?;
+        let mut tabs: Vec<String> = Vec::new();
+        for item in list {
+            let id = arg::string(item, "openTabs[]")?;
+            if tabs.contains(&id) {
+                return Err("openTabs 有重复项".into());
+            }
+            tabs.push(id);
+        }
+        if tabs.len() > 1000 {
+            return Err("openTabs 必须是不超过 1000 项的数组".into());
+        }
+        shell.open_tabs = tabs;
+    }
+    if let Some(value) = record.get("activeTab") {
+        shell.active_tab = match value {
+            Value::Null => None,
+            Value::String(id) if !id.is_empty() => Some(id.clone()),
+            _ => return Err("activeTab 必须是 null 或任务 id".into()),
+        };
+    }
+    if let Some(value) = record.get("taskColors") {
+        let colors = value.as_object().ok_or("taskColors 必须是对象")?;
+        if colors.len() > 1000 {
+            return Err("taskColors 不能超过 1000 条".into());
+        }
+        let mut next = Map::new();
+        for (id, color) in colors {
+            let color = arg::integer(color, &format!("taskColors.{id}"))?;
+            if !(1..=6).contains(&color) {
+                return Err("taskColors 的值必须是 1–6".into());
+            }
+            next.insert(id.clone(), json!(color));
+        }
+        shell.task_colors = next;
+    }
+    let saved = shell.clone();
+    state.shell.lock().set(saved);
+    serde_json::to_value(shell).map_err(|error| error.to_string())
+}
+
+pub fn get_omp_status(state: &AppState) -> Value {
+    state.omp.read().clone()
+}
+
+pub fn get_update_state(state: &AppState) -> Value {
+    json!({
+        "currentVersion": state.app_version,
+        "latestVersion": null,
+        "phase": "disabled",
+        "percent": 0,
+        "lastCheckedAt": null,
+        "error": null,
+        "disabledReason": if state.is_packaged { "no-feed" } else { "not-packaged" },
+    })
+}
+
+pub fn open_external(app: &AppHandle, value: &Value) -> Result<Value, String> {
+    let url = arg::string(value, "url")?;
+    let parsed = url::Url::parse(&url).map_err(|_| "url 不是合法地址".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("只允许 http/https 链接".into());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|error| error.to_string())?;
+    Ok(Value::Null)
+}
+
+pub fn open_logs_folder(app: &AppHandle, state: &AppState) -> Result<Value, String> {
+    std::fs::create_dir_all(&state.paths.logs_dir).map_err(|error| error.to_string())?;
+    app.opener()
+        .open_path(state.paths.logs_dir.to_string_lossy(), None::<&str>)
+        .map_err(|error| error.to_string())?;
+    Ok(Value::Null)
+}
+
+pub fn window_ready(app: &AppHandle) -> Result<Value, String> {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    Ok(Value::Null)
+}
+
+pub fn choose_backdrop_image(app: &AppHandle, state: &AppState) -> Result<Value, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let Some(file) = app.dialog().file().blocking_pick_file() else {
+        return Ok(Value::Null);
+    };
+    let path = file.into_path().map_err(|error| error.to_string())?;
+    crate::backdrop::import(app, state, &path)
+}
+
+pub fn get_default_model() -> Value {
+    Value::Null
+}
+
+pub fn get_model_defaults() -> Value {
+    json!({ "model": null, "thinkingLevel": null })
+}
+
+pub fn get_approval_mode() -> Value {
+    json!({ "mode": null, "source": "global" })
+}
+
+pub fn get_startup_snapshot() -> Value {
+    json!({})
+}
+
+pub fn list_empty() -> Value {
+    json!([])
+}
+
+pub fn noop() -> Value {
+    Value::Null
+}
+
+pub fn omp_discover(state: &AppState) -> Value {
+    let _ = state;
+    omp::discover_status()
+}

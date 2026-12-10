@@ -1,0 +1,874 @@
+/* 侧栏样式（spec §3.2、§4.1–4.5）。只引用 tokens.css 里的变量。 */
+
+.sb {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  background: var(--bg-sidebar);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  user-select: none;
+}
+
+:where(.sb) button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.sb button:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 0;
+}
+
+.sb .icon {
+  flex: none;
+}
+
+/* ───── 顶部三行：搜索（ui/TextField sm）/ [新任务] / [打开文件夹]。后两行是无边框的导航行；新任务在草稿页时用选中底色突出 ───── */
+.sb-actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  margin: var(--space-1) var(--space-2) var(--space-2);
+}
+.sb-new {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  height: var(--control-h-md);
+  padding: 0 var(--space-2);
+  color: var(--text-2);
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  transition:
+    background var(--dur-instant) var(--ease-out),
+    border-color var(--dur-instant) var(--ease-out);
+}
+.sb-new .icon {
+  width: 15px;
+  height: 15px;
+}
+.sb-new:hover {
+  background: var(--bg-hover);
+}
+.sb-new:active,
+.sb-new[aria-current="page"] {
+  background: var(--bg-active);
+}
+.sb-new[aria-current="page"] {
+  font-weight: 600;
+}
+.sb-new-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 快捷键提示：平时不显示，悬停或键盘聚焦这一行时出现（占位不变，标题不跳）。
+   样式和搜索框里的 Ctrl F（.ui-affix）、菜单里的快捷键（.ui-menu-hint）一样：无衬线 --fs-xs 不画键帽（2026-10-29 统一） */
+.sb-new-hint {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--ls-label);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--dur-instant) var(--ease-out);
+}
+.sb-new:hover .sb-new-hint,
+.sb-new:focus-visible .sb-new-hint {
+  opacity: 1;
+}
+/* 搜索框里的清除按钮比框矮一圈，贴在框内 */
+.ui-field .sb-search-clear {
+  --btn-h: var(--control-h-xs);
+}
+
+/* ───── 等你确认条 ───── */
+.sb-waiting {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-h-md);
+  margin: 0 var(--space-2) var(--space-1);
+  padding: 0 var(--space-3);
+  background: var(--st-waiting-soft);
+  color: var(--st-waiting-text);
+  border-radius: var(--radius-md);
+  transition:
+    background-color var(--dur-instant) var(--ease-out),
+    transform var(--dur-instant) var(--ease-out);
+}
+.sb-waiting:hover {
+  background: color-mix(in srgb, var(--st-waiting) 18%, transparent);
+}
+.sb-waiting:active {
+  background: color-mix(in srgb, var(--st-waiting) 24%, transparent);
+}
+.sb-waiting-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-waiting-diamond {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--st-waiting);
+  transform: rotate(45deg);
+  animation: sb-waiting-breathe var(--dur-breathe) var(--tick-breathe) infinite;
+  animation-play-state: var(--play-state);
+}
+@keyframes sb-waiting-breathe {
+  0%,
+  100% {
+    opacity: 1;
+    transform: rotate(45deg) scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: rotate(45deg) scale(0.84);
+  }
+}
+/* 文件夹头：组里有跑完还没看的任务（和行上的小圆点同色同形） */
+.sb-unread-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--st-done);
+}
+
+/* ───── 列表 ───── */
+.sb-list-host {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.sb-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--space-2) var(--space-1);
+  scrollbar-width: none;
+}
+.sb-list::-webkit-scrollbar {
+  display: none;
+}
+.sb-note {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  overflow-wrap: anywhere;
+}
+.sb-note-error {
+  color: var(--st-error);
+}
+.sb-no-projects {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+}
+
+/* ───── 项目分组 ───── */
+/* 区块标题行："任务" + 分段（项目 | 对话 | 归档）。在滚动区（.sb-list）外面，列表滚动时它不动；
+   不放进滚动区再 sticky：毛玻璃下侧栏是透明的，钉住的标题行挡不住下面滚过的行（实底是一条色带，半透明底叠成更深的带子，
+   2026-10-30 真窗截屏），只能跟着滚走。左右内边距和列表里的行对齐（列表的左右内边距 + 原来的右缩进）。 */
+.sb-history-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 calc(var(--space-2) + var(--space-1)) 0 var(--space-2);
+}
+/* 毛玻璃（app.css「Windows 11 毛玻璃」）：侧栏透明，露出 #app 那层半透明侧栏色。 */
+:root[data-glass] .sb {
+  background: transparent;
+}
+/* 文件夹：头部（箭头 + 名称，折叠时行数）+ 任务和会话混排的行 */
+.sb-folder + .sb-folder {
+  margin-top: var(--space-1);
+}
+/* 拖文件夹换位置：被拖的那个变淡，插入线画在落点文件夹的上边或下边（落在两个文件夹之间的空隙里） */
+.sb-folder {
+  position: relative;
+}
+.sb-folder[data-dragging] {
+  opacity: 0.5;
+}
+.sb-folder[data-drop]::after {
+  content: "";
+  position: absolute;
+  left: var(--space-2);
+  right: var(--space-2);
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+}
+.sb-folder[data-drop="before"]::after {
+  top: calc(-1 * var(--space-1) / 2 - 1px);
+}
+.sb-folder[data-drop="after"]::after {
+  bottom: calc(-1 * var(--space-1) / 2 - 1px);
+}
+.sb-show-more-flat {
+  padding-left: var(--space-2);
+}
+.sb-group-title {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.sb-group-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--control-h-sm);
+  border-radius: var(--radius-sm);
+}
+.sb-group-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: 100%;
+  /* 右侧常驻一个 ＋（在此项目新建任务）；＋ 左边依次是 Chat Graph 和 ⋯（项目菜单），行数在折叠时占 ＋ 的位置。
+     名称始终让出这三格，展开/折叠时名称不跳 */
+  padding: 0 calc(3 * var(--control-h-sm) + var(--space-1)) 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-weight: var(--fw-medium);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.sb-group-toggle:hover {
+  background: var(--bg-hover);
+}
+/* 箭头跟在名称后面（2026-10-27 仓库所有者）：展开朝下，折叠朝右；名称太长被省略时箭头不被挤掉 */
+.sb-chevron {
+  display: inline-flex;
+  flex: none;
+  transition: transform var(--dur-fast) var(--ease-out);
+  transform: rotate(90deg);
+}
+.sb-group-toggle[data-collapsed="true"] .sb-chevron {
+  transform: rotate(0deg);
+}
+.sb-chevron .icon {
+  width: 12px;
+  height: 12px;
+}
+.sb-group-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 折叠时的行数在最右一格（＋ 的位置），右边不留空；指针移上来或键盘焦点在里面时行数让位给 ＋ 和 ⋯（2026-11-15 所有者截图：数字右边空着难看） */
+.sb-group-count {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+/* 折叠时"有任务等你确认"的菱形、"跑完没看"的绿点跟在箭头后面，不和行数一起让位：指针停在头上（刚点过折叠）也看得到
+   （2026-11-15 所有者定：悬停把这两个状态一起藏掉是回归） */
+.sb-group-marks {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.sb-group-marks .sb-waiting-diamond {
+  width: 7px;
+  height: 7px;
+}
+.sb-group-action {
+  position: absolute;
+  top: 0;
+}
+.sb-group-head .sb-group-new {
+  right: 0;
+  color: var(--text-3);
+}
+.sb-group-head .sb-group-new:hover {
+  color: var(--text);
+}
+.sb-group-more {
+  right: calc(2 * var(--control-h-sm) + var(--space-1));
+}
+.sb-group-head .sb-group-graph {
+  right: calc(var(--control-h-sm) + var(--space-0-5));
+  color: var(--text-3);
+}
+.sb-group-head .sb-group-graph:hover {
+  color: var(--text);
+}
+.sb-group-count,
+.sb-group-head .sb-group-more {
+  opacity: 0;
+  visibility: hidden;
+  transform: scale(var(--scale-pop));
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out),
+    visibility 0s linear var(--dur-base);
+}
+.sb-group-count[data-shown],
+.sb-group-head .sb-group-more[data-shown] {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity var(--dur-base) var(--ease-out),
+    transform var(--dur-base) var(--ease-out),
+    visibility 0s;
+}
+/* ＋ 和 ⋯ 平时不显示，指针移到文件夹头上或键盘焦点在文件夹名上才出现，这时行数让位；侧栏扫一眼只有文件夹名
+   （2026-11-15 所有者定）。看的是键盘焦点（:focus-visible），不是 :focus-within：点过 ＋ 或文件夹名后焦点留在头上，
+   指针移开 ＋ 还挂着（2026-11-15 所有者截图：残留）。＋ 和 ⋯ 排在文件夹名按钮后面，用兄弟选择器（侧栏不用 :has）。 */
+.sb-group-head:not(:hover) .sb-group-new,
+.sb-group-head:not(:hover) .sb-group-graph,
+.sb-group-head:not(:hover) .sb-group-more[data-shown] {
+  opacity: 0;
+}
+.sb-group-toggle:focus-visible ~ .sb-group-new,
+.sb-group-toggle:focus-visible ~ .sb-group-graph,
+.sb-group-toggle:focus-visible ~ .sb-group-more[data-shown] {
+  opacity: 1;
+}
+.sb-group-head:hover .sb-group-count,
+.sb-group-toggle:focus-visible .sb-group-count {
+  opacity: 0;
+  visibility: hidden;
+}
+.sb-group-head .sb-group-new,
+.sb-group-head .sb-group-graph {
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.sb-group-empty {
+  margin: 0;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-6);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+/* "显示更多"是列表里的一行（跟着方向键走），字号、字重、颜色同 quiet sm 按钮，圆角同任务行 */
+.sb-show-more {
+  width: 100%;
+  height: var(--control-h-sm);
+  padding: 0 var(--space-2) 0 var(--space-8);
+  border-radius: var(--radius-md);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  transition:
+    background-color var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out);
+}
+.sb-show-more:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+/* ───── 任务行 ───── */
+.sb-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: var(--row-task);
+  border-radius: var(--radius-md);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+/* 分叉出来的会话缩进在原会话下面（SidebarItem.depth，最多 3 层）：整行右移，选中、悬停底色跟着缩进。 */
+.sb-row[data-depth] {
+  margin-left: calc(var(--sb-depth) * var(--space-3));
+}
+/* 树的引导线（issue #9，2026-11-09，仿 ompweb）：缩进让出来的左边距里每一层一条 1px 竖线（--border），落在那一层缩进的正中；
+   行与行之间没有间隙，同一层连着的分叉接成一条线。 */
+.sb-row[data-depth]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--sb-depth) * var(--space-3));
+  width: calc(var(--sb-depth) * var(--space-3));
+  background-image: linear-gradient(
+    to right,
+    transparent calc(var(--space-3) / 2 - 0.5px),
+    var(--border) 0 calc(var(--space-3) / 2 + 0.5px),
+    transparent 0
+  );
+  background-size: var(--space-3) 100%;
+  background-repeat: repeat-x;
+  pointer-events: none;
+}
+/* 分叉行标题前的分叉图标 */
+.sb-row-fork {
+  display: inline-flex;
+  flex: none;
+  margin-right: calc(-1 * var(--space-1));
+  color: var(--text-3);
+}
+/* 有分叉的行：状态点后面留一格给收起 / 展开箭头；箭头是 .sb-row-main 的兄弟按钮（按钮里不能套按钮），绝对定位盖在这一格上。
+   展开朝下、收起朝右，同文件夹头的箭头。 */
+.sb-fork-slot {
+  flex: none;
+  width: var(--icon-md);
+  height: var(--icon-md);
+  margin-right: calc(-1 * var(--space-1));
+}
+.sb-fork-toggle {
+  position: absolute;
+  top: 50%;
+  left: calc(2 * var(--space-2) + var(--icon-md));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-md);
+  height: var(--icon-md);
+  border-radius: var(--radius-sm);
+  color: var(--text-3);
+  transform: translateY(-50%);
+}
+.sb-fork-toggle:hover {
+  color: var(--text);
+}
+.sb-fork-toggle .icon {
+  width: 12px;
+  height: 12px;
+  transition: transform var(--dur-fast) var(--ease-out);
+  transform: rotate(90deg);
+}
+.sb-fork-toggle[data-collapsed="true"] .icon {
+  transform: none;
+}
+.sb-row:hover {
+  background: var(--bg-hover);
+}
+.sb-row:active:not([data-selected="true"]) {
+  background: var(--bg-active);
+}
+/* 选中的会话跟顶部标签一致：只画完整圆角边缘，不再用低对比底色。
+   描边颜色用 --selection-ring（和顶部标签同一档透明度，见 app.css）。 */
+.sb-row[data-selected="true"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--selection-ring);
+}
+.sb-row-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--text-2);
+}
+.sb-row[data-selected="true"] .sb-row-main,
+.sb-row[data-status="needs_you"] .sb-row-main,
+.sb-row[data-unread] .sb-row-main {
+  color: var(--text);
+}
+.sb-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 置顶的行：标题后面的图钉，和 worktree 标记同色同尺寸 */
+.sb-row-pin {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-3);
+}
+/* 时间一列：所有行的右边对齐；任务行 hover 时 ⋯ 盖在这一格上（最小宽 = ⋯ 的宽），所以任务行不再另外让位。
+   无衬线 + 等宽数字（2026-10-29：原来等宽字体，"40 分钟"里中文落到回退字体、数字和中文之间空一大格，英文 Just now 又宽得挤掉标题） */
+.sb-row-tail {
+  flex: none;
+  min-width: var(--control-h-sm);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    visibility 0s;
+}
+/* 任务行的两个悬浮按钮：⋯ 在最右，Chat Graph 在它左边一格；时间一列让出两格，按钮不盖住标题。 */
+.sb-row[data-graph] .sb-row-tail {
+  min-width: calc(2 * var(--control-h-sm));
+}
+.sb-row-graph {
+  position: absolute;
+  right: calc(var(--control-h-sm) + var(--space-0-5));
+  opacity: 0;
+  transform: scale(var(--scale-pop));
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    background-color var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out);
+}
+.sb-row:hover .sb-row-graph,
+.sb-row:focus-within .sb-row-graph {
+  opacity: 1;
+  transform: none;
+}
+.sb-row-more {
+  position: absolute;
+  right: var(--space-0-5);
+  opacity: 0;
+  transform: scale(var(--scale-pop));
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    background-color var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out);
+}
+.sb-row:hover .sb-row-more,
+.sb-row:focus-within .sb-row-more,
+.sb-row-more[aria-expanded="true"] {
+  opacity: 1;
+  transform: none;
+}
+.sb-row[data-menu]:hover .sb-row-tail,
+.sb-row[data-menu]:focus-within .sb-row-tail {
+  opacity: 0;
+  visibility: hidden;
+  /* 隐藏时 visibility 等淡出放完再切，不然看不到渐隐。 */
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    visibility 0s linear var(--dur-fast);
+}
+/* 改名框的文字和原来的标题对齐：框往左伸出 内边距 + 描边，字不跳（2026-10-29：原来右移 7px）。
+   框同 .ui-field（边框、底色、阴影、聚焦灰环），只是高度是行内的 sm */
+.sb-rename {
+  flex: 1;
+  min-width: 0;
+  height: var(--control-h-sm);
+  margin-left: calc(-1 * (var(--space-1-5) + 1px));
+  padding: 0 var(--space-1-5);
+  font: inherit;
+  color: var(--text);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-xs);
+  outline: 2px solid transparent;
+  transition:
+    border-color var(--dur-instant) var(--ease-out),
+    box-shadow var(--dur-instant) var(--ease-out);
+}
+.sb-rename:focus {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px var(--ring-soft);
+}
+
+/* ───── 状态图标：14px 放在 16×16 槽位里；形状 + 颜色双信号（进行中转动的弧 / 需要介入琥珀底 ! / 失败红底 × / 历史会话中断虚线圈暂停号；正常结束不画） ───── */
+.sb-dot {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
+.sb-dot-mark {
+  display: block;
+  flex: none;
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+  overflow: visible;
+}
+.sb-dot-running {
+  color: var(--st-running);
+}
+.sb-dot-waiting {
+  color: var(--st-waiting);
+}
+.sb-dot-error {
+  color: var(--st-error);
+}
+.sb-dot-interrupted {
+  color: var(--text-3);
+}
+/* 后台跑完还没看过：绿色小圆点（2026-11-11 仓库所有者定，绿色） */
+.sb-dot-unread {
+  color: var(--st-done);
+}
+.sb-dot-fill {
+  fill: currentColor;
+}
+.sb-dot-ink {
+  fill: var(--text-on-accent);
+}
+.sb-dot-ink-stroke,
+.sb-dot-stroke,
+.sb-dot-ring,
+.sb-dot-track,
+.sb-dot-arc {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.sb-dot-ink-stroke {
+  stroke: var(--text-on-accent);
+  stroke-width: 1.7;
+}
+.sb-dot-stroke {
+  stroke: currentColor;
+  stroke-width: 1.7;
+}
+.sb-dot-ring {
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+/* 中断：虚线圈（一圈 8 段）里一个暂停号；用次要文字色，不抢"完成 / 失败"的眼 */
+.sb-dot-dashed {
+  stroke-dasharray: 3.5 1.8;
+}
+.sb-dot-track {
+  stroke: currentColor;
+  stroke-width: 2;
+  opacity: 0.22;
+}
+/* 弧占一周的 30%，整个图标绕中心转（底下的轨道是整圆，转不转看不出来）；0% 帧就是静止的弧（减少动效 / --play-state 暂停时停在这里）。
+ * 转的是包着 <svg> 的 HTML 盒子（StatusDot 的 .sb-dot-turn）：SVG 里的元素、连 <svg> 自己的 transform 动画都不能交给合成器，
+ * 每帧要主线程重算样式 / 重新排版（2026-10-25 实测），HTML 盒子的由合成器转。 */
+.sb-dot-arc {
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-dasharray: 30 70;
+}
+.sb-dot-turn {
+  display: flex;
+  animation: sb-spin var(--dur-spin) var(--tick-spin) infinite;
+  animation-play-state: var(--play-state);
+}
+@keyframes sb-spin {
+  from {
+    transform: rotate(-90deg);
+  }
+  to {
+    transform: rotate(270deg);
+  }
+}
+/* 光晕呼吸（子代理泳道 lanes.css 在用）；0% 帧即静态终态（减少动效时暂停在这一帧：3px 光晕） */
+@keyframes sb-halo {
+  0%,
+  100% {
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  50% {
+    box-shadow: 0 0 0 1px var(--accent-soft);
+  }
+}
+.sb-dot-running,
+.sb-dot-waiting,
+.sb-dot-error,
+.sb-dot-interrupted,
+.sb-dot-unread {
+  /* StatusDot 按状态种类换 key：换了状态就是新节点，淡入而不是瞬间换形状。 */
+  animation: fade-in var(--dur-base) var(--ease-out);
+}
+
+/* ───── 文件区（SidebarFiles）：展开时和上面的列表按占比分高度（两边的 flex-grow 由组件给），收起时只剩标题行 ───── */
+.sb-files {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--space-1) var(--space-2) 0;
+  border-top: 1px solid var(--border-subtle);
+}
+.sb-files[data-open] {
+  flex: 1 1 0;
+}
+/* 分隔线：命中区跨在上边线上，悬停 / 拖动 / 聚焦时上边线位置亮一条 1px（同侧栏、预览面板的拖拽条） */
+.sb-files-resizer {
+  position: absolute;
+  top: -4px;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  height: 7px;
+  cursor: row-resize;
+}
+.sb-files-resizer::after {
+  position: absolute;
+  top: 3px;
+  right: 0;
+  left: 0;
+  height: 1px;
+  content: "";
+  background: var(--border-strong);
+  opacity: 0;
+}
+.sb-files-resizer:hover::after,
+.sb-files-resizer:active::after,
+.sb-files-resizer:focus-visible::after {
+  opacity: 1;
+}
+.sb-files-resizer:focus-visible {
+  outline: none;
+}
+.sb-files-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-h-sm);
+}
+/* 标题：同文件夹头（箭头 + 名称，小字中等字重） */
+.sb-files-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--space-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-xs);
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.sb-files-toggle:hover {
+  background: var(--bg-hover);
+}
+.sb-files-toggle:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -3px;
+}
+.sb-files-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-3);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.sb-files-chevron[data-open] {
+  transform: rotate(90deg);
+}
+.sb-files-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 额外工作区目录的切换行、树：贴着侧栏的左右留白，行不再缩进 4px（侧栏自己有留白） */
+.sb-files .file-preview-roots {
+  padding: var(--space-1) 0;
+  border-bottom: 0;
+}
+.sb-files .file-tree-row {
+  right: 0;
+  left: 0;
+}
+
+/* ───── 底部栏 ───── */
+.sb-bottom {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1-5) var(--space-2);
+}
+.sb-settings {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  height: var(--control-h-md);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--text-2);
+}
+.sb-settings:hover {
+  background: var(--bg-hover);
+}
+.sb-settings[data-active="true"] {
+  background: var(--bg-active);
+  color: var(--text);
+}
+/* 更新已下载时才出现的新版本标签：占内容宽度（最多 65%，放不下时版本文字省略），设置按钮让出剩下的；淡入用 --dur-fade（减少动效下仍是纯透明度渐变）。 */
+.sb-settings > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-update {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--space-1-5);
+  max-width: 65%;
+  height: var(--control-h-sm);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  animation: fade-in var(--dur-fade) var(--ease-out);
+}
+.sb-update:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.sb-update-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+.sb-update-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

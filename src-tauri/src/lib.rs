@@ -1,0 +1,82 @@
+// omp-studio（Rust + Tauri 2）：Electron 主进程的 Rust 移植版。渲染进程是同一套 React 界面，
+// 经 window.studio 的 Tauri 适配层调用这里的命令（src/bridge/studio.ts）。
+mod backdrop;
+mod commands;
+mod composer_files;
+mod drafts;
+mod events;
+mod input_history;
+mod logging;
+mod omp;
+mod paths;
+mod settings;
+mod shell_state;
+mod state;
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use tauri::{Manager, WindowEvent};
+
+use crate::paths::Paths;
+use crate::state::AppState;
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let paths = Paths::resolve();
+            logging::init(paths.logs_dir.clone());
+            log::info!(
+                "omp-studio {} starting, userData={}",
+                app.package_info().version,
+                paths.user_data.display()
+            );
+            let is_packaged = !cfg!(debug_assertions);
+            let state = AppState::new(paths, app.package_info().version.to_string(), is_packaged);
+            app.manage(state);
+
+            // omp 发现在后台做，不挡首帧；界面先拿到 discovering，结果到了推 ompStatus。
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let status = omp::discover_status();
+                if let Some(state) = handle.try_state::<AppState>() {
+                    *state.omp.write() = status.clone();
+                }
+                log::info!("omp status: {status}");
+                events::emit(&handle, "ompStatus", status);
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::studio_invoke,
+            commands::studio_composer_files,
+            commands::studio_drop_paths
+        ])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                // 常驻托盘：关窗口只隐藏（任务继续跑）；真正的退出走托盘 / 菜单。
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building omp-studio")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.shutting_down.store(true, Ordering::SeqCst);
+                    state.settings.flush(Duration::from_secs(2));
+                }
+            }
+        });
+}

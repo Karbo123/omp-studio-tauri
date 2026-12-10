@@ -1,0 +1,1781 @@
+/*
+ * TSP 交互类节点（editor / input / list / item / picker / prefs / tabs / overlay / toast）的样式。
+ * 只用 tokens.css 的变量；外观照 Tern 里的 omp（ask、斜杠菜单、模型选择、设置、会话恢复、Hub）。
+ * 类名前缀 tspi-，不和 TspRenderCore 的 tsp- 混。
+ */
+
+/* ───────────────────────── 公共：键帽、命中高亮、隐藏的输入 ───────────────────────── */
+.tspi-kbd {
+  display: inline-block;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-xs);
+  background: var(--bg-sunken);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-2xs);
+}
+
+.tspi-mark {
+  background: transparent;
+  color: var(--text);
+  font-weight: var(--fw-strong);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 2px;
+}
+
+.tspi-hidden-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: text;
+  pointer-events: none;
+}
+
+/* ───────────────────────── editor / input ───────────────────────── */
+.tspi-editor {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-1-5) var(--space-2-5);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  cursor: text;
+}
+.tspi-editor.readonly {
+  cursor: default;
+}
+.tspi-ed-prompt {
+  flex: none;
+  color: var(--text-3);
+  white-space: pre;
+}
+.tspi-ed-box {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.tspi-ed-back,
+.tspi-ed-field,
+.tspi-ed-mirror {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  letter-spacing: inherit;
+  tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.tspi-ed-back {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.tspi-ed-field {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: var(--lh-base);
+  resize: none;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--accent);
+  outline: none;
+}
+.tspi-ed-field::-webkit-scrollbar {
+  display: none;
+}
+.tspi-ed-field::selection {
+  background: var(--selection-bg);
+  color: transparent;
+}
+.tspi-ed-field::placeholder {
+  color: transparent;
+}
+.tspi-ed-mirror {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+/* 输入法组合期间：浏览器自己画预编辑文字（带下划线），背景层先藏起来。 */
+.tspi-editor.composing .tspi-ed-field {
+  color: var(--text);
+}
+.tspi-editor.composing .tspi-ed-back {
+  opacity: 0;
+}
+.tspi-ed-ph {
+  color: var(--text-3);
+}
+.tspi-ed-ghost {
+  color: var(--text-disabled);
+}
+.tspi-caret {
+  position: relative;
+  display: inline-block;
+  width: 0;
+  height: 1em;
+  vertical-align: text-bottom;
+}
+.tspi-caret::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 2px;
+  background: var(--accent);
+  opacity: 0.3;
+}
+.tspi-editor.dom-focus .tspi-caret::after,
+.tspi-editor.readonly:not(.focused) .tspi-caret::after {
+  opacity: 0;
+}
+.tspi-ed-mode {
+  flex: none;
+  align-self: center;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-pill);
+  background: var(--bg-sunken);
+  color: var(--text-2);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-2xs);
+}
+.tspi-ed-mode[data-mode="insert"],
+.tspi-ed-mode[data-mode="normal"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+/* 单行输入框：同 .ui-field 的框（--bg-raised、1px --border、--radius-control、--shadow-xs），聚焦时 --ring 描边 + 3px --ring-soft 光环。
+   焦点在里面的 textarea 上（.tspi-ed-field 自己不画 outline），框由 Editor 的 .focused 画；透明 outline 留给 Windows 高对比度模式。 */
+.tspi-input {
+  align-items: center;
+  padding: 0 var(--space-2);
+  min-height: calc(var(--lh-base) + var(--space-2));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-xs);
+  transition:
+    border-color var(--dur-instant) var(--ease-out),
+    box-shadow var(--dur-instant) var(--ease-out);
+}
+.tspi-input .tspi-ed-back,
+.tspi-input .tspi-ed-field,
+.tspi-input .tspi-ed-mirror {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.tspi-input .tspi-ed-field {
+  overflow-x: auto;
+}
+.tspi-input.focused {
+  border-color: var(--ring);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 3px var(--ring-soft);
+}
+
+/* ───────────────────────── list / item ───────────────────────── */
+.tspi-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  outline: none;
+}
+.tspi-list-scroll {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.tspi-list-scroll.max {
+  max-height: var(--tspi-list-max);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* list.virtual：只画窗口里的行，上下用 padding 撑出没画的高度 */
+.tspi-vbody {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.tspi-list-empty {
+  padding: var(--space-1-5) var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+.tspi-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: calc(var(--lh-sm) + var(--space-1-5));
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-instant) var(--ease-out),
+    box-shadow var(--dur-instant) var(--ease-out);
+}
+.tspi-item:hover {
+  background: var(--bg-hover);
+}
+.tspi-item:active {
+  background: var(--bg-active);
+}
+.tspi-item.sel {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.tspi-item.off {
+  color: var(--text-disabled);
+  pointer-events: none;
+}
+.tspi-item-ic {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-3);
+}
+.tspi-item[data-tone="accent"] .tspi-item-ic,
+.tspi-item.sel .tspi-item-ic {
+  color: var(--accent);
+}
+.tspi-item[data-tone="success"] .tspi-item-ic {
+  color: var(--diff-add-fg);
+}
+.tspi-item[data-tone="warning"] .tspi-item-ic {
+  color: var(--st-waiting-text);
+}
+.tspi-item[data-tone="error"] .tspi-item-ic {
+  color: var(--st-error);
+}
+/* tone:"pending"（omp 的待办提醒）：还没做的项，前面一个空心圈，文字用正文色 */
+.tspi-item[data-tone="pending"]::before {
+  content: "";
+  flex: none;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--text-3);
+  border-radius: var(--radius-pill);
+}
+.tspi-item[data-tone="pending"] .tspi-item-label {
+  color: var(--text-2);
+}
+.tspi-item-label {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tspi-item[data-tone="error"] .tspi-item-label {
+  color: var(--st-error);
+}
+.tspi-item-detail,
+.tspi-item-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+.tspi-item-detail {
+  flex: 1;
+}
+.tspi-item-value {
+  margin-left: auto;
+  max-width: 40%;
+  font-variant-numeric: tabular-nums;
+}
+.tspi-item-hint {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-0-5);
+}
+/* 审批门、提问的选项：标记（单选圈 / 勾选框）+ 名字 + 行内徽标，说明放在名字下面、和名字对齐，可以换行。 */
+.tspi-item[data-role^="omp.ask."],
+.tspi-item[data-role^="omp.approval."] {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-block: var(--space-1-5);
+}
+.tspi-item-mark {
+  pointer-events: none;
+}
+/* 提问、审批的选项名可能是一整句：在标记和序号右边换行，不截成省略号（2026-11-18 所有者截图：长选项被截掉一半）。
+ * 多行时标记、序号对齐第一行（顶对齐 + 按行高居中），不再上下居中到整段中间。 */
+.tspi-item[data-role^="omp.ask."],
+.tspi-item[data-role^="omp.approval."] {
+  align-items: flex-start;
+}
+/* flex-wrap 按“不缩的宽度”分行：长名字会整个掉到下一行。max-width 扣掉前面的标记（和序号），它就留在第一行、在里面换行；
+ * 推荐值徽标仍紧跟名字（basis 不设 0，不被推到行尾）。 */
+.tspi-item[data-role^="omp.ask."] .tspi-item-label,
+.tspi-item[data-role^="omp.approval."] .tspi-item-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(100% - 16px - var(--space-2));
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tspi-item.num[data-role^="omp.ask."] .tspi-item-label {
+  max-width: calc(100% - 16px - 8px - 2 * var(--space-2));
+}
+.tspi-item[data-role^="omp.ask."] .tspi-item-mark,
+.tspi-item[data-role^="omp.approval."] .tspi-item-mark {
+  margin-top: calc((var(--lh-sm) - 16px) / 2);
+}
+.tspi-item[data-role^="omp.ask."] .tspi-item-n {
+  line-height: var(--lh-sm);
+}
+.tspi-item[data-role^="omp.ask."] .tspi-item-detail {
+  flex: 1 1 100%;
+  padding-left: calc(16px + var(--space-2));
+  white-space: normal;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+/* 提问选项的序号（List.tsx，按 1–9 选这一项；2026-11-09，issue #9）：标记后面一个等宽小数字，说明跟着让出它的宽度。 */
+.tspi-item-n {
+  flex: none;
+  width: 8px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.tspi-item.num[data-role^="omp.ask."] .tspi-item-detail {
+  padding-left: calc(16px + 8px + 2 * var(--space-2));
+}
+/* overlay 卡片里的 list：选中是中性填充；仅光标 / 节点补全菜单沿用等宽小字（/jobs 等模态列表保持正文无衬线）。 */
+.tspi-ov-card .tspi-item {
+  min-height: calc(var(--lh-sm) + var(--space-2));
+}
+.tspi-ov-card .tspi-item.sel {
+  background: var(--bg-active);
+  box-shadow: none;
+}
+.tspi-overlay:is(.at-caret, .at-node) .tspi-ov-card .tspi-item-label,
+.tspi-overlay:is(.at-caret, .at-node) .tspi-ov-card .tspi-item-value {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code-sm);
+}
+
+/* ───────────────────────── toast ───────────────────────── */
+.tspi-toast-node {
+  display: none;
+}
+
+/* ───────────────────────── overlay ───────────────────────── */
+.tspi-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  z-index: var(--z-popover);
+  pointer-events: none;
+}
+.tspi-overlay.at-center {
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-3);
+}
+.tspi-overlay.at-top {
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: var(--space-10);
+}
+.tspi-overlay.at-bottom {
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: var(--space-4);
+}
+/* omp 的模态弹窗（`/jobs` 等）：只挡住过程区的指针，不画灰底——遮罩只能盖到过程区，输入框和侧栏照常，灰的一块像出了错
+   （2026-10-23 仓库所有者）。卡片换成对话框那一档阴影浮起来。 */
+.tspi-ov-dim {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+}
+.tspi-overlay.modal .tspi-ov-card {
+  border-radius: var(--radius-dialog);
+  box-shadow: var(--shadow-modal);
+}
+.tspi-overlay.modal .tspi-ov-head {
+  padding: var(--space-4) var(--space-6);
+  font-size: var(--fs-lg);
+  line-height: var(--lh-lg);
+  letter-spacing: var(--ls-tight);
+}
+.tspi-overlay.modal .tspi-ov-body {
+  padding: var(--space-4) var(--space-6);
+}
+.tspi-ov-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  border-radius: var(--radius-xl);
+  background: var(--bg-overlay);
+  box-shadow: var(--shadow-2);
+  pointer-events: auto;
+  animation: tspi-pop var(--dur-base) var(--ease-out);
+}
+.tspi-overlay.at-caret .tspi-ov-card,
+.tspi-overlay.at-node .tspi-ov-card {
+  position: absolute;
+  background: var(--bg-overlay-glass);
+  backdrop-filter: var(--overlay-filter);
+  border: 1px solid var(--border);
+  box-shadow: var(--overlay-edge), var(--shadow-2);
+}
+.tspi-ov-card.lost {
+  visibility: hidden;
+}
+.tspi-overlay.sz-sm .tspi-ov-card {
+  width: 320px;
+}
+.tspi-overlay.sz-md .tspi-ov-card {
+  width: 480px;
+}
+.tspi-overlay.sz-lg .tspi-ov-card {
+  width: 720px;
+}
+/* 光标下的补全菜单比 sm 宽一点才放得下说明（照 Tern 的斜杠菜单）。 */
+.tspi-overlay.at-caret.sz-sm .tspi-ov-card {
+  width: min(480px, calc(100% - var(--space-4)));
+}
+.tspi-overlay.sz-full .tspi-ov-card {
+  position: absolute;
+  inset: var(--space-2);
+  width: auto;
+  border-radius: var(--radius-xl);
+}
+.tspi-ov-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2-5) var(--space-3);
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-strong);
+}
+.tspi-ov-ic {
+  display: inline-flex;
+  color: var(--text-3);
+}
+.tspi-ov-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: var(--space-1);
+  min-height: 0;
+  padding: var(--space-1-5);
+  overflow-y: auto;
+}
+.tspi-overlay.at-caret .tspi-ov-body,
+.tspi-overlay.at-node .tspi-ov-body {
+  padding: var(--space-1);
+}
+@keyframes tspi-pop {
+  from {
+    opacity: 0;
+    transform: translateY(var(--travel-sm)) scale(var(--scale-pop));
+  }
+}
+@keyframes tspi-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ───────────────────────── picker ───────────────────────── */
+.tspi-picker {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  z-index: var(--z-dialog);
+  pointer-events: none;
+}
+.tspi-pk-dim {
+  position: absolute;
+  inset: 0;
+  /* 不用 backdrop-filter 模糊：选择器开着时下面的对话还在流式更新，每次变化都要整片重新模糊。
+   * 改成遮罩下面再垫一层半透明的应用底色，把对话的对比度压下去，看起来接近原来的毛玻璃。 */
+  background: linear-gradient(var(--bg-scrim), var(--bg-scrim)), color-mix(in srgb, var(--bg-app) 40%, transparent);
+  pointer-events: auto;
+  animation: tspi-fade var(--dur-base) var(--ease-out);
+}
+.tspi-pk-sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  margin: var(--space-8) auto auto;
+  border-radius: var(--radius-dialog);
+  background: var(--bg-overlay);
+  box-shadow: var(--shadow-modal);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  pointer-events: auto;
+  overflow: hidden;
+  animation: tspi-pop var(--dur-base) var(--ease-out);
+}
+.tspi-picker.sz-md .tspi-pk-sheet {
+  max-width: 680px;
+  max-height: min(540px, calc(100% - var(--space-16)));
+  margin-top: var(--space-16);
+}
+.tspi-picker.sz-lg .tspi-pk-sheet {
+  max-width: 1120px;
+  max-height: min(760px, calc(100% - var(--space-12)));
+}
+.tspi-picker.sz-screen .tspi-pk-sheet {
+  max-width: none;
+  height: 100%;
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.tspi-picker.sz-screen .tspi-pk-dim {
+  display: none;
+}
+.tspi-pk-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3-5) var(--space-5);
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
+}
+.tspi-pk-ic {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-2);
+}
+.tspi-pk-title {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+}
+.tspi-pk-title .t {
+  font-size: var(--fs-base);
+  font-weight: var(--fw-strong);
+}
+.tspi-pk-title .sub {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.tspi-pk-search {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: var(--control-h-md);
+  padding: 0 var(--space-2-5);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-control);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-xs);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  white-space: pre;
+}
+.tspi-pk-search.tspi-pk-nosearch {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.tspi-pk-search .ph {
+  color: var(--text-3);
+}
+.tspi-pk-search .caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-right: -1px;
+  background: var(--accent);
+  vertical-align: text-bottom;
+  animation: tspi-blink var(--dur-caret) steps(1) infinite;
+  animation-play-state: var(--play-state);
+}
+.tspi-pk-search .ph + .caret,
+.tspi-pk-search .caret:first-child {
+  margin-right: 0;
+}
+@keyframes tspi-blink {
+  50% {
+    opacity: 0;
+  }
+}
+.tspi-pk-count {
+  flex: none;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.tspi-pk-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.tspi-pk-center {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.tspi-picker.pv-side .tspi-pk-center {
+  flex-direction: row;
+}
+.tspi-pk-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.tspi-pk-scopes {
+  flex: none;
+  width: 200px;
+  padding: var(--space-2);
+  overflow-y: auto;
+  box-shadow: inset -1px 0 0 var(--border-subtle);
+}
+.tspi-pk-sgh {
+  padding: var(--space-2) var(--space-2) var(--space-1);
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  letter-spacing: var(--ls-label);
+  text-transform: uppercase;
+}
+.tspi-pk-ssep {
+  height: 1px;
+  margin: var(--space-1-5) var(--space-2);
+  background: var(--border-subtle);
+}
+.tspi-pk-scope {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-md);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.tspi-pk-scope:hover {
+  background: var(--bg-hover);
+}
+.tspi-pk-scope.on {
+  background: var(--bg-active);
+  color: var(--text);
+}
+.tspi-pk-scope.dis {
+  color: var(--text-disabled);
+}
+.tspi-pk-scope .lbl {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tspi-pk-scope .meta {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+/* 标签页的外观归 .ui-tabs / .ui-tab，这里只管在列表上方的留白。 */
+.tspi-pk-tabs {
+  flex: none;
+  margin: var(--space-1) var(--space-3) 0;
+}
+/* omp 的分段标签（tabs variant segmented，Tabs.tsx）：外观同 .ui-seg，选中态看 tab 的 aria-selected（.ui-seg 自己看 radio 的 aria-checked）。 */
+.ui-seg[role="tablist"] {
+  align-self: flex-start;
+}
+.ui-seg[role="tablist"] > button[aria-selected="true"] {
+  color: var(--text);
+  background: var(--control-on);
+  box-shadow: var(--shadow-1);
+}
+.tspi-pk-colhead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: var(--space-2) var(--space-5) 0 calc(var(--space-3) + var(--space-8));
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.tspi-pk-colhead .grow {
+  flex: 1;
+}
+.tspi-pk-list {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.tspi-pk-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 0 var(--space-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.tspi-pk-spacer {
+  position: relative;
+}
+.tspi-pk-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background var(--dur-instant);
+}
+.tspi-pk-row:hover {
+  background: var(--bg-hover);
+}
+.tspi-pk-row.sel {
+  background: var(--bg-active);
+}
+.tspi-pk-row.off {
+  color: var(--text-disabled);
+}
+.tspi-pk-row.grp {
+  color: var(--text-2);
+  font-weight: var(--fw-medium);
+  cursor: default;
+}
+.tspi-pk-row.grp:hover {
+  background: transparent;
+}
+.tspi-pk-sticky {
+  position: absolute;
+  top: 0;
+  right: var(--space-3);
+  left: var(--space-3);
+  z-index: 1;
+  height: 32px;
+  background: var(--bg-overlay);
+}
+.tspi-pk-gc {
+  margin-left: var(--space-1-5);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.tspi-pk-lead {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  color: var(--text-3);
+}
+.tspi-pk-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  background: hsl(var(--tspi-hue) 55% 52%);
+  color: var(--bg-raised);
+  font-size: var(--fs-2xs);
+  font-weight: var(--fw-strong);
+  line-height: 1;
+}
+.tspi-pk-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--text-3);
+}
+.tspi-pk-dot[data-tone="success"] {
+  background: var(--diff-add-fg);
+}
+.tspi-pk-dot[data-tone="warning"] {
+  background: var(--st-waiting);
+}
+.tspi-pk-dot[data-tone="error"] {
+  background: var(--st-error);
+}
+.tspi-pk-dot[data-tone="accent"] {
+  background: var(--accent);
+}
+.tspi-pk-chev {
+  flex: none;
+  width: 12px;
+  margin-left: calc(var(--tspi-depth, 0) * 14px);
+  color: var(--text-3);
+}
+.tspi-pk-chev[data-open="true"]::before {
+  content: "▾";
+}
+.tspi-pk-chev[data-open="false"]::before {
+  content: "▸";
+}
+.tspi-pk-node {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--text-3);
+}
+.tspi-pk-node.n-user {
+  background: var(--accent);
+}
+.tspi-pk-txt {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+.tspi-pk-l1 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* 名字先占宽（长到整行才省略），徽标和芯片在后面让位、裁在行里（模型切换器一行带七个角色芯片时名字被挤成一个字）。 */
+.tspi-pk-label {
+  flex: none;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tspi-pk-label.mono {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code-sm);
+}
+.tspi-pk-label .dir {
+  color: var(--text-3);
+}
+.tspi-pk-label .name {
+  color: var(--text);
+}
+.tspi-pk-tags {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+}
+.tspi-pk-tags .dot,
+.tspi-pk-schip .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--text-3);
+}
+.tspi-pk-detail {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tspi-pk-facts {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+.tspi-pk-fact {
+  flex: none;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code-sm);
+}
+.tspi-pk-colhead .tspi-pk-fact {
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.tspi-pk-fact.f-text {
+  width: 96px;
+}
+.tspi-pk-fact.f-num {
+  width: 52px;
+}
+.tspi-pk-fact.f-price {
+  width: 76px;
+}
+.tspi-pk-fact.f-bar {
+  width: 44px;
+}
+.tspi-pk-fact.f-time {
+  width: 44px;
+}
+.tspi-pk-fact.f-elapsed {
+  width: 52px;
+}
+.tspi-pk-fact.f-dim {
+  width: 64px;
+  color: var(--text-3);
+}
+.tspi-pk-meter {
+  display: inline-block;
+  width: 32px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-sunken);
+  vertical-align: middle;
+  overflow: hidden;
+}
+.tspi-pk-meter i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.tspi-pk-cur {
+  flex: none;
+  width: 16px;
+  color: var(--diff-add-fg);
+  text-align: center;
+}
+.tspi-picker.lay-cards .tspi-pk-row {
+  align-items: center;
+}
+.tspi-pk-l2 {
+  font-size: var(--fs-xs);
+}
+.tspi-pk-confirm {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--st-error-soft);
+}
+.tspi-pk-ct {
+  flex: 1;
+  min-width: 0;
+}
+.tspi-pk-state {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: 120px;
+  padding: var(--space-5);
+  color: var(--text-3);
+}
+.tspi-pk-state.loading {
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: var(--space-2);
+}
+.tspi-pk-sk {
+  height: 28px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-sunken);
+  animation: tspi-breathe var(--dur-breathe) var(--tick-breathe) infinite;
+  animation-play-state: var(--play-state);
+}
+@keyframes tspi-breathe {
+  50% {
+    opacity: 0.5;
+  }
+}
+.tspi-pk-err {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--st-error-soft);
+  color: var(--st-error);
+}
+.tspi-pk-pv {
+  flex: none;
+  min-width: 0;
+  padding: var(--space-2-5) var(--space-5);
+  box-shadow: inset 0 1px 0 var(--border-subtle);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.tspi-picker.pv-side .tspi-pk-pv {
+  width: 320px;
+  overflow-y: auto;
+  box-shadow: inset 1px 0 0 var(--border-subtle);
+}
+.tspi-pk-pv-empty {
+  color: var(--text-3);
+}
+.tspi-pk-pv-slot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+.tspi-pk-strip {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-2) var(--space-5);
+  box-shadow: inset 0 1px 0 var(--border-subtle);
+}
+.tspi-pk-strip-l {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+/* 策略条的开关芯片：ui 的 sm 按钮，按下 = 选中。 */
+.tspi-pk-schip[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+.tspi-pk-schip.sel {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+.tspi-pk-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  box-shadow: inset 0 1px 0 var(--border-subtle);
+}
+.tspi-pk-bar-fill {
+  flex: 1;
+}
+.tspi-pk-bar .ui-btn.tspi-pk-on {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+/* 头上的动作（action.head）：只有图标的 ui 图标按钮，on 时同上面的按下态着色。 */
+.tspi-pk-hacts {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
+}
+.tspi-pk-hact[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.tspi-pk-hact-init {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-strong);
+  line-height: 1;
+}
+
+/* scopeStyle "rail"：一列图标（名字和数量在悬停提示里），窄面板上也保留；search "list" 时头上的动作在最上面。 */
+.tspi-pk-scopes.rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  width: auto;
+  padding: var(--space-1-5);
+}
+.tspi-pk-scopes.rail .tspi-pk-hacts {
+  flex-direction: column;
+  padding-bottom: var(--space-1-5);
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
+}
+.tspi-pk-scopes.rail .tspi-pk-scope {
+  justify-content: center;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  padding: 0;
+}
+.tspi-pk-scopes.rail .tspi-pk-ssep {
+  width: var(--space-4);
+  margin: var(--space-0-5) 0;
+}
+
+/* search "list"：没有头一行，搜索放在列表表头行的左边（列名照旧靠右对齐到事实列）。 */
+.tspi-pk-colhead.tspi-pk-lhead {
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-5) var(--space-1) var(--space-3);
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
+}
+.tspi-pk-lhead .tspi-pk-search {
+  height: auto;
+  padding: 0 0 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+.tspi-pk-head .grow {
+  flex: 1;
+}
+
+/* density "snug"：30px 的行、26px 的分组头（picker-model.ts），四周的留白跟着收紧。 */
+.tspi-picker.dn-snug .tspi-pk-sticky {
+  height: 26px;
+}
+.tspi-picker.dn-snug .tspi-pk-row {
+  gap: var(--space-2);
+}
+.tspi-picker.dn-snug .tspi-pk-head,
+.tspi-picker.dn-snug .tspi-pk-bar,
+.tspi-picker.dn-snug .tspi-pk-level {
+  padding: var(--space-1-5) var(--space-3);
+}
+
+/* 档位滑杆（level，PickerLevel.tsx）：图标、轨道、值的小签。轨道从低到高"变热"：填充是一条固定的渐变
+ * （--text-3 → 主色 → 琥珀，同输入框档位刻度的配色），按当前格露出到旋钮为止；最热的一段再加一道流光。
+ * 露出和旋钮都只动 transform（外层平移、里层反向平移），不动 width / left。 */
+.tspi-pk-level {
+  --tspi-heat: var(--text-2);
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-5);
+  box-shadow: inset 0 1px 0 var(--border-subtle);
+}
+.tspi-pk-level[data-heat="warm"] {
+  --tspi-heat: var(--accent);
+}
+.tspi-pk-level[data-heat="hot"] {
+  --tspi-heat: color-mix(in oklch, var(--accent), var(--st-waiting) 70%);
+}
+.tspi-pk-level-ic {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-2);
+}
+.tspi-pk-level-l {
+  flex: none;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+/* 裁在轨道里：露出和旋钮的平移只往左越界（不撑出横向滚动），裁掉的是看不见的部分。 */
+.tspi-pk-track {
+  position: relative;
+  flex: 1;
+  min-width: 96px;
+  height: var(--control-h-xs);
+  overflow: clip;
+  cursor: pointer;
+  touch-action: none;
+}
+.tspi-pk-level[data-frozen] .tspi-pk-track {
+  cursor: default;
+  opacity: 0.5;
+}
+/* 两端让出旋钮的半径加描边：第一格和最后一格的旋钮不被裁。 */
+.tspi-pk-track-in {
+  position: absolute;
+  inset: 0 9px;
+}
+.tspi-pk-track-rest,
+.tspi-pk-track-fill {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: var(--radius-pill);
+}
+.tspi-pk-track-rest {
+  background: var(--bg-active);
+}
+.tspi-pk-track-fill {
+  z-index: 1;
+  overflow: hidden;
+  transform: translateX(calc((var(--tspi-lv) - 1) * 100%));
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.tspi-pk-track-glint {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    var(--text-3),
+    var(--accent) 55%,
+    color-mix(in oklch, var(--accent), var(--st-waiting) 70%)
+  );
+  transform: translateX(calc((1 - var(--tspi-lv)) * 100%));
+  transition: transform var(--dur-fast) var(--ease-out);
+  overflow: hidden;
+}
+.tspi-pk-level[data-frozen] .tspi-pk-track-fill {
+  display: none;
+}
+/* 最热的一段：亮条上来回扫一道光（HTML 盒子上的 transform 动画，减少动效时 --play-state 停住）。 */
+.tspi-pk-level[data-heat="hot"] .tspi-pk-track-glint::after {
+  position: absolute;
+  inset: 0;
+  width: 30%;
+  content: "";
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.55), transparent);
+  animation: tspi-glint var(--dur-breathe) var(--tick-breathe) infinite;
+  animation-play-state: var(--play-state);
+}
+@keyframes tspi-glint {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+.tspi-pk-tick {
+  position: absolute;
+  top: 50%;
+  left: calc(var(--tspi-at) * 100%);
+  z-index: 2;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: var(--radius-pill);
+  background: var(--border-strong);
+}
+.tspi-pk-tick[data-on] {
+  background: color-mix(in srgb, var(--bg-overlay) 70%, transparent);
+}
+/* 旋钮挂在一条和轨道等宽的条的右端，条向左平移 (1 - 位置) 个自身宽度。 */
+.tspi-pk-knob-rail {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  transform: translateX(calc((var(--tspi-lv) - 1) * 100%));
+  transition: transform var(--dur-fast) var(--ease-out);
+  pointer-events: none;
+}
+.tspi-pk-knob {
+  position: absolute;
+  top: 50%;
+  left: 100%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-raised);
+  box-shadow:
+    0 0 0 2px var(--tspi-heat),
+    var(--shadow-xs);
+  transition: transform var(--dur-instant) var(--ease-out);
+}
+.tspi-pk-level:not([data-frozen]) .tspi-pk-track:hover .tspi-pk-knob {
+  transform: scale(1.1);
+}
+.tspi-pk-level:not([data-frozen]) .tspi-pk-track:active .tspi-pk-knob {
+  transform: scale(1.18);
+}
+.tspi-pk-level[data-frozen] .tspi-pk-knob {
+  box-shadow:
+    0 0 0 2px var(--border-strong),
+    var(--shadow-xs);
+}
+.tspi-pk-level-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: var(--control-h-xs);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-active);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+.tspi-pk-level-chip .v {
+  color: var(--tspi-heat);
+  font-weight: var(--fw-medium);
+}
+.tspi-pk-level[data-frozen] .tspi-pk-level-chip .v {
+  color: var(--text-3);
+}
+.tspi-pk-level-chip .d {
+  color: var(--text-3);
+}
+
+/* anchor "composer"：从 studio 的输入框往上弹（layer 的底边就是输入框上方），左缘和输入框对齐、宽不超过输入框。
+ * 只在任务的 inline surface 里这样放；其它地方（应用内登录终端等）没有输入框，按 size 的默认位置。 */
+.tsp-surface[data-mode="inline"] .tspi-picker.anc-composer .tspi-pk-sheet {
+  --tspi-col: min(100% - 2 * var(--gutter), var(--content-w));
+  width: min(680px, var(--tspi-col));
+  max-width: none;
+  max-height: min(540px, calc(100% - var(--space-4)));
+  margin: auto auto var(--space-2) calc((100% - var(--tspi-col)) / 2);
+  transform-origin: bottom left;
+}
+.tspi-pk-sheet.f-scopes .tspi-pk-scopes,
+.tspi-pk-sheet.f-tabs .tspi-pk-tabs,
+.tspi-pk-sheet.f-strip .tspi-pk-strip,
+.tspi-pk-sheet.f-preview .tspi-pk-pv {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+/* ───────────────────────── prefs ───────────────────────── */
+.tspi-prefs {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-app);
+  color: var(--text);
+}
+.tspi-pf {
+  position: relative;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+.tspi-pf.rail {
+  grid-template-columns: 56px minmax(0, 1fr);
+}
+.tspi-pf-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: var(--space-3);
+  overflow-y: auto;
+  background: var(--bg-sidebar);
+  box-shadow: inset -1px 0 0 var(--border-subtle);
+}
+.tspi-pf-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: var(--fw-strong);
+}
+.tspi-pf-mark {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+}
+.tspi-pf-brand-t {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tspi-pf-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2-5);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  white-space: pre;
+}
+.tspi-pf-search-ic {
+  display: inline-flex;
+  color: var(--text-3);
+}
+.tspi-pf-search .q {
+  min-width: 0;
+  overflow: hidden;
+}
+.tspi-pf-search .ph {
+  color: var(--text-3);
+}
+.tspi-pf-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-right: -1px;
+  background: var(--accent);
+  vertical-align: text-bottom;
+  animation: tspi-blink var(--dur-caret) steps(1) infinite;
+  animation-play-state: var(--play-state);
+}
+.tspi-pf-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.tspi-pf-nav-head {
+  padding: var(--space-1) var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  letter-spacing: var(--ls-label);
+  text-transform: uppercase;
+}
+.tspi-pf-nav-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1-5) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.tspi-pf-nav-row:hover {
+  background: var(--bg-hover);
+}
+.tspi-pf-nav-row.on {
+  background: var(--bg-active);
+  color: var(--text);
+}
+.tspi-pf-nav-row.off {
+  color: var(--text-disabled);
+  cursor: default;
+}
+.tspi-pf-nav-row .lbl {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tspi-pf.rail .tspi-pf-brand-t,
+.tspi-pf.rail .tspi-pf-search .q,
+.tspi-pf.rail .tspi-pf-nav-head,
+.tspi-pf.rail .tspi-pf-nav-row .lbl {
+  display: none;
+}
+.tspi-pf.rail .tspi-pf-nav-row {
+  justify-content: center;
+}
+.tspi-pf-scroll {
+  min-height: 0;
+  overflow-y: auto;
+}
+.tspi-pf-doc {
+  max-width: 680px;
+  margin: 0 auto;
+  padding: var(--space-8) var(--space-6) var(--space-12);
+  animation: tspi-fade var(--dur-base) var(--ease-out);
+}
+.tspi-pf-head {
+  margin-bottom: var(--space-5);
+}
+.tspi-pf-eyebrow {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+}
+.tspi-pf-title {
+  margin: var(--space-1) 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-xl);
+  line-height: var(--lh-xl);
+  font-weight: var(--fw-strong);
+  letter-spacing: var(--ls-tight);
+}
+.tspi-pf-lead {
+  margin: 0;
+  color: var(--text-2);
+}
+.tspi-pf-none {
+  padding: var(--space-8) 0;
+  color: var(--text-3);
+  text-align: center;
+}
+.tspi-pf-part-h {
+  margin: var(--space-5) 0 var(--space-1);
+  font-size: var(--fs-base);
+  font-weight: var(--fw-strong);
+}
+.tspi-pf-part-h.off {
+  color: var(--text-disabled);
+}
+.tspi-pf-sec {
+  margin-top: var(--space-4);
+}
+.tspi-pf-sec-t {
+  margin: 0 0 var(--space-1-5);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+}
+.tspi-pf-rows {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  background: var(--bg-raised);
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  overflow: hidden;
+}
+.tspi-pf-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2-5) var(--space-3);
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
+}
+.tspi-pf-row:last-child {
+  box-shadow: none;
+}
+.tspi-pf-row.stack {
+  flex-wrap: wrap;
+}
+.tspi-pf-row.stack .tspi-pf-ctl {
+  flex: 1 1 100%;
+  margin-left: var(--space-4);
+}
+.tspi-pf-row.focus {
+  background: var(--bg-active);
+}
+.tspi-pf-row.off {
+  opacity: 0.6;
+}
+.tspi-pf-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: var(--space-1);
+  align-self: flex-start;
+  border-radius: var(--radius-pill);
+  background: transparent;
+}
+.tspi-pf-row.changed .tspi-pf-dot {
+  background: var(--accent);
+}
+.tspi-pf-lbl {
+  flex: 1;
+  min-width: 0;
+}
+.tspi-pf-lbl .t {
+  font-weight: var(--fw-medium);
+}
+.tspi-pf-lbl .h,
+.tspi-pf-why {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.tspi-pf-warn,
+.tspi-pf-warntext {
+  color: var(--st-waiting-text);
+}
+.tspi-pf-warntext {
+  font-size: var(--fs-xs);
+}
+.tspi-pf-ctl {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+.tspi-pf-pop {
+  position: relative;
+}
+/* 下拉的外观归 .ui-field.ui-select / .ui-menu，这里只管菜单放在触发器下方、靠右。 */
+.tspi-pf-menu {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  right: 0;
+  z-index: var(--z-popover);
+  max-height: 320px;
+  overflow-y: auto;
+  animation: tspi-pop var(--dur-fast) var(--ease-out);
+}
+.tspi-pf-mono {
+  font-family: var(--font-mono);
+}
+.tspi-pf-step {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.tspi-pf-step .ui-btn {
+  padding: 0;
+  width: var(--control-h-sm);
+}
+.tspi-pf-step .v {
+  min-width: 36px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+/* 文本设置项：ui 的 Field 外观（框归 .ui-field），内容由 omp 的草稿画；编辑中画聚焦的双环。 */
+.tspi-pf-in {
+  --field-w: 200px;
+  cursor: text;
+  white-space: pre;
+}
+.tspi-pf-in.editing {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px var(--ring-soft);
+}
+.tspi-pf-in .ph {
+  color: var(--text-3);
+}
+.tspi-pf-chords {
+  display: flex;
+  gap: var(--space-2);
+}
+.tspi-pf-chord {
+  display: inline-flex;
+  gap: var(--space-0-5);
+}
+.tspi-pf-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+/* 多选的开关项：ui 的 sm 按钮，按下 = 选中。 */
+.tspi-pf-chip[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+.tspi-pf-chip.sel {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+.tspi-pf-order {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  width: 100%;
+}
+.tspi-pf-oi {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-sunken);
+  color: var(--text-3);
+}
+.tspi-pf-oi.on {
+  color: var(--text);
+}
+.tspi-pf-oi.sel {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+.tspi-pf-oi.drag {
+  opacity: 0.5;
+}
+.tspi-pf-oi .lbl {
+  flex: 1;
+}
+.tspi-pf-oi .n {
+  width: 16px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.tspi-pf-grip {
+  cursor: grab;
+  color: var(--text-3);
+}
+.tspi-pf-top {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-4);
+}
+.tspi-pf-editor {
+  display: none;
+  position: absolute;
+  inset: var(--space-8) var(--space-8) auto auto;
+  width: min(480px, calc(100% - var(--space-8)));
+  border-radius: var(--radius-lg);
+  background: var(--bg-overlay);
+  box-shadow: var(--shadow-3);
+}
+.tspi-pf-editor:not(:empty) {
+  display: block;
+}
+.tspi-pf-extra:empty {
+  display: none;
+}
+
+/* ───────────────────────── 提问 / 审批门（omp.editor.ask、omp 19 的 omp.ask.card、omp.editor.ask.approval） ───────────────────────── */
+/* 门有外框（和输入框同宽同轴：dock 已经和输入框同宽），圆角与轻阴影与下方输入框成套 */
+.tsp-col[data-role="omp.editor.ask"],
+.tsp-col[data-role="omp.ask.card"],
+.tsp-col[data-role="omp.editor.ask.approval"] {
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-dialog);
+  box-shadow: var(--shadow-composer);
+}
+/* 根节点自己接键盘（Review 页没有 list），不画聚焦环。 */
+.tspi-ask-gate {
+  outline: none;
+}
+/* 底栏 Hide / Note / Skip / Next / Submit：ui 的 sm 按钮，按钮里尾随快捷键小字；按钮靠右，Hide 在最左（omp 的 spacer 撑开）。 */
+.tsp-col[data-role="omp.editor.ask"] [data-role="omp.actions"],
+.tsp-col[data-role="omp.ask.card"] [data-role="omp.actions"],
+.tsp-col[data-role="omp.editor.ask.approval"] [data-role="omp.actions"] {
+  gap: var(--space-2);
+}
+
+/* 审批卡的顺序是 标题 / 命令 / 选项 / 底栏（Details、Deny、Approve）。Deny / Approve 和选项重复，不画（gate.ts
+   isApprovalDuplicateButton）；只剩 Details 的底栏挪到标题那一行的右端，不再单独吊在卡片右下角。 */
+.tsp-col[data-role="omp.editor.ask.approval"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.tsp-col[data-role="omp.editor.ask.approval"] > * {
+  grid-column: 1 / -1;
+}
+/* 标题是这张门的标题：正文色加粗，不用 omp 给的强调色（强调色只留给选中项的竖条），和"Command:"那行拉开层级 */
+.tsp-col[data-role="omp.editor.ask.approval"] > [data-role="omp.approval.title"] {
+  grid-row: 1;
+  grid-column: 1;
+  font-weight: var(--fw-strong);
+}
+.tsp-col[data-role="omp.editor.ask.approval"] > [data-role="omp.approval.title"],
+.tsp-col[data-role="omp.editor.ask.approval"] > [data-role="omp.approval.title"] * {
+  color: var(--text);
+}
+.tsp-col[data-role="omp.editor.ask.approval"] > [data-role="omp.actions"] {
+  grid-row: 1;
+  grid-column: 2;
+}
