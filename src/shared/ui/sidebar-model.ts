@@ -8,6 +8,7 @@ import {
   type TaskId,
   type TaskState,
 } from "../ipc.ts";
+import { hasRunningWorkflow } from "../workflows.ts";
 import { stripIconGlyphs } from "./clean-title.ts";
 import { lastActivityAt } from "./task-time.ts";
 
@@ -452,7 +453,12 @@ export type DotKind = "running" | "waiting" | "error" | "interrupted" | "unread"
 export function dotKind(task: TaskState): DotKind {
   if (task.status === "needs_you") return "waiting";
   if (task.status === "error" || (task.status === "idle" && task.lastTurn?.status === "error")) return "error";
-  if (task.status === "running" || task.status === "starting") return "running";
+  if (
+    task.status === "running" ||
+    task.status === "starting" ||
+    hasRunningWorkflow(task.workflows)
+  )
+    return "running";
   if (task.unread && task.lastTurn?.status === "completed") return "unread";
   return "none";
 }

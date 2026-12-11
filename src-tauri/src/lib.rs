@@ -331,10 +331,10 @@ fn tray_counts(tasks: &[Value]) -> TrayCounts {
         waiting: 0,
     };
     for task in tasks {
-        match task.get("status").and_then(Value::as_str) {
-            Some("running") | Some("starting") => counts.running += 1,
-            Some("needs_you") => counts.waiting += 1,
-            _ => {}
+        if task.get("status").and_then(Value::as_str) == Some("needs_you") {
+            counts.waiting += 1;
+        } else if crate::features::workflows::task_running_for_shell(task) {
+            counts.running += 1;
         }
     }
     counts
@@ -422,10 +422,8 @@ fn refresh_tray(app: &AppHandle) {
     let busy: Vec<&Value> = tasks
         .iter()
         .filter(|task| {
-            matches!(
-                task.get("status").and_then(Value::as_str),
-                Some("running") | Some("starting") | Some("needs_you")
-            )
+            task.get("status").and_then(Value::as_str) == Some("needs_you")
+                || crate::features::workflows::task_running_for_shell(task)
         })
         .take(TRAY_TASK_LIMIT)
         .collect();
@@ -524,6 +522,14 @@ fn refresh_tray(app: &AppHandle) {
 
 static TASKBAR_RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// 任务栏进度：参考版只认 omp 的一轮（status running）；有 workflow 在跑也算在忙。
+/// needs_you 仍算等待，不点进度条。
+fn task_running_for_taskbar(task: &Value) -> bool {
+    let status = task.get("status").and_then(Value::as_str);
+    status == Some("running")
+        || (status != Some("needs_you") && crate::features::workflows::has_running_workflow(task))
+}
+
 fn refresh_taskbar(app: &AppHandle) {
     if cfg!(target_os = "macos") {
         return;
@@ -531,11 +537,7 @@ fn refresh_taskbar(app: &AppHandle) {
     let running = app
         .try_state::<AppState>()
         .and_then(|state| state.pool.get().map(|pool| pool.list_tasks()))
-        .is_some_and(|tasks| {
-            tasks
-                .iter()
-                .any(|task| task.get("status").and_then(Value::as_str) == Some("running"))
-        });
+        .is_some_and(|tasks| tasks.iter().any(task_running_for_taskbar));
     if running == TASKBAR_RUNNING.load(Ordering::SeqCst) {
         return;
     }
@@ -686,4 +688,37 @@ fn run_shutdown(app: &AppHandle) {
     }
     state.previews.release_all();
     state.settings.flush(Duration::from_secs(2));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tray_counts_include_running_workflows() {
+        let tasks = vec![
+            json!({"status": "idle", "workflows": [{"status": "running"}]}),
+            json!({"status": "needs_you", "workflows": [{"status": "running"}]}),
+            json!({"status": "idle", "workflows": [{"status": "paused"}]}),
+        ];
+        let counts = tray_counts(&tasks);
+        assert_eq!(counts.running, 1);
+        assert_eq!(counts.waiting, 1);
+    }
+
+    #[test]
+    fn taskbar_running_includes_running_workflows() {
+        assert!(task_running_for_taskbar(&json!({
+            "status": "idle",
+            "workflows": [{"status": "running"}]
+        })));
+        assert!(!task_running_for_taskbar(&json!({
+            "status": "needs_you",
+            "workflows": [{"status": "running"}]
+        })));
+        assert!(!task_running_for_taskbar(
+            &json!({"status": "idle", "workflows": []})
+        ));
+    }
 }

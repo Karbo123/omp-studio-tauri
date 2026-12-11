@@ -84,6 +84,13 @@ export interface WorkflowRunView {
   cost: number;
 }
 
+/** run 是否还占着任务：pending / running 都算在跑（与重启判断、托盘 / 任务栏的“运行中”一致）。 */
+export function hasRunningWorkflow(
+  runs: readonly WorkflowRunView[] | null | undefined,
+): boolean {
+  return runs?.some((run) => run.status === "running" || run.status === "pending") ?? false;
+}
+
 const RUN_STATUSES: Readonly<Record<WorkflowRunStatus, true>> = {
   pending: true,
   running: true,

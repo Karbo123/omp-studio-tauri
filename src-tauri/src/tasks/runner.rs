@@ -621,6 +621,26 @@ impl TspRunner {
             start_lock: Mutex::new(()),
         });
         *runner.self_ref.lock() = Some(Arc::downgrade(&runner));
+        // 参考版的 WorkflowWatch 自带 1s 轮询：workflow 的 run 记录在 omp 没有帧的时候也会变，
+        // 只靠 TSP 文档变化触发 sync_workflows 会把 TaskState.workflows 卡在最后一帧。
+        {
+            let weak = Arc::downgrade(&runner);
+            if let Err(error) = std::thread::Builder::new()
+                .name("workflow-watch".to_string())
+                .spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let Some(runner) = weak.upgrade() else {
+                        break;
+                    };
+                    if runner.disposed.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    runner.sync_workflows();
+                })
+            {
+                log::warn!("starting the workflow watcher failed: {error}");
+            }
+        }
         runner
     }
 
@@ -3613,5 +3633,80 @@ mod runtime_tests {
         assert!(!summarized);
         assert!(runner.leaf_override_for_file().is_none());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn workflow_watch_publishes_without_document_changes() {
+        struct WatchHost {
+            runs: Mutex<Vec<Value>>,
+            states: Mutex<Vec<Value>>,
+        }
+
+        impl RunnerHost for WatchHost {
+            fn persist(&self, _id: &str, _patch: Value) -> Result<TaskRecord, String> {
+                Err("persist is not used in these tests".into())
+            }
+            fn is_foreground(&self, _id: &str) -> bool {
+                false
+            }
+            fn on_state(&self, state: Value) {
+                self.states.lock().push(state);
+            }
+            fn on_batch(&self, _batch: Value) {}
+            fn on_btw(&self, _payload: Value) {}
+            fn on_notice(&self, _notice: Value) {}
+            fn on_composer_prefill(&self, _draft: Value) {}
+            fn build_launch(
+                &self,
+                _record: &TaskRecord,
+                _project: &Project,
+            ) -> Result<LaunchSpec, String> {
+                Err("launch is not used in these tests".into())
+            }
+            fn model_catalog(&self) -> Vec<Value> {
+                Vec::new()
+            }
+            fn assert_can_start(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn appearance(&self) -> (bool, bool) {
+                (true, false)
+            }
+            fn workflow_runs(&self, _cwd: &str, _session_file: Option<&str>) -> Vec<Value> {
+                self.runs.lock().clone()
+            }
+        }
+
+        let host = Arc::new(WatchHost {
+            runs: Mutex::new(Vec::new()),
+            states: Mutex::new(Vec::new()),
+        });
+        let runner = TspRunner::new(
+            task_record(Some("C:/sessions/current.jsonl".into())),
+            project(),
+            host.clone(),
+        );
+        *host.runs.lock() = vec![json!({ "runId": "r1", "status": "running" })];
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let published = host.states.lock().iter().rev().find_map(|state| {
+                state
+                    .get("workflows")
+                    .and_then(Value::as_array)
+                    .filter(|runs| !runs.is_empty())
+                    .cloned()
+            });
+            if let Some(runs) = published {
+                assert_eq!(runs[0]["runId"], "r1");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "workflow watcher did not publish"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        runner.dispose();
     }
 }

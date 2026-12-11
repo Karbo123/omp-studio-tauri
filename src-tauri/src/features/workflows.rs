@@ -573,9 +573,65 @@ fn save_settings(state: &AppState, task: &Value, patch: &Value) -> Result<Value,
     Ok(read_settings(state, &cwd))
 }
 
+/// run 是否还在占着任务：pending / running 都算在跑（与重启判断一致）。
+pub fn run_is_active(run: &Value) -> bool {
+    matches!(
+        run.get("status").and_then(Value::as_str),
+        Some("running") | Some("pending")
+    )
+}
+
+/// TaskState（JSON）里是否还有在跑的 dynamic workflow。
+pub fn has_running_workflow(task: &Value) -> bool {
+    task.get("workflows")
+        .and_then(Value::as_array)
+        .is_some_and(|runs| runs.iter().any(run_is_active))
+}
+
+/// 托盘 / 任务栏口径：omp 在跑（running / starting），或有 workflow 在跑。
+/// 等用户确认（needs_you）由调用方先判成等待，不在这里排除。
+pub fn task_running_for_shell(task: &Value) -> bool {
+    matches!(
+        task.get("status").and_then(Value::as_str),
+        Some("running") | Some("starting")
+    ) || has_running_workflow(task)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_workflow_counts_as_task_running() {
+        let task = json!({
+            "status": "idle",
+            "workflows": [{ "status": "running" }]
+        });
+        assert!(run_is_active(&task["workflows"][0]));
+        assert!(has_running_workflow(&task));
+        assert!(task_running_for_shell(&task));
+        assert!(task_running_for_shell(&json!({
+            "status": "running",
+            "workflows": []
+        })));
+        // needs_you 优先算等待；这个函数只回答"omp 或 workflow 在不在跑"。
+        assert!(task_running_for_shell(&json!({
+            "status": "needs_you",
+            "workflows": [{ "status": "running" }]
+        })));
+    }
+
+    #[test]
+    fn paused_or_finished_workflow_is_not_running() {
+        for status in ["paused", "completed", "failed", "aborted"] {
+            let task = json!({
+                "status": "idle",
+                "workflows": [{ "status": status }]
+            });
+            assert!(!has_running_workflow(&task), "{status}");
+            assert!(!task_running_for_shell(&task), "{status}");
+        }
+    }
 
     #[test]
     fn project_key_is_slug_and_hash() {

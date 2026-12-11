@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import { taskTitle } from "../../../../shared/ui/sidebar-model.ts";
+import { hasRunningWorkflow } from "../../../../shared/workflows.ts";
 import { getTaskColors, getTaskTabs, setTaskColors, setTaskTabs, useShellValue } from "../../app/shell-store.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { createStore, useStoreValue } from "../../store/create-store.ts";
@@ -67,8 +68,12 @@ export function useTaskTabsSync(): void {
 }
 
 function isBusy(id: TaskId): boolean {
-  const status = getTask(id)?.status;
-  return status === "running" || status === "needs_you";
+  const task = getTask(id);
+  return (
+    task?.status === "running" ||
+    task?.status === "needs_you" ||
+    hasRunningWorkflow(task?.workflows)
+  );
 }
 
 function doClose(t: TFunction, ids: readonly TaskId[]): void {
