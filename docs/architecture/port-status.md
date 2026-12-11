@@ -116,6 +116,8 @@
   - 主窗口可见后发 `WM_CLOSE`（= 点 ×）：窗口隐藏、进程仍活；再启动第二个实例触发 single-instance 的 `show_main`（和托盘"打开"同一条路径），窗口重新显示、第二个实例退出。
   - WebView2 `--user-data-dir` 落在隔离的 `user-data\webview2\EBWebView`（此前会共用 `%LOCALAPPDATA%` 的 profile）。
 - 真实 omp prompt（同一隔离实例，CDP 驱动真实 WebView2）：`ensureChatsProject` → `createTask` → `sendPrompt("Reply with exactly: OK")`；状态 `starting/running → idle`，`lastTurn.status = completed`，收到 7 个 `tspBatch`，快照文档里能读到 `OK`，会话文件写在隔离 agent 目录。
+- 历史会话恢复（同一实例）：发一轮 → `getTaskSessionInfo` 取会话 id → `archiveTask`（任务从列表消失）→ `resumeSession` 两次；两次都返回原任务 id，`projectId`、`createdAt`、`sessionFile` 不变，挂同一会话文件的记录只有 1 条，恢复后状态 `stopped`（等 `openTask` 起进程）。
+  - 这一步先暴露了 `resumeSession` 的**自死锁**：`if let Some(x) = self.registry.lock().find_*()` 的临时锁活到整个分支体，分支里再 lock 同一把非重入锁；修复后重跑通过（`732fddd6`）。
 - 没做：托盘图标的原生点击。当前是所有者正在使用的交互桌面，托盘里同时有 Electron 版图标，自动化点击有误退所有者应用的风险；按计划应在独立交互会话 / 测试 VM 里补。
 
 ## 仍未接 / 未验证

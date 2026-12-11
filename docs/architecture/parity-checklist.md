@@ -59,6 +59,7 @@
 
 - 真机：安装版 / 便携版在隔离数据目录启动，× 只隐藏、托盘"退出"结束测试应用及子孙进程（本文件写就时还没做原生点击自动化）。
 - 真机：历史/归档行点击后使用恢复返回的任务 ID 的完整菜单；恢复失败可重试、重复点击、原选中任务与 worktree 不变。
+  - 已用 CDP 直接调 IPC 验证恢复合同（同一任务 id、项目 / 创建时间 / 会话文件不变、只有一条记录、两次恢复一致）；界面点击仍待真实 WebView2 操作。
 - 真实 WebView2：PNG/SVG 预览与登录终端取图、隐藏后重开不丢末帧。
-- 真实 omp：隔离 `STUDIO_USER_DATA` 发一条 `local/deepseek-v4.1-flash` 短 prompt，看到事件流完成（`/btw` 单独报告）。
+- 真实 omp：隔离 `STUDIO_USER_DATA` 发一条 `local/deepseek-v4.1-flash` 短 prompt，看到事件流完成（`/btw` 单独报告）。—— 已完成一轮（见 `port-status.md`「本轮实测」）。
 - 逐项对表 `ipc/validate.ts` 的极限值；按行 git 操作；OAuth / 自动更新安装 / macOS / Linux / 通知激活按实测条件记录。
