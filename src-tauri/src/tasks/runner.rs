@@ -36,6 +36,7 @@ pub trait RunnerHost: Send + Sync {
     fn on_batch(&self, batch: Value);
     fn on_btw(&self, payload: Value);
     fn on_notice(&self, notice: Value);
+    fn on_composer_prefill(&self, draft: Value);
     fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String>;
     /// 模型目录（omp models --json），任务状态里的模型名按它换成完整 ModelOption。
     fn model_catalog(&self) -> Vec<Value>;
@@ -94,6 +95,8 @@ pub struct TspRunner {
     btw_seq: AtomicU64,
     btw_closed_overlay: Mutex<Option<String>>,
     btw_driving: AtomicBool,
+    /// omp 的输入框里有 studio 没写的文字时，正在把它搬走的标记（重复帧不重复发）。
+    editor_clearing: Mutex<Option<String>>,
     /// 界面操作队列（切模型、切思考强度、压缩……一次只做一个）。
     ui_lock: Mutex<()>,
     disposed: AtomicBool,
@@ -227,6 +230,7 @@ impl TspRunner {
             btw_seq: AtomicU64::new(0),
             btw_closed_overlay: Mutex::new(None),
             btw_driving: AtomicBool::new(false),
+            editor_clearing: Mutex::new(None),
             ui_lock: Mutex::new(()),
             disposed: AtomicBool::new(false),
             start_lock: Mutex::new(()),
@@ -1864,6 +1868,7 @@ mod real_omp_tests {
         }
         fn on_btw(&self, _payload: Value) {}
         fn on_notice(&self, _notice: Value) {}
+        fn on_composer_prefill(&self, _draft: Value) {}
         fn build_launch(&self, _record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String> {
             let omp = crate::omp::find_omp_on_path()
                 .map_err(|_| "omp on PATH is a script launcher".to_string())?
@@ -1959,5 +1964,35 @@ mod real_omp_tests {
         }
         runner.close();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+impl TspRunner {
+    /// omp 自己往输入框里写了东西（Ctrl+R 历史、取回排队消息、预填）：搬进 studio 的输入框并清空 omp 那边。
+    fn sync_editor_prefill(&self, doc: &crate::tsp::document::TspDocument) {
+        if self.btw_driving.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(editor) = crate::tsp::composer::find_composer_editor(doc) else {
+            return;
+        };
+        let text = editor.text.trim().to_string();
+        if text.is_empty() {
+            *self.editor_clearing.lock() = None;
+            return;
+        }
+        if self.editor_clearing.lock().as_deref() == Some(text.as_str()) {
+            return;
+        }
+        let Some(session) = self.session.lock().clone() else {
+            return;
+        };
+        *self.editor_clearing.lock() = Some(text.clone());
+        let length = editor.text.encode_utf16().count();
+        session.send_event(json!({
+            "ev": "edit", "sf": editor.sf, "id": editor.id,
+            "from": 0, "to": length, "text": "", "cursor": 0, "len": length,
+        }));
+        self.host.on_composer_prefill(json!({ "taskId": self.id, "draft": { "text": text } }));
     }
 }

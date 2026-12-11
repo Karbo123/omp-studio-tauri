@@ -57,6 +57,10 @@ impl RunnerHost for PoolHost {
         events::emit(&self.app, "taskNotice", notice);
     }
 
+    fn on_composer_prefill(&self, draft: Value) {
+        events::emit(&self.app, "composerPrefill", draft);
+    }
+
     fn model_catalog(&self) -> Vec<Value> {
         let Some(state) = self.app.try_state::<AppState>() else {
             return Vec::new();
