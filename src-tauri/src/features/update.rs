@@ -87,6 +87,7 @@ pub fn check(app: &AppHandle, state: &AppState) -> Result<(), String> {
         .await;
         match &result {
             Ok(None) | Err(UpdaterError::ReleaseNotFound) => {
+                log::info!("update check: up to date");
                 set(&handle, &state, json!({
                     "phase": "up-to-date",
                     "latestVersion": null,
