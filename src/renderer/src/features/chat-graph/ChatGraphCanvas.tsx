@@ -8,10 +8,10 @@ import {
   useState,
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
 } from "react";
 
 import {
+  clampCurveAdjustment,
   projectGraphCurvePath,
   projectGraphPointAtLength,
   projectGraphTickEnvelope,
@@ -25,6 +25,7 @@ import {
 } from "../../../../shared/project-chat-graph-layout.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { ChatGraphCard } from "./ChatGraphCard.tsx";
+import { setHoveredNode } from "./chat-graph-hover.ts";
 
 const tickSnap = 24;
 /**
@@ -139,7 +140,6 @@ export interface ChatGraphCanvasProps {
   onBranch(node: ProjectChatGraphLayoutNode, include: boolean, summarize: boolean): void;
   onLabel(node: ProjectChatGraphLayoutNode, label: string | null): Promise<void>;
   onToggleCollapse(nodeKey: string): void;
-  onHoverNode(node: ProjectChatGraphLayoutNode | null): void;
 }
 
 export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
@@ -150,9 +150,10 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   const [hoverHandle, setHoverHandle] = useState<{ curveId: string; end: "start" | "end" } | null>(null);
   const [selectedCurve, setSelectedCurve] = useState<string | null>(null);
   const [selectedTick, setSelectedTick] = useState<string | null>(null);
-  const [cardHovered, setCardHovered] = useState(false);
   const [cardHeight, setCardHeight] = useState(0);
   const cardRef = useRef<HTMLDivElement>(null);
+  /** 端点按下后是否真的拖动过：小于 3px 的位移算点击，不算拖拽。 */
+  const handleDragMoved = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [handleDrag, setHandleDrag] = useState<HandleDrag | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -210,8 +211,54 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     });
   }, []);
 
+  const graphOf = useCallback(
+    (clientX: number, clientY: number): ProjectChatGraphPoint => {
+      const rect = container.current?.getBoundingClientRect();
+      if (rect === undefined) return { x: 0, y: 0 };
+      return {
+        x: (clientX - rect.left - viewport.x) / viewport.zoom,
+        y: (clientY - rect.top - viewport.y) / viewport.zoom,
+      };
+    },
+    [viewport.x, viewport.y, viewport.zoom],
+  );
+
+  /** 离指针最近的刻度；超过 maxDistance（图坐标）视为没命中。悬停与点击共用同一套判定。 */
+  const nearestTickOnCurve = useCallback(
+    (curve: ProjectChatGraphCurve, graph: ProjectChatGraphPoint, maxDistance: number): string | null => {
+      let best: string | null = null;
+      let bestDistance = maxDistance;
+      for (const tick of curve.ticks) {
+        const distanceToTick = distance(graph, tick.point);
+        if (distanceToTick <= bestDistance) {
+          bestDistance = distanceToTick;
+          best = tick.nodeKey;
+        }
+      }
+      return best;
+    },
+    [],
+  );
+
+  /**
+   * 选中曲线并把本次指针位置换算成悬停刻度：点击曲线或轻点端点后立刻进入"跟随鼠标的波包"状态，
+   * 不必再挪一下鼠标才出刻度。
+   */
+  const activateCurveAt = useCallback(
+    (curve: ProjectChatGraphCurve, clientX: number, clientY: number) => {
+      setSelectedCurve(curve.id);
+      setSelectedTick(null);
+      setHoverHandle(null);
+      setHoverTick(nearestTickOnCurve(curve, graphOf(clientX, clientY), tickSnap / viewport.zoom));
+    },
+    [graphOf, nearestTickOnCurve, viewport.zoom],
+  );
+
   useEffect(() => {
     fit();
+    // 缩放/适配会整体改变曲线坐标：清掉按旧坐标算出的悬停残影，下一次 pointermove 重新算。
+    setHoverTick(null);
+    setHoverHandle(null);
   }, [fit, props.fitToken]);
 
   useEffect(() => {
@@ -228,62 +275,138 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     if (selectedCurve === null) setHoverTick(null);
   }, [selectedCurve]);
 
-  const onHoverNode = props.onHoverNode;
   useEffect(() => {
-    onHoverNode(activeNode);
-  }, [activeNode, onHoverNode]);
+    setHoveredNode(activeNode);
+  }, [activeNode]);
+  useEffect(() => () => setHoveredNode(null), []);
 
   useEffect(() => {
-    if (selectedCurve === null && selectedTick === null) return;
+    if (selectedCurve === null && selectedTick === null && hoverTick === null) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      // 有打开的下拉菜单时 Esc 先交给菜单自己：只关菜单，不连带关掉卡片/曲线选中。
+      if (document.querySelector("[role='menu']") !== null) return;
       const target = event.target;
       // 卡片里的输入框自己处理 Esc（取消编辑标签），别抢。
       if (target instanceof Element && target.closest("input, textarea, [contenteditable='true']") !== null) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      // 焦点在卡片里时，Esc 先取消卡片选中，而不是直接关掉整个弹窗。
-      if (selectedTick !== null) setSelectedTick(null);
-      else setSelectedCurve(null);
+      // 卡片开着（锁定或仅悬停）时，Esc 先关卡片，而不是直接关掉整个弹窗；再按一次才取消曲线选中。
+      if (selectedTick !== null || hoverTick !== null) {
+        setSelectedTick(null);
+        setHoverTick(null);
+      } else setSelectedCurve(null);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [selectedCurve, selectedTick]);
+  }, [selectedCurve, selectedTick, hoverTick]);
 
   const layoutCurves = props.layout.curves;
   const { onAdjust, onAdjustCommit } = props;
+  const adjustFrame = useRef<number | null>(null);
+  const pendingAdjust = useRef<{ curveId: string; adjustment: ProjectChatGraphCurveAdjustment } | null>(null);
+  const discardAdjust = useCallback(() => {
+    if (adjustFrame.current !== null) cancelAnimationFrame(adjustFrame.current);
+    adjustFrame.current = null;
+    pendingAdjust.current = null;
+  }, []);
+  /** 每帧最多提交一次拖拽偏移：指针事件比屏幕刷新密，逐条 setState 会把整张图重排多次。 */
+  const queueAdjust = useCallback(
+    (curveId: string, adjustment: ProjectChatGraphCurveAdjustment) => {
+      pendingAdjust.current = { curveId, adjustment };
+      if (adjustFrame.current !== null) return;
+      adjustFrame.current = requestAnimationFrame(() => {
+        adjustFrame.current = null;
+        const pending = pendingAdjust.current;
+        pendingAdjust.current = null;
+        if (pending !== null) onAdjust(pending.curveId, pending.adjustment);
+      });
+    },
+    [onAdjust],
+  );
+  const flushAdjust = useCallback(() => {
+    if (adjustFrame.current !== null) cancelAnimationFrame(adjustFrame.current);
+    adjustFrame.current = null;
+    const pending = pendingAdjust.current;
+    pendingAdjust.current = null;
+    if (pending !== null) onAdjust(pending.curveId, pending.adjustment);
+  }, [onAdjust]);
+  useEffect(() => () => discardAdjust(), [discardAdjust]);
   useEffect(() => {
     if (handleDrag === null) return;
     const onMove = (event: PointerEvent) => {
       const curve = layoutCurves.find((item) => item.id === handleDrag.curveId);
       if (curve === undefined) return;
+      // 端点热区半径 18px：小于 3px 的抖动算点击，不算拖动，避免"点一下端点把曲线拉歪"。
+      if (!handleDragMoved.current) {
+        if (Math.abs(event.clientX - handleDrag.clientX) + Math.abs(event.clientY - handleDrag.clientY) <= 3) return;
+        handleDragMoved.current = true;
+      }
       const dx = (event.clientX - handleDrag.clientX) / viewport.zoom;
       const dy = (event.clientY - handleDrag.clientY) / viewport.zoom;
       const base = handleDrag.base;
       if (handleDrag.end === "end") {
-        onAdjust(curve.id, { ...base, endDx: (base.endDx ?? 0) + dx, endDy: (base.endDy ?? 0) + dy });
+        queueAdjust(
+          curve.id,
+          clampCurveAdjustment(curve, { ...base, endDx: (base.endDx ?? 0) + dx, endDy: (base.endDy ?? 0) + dy }),
+        );
       } else if (curve.parentCurveId === null) {
-        onAdjust(curve.id, { ...base, startDx: (base.startDx ?? 0) + dx, startDy: (base.startDy ?? 0) + dy });
+        queueAdjust(
+          curve.id,
+          clampCurveAdjustment(curve, {
+            ...base,
+            startDx: (base.startDx ?? 0) + dx,
+            startDy: (base.startDy ?? 0) + dy,
+          }),
+        );
       } else {
         // 子曲线起点必须留在父曲线锚点上：拖首端改为反向调整终点跨度。
-        onAdjust(curve.id, { ...base, endDx: (base.endDx ?? 0) - dx });
+        queueAdjust(curve.id, clampCurveAdjustment(curve, { ...base, endDx: (base.endDx ?? 0) - dx }));
       }
     };
     // 拖拽过程中只改内存里的视图状态，松手才落盘（每帧写 localStorage 会拖慢拖动）。
-    const onUp = () => {
-      onAdjustCommit();
+    const onUp = (event: PointerEvent) => {
+      const moved = handleDragMoved.current;
+      handleDragMoved.current = false;
+      setHandleDrag(null);
+      setDragging(false);
+      if (moved) {
+        flushAdjust();
+        onAdjustCommit();
+        return;
+      }
+      // 纯点击端点（没移动）：和点击曲线一样选中曲线并立刻显示波包刻度，不能悄悄把选中态清掉。
+      const curve = layoutCurves.find((item) => item.id === handleDrag.curveId);
+      if (curve === undefined) return;
+      activateCurveAt(curve, event.clientX, event.clientY);
+    };
+    const onCancel = () => {
+      discardAdjust();
+      handleDragMoved.current = false;
       setHandleDrag(null);
       setDragging(false);
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    // 拖出窗口后松手收不到 pointerup：失焦也要退出拖拽态。
+    window.addEventListener("blur", onCancel);
     return () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onCancel);
     };
-  }, [handleDrag, layoutCurves, onAdjust, onAdjustCommit, viewport.zoom]);
+  }, [
+    handleDrag,
+    layoutCurves,
+    onAdjustCommit,
+    viewport.zoom,
+    activateCurveAt,
+    queueAdjust,
+    flushAdjust,
+    discardAdjust,
+  ]);
 
   const screenOf = useCallback(
     (point: ProjectChatGraphPoint): ProjectChatGraphPoint => ({
@@ -292,15 +415,6 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     }),
     [viewport.x, viewport.y, viewport.zoom],
   );
-
-  const graphOf = (clientX: number, clientY: number): ProjectChatGraphPoint => {
-    const rect = container.current?.getBoundingClientRect();
-    if (rect === undefined) return { x: 0, y: 0 };
-    return {
-      x: (clientX - rect.left - viewport.x) / viewport.zoom,
-      y: (clientY - rect.top - viewport.y) / viewport.zoom,
-    };
-  };
 
   const selectCurve = (curveId: string) => {
     if (selectedCurve !== curveId) {
@@ -317,17 +431,37 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     setSelectedTick((current) => (current === tick.nodeKey ? null : tick.nodeKey));
   };
 
-  const onWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    const rect = container.current?.getBoundingClientRect();
-    if (rect === undefined) return;
-    const mx = event.clientX - rect.left;
-    const my = event.clientY - rect.top;
-    const nextZoom = clamp(viewport.zoom * Math.exp(-event.deltaY * 0.0015), minZoom, maxZoom);
-    const graphX = (mx - viewport.x) / viewport.zoom;
-    const graphY = (my - viewport.y) / viewport.zoom;
-    setViewport({ zoom: nextZoom, x: mx - graphX * nextZoom, y: my - graphY * nextZoom });
+  /** 关卡片：解锁刻度同时清掉悬停刻度，否则指针还停在卡片上时会立刻按 hoverTick 重新弹出来。 */
+  const closeCard = () => {
+    setSelectedTick(null);
+    setHoverTick(null);
   };
+
+  const onWheel = useCallback(
+    (event: WheelEvent) => {
+      event.preventDefault();
+      const rect = container.current?.getBoundingClientRect();
+      if (rect === undefined) return;
+      const mx = event.clientX - rect.left;
+      const my = event.clientY - rect.top;
+      const nextZoom = clamp(viewport.zoom * Math.exp(-event.deltaY * 0.0015), minZoom, maxZoom);
+      const graphX = (mx - viewport.x) / viewport.zoom;
+      const graphY = (my - viewport.y) / viewport.zoom;
+      setViewport({ zoom: nextZoom, x: mx - graphX * nextZoom, y: my - graphY * nextZoom });
+      // 缩放后刻度的屏幕位置全变了：丢掉按旧坐标算出的悬停残影，下一次 pointermove 重新算。
+      setHoverTick(null);
+      setHoverHandle(null);
+    },
+    [viewport.x, viewport.y, viewport.zoom],
+  );
+
+  // React 的 onWheel 是 passive 的，preventDefault 会被 Chromium 警告并忽略；自己挂非 passive 监听。
+  useEffect(() => {
+    const element = container.current;
+    if (element === null) return;
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, [onWheel]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -347,8 +481,19 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
       return;
     }
     const graph = graphOf(event.clientX, event.clientY);
-    const rect = container.current?.getBoundingClientRect();
-    if (rect === undefined) return;
+    // 指针在卡片上：保持当前悬停刻度与卡片（卡片锚在刻度上，清掉 hoverTick 会把它直接卸载）。
+    // 用 DOM contains 实时判断，不依赖 onPointerLeave——卡片卸载时浏览器不会补发 leave，布尔状态会永久卡死。
+    const card = cardRef.current;
+    if (card !== null && event.target instanceof Node && card.contains(event.target)) {
+      if (hoverHandle !== null) setHoverHandle(null);
+      return;
+    }
+    // 卡片的 ⋯ / SplitAction 菜单通过 Portal 挂在 body 下（React 事件仍从卡片冒泡到画布）：
+    // 指针移进菜单项时也算“还在卡片上”，否则清掉 hoverTick 会把卡片和菜单一起卸载。
+    if (event.target instanceof Element && event.target.closest("[role='menu']") !== null) {
+      if (hoverHandle !== null) setHoverHandle(null);
+      return;
+    }
     let nextHandle: { curveId: string; end: "start" | "end" } | null = null;
     let bestHandle = handleHitRadius / viewport.zoom;
     for (const curve of props.layout.curves) {
@@ -364,21 +509,13 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     setHoverHandle((current) =>
       current?.curveId === nextHandle?.curveId && current?.end === nextHandle?.end ? current : nextHandle,
     );
-    if (selectedCurve === null || cardHovered) {
+    if (selectedCurve === null) {
       setHoverTick(null);
       return;
     }
     const curve = props.layout.curves.find((item) => item.id === selectedCurve);
     if (curve === undefined) return;
-    let best: string | null = null;
-    let bestDistance = tickSnap / viewport.zoom;
-    for (const tick of curve.ticks) {
-      const distanceToTick = distance(graph, tick.point);
-      if (distanceToTick <= bestDistance) {
-        bestDistance = distanceToTick;
-        best = tick.nodeKey;
-      }
-    }
+    const best = nearestTickOnCurve(curve, graph, tickSnap / viewport.zoom);
     setHoverTick((current) => (current === best ? current : best));
   };
 
@@ -389,15 +526,35 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
     if (current !== null && !current.moved) {
-      if (selectedTick !== null) setSelectedTick(null);
-      else if (selectedCurve !== null) setSelectedCurve(null);
+      if (selectedTick !== null) {
+        setSelectedTick(null);
+        // 解锁时指针可能还停在刻度上：留着 hoverTick 会立刻按悬停态把卡片又弹出来。
+        setHoverTick(null);
+      } else if (selectedCurve !== null) setSelectedCurve(null);
     }
+  };
+
+  /** 指针被系统抢走（触摸中断、窗口失焦）：只做清理，不把这次交互当成"点击空白"。 */
+  const onPointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    pan.current = null;
+    discardAdjust();
+    handleDragMoved.current = false;
+    setDragging(false);
+    setHandleDrag(null);
+    if (event.currentTarget.hasPointerCapture(event.pointerId))
+      event.currentTarget.releasePointerCapture(event.pointerId);
   };
 
   const onPointerLeave = () => {
     if (pan.current !== null || handleDrag !== null) return;
     setHoverTick(null);
     setHoverHandle(null);
+  };
+
+  const onLostPointerCapture = () => {
+    pan.current = null;
+    discardAdjust();
+    setDragging(false);
   };
 
   const startHandle = (
@@ -407,6 +564,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   ) => {
     event.preventDefault();
     event.stopPropagation();
+    handleDragMoved.current = false;
     setHandleDrag({
       curveId: curve.id,
       end,
@@ -551,11 +709,12 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
       className="chat-graph-canvas"
       data-dragging={dragging || undefined}
       style={dotStyle}
-      onWheel={onWheel}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
       onPointerLeave={onPointerLeave}
+      onLostPointerCapture={onLostPointerCapture}
     >
       <svg className="chat-graph-svg" width="100%" height="100%" aria-label={t("tree.chatGraphCanvas")}>
         <g transform={`translate(${viewport.x} ${viewport.y}) scale(${viewport.zoom})`}>
@@ -586,7 +745,9 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
                     event.stopPropagation();
-                    selectCurve(curve.id);
+                    // 点击曲线（包括已选中的那条）都按本次坐标重新定位刻度：
+                    // 已锁定的卡片会解锁，立刻回到跟随鼠标的波包态。
+                    activateCurveAt(curve, event.clientX, event.clientY);
                   }}
                 />
                 {isSelected &&
@@ -649,7 +810,13 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                       aria-label={curve.titleFull}
                       data-testid="chat-graph-session-title"
                       data-session-id={curve.sessionId}
-                      pointerEvents="none"
+                      data-graph-interactive
+                      style={{ cursor: "pointer" }}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        selectCurve(curve.id);
+                      }}
                     >
                       {displayTitle}
                     </text>
@@ -661,7 +828,8 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                   // 标签常驻在刻度旁：用短引线把文字挂到线的一侧；同一曲线上下交替，避开 session 标题。
                   const above = curve.titleAbove ? index % 2 === 1 : index % 2 === 0;
                   const labelY = tick.point.y + (above ? -12 : 12) / viewport.zoom;
-                  const label = node.label.length > 14 ? `${node.label.slice(0, 13)}…` : node.label;
+                  const labelChars = [...node.label];
+                  const label = labelChars.length > 14 ? `${labelChars.slice(0, 13).join("")}…` : node.label;
                   // 热区覆盖整段标签文字（文字以刻度右侧 3px 为中心居中），不再只有中间 28px 能点。
                   const labelHitWidth = Math.max(28, measureTitleWidth(label, 10) + 10) / viewport.zoom;
                   return (
@@ -898,14 +1066,14 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
           onWheel={(event) => event.stopPropagation()}
         >
           <ChatGraphCard
+            key={activeNode.nodeKey}
             node={activeNode}
             sessionTitle={props.sessionTitleOf(activeNode.sessionId)}
             selected={selectedTick === activeNode.nodeKey}
             busy={props.busy}
             busyLabel={props.busyLabel}
             collapsed={props.collapsed.has(activeNode.nodeKey)}
-            onClose={() => setSelectedTick(null)}
-            onHover={setCardHovered}
+            onClose={closeCard}
             onFork={props.onFork}
             onOpen={props.onOpen}
             onBranch={props.onBranch}

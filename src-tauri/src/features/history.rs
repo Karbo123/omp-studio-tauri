@@ -2,7 +2,7 @@
 // 删除 / 打标签 / 分叉 / 回溯都交给任务池（经 omp 的 `/delete`、`/tree`），这里只做参数校验和文件读取。
 // 参数一律是未知值，先校验再用（和 Electron 版 src/main/ipc/history-handlers.ts、session-info-handlers.ts 对齐）。
 mod chat_graph;
-mod index;
+pub(crate) mod index;
 pub(crate) mod mutations;
 mod pins;
 mod session_file;
@@ -644,8 +644,8 @@ fn get_tsp_subagent_record(
 ) -> Result<Value, String> {
     let task_id = parse_string(task_id, "taskId", 200)?;
     let name = parse_string(name, "name", 200)?;
-    let file = pool(state)?.session_file_of(&task_id)?;
-    Ok(subagent::record(file.as_deref(), &name))
+    let files = pool(state)?.runner(&task_id)?.candidate_session_files();
+    Ok(subagent::record(&files, &name))
 }
 
 fn get_tsp_figure_sources(

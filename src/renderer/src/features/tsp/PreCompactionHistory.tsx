@@ -4,6 +4,7 @@
 import { useMemo, useState } from "react";
 import type { PreCompactionNode, TaskId } from "../../../../shared/ipc.ts";
 import { findNode, liveSurfaces, nodeRole, type TspDocument } from "../../../../shared/tsp/document.ts";
+import type { NodeDeps } from "../../../../shared/tsp/node-watch.ts";
 import {
   sameUserMessages,
   USER_MESSAGE_NODES,
@@ -20,6 +21,8 @@ import { formatCount } from "../composer/usage-format.ts";
 import "./pre-compaction.css";
 
 const COMPACTION_ROLE = "omp.compaction";
+/** `hasCompaction` 只读压缩点节点：流式文字不触发重算。 */
+const COMPACTION_NODES: NodeDeps = { roles: [COMPACTION_ROLE] };
 /** 文档里没有 TSP 用户消息时的稳定空数组（避免 useMemo 每次重新算）。 */
 const NO_USERS: readonly UserMessage[] = [];
 
@@ -110,7 +113,7 @@ export function PreCompactionHistory({ taskId, refreshKey }: { taskId: TaskId; r
   const t = useT();
   const settings = useSettings();
   const enabled = settings?.showPreCompactionHistory ?? true;
-  const compacted = useTspDerived(taskId, hasCompaction, sameBoolean) ?? false;
+  const compacted = useTspDerived(taskId, hasCompaction, sameBoolean, COMPACTION_NODES) ?? false;
   const nodes = usePreCompactionNodes(taskId, enabled && compacted, refreshKey);
   // 压缩点之后保留的那段用户消息（firstKeptEntryId 起）在主对话里本来就有卡片：
   // 历史区只补"被压掉"的部分，同文本的用户消息去重，避免同一句话出现两次。

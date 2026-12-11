@@ -25,11 +25,36 @@ import { refreshHistorySessions } from "../sidebar/use-history-sessions.ts";
 import { loadCurveAdjustments, saveCurveAdjustments } from "./chat-graph-adjustments.ts";
 import { closeChatGraph, useChatGraph, type ChatGraphTarget } from "./chat-graph-store.ts";
 import { ChatGraphCanvas } from "./ChatGraphCanvas.tsx";
+import { setHoveredNode, useHoveredNode } from "./chat-graph-hover.ts";
 import "./chat-graph.css";
 
-function sessionTitleOf(view: ProjectChatGraphView | null, sessionId: string): string {
-  const session = view?.sessions.find((item) => item.id === sessionId);
-  return projectGraphSessionTitle(session?.title, sessionId.slice(0, 8));
+/** 底部提示条：只订阅悬停节点，鼠标滑过刻度时不重渲染整个弹窗。 */
+function ChatGraphHint({
+  matched,
+  skipped,
+  sessionTitleOf,
+}: {
+  matched: ReadonlySet<string> | null;
+  skipped: number;
+  sessionTitleOf(sessionId: string): string;
+}) {
+  const t = useT();
+  const hovered = useHoveredNode();
+  return (
+    <p className="chat-graph-hint" data-testid="chat-graph-hint">
+      {matched !== null && matched.size === 0 && (
+        <span className="chat-graph-skipped" data-testid="chat-graph-no-match">
+          {t("tree.noMatch")}
+        </span>
+      )}
+      {skipped > 0 && <span className="chat-graph-skipped">{t("tree.chatGraphSkipped", { count: skipped })}</span>}
+      <span className="chat-graph-hint-text">
+        {hovered === null
+          ? t("tree.chatGraphHint")
+          : `${sessionTitleOf(hovered.sessionId)} · #${hovered.turn} ${hovered.text}`}
+      </span>
+    </p>
+  );
 }
 
 /** 搜索时用的"全展开"：不用每次新建 Set，layout 的 memo 依赖才不会每帧变化。 */
@@ -61,7 +86,6 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
-  const [hovered, setHovered] = useState<ProjectChatGraphLayoutNode | null>(null);
   const [fitToken, setFitToken] = useState(0);
   const [adjustments, setAdjustments] = useState(() => loadCurveAdjustments(target.cwd));
   const [display, setDisplay] = useState(() => ({ width: window.screen.width, height: window.screen.height }));
@@ -120,7 +144,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     setShowAll(false);
     setQuery("");
     setCollapsed(new Set());
-    setHovered(null);
+    setHoveredNode(null);
   }, [open, target.cwd, target.sessionId, target.taskId]);
 
   const focusedTaskId = target.taskId ?? selectedTaskId;
@@ -235,8 +259,8 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
   };
 
   const fork = (node: ProjectChatGraphLayoutNode, include: boolean) => {
-    const mode: ForkMode =
-      node.kind === "user" ? (include ? "at-entry" : "before-user") : include ? "at-entry" : "before-entry";
+    // User 节点只能回到这条消息之前（omp 的 /tree 没有 leaf=user 入口，"包含"会落到 AI 回答上）。
+    const mode: ForkMode = node.kind === "user" ? "before-user" : include ? "at-entry" : "before-entry";
     run(
       async () => {
         const result =
@@ -301,7 +325,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
   };
 
   const toggleCollapse = useCallback((nodeKey: string) => {
-    setHovered(null);
+    setHoveredNode(null);
     // 手动收起优先：先去掉搜索时临时展开的记号。
     setSearchExpanded((current) => {
       if (!current.has(nodeKey)) return current;
@@ -318,8 +342,25 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     setFitToken((token) => token + 1);
   }, []);
 
+  const sessionTitleMap = useMemo(
+    () =>
+      new Map(
+        (filteredView?.sessions ?? []).map(
+          (session) => [session.id, projectGraphSessionTitle(session.title, session.id.slice(0, 8))] as const,
+        ),
+      ),
+    [filteredView],
+  );
+  const sessionTitleOf = useCallback(
+    (sessionId: string) => sessionTitleMap.get(sessionId) ?? sessionId.slice(0, 8),
+    [sessionTitleMap],
+  );
+
   const adjust = useCallback((curveId: string, adjustment: ProjectChatGraphCurveAdjustment) => {
-    setAdjustments((current) => ({ ...current, [curveId]: adjustment }));
+    // 同步更新 ref：松手提交时最后一帧还没进 React 状态，不能丢。
+    const next = { ...adjustmentsRef.current, [curveId]: adjustment };
+    adjustmentsRef.current = next;
+    setAdjustments(next);
   }, []);
 
   /** 自动布局：清掉所有手动拖拽偏移，按紧凑无重叠的规则重排并居中适应屏幕。 */
@@ -330,13 +371,16 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
   };
 
   // 头部轮次计数按全部节点算，不受收起 / 搜索影响。
-  const count =
-    filteredView === null
-      ? null
-      : t("tree.chatGraphCount", {
-          sessions: filteredView.sessions.length,
-          turns: filteredView.nodes.filter((node) => node.kind === "user").length,
-        });
+  const count = useMemo(
+    () =>
+      filteredView === null
+        ? null
+        : t("tree.chatGraphCount", {
+            sessions: filteredView.sessions.length,
+            turns: filteredView.nodes.filter((node) => node.kind === "user").length,
+          }),
+    [filteredView, t],
+  );
 
   return (
     <Dialog
@@ -377,7 +421,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
             disabled={focusSessionId === null}
             onClick={() => {
               setShowAll((current) => !current);
-              setHovered(null);
+              setHoveredNode(null);
               setFitToken((token) => token + 1);
             }}
           >
@@ -436,7 +480,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
             busyLabel={busyLabel}
             fitToken={fitToken}
             adjustments={adjustments}
-            sessionTitleOf={(sessionId) => sessionTitleOf(filteredView, sessionId)}
+            sessionTitleOf={sessionTitleOf}
             onAdjust={adjust}
             onAdjustCommit={commitAdjustments}
             onFork={fork}
@@ -444,24 +488,9 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
             onBranch={branch}
             onLabel={label}
             onToggleCollapse={toggleCollapse}
-            onHoverNode={setHovered}
           />
         )}
-        <p className="chat-graph-hint" data-testid="chat-graph-hint">
-          {matched !== null && matched.size === 0 && (
-            <span className="chat-graph-skipped" data-testid="chat-graph-no-match">
-              {t("tree.noMatch")}
-            </span>
-          )}
-          {view !== null && view.skippedSessions > 0 && (
-            <span className="chat-graph-skipped">{t("tree.chatGraphSkipped", { count: view.skippedSessions })}</span>
-          )}
-          <span className="chat-graph-hint-text">
-            {hovered === null
-              ? t("tree.chatGraphHint")
-              : `${sessionTitleOf(filteredView, hovered.sessionId)} · #${hovered.turn} ${hovered.text}`}
-          </span>
-        </p>
+        <ChatGraphHint matched={matched} skipped={view?.skippedSessions ?? 0} sessionTitleOf={sessionTitleOf} />
       </div>
     </Dialog>
   );

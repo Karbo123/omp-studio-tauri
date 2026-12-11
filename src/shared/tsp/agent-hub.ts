@@ -97,8 +97,18 @@ export interface HubAgent {
 }
 
 const ASSIGNMENT_ROLE = "omp.task.assignment";
-/** 还在跑的子代理所在的 task 卡片状态；卡片已经结束而子代理还写着等待/运行，是 `--resume` 重放出来的旧节点。 */
+/** 还在跑的子代理所在的 task 卡片状态；卡片已经结束而子代理还写着等待，是 `--resume` 重放出来的旧节点。 */
 const LIVE_CARD_STATUSES: Readonly<Record<string, true>> = { pending: true, running: true };
+
+/** 节点上有没有活着的痕迹（工具、统计、完成度）：`--resume` 重放出来的旧节点只有 `took: 0`，这些都没有。 */
+function hasLiveUsage(stats: Record<string, unknown>, tool: Record<string, unknown> | null): boolean {
+  if (tool !== null) return true;
+  for (const key of ["tools", "requests", "tokens", "age"]) {
+    const value = finiteNumber(stats[key]);
+    if (value !== null && value > 0) return true;
+  }
+  return finiteNumber(stats["done"]) !== null;
+}
 
 function toAgent(node: DocNode, nodes: ReadonlyMap<string, DocNode>): HubAgent | null {
   const p = node.p;
@@ -112,11 +122,14 @@ function toAgent(node: DocNode, nodes: ReadonlyMap<string, DocNode>): HubAgent |
   const assignment = node.c.map((id) => nodes.get(id)).find((child) => child && nodeRole(child) === ASSIGNMENT_ROLE);
   const card = node.parent === null ? undefined : nodes.get(node.parent);
   // 实测 omp 18.12.6：`--resume` 之后旧 task 卡片是 done，卡下的子代理却一律是 pending（用量也没了），omp 的 Hub 把它们算作 parked。
+  // 但后台子代理的卡片在工具调用返回时就变成 done（omp 19.4 实测：立刻回 "Spawned N background agents"），子代理却还在跑，
+  // 只看卡片状态会把它们全算成 parked（面板显示成已完成、没有进度环）。所以还要求节点上一点用量都没有。
   const cardStatus = card?.p["status"];
   const stale =
     isAgentActive(status as AgentStatus) &&
     typeof cardStatus === "string" &&
-    !Object.hasOwn(LIVE_CARD_STATUSES, cardStatus);
+    !Object.hasOwn(LIVE_CARD_STATUSES, cardStatus) &&
+    !hasLiveUsage(stats, tool);
   return {
     name,
     agent: typeof p["agent"] === "string" ? p["agent"] : null,

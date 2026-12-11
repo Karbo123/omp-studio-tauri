@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -708,10 +709,50 @@ struct RunFileCache {
 
 static RUN_FILES: LazyLock<Mutex<HashMap<String, RunFileCache>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static LINEAGE: LazyLock<Mutex<HashMap<String, Vec<String>>>> =
+
+/// 终态 run 文件超过这么久没变，就不再每次 stat（改成每 10 轮看一次）。
+const STALE_TERMINAL: Duration = Duration::from_secs(5 * 60);
+const STALE_CHECK_EVERY: u32 = 10;
+const MAX_SESSION_STATES: usize = 64;
+
+/// 一个任务会话的 watcher 状态（参考版 WorkflowWatch 的 #sessionId / #sessionIds / #staleSkips / #last）。
+#[derive(Default)]
+struct SessionRuns {
+    /// 上一次读到的会话头 id；换了就清掉旧链路、run 缓存和 stale 表。
+    session_id: Option<String>,
+    /// 自己 + `parentSession` 会话链（最多 8 层）。
+    lineage: Vec<String>,
+    /// 终态且长时间没变的 run 文件还剩几轮不 stat。
+    stale_skips: HashMap<String, u32>,
+    /// 上一次发布出去的列表；会话文件暂时读不出来时沿用，不发布空列表。
+    last: Vec<Value>,
+}
+
+static SESSIONS: LazyLock<Mutex<HashMap<String, SessionRuns>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static LAST_RUNS: LazyLock<Mutex<HashMap<String, Vec<Value>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn now_nanos() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default()
+}
+
+fn mtime_nanos(metadata: &std::fs::Metadata) -> u128 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default()
+}
+
+fn is_terminal_run(view: &Value) -> bool {
+    matches!(
+        view.get("status").and_then(Value::as_str),
+        Some("completed" | "failed" | "aborted")
+    )
+}
 
 fn agent_workflow_roots(home: &Path, agent_dir: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
@@ -729,38 +770,33 @@ fn agent_workflow_roots(home: &Path, agent_dir: &Path) -> Vec<PathBuf> {
     roots
 }
 
-/// 会话链：自己 + `parentSession` 一路往上（最多 8 层）；读头失败时沿用这个文件上一次的链路。
-fn session_lineage(file: &str) -> Option<Vec<String>> {
-    match crate::features::history::session_header::read_session_header(Path::new(file)) {
-        Ok(Some(header)) => {
-            let mut ids = vec![header.id.clone()];
-            let mut parent = header.parent_session.clone();
-            for _ in 0..8 {
-                let Some(path) = parent else { break };
-                let Ok(Some(next)) =
-                    crate::features::history::session_header::read_session_header(Path::new(&path))
-                else {
-                    break;
-                };
-                if ids.contains(&next.id) {
-                    break;
+/// 会话链：自己 + `parentSession` 一路往上（最多 8 层）。`parentSession` 是路径时直接读；
+/// 是会话 id（omp 的整会话分叉）时用 resolver 换成文件。读头失败返回 Err，调用方沿用上一次的链路。
+fn session_lineage(
+    header: &crate::features::history::session_header::SessionHeader,
+    resolve_session_file: Option<&dyn Fn(&str) -> Option<String>>,
+) -> Result<Vec<String>, String> {
+    use crate::features::history::session_header::read_session_header;
+    let mut ids = vec![header.id.clone()];
+    let mut parent = header.parent_session.clone();
+    for _ in 0..8 {
+        let Some(current) = parent else { break };
+        let mut next = read_session_header(Path::new(&current))?;
+        if next.is_none() {
+            if let Some(resolve) = resolve_session_file {
+                if let Some(file) = resolve(&current) {
+                    next = read_session_header(Path::new(&file))?;
                 }
-                ids.push(next.id.clone());
-                parent = next.parent_session.clone();
             }
-            let mut cache = LINEAGE.lock();
-            if cache.len() > 256 {
-                cache.clear();
-            }
-            cache.insert(file.to_string(), ids.clone());
-            Some(ids)
         }
-        Ok(None) => None,
-        Err(error) => {
-            log::warn!("reading session header for workflow runs failed: {error}");
-            LINEAGE.lock().get(file).cloned()
+        let Some(next) = next else { break };
+        if ids.contains(&next.id) {
+            break;
         }
+        ids.push(next.id.clone());
+        parent = next.parent_session.clone();
     }
+    Ok(ids)
 }
 
 fn workflow_run_session_id(value: &Value) -> Option<&str> {
@@ -771,19 +807,70 @@ fn workflow_run_session_id(value: &Value) -> Option<&str> {
 pub fn runs_for(
     cwd: &str,
     session_file: Option<&str>,
+    resolve_session_file: Option<&dyn Fn(&str) -> Option<String>>,
     home: &Path,
     agent_dir: &Path,
 ) -> Vec<Value> {
     let Some(file) = session_file else {
         return Vec::new();
     };
-    let Some(ids) = session_lineage(file) else {
-        // 会话文件刚没了或头部读不出来：保留上一次的列表（等同参考版 watcher 不发布空列表）。
-        return LAST_RUNS.lock().get(file).cloned().unwrap_or_default();
-    };
-    if ids.is_empty() {
-        return Vec::new();
+    let mut state = SESSIONS.lock().remove(file).unwrap_or_default();
+    let views = runs_for_session(cwd, file, resolve_session_file, home, agent_dir, &mut state);
+    state.last = views.clone();
+    let mut sessions = SESSIONS.lock();
+    if sessions.len() > MAX_SESSION_STATES {
+        sessions.clear();
     }
+    sessions.insert(file.to_string(), state);
+    views
+}
+
+fn runs_for_session(
+    cwd: &str,
+    file: &str,
+    resolve_session_file: Option<&dyn Fn(&str) -> Option<String>>,
+    home: &Path,
+    agent_dir: &Path,
+    state: &mut SessionRuns,
+) -> Vec<Value> {
+    match crate::features::history::session_header::read_session_header(Path::new(file)) {
+        Ok(Some(header)) => {
+            if state.session_id.as_deref() != Some(header.id.as_str()) {
+                // 换了会话（回溯 / 恢复 / 分叉）：上一段的链路和 run 都不算数。
+                state.session_id = Some(header.id.clone());
+                state.lineage.clear();
+                state.stale_skips.clear();
+                state.last.clear();
+            }
+            // `parentSession` 在分叉时写一次：同一个会话文件只解析一次（和参考版一样），
+            // 不在每秒的轮询里重复扫会话索引。
+            if state.lineage.is_empty() {
+                match session_lineage(&header, resolve_session_file) {
+                    Ok(ids) => state.lineage = ids,
+                    Err(error) => {
+                        log::warn!("reading the workflow session lineage failed: {error}");
+                        return state.last.clone();
+                    }
+                }
+            }
+        }
+        Ok(None) => {
+            // 会话文件没了 / 还没有头：清空面板，别把上一段会话的 run 一直挂着。
+            state.session_id = None;
+            state.lineage.clear();
+            state.stale_skips.clear();
+            state.last.clear();
+            return Vec::new();
+        }
+        Err(error) => {
+            log::warn!("reading session header for workflow runs failed: {error}");
+            if state.lineage.is_empty() {
+                return state.last.clone();
+            }
+        }
+    }
+    let ids = state.lineage.clone();
+    let stale = &mut state.stale_skips;
     let key = project_key(cwd);
     let dirs: Vec<PathBuf> = agent_workflow_roots(home, agent_dir)
         .into_iter()
@@ -794,6 +881,7 @@ pub fn runs_for(
                 .join("runs")
         })
         .collect();
+    let now = now_nanos();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut listed: Vec<PathBuf> = Vec::new();
     let mut runs: HashMap<String, Value> = HashMap::new();
@@ -812,33 +900,55 @@ pub fn runs_for(
             if !seen.insert(path.clone()) {
                 continue;
             }
+            let file_key = path.to_string_lossy().to_string();
+            let cached = cache.get(&file_key).cloned();
+            let owned = cached
+                .as_ref()
+                .is_some_and(|cached| ids.iter().any(|id| id == &cached.owner));
+            let stale_terminal = owned
+                && cached.as_ref().is_some_and(|cached| {
+                    is_terminal_run(&cached.view)
+                        && now.saturating_sub(cached.mtime_nanos) > STALE_TERMINAL.as_nanos()
+                });
+            if stale_terminal {
+                // 终态且长时间没变：连 stat 都省掉，每 10 轮才看一次。
+                let skips = stale.get(&file_key).copied().unwrap_or(0);
+                if skips > 0 {
+                    stale.insert(file_key.clone(), skips - 1);
+                    if let Some(cached) = &cached {
+                        runs.insert(cached.run_id.clone(), cached.view.clone());
+                    }
+                    continue;
+                }
+            }
             let metadata = match entry.metadata() {
                 Ok(metadata) => metadata,
                 Err(_) => {
                     // stat 失败：这一轮跳过，下一次重试；有旧快照就继续显示。
-                    if let Some(cached) = cache.get(&path.to_string_lossy().to_string()) {
-                        if ids.contains(&cached.owner) {
+                    if owned {
+                        if let Some(cached) = &cached {
                             runs.insert(cached.run_id.clone(), cached.view.clone());
                         }
                     }
                     continue;
                 }
             };
-            let mtime_nanos = metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_nanos())
-                .unwrap_or_default();
+            let mtime = mtime_nanos(&metadata);
             let size = metadata.len();
-            let file_key = path.to_string_lossy().to_string();
-            let cached = cache.get(&file_key).cloned();
             if let Some(cached) = &cached {
-                if cached.mtime_nanos == mtime_nanos && cached.size == size {
+                if cached.mtime_nanos == mtime && cached.size == size {
                     if ids.iter().any(|id| id == &cached.owner) {
                         runs.insert(cached.run_id.clone(), cached.view.clone());
+                        if is_terminal_run(&cached.view)
+                            && now.saturating_sub(mtime) > STALE_TERMINAL.as_nanos()
+                        {
+                            stale.insert(file_key.clone(), STALE_CHECK_EVERY - 1);
+                        } else {
+                            stale.remove(&file_key);
+                        }
                     } else {
                         cache.remove(&file_key);
+                        stale.remove(&file_key);
                     }
                     continue;
                 }
@@ -846,8 +956,8 @@ pub fn runs_for(
             let text = match std::fs::read_to_string(&path) {
                 Ok(text) => text,
                 Err(_) => {
-                    if let Some(cached) = cached {
-                        if ids.iter().any(|id| id == &cached.owner) {
+                    if owned {
+                        if let Some(cached) = &cached {
                             runs.insert(cached.run_id.clone(), cached.view.clone());
                         }
                     }
@@ -858,8 +968,8 @@ pub fn runs_for(
                 Ok(value) => value,
                 Err(_) => {
                     // 写到一半：保留上一次的好快照，下一轮（mtime 变了）再试。
-                    if let Some(cached) = cached {
-                        if ids.iter().any(|id| id == &cached.owner) {
+                    if owned {
+                        if let Some(cached) = &cached {
                             runs.insert(cached.run_id.clone(), cached.view.clone());
                         }
                     }
@@ -870,11 +980,13 @@ pub fn runs_for(
                 Some(owner) => owner.to_string(),
                 None => {
                     cache.remove(&file_key);
+                    stale.remove(&file_key);
                     continue;
                 }
             };
             if !ids.iter().any(|id| id == &owner) {
                 cache.remove(&file_key);
+                stale.remove(&file_key);
                 continue;
             }
             match run_view(&value) {
@@ -885,21 +997,28 @@ pub fn runs_for(
                         .unwrap_or_default()
                         .to_string();
                     cache.insert(
-                        file_key,
+                        file_key.clone(),
                         RunFileCache {
-                            mtime_nanos,
+                            mtime_nanos: mtime,
                             size,
                             owner,
                             run_id: run_id.clone(),
                             view: view.clone(),
                         },
                     );
+                    if is_terminal_run(&view)
+                        && now.saturating_sub(mtime) > STALE_TERMINAL.as_nanos()
+                    {
+                        stale.insert(file_key, STALE_CHECK_EVERY - 1);
+                    } else {
+                        stale.remove(&file_key);
+                    }
                     runs.insert(run_id, view);
                 }
                 None => {
                     // 合法 JSON 但不是 run 记录（可能是半写形状）：保留旧快照，mtime 不留，下一次重读。
-                    if let Some(cached) = cached {
-                        if ids.iter().any(|id| id == &cached.owner) {
+                    if owned {
+                        if let Some(cached) = &cached {
                             runs.insert(cached.run_id.clone(), cached.view.clone());
                         }
                     }
@@ -930,11 +1049,6 @@ pub fn runs_for(
         };
         time(b).cmp(&time(a))
     });
-    let mut last = LAST_RUNS.lock();
-    if last.len() > 64 {
-        last.clear();
-    }
-    last.insert(file.to_string(), views.clone());
     views
 }
 
@@ -1125,4 +1239,293 @@ fn run_view(value: &Value) -> Option<Value> {
         "tokens": number_value(tokens),
         "cost": number(usage.and_then(|usage| usage.get("cost"))).unwrap_or(0.0),
     }))
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn scratch() -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("omp-studio-workflows-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn session_line(id: &str, cwd: &str, parent: Option<&str>) -> String {
+        let mut value = json!({
+            "type": "session",
+            "version": 3,
+            "id": id,
+            "cwd": cwd,
+            "timestamp": "2026-01-01T00:00:00.000Z",
+        });
+        if let Some(parent) = parent {
+            value["parentSession"] = json!(parent);
+        }
+        format!("{value}\n")
+    }
+
+    fn run_record(run_id: &str, session_id: Option<&str>, status: &str) -> String {
+        let mut value = json!({
+            "runId": run_id,
+            "workflowName": "demo",
+            "startedAt": "2026-01-01T00:00:00.000Z",
+            "status": status,
+        });
+        if let Some(session_id) = session_id {
+            value["sessionId"] = json!(session_id);
+        }
+        value.to_string()
+    }
+
+    fn runs_dir(home: &Path, cwd: &str) -> PathBuf {
+        home.join(".omp")
+            .join("workflows")
+            .join("projects")
+            .join(project_key(cwd))
+            .join("runs")
+    }
+
+    fn run_ids(runs: &[Value]) -> Vec<String> {
+        let mut ids: Vec<String> = runs
+            .iter()
+            .filter_map(|run| run.get("runId").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    fn age_file(file: &Path, duration: Duration) {
+        let when = SystemTime::now().checked_sub(duration).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+
+    /// 一个会话文件 + 工作流 run 目录；`runs` 里已经写好记录。
+    fn setup(dir: &Path, cwd: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let home = dir.join("home");
+        let agent = dir.join("agent");
+        std::fs::create_dir_all(&home).unwrap();
+        let sessions = agent.join("sessions").join("bucket");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let runs = runs_dir(&home, cwd);
+        std::fs::create_dir_all(&runs).unwrap();
+        (home, agent, sessions, runs)
+    }
+
+    #[test]
+    fn parents_are_followed_through_session_ids() {
+        let dir = scratch();
+        let cwd = "C:/work/project";
+        let (home, agent, sessions, runs) = setup(&dir, cwd);
+        let parent = sessions.join("parent.jsonl");
+        let child = sessions.join("child.jsonl");
+        std::fs::write(&parent, session_line("parent", cwd, None)).unwrap();
+        // 整会话分叉把 parentSession 写成会话 id，而不是文件路径。
+        std::fs::write(&child, session_line("child", cwd, Some("parent"))).unwrap();
+        std::fs::write(
+            runs.join("parent.json"),
+            run_record("parent-run", Some("parent"), "running"),
+        )
+        .unwrap();
+        std::fs::write(
+            runs.join("child.json"),
+            run_record("child-run", Some("child"), "running"),
+        )
+        .unwrap();
+        std::fs::write(
+            runs.join("stranger.json"),
+            run_record("stranger-run", Some("stranger"), "running"),
+        )
+        .unwrap();
+        std::fs::write(
+            runs.join("legacy.json"),
+            run_record("legacy-run", None, "running"),
+        )
+        .unwrap();
+
+        let child = child.to_string_lossy().into_owned();
+        let parent_file = parent.to_string_lossy().into_owned();
+        let resolve =
+            |id: &str| -> Option<String> { (id == "parent").then(|| parent_file.clone()) };
+        let resolver: &dyn Fn(&str) -> Option<String> = &resolve;
+        let visible = runs_for(cwd, Some(child.as_str()), Some(resolver), &home, &agent);
+        assert_eq!(run_ids(&visible), ["child-run", "parent-run"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn parents_are_followed_through_session_paths() {
+        let dir = scratch();
+        let cwd = "C:/work/project";
+        let (home, agent, sessions, runs) = setup(&dir, cwd);
+        let parent = sessions.join("parent.jsonl");
+        let child = sessions.join("child.jsonl");
+        std::fs::write(&parent, session_line("parent", cwd, None)).unwrap();
+        let parent_path = parent.to_string_lossy().into_owned();
+        std::fs::write(
+            &child,
+            session_line("child", cwd, Some(parent_path.as_str())),
+        )
+        .unwrap();
+        std::fs::write(
+            runs.join("parent.json"),
+            run_record("parent-run", Some("parent"), "running"),
+        )
+        .unwrap();
+        std::fs::write(
+            runs.join("child.json"),
+            run_record("child-run", Some("child"), "running"),
+        )
+        .unwrap();
+        std::fs::write(
+            runs.join("stranger.json"),
+            run_record("stranger-run", Some("stranger"), "running"),
+        )
+        .unwrap();
+        std::fs::write(
+            runs.join("legacy.json"),
+            run_record("legacy-run", None, "running"),
+        )
+        .unwrap();
+
+        let child = child.to_string_lossy().into_owned();
+        let visible = runs_for(cwd, Some(child.as_str()), None, &home, &agent);
+        assert_eq!(run_ids(&visible), ["child-run", "parent-run"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn clears_the_snapshot_when_the_session_disappears_or_loses_its_header() {
+        let dir = scratch();
+        let cwd = "C:/work/project";
+        let (home, agent, sessions, runs) = setup(&dir, cwd);
+        let child = sessions.join("child.jsonl");
+        std::fs::write(&child, session_line("child", cwd, None)).unwrap();
+        std::fs::write(
+            runs.join("child.json"),
+            run_record("child-run", Some("child"), "running"),
+        )
+        .unwrap();
+        let child = child.to_string_lossy().into_owned();
+
+        let visible = runs_for(cwd, Some(child.as_str()), None, &home, &agent);
+        assert_eq!(run_ids(&visible), ["child-run"]);
+        // 会话没了：不发布旧列表。
+        assert!(runs_for(cwd, None, None, &home, &agent).is_empty());
+        // 文件还在但头没了：面板清空，别把上一段会话的 run 挂着。
+        std::fs::write(&child, "").unwrap();
+        assert!(runs_for(cwd, Some(child.as_str()), None, &home, &agent).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stale_terminal_runs_skip_stat_until_the_next_check() {
+        let dir = scratch();
+        let cwd = "C:/work/project";
+        let (home, agent, sessions, runs) = setup(&dir, cwd);
+        let child_file = sessions.join("child.jsonl");
+        std::fs::write(&child_file, session_line("child", cwd, None)).unwrap();
+        let run = runs.join("run.json");
+        std::fs::write(&run, run_record("r1", Some("child"), "completed")).unwrap();
+        age_file(&run, Duration::from_secs(10 * 60));
+        let child = child_file.to_string_lossy().into_owned();
+        let file_key = run.to_string_lossy().into_owned();
+
+        let visible = runs_for(cwd, Some(child.as_str()), None, &home, &agent);
+        assert_eq!(run_ids(&visible), ["r1"]);
+        assert_eq!(
+            SESSIONS
+                .lock()
+                .get(&child)
+                .and_then(|state| state.stale_skips.get(&file_key).copied()),
+            Some(STALE_CHECK_EVERY - 1)
+        );
+
+        // 文件换了内容但终态文件还在跳过期：前 9 轮拿缓存，第 10 轮才重新 stat。
+        std::fs::write(&run, run_record("r2-long", Some("child"), "completed")).unwrap();
+        for _ in 0..(STALE_CHECK_EVERY - 1) {
+            let visible = runs_for(cwd, Some(child.as_str()), None, &home, &agent);
+            assert_eq!(run_ids(&visible), ["r1"]);
+        }
+        let visible = runs_for(cwd, Some(child.as_str()), None, &home, &agent);
+        assert_eq!(run_ids(&visible), ["r2-long"]);
+        // 新 mtime 不旧：又回到每次 stat。
+        assert_eq!(
+            SESSIONS
+                .lock()
+                .get(&child)
+                .and_then(|state| state.stale_skips.get(&file_key).copied()),
+            None
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn running_runs_are_reread_without_stale_skips() {
+        let dir = scratch();
+        let cwd = "C:/work/project";
+        let (home, agent, sessions, runs) = setup(&dir, cwd);
+        let child_file = sessions.join("child.jsonl");
+        std::fs::write(&child_file, session_line("child", cwd, None)).unwrap();
+        let run = runs.join("run.json");
+        std::fs::write(&run, run_record("r1", Some("child"), "running")).unwrap();
+        age_file(&run, Duration::from_secs(10 * 60));
+        let child = child_file.to_string_lossy().into_owned();
+
+        assert_eq!(
+            run_ids(&runs_for(cwd, Some(child.as_str()), None, &home, &agent)),
+            ["r1"]
+        );
+        std::fs::write(&run, run_record("r2-long", Some("child"), "running")).unwrap();
+        // 非终态不跳过 stat：下一轮就换成新快照。
+        assert_eq!(
+            run_ids(&runs_for(cwd, Some(child.as_str()), None, &home, &agent)),
+            ["r2-long"]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn session_id_changes_reset_lineage_and_stale_maps() {
+        let dir = scratch();
+        let cwd = "C:/work/project";
+        let (home, agent, sessions, runs) = setup(&dir, cwd);
+        let child_file = sessions.join("child.jsonl");
+        std::fs::write(&child_file, session_line("child", cwd, None)).unwrap();
+        std::fs::write(
+            runs.join("child.json"),
+            run_record("child-run", Some("child"), "completed"),
+        )
+        .unwrap();
+        age_file(&runs.join("child.json"), Duration::from_secs(10 * 60));
+        let child = child_file.to_string_lossy().into_owned();
+        assert_eq!(
+            run_ids(&runs_for(cwd, Some(child.as_str()), None, &home, &agent)),
+            ["child-run"]
+        );
+
+        // 同一个文件换成了另一个会话：上一段的 run、链路和 stale 表都不算数。
+        std::fs::write(&child_file, session_line("other", cwd, None)).unwrap();
+        std::fs::write(
+            runs.join("other.json"),
+            run_record("other-run", Some("other"), "running"),
+        )
+        .unwrap();
+        let visible = runs_for(cwd, Some(child.as_str()), None, &home, &agent);
+        assert_eq!(run_ids(&visible), ["other-run"]);
+        let sessions = SESSIONS.lock();
+        let state = sessions.get(&child).unwrap();
+        assert_eq!(state.session_id.as_deref(), Some("other"));
+        assert_eq!(state.lineage, vec!["other".to_string()]);
+        assert!(state.stale_skips.is_empty());
+        drop(sessions);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

@@ -204,35 +204,47 @@ impl TaskRegistry {
     }
 
     /// 已有同路径项目就返回它；它被移出列表（hidden）的话重新显示。
+    /// 查找和插入在同一把数据锁里做完：并发调用（拖放、打开历史会话）不会写进重复项目。
     pub fn add_project(&self, dir: &str) -> Result<Project, String> {
-        if let Some(existing) = self.find_project_by_path(dir) {
-            if !existing.hidden {
-                return Ok(existing);
-            }
-            return self.set_project_hidden(&existing.id, false);
-        }
-        // Node 的 path.resolve：词法解析，不加 Windows 的 `\\?\` 前缀（tasks.json 和 Electron 版共用）。
-        let resolved = crate::features::workflows::lexical_resolve(dir)
-            .to_string_lossy()
-            .into_owned();
-        let name = Path::new(&resolved)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or(&resolved)
-            .to_string();
-        let project = Project {
-            id: uuid::Uuid::new_v4().to_string(),
-            path: resolved,
-            name,
-            hidden: false,
-            extra: Map::new(),
-        };
-        {
+        let key = path_key(dir);
+        let (project, changed) = {
             let mut data = self.data.lock();
-            data.projects.push(project.clone());
+            if let Some(index) = data
+                .projects
+                .iter()
+                .position(|project| path_key(&project.path) == key)
+            {
+                if data.projects[index].hidden {
+                    data.projects[index].hidden = false;
+                    (data.projects[index].clone(), true)
+                } else {
+                    (data.projects[index].clone(), false)
+                }
+            } else {
+                // Node 的 path.resolve：词法解析，不加 Windows 的 `\\?\` 前缀（tasks.json 和 Electron 版共用）。
+                let resolved = crate::features::workflows::lexical_resolve(dir)
+                    .to_string_lossy()
+                    .into_owned();
+                let name = Path::new(&resolved)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(&resolved)
+                    .to_string();
+                let project = Project {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    path: resolved,
+                    name,
+                    hidden: false,
+                    extra: Map::new(),
+                };
+                data.projects.push(project.clone());
+                (project, true)
+            }
+        };
+        if changed {
+            self.save()?;
         }
-        self.save()?;
         Ok(project)
     }
 
@@ -462,6 +474,33 @@ mod tests {
         assert_eq!(registry.list_projects().len(), 1);
         let reloaded = TaskRegistry::load(dir.join("tasks.json")).unwrap();
         assert_eq!(reloaded.list_projects()[0].path, project.path);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn concurrent_add_project_creates_one_project() {
+        use std::collections::HashSet;
+        use std::sync::{Arc, Barrier};
+        let (registry, dir) = temp_registry();
+        let registry = Arc::new(registry);
+        let barrier = Arc::new(Barrier::new(8));
+        let path = dir.to_string_lossy().into_owned();
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let registry = Arc::clone(&registry);
+            let barrier = Arc::clone(&barrier);
+            let path = path.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                registry.add_project(&path).unwrap().id
+            }));
+        }
+        let ids: Vec<String> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 1);
+        assert_eq!(registry.list_projects().len(), 1);
         std::fs::remove_dir_all(dir).ok();
     }
 

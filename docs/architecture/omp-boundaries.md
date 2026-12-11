@@ -19,17 +19,19 @@ omp-studio 和终端版 omp、别人装的 omp 共用一台机器和一份 `~/.o
 - **omp 已经算好的值直接用 RPC 给的**（模型的智能分 `int`、速度 `tps` 等，`get_available_models`），不自己读 omp 的库重算：omp 查库前会按 provider 的各种写法归一，studio 原样查时中转站和改过写法的 provider 大多查不到。
 - 让 omp 多出一种能力（provider、模型）时，先确认终端版 omp 和 `omp commit` 这类子命令也看得到；做法见 [client-accounts.md](client-accounts.md)「0. 结论」。
 
-## 自己写 omp 配置的例外（只有这五处）
+## 自己写 omp 配置的例外（只有这六处）
 
-新增第六处之前先问仓库所有者。
+新增第七处之前先问仓库所有者。
 
-1. **agent 目录 `models.yml` 的 `providers.<id>`**（`omp-config/models-file.ts`）：用 `yaml` 的 Document API，不手拼文本；只改这一层，注释和其他内容原样保留；原子写，写前留 `.bak`；只有旧 `models.json` 时不写；key 只进不出，日志不记 key；界面写不进以 `!` 开头的 key（那是 omp 的"命令取 key"）。写某个键之前读 `omp://models.md` 里这类 provider 的全部字段说明，见 [custom-models.md](custom-models.md)。
-2. **agent 目录 `.env`**（`omp-config/env-file.ts`，仓库所有者 2026-10-24 批准）：自定义 provider 的 `apiKey` 引用的那个变量；以及内置 provider 的 key 变量已经写在 `.env` 里时，"设置 API key"改那一行（omp 优先用 `.env`，`setEnvKey`，同日批准；变量不在 `.env` 里就存凭据库，不新增行）。只改这一个变量的行，注释、`export`、CRLF、BOM 和别的变量原样保留；改完用 `util.parseEnv` 核对别的变量一个没变，对不上就不写；原子写，写前留 `.env.bak`；没人再引用、也不是内置 provider 认的变量名时才删那一行；key 只进不出。
-3. **omp 自己的 MCP 配置文件**（agent 目录 `mcp.json`、项目 `.omp/mcp.json`）里 `mcpServers.<name>` 这一项（编辑 MCP 服务器，仓库所有者 2026-10-24 批准）：只改表单管的字段，这一项的别的字段、别的服务器、键的顺序和缩进、换行、BOM 原样保留；JSON 解析不了就不写；原子写，写前留 `.bak`；别的工具的配置（`.claude/`、`.cursor/` 等）只读；token 只进不出。
-4. **skill 文件夹**（仓库所有者 2026-10-24 批准）：添加 = 把用户选的、带合法 `SKILL.md` 的文件夹复制进 `~/.agents/skills/<name>`（各家 agent 共用）或 agent 目录 `skills/<name>`（只有 omp 找得到），项目范围对应项目的 `.agents/skills/`、`.omp/skills/`；同名拒绝，不覆盖。删除 = 按 `omp skill list --json` 给的 `baseDir` 把整个文件夹移进回收站（`shell.trashItem`），不直接删；插件带的 skill 不能删。停用只经 `omp config set disabledExtensions`。
-5. **内置账号插件的扩展目录** agent 目录 `extensions/studio-accounts/`（`client-accounts/deploy.ts`，仓库所有者 2026-10-26 批准；终端版 omp 和 `omp commit` 也要看到这些 provider）：只写这一个目录，不碰 `extensions/` 下别的东西；内容没变的文件不重写，变了的先写临时文件再换名；按 `.studio-files.json` 清单删旧文件，清单指向目录外的路径忽略，插件自己的缓存不动。卸载时由安装器删掉（更新时不删）。
+1. **agent 目录 `models.yml` 的 `providers.<id>`**（`src-tauri/src/features/omp_config/models_file.rs`）：只改这一层，不手拼文本；可用的 `serde_yaml` 没有文档 / 注释 API，写回时按 YAML 重新序列化：键、顺序、未知字段保留，注释和原有缩进 / 引号写法会丢失；原子写，写前留 `.bak`；只有旧 `models.json` 时不写；key 只进不出，日志不记 key；界面写不进以 `!` 开头的 key（那是 omp 的"命令取 key"）。写某个键之前读 `omp://models.md` 里这类 provider 的全部字段说明，见 [custom-models.md](custom-models.md)。
+2. **agent 目录 `.env`**（`src-tauri/src/features/omp_config/env_file.rs`，仓库所有者 2026-10-24 批准）：自定义 provider 的 `apiKey` 引用的那个变量；以及内置 provider 的 key 变量已经写在 `.env` 里时，"设置 API key"改那一行（omp 优先用 `.env`，`setEnvKey`，同日批准；变量不在 `.env` 里就存凭据库，不新增行）。只改这一个变量的行，注释、`export`、CRLF、BOM 和别的变量原样保留；改完重新解析核对别的变量一个没变，对不上就不写；原子写，写前留 `.env.bak`；没人再引用、也不是内置 provider 认的变量名时才删那一行；key 只进不出。
+3. **omp 自己的 MCP 配置文件**（`src-tauri/src/features/omp_config/mcp_file.rs`；agent 目录 `mcp.json`、项目 `.omp/mcp.json`）里 `mcpServers.<name>` 这一项（编辑 MCP 服务器，仓库所有者 2026-10-24 批准）：只改表单管的字段，这一项的别的字段、别的服务器、键的顺序和缩进、换行、BOM 原样保留；JSON 解析不了就不写；原子写，写前留 `.bak`；别的工具的配置（`.claude/`、`.cursor/` 等）只读；token 只进不出。
+4. **skill 文件夹**（`src-tauri/src/features/omp_config/skills.rs`，仓库所有者 2026-10-24 批准）：添加 = 把用户选的、带合法 `SKILL.md` 的文件夹复制进 `~/.agents/skills/<name>`（各家 agent 共用）或 agent 目录 `skills/<name>`（只有 omp 找得到），项目范围对应项目的 `.agents/skills/`、`.omp/skills/`；同名拒绝，不覆盖。删除 = 按 `omp skill list --json` 给的 `baseDir` 把整个文件夹移进回收站（`trash` crate），不直接删；插件带的 skill 不能删。停用只经 `omp config set disabledExtensions`。
+5. **内置账号插件的扩展目录** agent 目录 `extensions/studio-accounts/`（`src-tauri/src/features/client_accounts.rs`，源文件在 `src-tauri/resources/studio-accounts/`，用 `include_dir!` 打进 exe；仓库所有者 2026-10-26 批准；终端版 omp 和 `omp commit` 也要看到这些 provider）：只写这一个目录，不碰 `extensions/` 下别的东西；内容没变的文件不重写，变了的先写临时文件再换名；按 `.studio-files.json` 清单删旧文件，清单指向目录外的路径忽略，插件自己的缓存不动。卸载不删这个目录（Tauri NSIS 没有自定义卸载钩子）。
 
-"先写临时文件再换名"一律用 `src/main/tasks/atomic-write.ts`（只有它对 Windows 上的 EPERM / EBUSY / EACCES 重试），由 oxlint 拦住自写的 `rename`。
+6. **分叉时新建的子会话文件**（`src-tauri/src/features/history/session_tree.rs` 的 `prune_session_for_fork` / `fork_session_file_path` + `src-tauri/src/tasks/pool.rs` 的 `fork_task`，仓库所有者 2026-12-10 批准）：`omp --fork` 整份复制父会话文件，会把父会话里已放弃的分支一起带进新会话，新会话的会话树 / 会话图里都是废弃分支。studio 改为自己写这份**新**文件：只保留 `root → 分叉点` 的父链（旁支、继承来的废弃分支一条不留），原子写到原父文件同目录、按 omp 命名 `<时间戳>_<id>.jsonl`，再用 `--resume` 起进程。**只创建新文件，原父会话文件一个字节不碰**；标题槽按原行宽补齐（255 字节 + 换行），会话头的 `parentSession` / `forkTrigger` / `forkedAt` / `branchOf` / `providerPromptCacheKey` 照 omp 自己的消息级分叉格式写（omp 19.4.8 实测）。落在保留历史上的 `label` 条目也保留：不在 `root → 分叉点` 链上的最终标签重接到链尾，新文件仍是闭合单链。见 [session-tree.md](session-tree.md)「分叉」。
+
+"先写临时文件再换名"一律用 `src-tauri/src/settings.rs` 的 `write_text_atomic`（Windows 上 rename 覆盖被占用时有限次重试）。
 
 ## 协议
 

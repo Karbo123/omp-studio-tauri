@@ -28,6 +28,7 @@ How to write it:
 - The workflow button in the top bar is hidden when omp-dynamic-workflows is not installed.
 - The selected task tab now uses an accent rounded outline instead of a barely visible background shade.
 - The session tree can now return to a message in the middle of an older branch after a rewind, instead of failing with a generic error.
+- Background subagents that are still running no longer show up as completed in the subagent panel: omp's task card finishes when the tool call returns, so the progress ring, elapsed time and "running" state now stay; parked subagents use a grey hollow dot.
 
 ### Changed
 - The selected task tab and the selected sidebar task now use a 40% accent outline; both share the same colour.

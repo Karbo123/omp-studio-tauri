@@ -19,7 +19,8 @@ use crate::tsp::session::LaunchSpec;
 
 use super::registry::{path_key, Project, TaskRecord, TaskRegistry};
 use super::runner::{
-    looks_like_console_title, title_from_prompt, NewTaskDefaults, RunnerHost, TspRunner,
+    looks_like_console_title, title_from_prompt, NewTaskDefaults, RunnerHost, SessionFileResolver,
+    TspRunner,
 };
 
 /// 对账时会话文件不在，隔这么久再看一次（Windows 上原子重写时文件可能短暂不在）。
@@ -34,6 +35,8 @@ pub struct TaskPool {
     omp: Arc<RwLock<Value>>,
     tsp_mirrors: Arc<Mutex<HashSet<String>>>,
     gate: Arc<GateNotifier>,
+    /// 会话 id → 会话文件（工作流父会话链里 ID 形态的 `parentSession`）。
+    resolve_session_file: SessionFileResolver,
     /// 正在跑的对账（pruneMissingSessions）；同时只跑一次。
     pruning: AtomicBool,
     self_weak: OnceLock<Weak<TaskPool>>,
@@ -47,6 +50,7 @@ struct PoolHost {
     omp: Arc<RwLock<Value>>,
     tsp_mirrors: Arc<Mutex<HashSet<String>>>,
     gate: Arc<GateNotifier>,
+    resolve_session_file: SessionFileResolver,
     pool: Weak<TaskPool>,
     /// 删除会话时临时起的 omp：记录只在内存里，不推状态/节点树。
     temporary: Option<Arc<Mutex<TaskRecord>>>,
@@ -203,12 +207,7 @@ impl RunnerHost for PoolHost {
             .get("path")
             .and_then(Value::as_str)
             .ok_or_else(|| "omp is not ready".to_string())?;
-        let mut args = Vec::new();
-        if let Some(file) = &record.session_file {
-            args.push(format!("--resume={file}"));
-        } else if let Some(file) = &record.fork_from {
-            args.push(format!("--fork={file}"));
-        }
+        let mut args = session_launch_args(record);
         if let Some(model) = &record.model {
             args.push("--model".into());
             args.push(format!("{}/{}", model.provider, model.model_id));
@@ -288,9 +287,11 @@ impl RunnerHost for PoolHost {
         let Some(state) = self.app.try_state::<AppState>() else {
             return Vec::new();
         };
+        let resolver: &dyn Fn(&str) -> Option<String> = &*self.resolve_session_file;
         crate::features::workflows::runs_for(
             cwd,
             session_file,
+            Some(resolver),
             &state.paths.home,
             &state.paths.omp_agent_dir,
         )
@@ -474,6 +475,28 @@ impl GateNotifierHost for PoolNotifyHost {
     }
 }
 
+/// 启动参数里的会话：已有的会话文件用 `--resume`；旧版分叉记录还没有文件时仍用 `--fork`。
+fn session_launch_args(record: &TaskRecord) -> Vec<String> {
+    if let Some(file) = &record.session_file {
+        vec![format!("--resume={file}")]
+    } else if let Some(file) = &record.fork_from {
+        vec![format!("--fork={file}")]
+    } else {
+        Vec::new()
+    }
+}
+
+/// 会话 id → 会话文件：读会话索引（`~/.omp/sessions`），工作流父会话链里 ID 形态的 `parentSession` 用。
+fn session_file_resolver(app: &AppHandle) -> SessionFileResolver {
+    let app = app.clone();
+    Arc::new(move |id: &str| {
+        let state = app.try_state::<AppState>()?;
+        let dir =
+            crate::features::history::index::resolve_agent_dir(&state.paths.home).join("sessions");
+        crate::features::history::index::resolve_session_file_by_id(&dir, id)
+    })
+}
+
 impl TaskPool {
     pub fn new(
         app: AppHandle,
@@ -497,6 +520,7 @@ impl TaskPool {
         let gate = Arc::new(GateNotifier::new(Arc::new(PoolNotifyHost {
             app: app.clone(),
         })));
+        let resolve_session_file = session_file_resolver(&app);
         let pool = Arc::new(Self {
             app: app.clone(),
             registry: Arc::clone(&registry),
@@ -506,6 +530,7 @@ impl TaskPool {
             omp: Arc::clone(&omp),
             tsp_mirrors: Arc::new(Mutex::new(HashSet::new())),
             gate,
+            resolve_session_file,
             pruning: AtomicBool::new(false),
             self_weak: OnceLock::new(),
         });
@@ -522,6 +547,7 @@ impl TaskPool {
             shutting_down: Arc::clone(&self.shutting_down),
             omp: Arc::clone(&self.omp),
             gate: Arc::clone(&self.gate),
+            resolve_session_file: Arc::clone(&self.resolve_session_file),
             pool: self.self_weak.get().cloned().unwrap_or_else(Weak::new),
             temporary: None,
         })
@@ -537,6 +563,7 @@ impl TaskPool {
             shutting_down: Arc::clone(&self.shutting_down),
             omp: Arc::clone(&self.omp),
             gate: Arc::clone(&self.gate),
+            resolve_session_file: Arc::clone(&self.resolve_session_file),
             pool: self.self_weak.get().cloned().unwrap_or_else(Weak::new),
             temporary: Some(Arc::new(Mutex::new(record))),
         })
@@ -1569,8 +1596,57 @@ impl TaskPool {
 
 // ---------- 会话树：分叉和就地回溯 ----------
 
+/// 分叉的新任务字段：同项目、同 cwd / worktree / 模型；会话文件是刚裁剪出的新文件，不再记 forkFrom。
+fn fork_task_fields(record: &TaskRecord, session_file: &str) -> Map<String, Value> {
+    let mut fields = Map::new();
+    fields.insert("projectId".into(), json!(record.project_id));
+    fields.insert("sessionFile".into(), json!(session_file));
+    fields.insert("forkFrom".into(), Value::Null);
+    // 控制台标题（不是 omp 或用户起的）不沿用：留空，分叉起来后用 omp 的标题。
+    fields.insert(
+        "title".into(),
+        json!(if looks_like_console_title(&record.title) {
+            String::new()
+        } else {
+            record.title.clone()
+        }),
+    );
+    fields.insert("model".into(), json!(record.model));
+    fields.insert("thinkingLevel".into(), json!(record.thinking_level));
+    fields.insert("worktreePath".into(), json!(record.worktree_path));
+    fields.insert("worktreeBranch".into(), json!(record.worktree_branch));
+    fields.insert("worktreeBase".into(), json!(record.worktree_base));
+    fields.insert("cwd".into(), json!(record.cwd));
+    fields
+}
+
+/// 按 `root → 分叉点` 裁剪原会话文件，写到同目录的新文件；原文件一个字节不碰。
+/// 先写文件再建任务记录：写失败时不会留下指向不存在文件的任务。
+fn write_fork_session_file(
+    source_file: &str,
+    point: &crate::features::history::session_tree::ForkPoint,
+    new_id: &str,
+    now: &str,
+) -> Result<String, String> {
+    let source_text = std::fs::read_to_string(source_file).map_err(|error| error.to_string())?;
+    let pruned = crate::features::history::session_tree::prune_session_for_fork(
+        &source_text,
+        new_id,
+        source_file,
+        point.leaf_id.as_deref(),
+        now,
+    )?;
+    let session_file =
+        crate::features::history::session_tree::fork_session_file_path(source_file, new_id, now)?;
+    crate::settings::write_text_atomic(Path::new(&session_file), &pruned.text)
+        .map_err(|error| error.to_string())?;
+    Ok(session_file)
+}
+
 impl TaskPool {
-    /// 从任务会话的一条用户消息分叉出新任务（omp --fork），再在新进程里把叶子移过去。
+    /// 从一条用户消息 / AI Output 分叉出新任务：先按 `root → 分叉点` 裁剪出一份线性会话文件，
+    /// 再用 `--resume=<新文件>` 起进程（omp 的 `--fork` 会整份复制，把父会话废弃的分支也带进来）。
+    /// `before-user` 把用户消息原文返回给输入框；其它模式返回空串。原任务不动。
     pub fn fork_task(
         &self,
         id: &str,
@@ -1589,55 +1665,27 @@ impl TaskPool {
         let override_value = source
             .leaf_override_for_file()
             .map(|(_, override_value)| override_value);
-        let leaf =
-            crate::features::history::session_tree::file_leaf_id(&entries, override_value.as_ref())
-                .ok_or_else(|| "this session has no messages yet".to_string())?;
-        let point =
-            crate::features::history::session_tree::prepare_fork(&entries, entry_id, mode, &leaf)?;
+        let point = crate::features::history::session_tree::prepare_fork(
+            &entries,
+            entry_id,
+            mode,
+            override_value.as_ref(),
+        )?;
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let new_id = uuid::Uuid::new_v4().to_string();
+        let session_file = write_fork_session_file(&file, &point, &new_id, &now)?;
         let project = self
             .registry
             .lock()
             .find_project(&record.project_id)
             .ok_or_else(|| "unknown project".to_string())?;
-        let mut fields = Map::new();
-        fields.insert("projectId".into(), json!(record.project_id));
-        fields.insert("sessionFile".into(), Value::Null);
-        fields.insert("forkFrom".into(), json!(file));
-        // 控制台标题（不是 omp 或用户起的）不沿用：留空，分叉起来后用 omp 的标题。
-        fields.insert(
-            "title".into(),
-            json!(if looks_like_console_title(&record.title) {
-                String::new()
-            } else {
-                record.title.clone()
-            }),
-        );
-        fields.insert("model".into(), json!(record.model));
-        fields.insert("thinkingLevel".into(), json!(record.thinking_level));
-        fields.insert("worktreePath".into(), json!(record.worktree_path));
-        fields.insert("worktreeBranch".into(), json!(record.worktree_branch));
-        fields.insert("worktreeBase".into(), json!(record.worktree_base));
-        fields.insert("cwd".into(), json!(record.cwd));
+        let fields = fork_task_fields(&record, &session_file);
         let forked = self.registry.lock().add_task(fields)?;
         let runner = TspRunner::new(forked, project, self.host());
         self.runners
             .lock()
             .insert(runner.id.clone(), Arc::clone(&runner));
         runner.start()?;
-        match mode {
-            "before-user" => runner.rewind_to(&point.target, false)?,
-            "after-answer" => {
-                runner.move_to_answer(&crate::features::history::session_tree::AnswerTarget {
-                    entry_id: point.target.clone(),
-                    at_file_leaf: point.at_file_leaf,
-                    last_entry_id: point.last_entry_id.clone(),
-                })?
-            }
-            "at-entry" | "before-entry" => {
-                runner.move_to_entry(&point.target, point.at_file_leaf)?;
-            }
-            other => return Err(format!("unknown fork mode {other}")),
-        }
         Ok((runner.state_json(), point.text))
     }
 
@@ -1669,5 +1717,111 @@ impl TaskPool {
 
     pub fn revive_subagent(&self, id: &str, name: &str) -> Result<(), String> {
         self.runner(id)?.revive_subagent(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::history::session_tree::{
+        parse_session_entries, prepare_fork, read_session_entries,
+    };
+    use crate::tasks::registry::ModelKey;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("omp-studio-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn record(session_file: Option<String>) -> TaskRecord {
+        TaskRecord {
+            id: "task-1".into(),
+            project_id: "project-1".into(),
+            session_file,
+            title: "keep me".into(),
+            created_at: 1,
+            updated_at: 2,
+            archived: false,
+            model: Some(ModelKey {
+                provider: "deepseek".into(),
+                model_id: "deepseek-v4-flash".into(),
+            }),
+            thinking_level: Some("high".into()),
+            worktree_path: Some("C:/worktree".into()),
+            worktree_branch: Some("omp/fork".into()),
+            worktree_base: Some("main".into()),
+            fork_from: Some("C:/old/gone.jsonl".into()),
+            cwd: Some("C:/worktree".into()),
+            left_session_files: Some(vec!["C:/left/one.jsonl".into()]),
+            extra: Map::new(),
+        }
+    }
+
+    #[test]
+    fn fork_writes_a_pruned_chain_and_leaves_the_parent_file_untouched() {
+        let dir = temp_dir("fork");
+        let source = dir.join("2026-10-21T18-14-31-448Z_branched.jsonl");
+        let original = include_str!("../../../fixtures/omp-session/branched.jsonl");
+        std::fs::write(&source, original).unwrap();
+        let source_file = source.to_string_lossy().into_owned();
+        let entries = read_session_entries(&source).unwrap();
+        // BETA 那条用户消息；分叉在新文件里停在它之前。
+        let point = prepare_fork(&entries, Some("b772c2f5"), "before-user", None).unwrap();
+        assert_eq!(point.text, "Reply with exactly: BETA. No tools.");
+
+        let now = "2026-12-11T00:00:00.000Z";
+        let new_id = "01a26aaa-1111-7000-8000-000000000000";
+        let new_file = write_fork_session_file(&source_file, &point, new_id, now).unwrap();
+
+        // 原父会话一个字节没变。
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), original);
+        assert_eq!(
+            Path::new(&new_file)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            format!("2026-12-11T00-00-00-000Z_{new_id}.jsonl")
+        );
+
+        let pruned = std::fs::read_to_string(&new_file).unwrap();
+        let ids: Vec<String> = parse_session_entries(&pruned)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
+        assert_eq!(
+            ids,
+            ["c98d384e", "7013a55d", "beac8e08", "0ac1f5b8", "42095935", "a6b4e493",]
+        );
+        let header: Value = serde_json::from_str(pruned.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(header["type"], "session");
+        assert_eq!(header["id"], new_id);
+        assert_eq!(header["timestamp"], now);
+        assert_eq!(header["parentSession"], source_file.as_str());
+        assert_eq!(header["forkTrigger"], "edit");
+        assert_eq!(header["branchOf"], "01a15fac-0518-70e8-83a4-c77fcf32657b");
+        assert_eq!(header["forkedAt"], "a6b4e493");
+
+        // 新任务用 --resume=<新文件> 起，不再用 --fork。
+        let fields = fork_task_fields(&record(Some(source_file.clone())), &new_file);
+        assert_eq!(fields["sessionFile"], json!(new_file.clone()));
+        assert_eq!(fields["forkFrom"], Value::Null);
+        assert_eq!(fields["title"], json!("keep me"));
+        assert_eq!(fields["projectId"], json!("project-1"));
+        assert_eq!(
+            fields["model"],
+            json!({ "provider": "deepseek", "modelId": "deepseek-v4-flash" })
+        );
+        assert_eq!(fields["thinkingLevel"], json!("high"));
+        assert_eq!(fields["worktreePath"], json!("C:/worktree"));
+        assert_eq!(fields["cwd"], json!("C:/worktree"));
+        let forked = record(Some(new_file.clone()));
+        assert_eq!(
+            session_launch_args(&forked),
+            vec![format!("--resume={new_file}")]
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 }

@@ -4,13 +4,17 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { PreCompactionNode, TaskId } from "../../../../shared/ipc.ts";
 
 const empty: readonly PreCompactionNode[] = [];
-const cache = new Map<TaskId, readonly PreCompactionNode[]>();
-const inflight = new Map<TaskId, Promise<void>>();
+interface CacheEntry {
+  refreshKey: string;
+  nodes: readonly PreCompactionNode[];
+}
+const cache = new Map<TaskId, CacheEntry>();
+const inflight = new Map<TaskId, { refreshKey: string; job: Promise<void> }>();
 const listeners = new Set<() => void>();
 
 /** 缓存里的压缩前历史（没读过就是空数组，引用稳定）。 */
 function readPreCompactionNodes(taskId: TaskId): readonly PreCompactionNode[] {
-  return cache.get(taskId) ?? empty;
+  return cache.get(taskId)?.nodes ?? empty;
 }
 
 function subscribe(listener: () => void): () => void {
@@ -24,23 +28,37 @@ function notify(): void {
   for (const listener of listeners) listener();
 }
 
+/** 任务移除 / 设置关掉 / 会话文件换了：丢掉旧数据，别让对话线继续读上一个会话的刻度。 */
+export function clearPreCompactionCache(taskId: TaskId): void {
+  const had = cache.delete(taskId) || inflight.delete(taskId);
+  if (had) notify();
+}
+
 /** 重新读一次（同一任务同时只发一个请求）；读失败按空处理，绝不挡住主对话。 */
-function refreshPreCompaction(taskId: TaskId): Promise<void> {
+function refreshPreCompaction(taskId: TaskId, refreshKey: string): Promise<void> {
   const running = inflight.get(taskId);
-  if (running !== undefined) return running;
+  if (running?.refreshKey === refreshKey) return running.job;
+  const cached = cache.get(taskId);
+  if (cached !== undefined && cached.refreshKey !== refreshKey) {
+    cache.delete(taskId);
+    notify();
+  }
   const job = window.studio
     .getPreCompactionHistory(taskId)
     .then((history) => {
-      cache.set(taskId, history.nodes);
+      if (inflight.get(taskId)?.refreshKey !== refreshKey) return;
+      cache.set(taskId, { refreshKey, nodes: history.nodes });
     })
     .catch(() => {
-      cache.set(taskId, empty);
+      if (inflight.get(taskId)?.refreshKey !== refreshKey) return;
+      cache.set(taskId, { refreshKey, nodes: empty });
     })
     .finally(() => {
+      if (inflight.get(taskId)?.refreshKey !== refreshKey) return;
       inflight.delete(taskId);
       notify();
     });
-  inflight.set(taskId, job);
+  inflight.set(taskId, { refreshKey, job });
   return job;
 }
 
@@ -64,8 +82,11 @@ export function usePreCompactionNodes(
 ): readonly PreCompactionNode[] {
   const nodes = usePreCompactionNodesCached(taskId);
   useEffect(() => {
-    if (!enabled) return;
-    void refreshPreCompaction(taskId);
+    if (!enabled) {
+      clearPreCompactionCache(taskId);
+      return;
+    }
+    void refreshPreCompaction(taskId, refreshKey);
   }, [enabled, taskId, refreshKey]);
   return enabled ? nodes : empty;
 }

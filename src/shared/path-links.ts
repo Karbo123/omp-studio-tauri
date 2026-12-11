@@ -149,6 +149,17 @@ export function stripPathSelector(raw: string): string {
   return found === null ? raw.trimEnd() : raw.slice(0, found.index).trimEnd();
 }
 
+/**
+ * Split a trailing selector off a raw path or `file://` href. Windows file
+ * names cannot contain `:`, so after the drive letter a colon is always a
+ * selector; timestamps such as `:12:30:45` stay part of the path.
+ */
+export function splitPathSelector(raw: string): { path: string; selector: PathSelector | null } {
+  const found = suffixMatch(raw);
+  if (found === null) return { path: raw.trimEnd(), selector: null };
+  return { path: raw.slice(0, found.index).trimEnd(), selector: parsePathSelector(found.selector) };
+}
+
 /** `~` alone is also a path: the user's home directory. */
 function isPathLike(value: string, allowSpaces = false): boolean {
   if (value === "~") return true;

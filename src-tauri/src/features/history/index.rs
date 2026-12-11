@@ -497,6 +497,11 @@ pub fn find_by_id(sessions_dir: &Path, id: &str) -> Option<IndexedSession> {
         .find(|session| session.id == id)
 }
 
+/// 会话头 id → 会话文件的绝对路径；找不到为 None（父会话已删除、索引还没扫到……）。
+pub fn resolve_session_file_by_id(sessions_dir: &Path, id: &str) -> Option<String> {
+    find_by_id(sessions_dir, id).map(|session| session.file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -710,6 +715,33 @@ mod tests {
         assert_eq!(scan.sessions[0].id, "good");
         assert_eq!(scan.skipped, 2);
         assert_eq!(scan_sessions(&dir.join("missing")).sessions.len(), 0);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn resolve_session_file_by_id_matches_the_header_id() {
+        let dir = std::env::temp_dir().join(format!("omp-studio-index-{}", uuid::Uuid::new_v4()));
+        let bucket = dir.join("sessions").join("bucket");
+        std::fs::create_dir_all(&bucket).unwrap();
+        let wanted = bucket.join("wanted.jsonl");
+        std::fs::write(
+            &wanted,
+            header("wanted", "C:/x", "") + &user_message("\"ok\""),
+        )
+        .unwrap();
+        std::fs::write(
+            bucket.join("other.jsonl"),
+            header("other", "C:/x", "") + &user_message("\"ok\""),
+        )
+        .unwrap();
+        std::fs::write(bucket.join("garbage.jsonl"), "not json\n").unwrap();
+
+        let sessions_dir = dir.join("sessions");
+        assert_eq!(
+            resolve_session_file_by_id(&sessions_dir, "wanted"),
+            Some(wanted.to_string_lossy().into_owned())
+        );
+        assert_eq!(resolve_session_file_by_id(&sessions_dir, "missing"), None);
         std::fs::remove_dir_all(dir).ok();
     }
 }

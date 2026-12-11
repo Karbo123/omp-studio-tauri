@@ -141,11 +141,20 @@ export function PathText({
       : candidates.filter((candidate) => candidate !== fullCandidate);
   const parts: ReactNode[] = [];
   let cursor = 0;
+  // 代码块把 selector 拆成了单独的 prop（不在 text 里）；行内代码 / 正文里它还在 text 里。
+  const externalSelector = code && selector !== undefined && !text.endsWith(selector) ? selector : "";
   for (const candidate of visibleCandidates) {
     if (candidate.start > cursor) parts.push(plainOrNode(renderPlain, text.slice(cursor, candidate.start)));
+    const suffix =
+      candidate === fullCandidate && externalSelector !== ""
+        ? externalSelector
+        : candidate.selector !== undefined && text.startsWith(candidate.selector, candidate.end)
+          ? candidate.selector
+          : "";
+    const suffixInText = suffix !== "" && text.startsWith(suffix, candidate.end);
     const target = resolved.get(candidateKey(candidate));
     if (target === undefined || target.kind === "missing") {
-      parts.push(plainOrNode(renderPlain, candidate.text));
+      parts.push(plainOrNode(renderPlain, candidate.text + suffix));
     } else {
       parts.push(
         <a
@@ -176,10 +185,11 @@ export function PathText({
           }}
         >
           {candidate.text}
+          {suffix}
         </a>,
       );
     }
-    cursor = candidate.end;
+    cursor = candidate.end + (suffixInText ? suffix.length : 0);
   }
   if (cursor < text.length) parts.push(plainOrNode(renderPlain, text.slice(cursor)));
   const menuNode =

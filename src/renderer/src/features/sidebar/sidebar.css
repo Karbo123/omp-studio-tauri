@@ -534,26 +534,7 @@
     opacity var(--dur-fast) var(--ease-out),
     visibility 0s;
 }
-/* 任务行的两个悬浮按钮：⋯ 在最右，Chat Graph 在它左边一格；时间一列让出两格，按钮不盖住标题。 */
-.sb-row[data-graph] .sb-row-tail {
-  min-width: calc(2 * var(--control-h-sm));
-}
-.sb-row-graph {
-  position: absolute;
-  right: calc(var(--control-h-sm) + var(--space-0-5));
-  opacity: 0;
-  transform: scale(var(--scale-pop));
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out),
-    background-color var(--dur-instant) var(--ease-out),
-    color var(--dur-instant) var(--ease-out);
-}
-.sb-row:hover .sb-row-graph,
-.sb-row:focus-within .sb-row-graph {
-  opacity: 1;
-  transform: none;
-}
+/* 任务行 / 历史会话行的悬浮按钮：⋯ 在最右；时间一列让位，按钮不盖住标题。 */
 .sb-row-more {
   position: absolute;
   right: var(--space-0-5);

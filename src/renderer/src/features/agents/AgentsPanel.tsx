@@ -56,15 +56,25 @@ export function AgentsPanel({
   const root = useRef<HTMLElement>(null);
   const drag = useRef<{ startX: number; startWidth: number } | null>(null);
   const width = usePreviewWidth();
-  const derived = useTspDerived(taskId, listAgents, sameAgents, AGENT_NODES) ?? NO_AGENTS;
+  const derived = useTspDerived(taskId, listAgents, sameAgents, AGENT_NODES);
   // 被 IRC 唤醒的子代理（主进程看记录文件，issue #23）：选成字符串，任务状态事件很密、每次都是新对象。
   const revived = useTaskValue(taskId, (task) => JSON.stringify(task?.revivedSubagents ?? {}));
   // omp 聚焦在某个子代理上时，主界面画的是它的会话，文档里没有 agent 节点，列表是空的（实测 hub-steer 录制）。
   const focusedAgent = useTspDerived(taskId, focusedAgentName, Object.is);
+  // 实时列表完整时，消失的才算结束；聚焦到子代理 / 首帧没有文档时它本来就不完整，
+  // 这时合并只能补历史，不能把还在跑的子代理折成 done。
+  const authoritative = derived !== null && focusedAgent === null;
   // 合并历史：omp 聚焦到某个子代理或压缩删掉旧卡片时，列表不要跟着清空 / 变少。
   const agents = useMemo(
-    () => sortAgents(mergeAgentHistory(taskId, withRevived(derived, JSON.parse(revived) as Record<string, number>))),
-    [taskId, derived, revived],
+    () =>
+      sortAgents(
+        mergeAgentHistory(
+          taskId,
+          withRevived(derived ?? NO_AGENTS, JSON.parse(revived) as Record<string, number>),
+          authoritative,
+        ),
+      ),
+    [taskId, derived, revived, authoritative],
   );
   const driving = useTspDrive(taskId);
   const drive = driving?.kind === "hub" ? driving : null;

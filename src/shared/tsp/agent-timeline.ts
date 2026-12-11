@@ -71,8 +71,8 @@ function completedAt(message: Record<string, unknown>): number | null {
   return finite(message["completedAt"]) ?? (at === null ? null : at + (finite(message["duration"]) ?? 0));
 }
 
-/** 一个子代理的记录 → 它的段（按开始时刻排好、分好小轨）。 */
-export function laneFromMessages(record: TimelineRecord, now: number): TimelineLane {
+/** 一个子代理的记录 → 它的段（按开始时刻排好、分好小轨）。运行中的段按无限长占位，最后绘制时才截到"现在"。 */
+export function laneFromMessages(record: TimelineRecord): TimelineLane {
   const spans: TimelineSpan[] = [];
   const calls = new Map<string, TimelineSpan>();
   let first: number | null = null;
@@ -140,7 +140,8 @@ export function laneFromMessages(record: TimelineRecord, now: number): TimelineL
   // 小轨：按开始时刻依次放进第一条已经空出来的轨（这条轨上一段的结束不晚于它的开始）。
   const ends: number[] = [];
   for (const span of spans) {
-    const end = span.t1 ?? now;
+    // 运行中的段会盖住后面所有段：用 Infinity 占住小轨，渲染时再画到 now。
+    const end = span.t1 ?? Number.POSITIVE_INFINITY;
     const free = ends.findIndex((until) => until <= span.t0);
     span.track = free < 0 ? ends.length : free;
     ends[span.track] = end;
@@ -148,9 +149,9 @@ export function laneFromMessages(record: TimelineRecord, now: number): TimelineL
   return { name: record.name, start: first, spans, tracks: Math.max(1, ends.length) };
 }
 
-/** 所有子代理 → 时间线：行按开始时刻排（没记录的排最后，彼此保持原顺序），轴从最早的开始画到最晚的结束（有在跑的就到现在）。 */
-export function buildTimeline(records: readonly TimelineRecord[], now: number): Timeline {
-  const lanes = records.map((record) => laneFromMessages(record, now));
+/** 所有子代理 → 时间线：行按开始时刻排（没记录的排最后，彼此保持原顺序），轴从最早的开始画到最晚的结束。 */
+export function buildTimeline(records: readonly TimelineRecord[]): Timeline {
+  const lanes = records.map((record) => laneFromMessages(record));
   const order = new Map(lanes.map((lane, index) => [lane, index]));
   lanes.sort(
     (a, b) =>
@@ -165,10 +166,10 @@ export function buildTimeline(records: readonly TimelineRecord[], now: number): 
     for (const span of lane.spans) {
       start = Math.min(start, span.t0);
       if (span.t1 === null) live = true;
-      end = Math.max(end, span.t1 ?? now);
+      else end = Math.max(end, span.t1);
     }
   }
-  if (!Number.isFinite(start)) return { start: now, end: now, live: false, lanes };
+  if (!Number.isFinite(start)) return { start: 0, end: 0, live: false, lanes };
   return { start, end: Math.max(start, end), live, lanes };
 }
 

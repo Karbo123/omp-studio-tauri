@@ -1,6 +1,9 @@
 // 任务表：主进程是权威，这里只是 taskState / taskRemoved 事件的投影。
 import { useMemo } from "react";
 import type { TaskId, TaskState } from "../../../shared/ipc.ts";
+import { clearAgentHistory } from "../features/agents/agents-history.ts";
+import { clearAgentsRecordsCache } from "../features/agents/use-agents-records.ts";
+import { clearPreCompactionCache } from "../features/tsp/pre-compaction-store.ts";
 import { createStore, useStoreValue } from "./create-store.ts";
 
 export interface TasksState {
@@ -23,6 +26,9 @@ export function startTasksStore(): void {
     tasksStore.set(withTasks({ ...tasksStore.get().byId, [task.id]: task }));
   });
   window.studio.onTaskRemoved((taskId) => {
+    clearAgentHistory(taskId);
+    clearAgentsRecordsCache(taskId);
+    clearPreCompactionCache(taskId);
     const { [taskId]: _removed, ...rest } = tasksStore.get().byId;
     tasksStore.set(withTasks(rest));
   });

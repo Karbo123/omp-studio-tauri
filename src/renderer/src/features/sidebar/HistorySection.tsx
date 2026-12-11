@@ -96,6 +96,7 @@ export function HistorySection(props: HistorySectionProps) {
   const [drop, setDrop] = useState<{ key: string; edge: DropEdge } | null>(null);
   /** 放下的位置换算成 moveFolder 的 to。 */
   const dropIndex = (moving: string, target: string, edge: DropEdge): number => {
+    if (moving === target) return props.folders.findIndex((folder) => folder.key === moving);
     const rest = props.folders.map((folder) => folder.key).filter((key) => key !== moving);
     const at = rest.indexOf(target);
     return at === -1 ? 0 : at + (edge === "after" ? 1 : 0);
@@ -159,12 +160,17 @@ export function HistorySection(props: HistorySectionProps) {
             onDragStart={() => setDragging(folder.key)}
             onDragOver={(edge) => {
               if (dragging === null) return false;
+              // 拖到自己头上：不画插入线、不接放，避免松手后重排成"移到自身"的无效操作。
+              if (dragging === folder.key) {
+                if (drop !== null) setDrop(null);
+                return false;
+              }
               if (drop?.key !== folder.key || drop.edge !== edge) setDrop({ key: folder.key, edge });
               return true;
             }}
             onDrop={() => {
               const moving = props.folders.find((candidate) => candidate.key === dragging);
-              if (moving !== undefined && drop !== null)
+              if (moving !== undefined && drop !== null && moving.key !== drop.key)
                 props.onMoveFolder(moving, dropIndex(moving.key, drop.key, drop.edge));
               endDrag();
             }}

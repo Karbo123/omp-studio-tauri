@@ -439,6 +439,8 @@ export interface TaskState {
   todoPhases: TodoPhase[];
   /** 任务实际的工作目录（有 worktree 时是 worktree 根，否则是项目目录）；界面把工具参数里的绝对路径换成相对它的路径。 */
   cwd: string;
+  /** 当前会话文件（omp 回溯换文件后会变）；还没有落盘时为 null / 缺省。 */
+  sessionFile?: string | null;
   /** 任务 worktree 的分支（studio/<slug>）；没有 worktree 为 null。侧栏任务行据此画分支标记，不用逐行再请求 getTaskWorktree。 */
   worktreeBranch: string | null;
   /** 这一次 running 开始的时间戳（ms，主进程接收时间）；非 running/needs_you 时为 null。侧栏显示"已运行 N 分钟"。 */
@@ -603,6 +605,8 @@ export interface SessionTreeNode {
   /** AI Output 合并区间的第一条 / 最后一条助手消息条目 id；用户和分隔节点没有。 */
   firstEntryId?: string;
   lastEntryId?: string;
+  /** AI Output 覆盖的所有会话条目（助手消息、工具调用 / 结果）；活跃态和跨会话对齐用。 */
+  entryIds?: readonly string[];
   /** 压缩点（`compaction`）压缩前的 token 数；omp 没写时没有这个字段。 */
   tokensBefore?: number;
   /** omp 的 `/tree` 里给这个条目打的标签（`label` 条目，最后一次生效；清空 = 没有这个字段）。 */
@@ -683,6 +687,8 @@ export interface ProjectChatGraphSession {
   startedAt: number | null;
   /** 解析后的父会话 id（`parentSession` 是 id 或文件路径，找不到为 null）。 */
   parentId: string | null;
+  /** 会话被明确回溯到第一条消息之前（叶子为 null）：布局不要再把末尾节点兜底点亮。 */
+  rewoundToRoot?: boolean;
   lastTurn: "completed" | "error" | "aborted" | "interrupted" | "pending" | null;
 }
 
@@ -1597,7 +1603,7 @@ export interface StudioInvokeApi {
    * `entryId` 是会话条目 id（会话树面板的节点 `SessionTreeNode.entryId`），null 表示当前分支最后一条用户消息。
    * `mode`：`before-user` = 新任务的会话是这条消息之前的历史；`after-answer` = 到这条消息在当前分支上的回答为止（含回答）；
    * `at-entry` / `before-entry` = 包含 / 不包含目标 AI Output 或用户节点。
-   * 新任务用 `omp --fork=<原会话文件>` 起（omp 自己复制会话文件），需要时在新进程里用 `/tree` 移到分叉点；原任务不动。
+   * 新任务由 studio 按 `root → 分叉点` 裁剪出一份线性会话文件（`pruneSessionForFork`）后用 `--resume` 起；原任务不动。
    */
   forkTask(taskId: TaskId, entryId: string | null, mode: ForkMode): Promise<ForkResult>;
   /**

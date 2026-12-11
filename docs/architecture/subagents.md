@@ -17,8 +17,8 @@ studio 把 omp 的编辑器藏了、用自己的输入框，所以 Hub 开着时
 | 数据 | 来源 | 代码 |
 |---|---|---|
 | 列表（名字、类型、状态、模型、当前工具和意图、统计、`background` 徽章） | TSP 文档里的 `agent` 节点（规范 §7.6，公开契约）：task 工具卡片下的 `<卡片id>.<名字>`（omp 重排转录时卡片 id 会变，录制里先后是 `r.` / `t.` / `1a.`，父节点都是 `omp.tool.task`），按名字去重取更活的（运行 > 等待 > 空闲 / 挂起 > 结束）；状态取值 `pending / running / done / failed / aborted / idle / parked`。**被结束的子代理节点变 `aborted`，不会消失** | `shared/tsp/agent-hub.ts` 的 `listAgents`；渲染进程 `useTspDerived`，不需要 IPC |
-| 最终输出、对话记录 | 会话文件旁的同名目录 `<会话文件去掉 .jsonl>/<名字>.md` 和 `<名字>.jsonl`（omp 18.12.5 实测路径；格式同主会话，每行 `{type:"message", message}`）。只读，不写 `~/.omp` | `main/tsp/subagent-file.ts`，IPC `getTspSubagentRecord` |
-| 聚焦、插话、结束、恢复 | 只有 Agent Hub（`picker`）的动作：没有别的通道 | `main/tasks/tsp-hub-driver.ts`，IPC `focusTspSubagent` / `steerTspSubagent` / `killTspSubagent` / `reviveTspSubagent` |
+| 最终输出、对话记录 | 会话文件旁的同名目录 `<会话文件去掉 .jsonl>/<名字>.md` 和 `<名字>.jsonl`（omp 18.12.5 实测路径；格式同主会话，每行 `{type:"message", message}`）。只读，不写 `~/.omp` | `src-tauri/src/features/history/subagent.rs`，IPC `getTspSubagentRecord`。按候选会话文件读（当前 → `leftSessionFiles` → `forkFrom`）：omp 换会话文件时旧记录留在旧文件旁 |
+| 聚焦、插话、结束、恢复 | 只有 Agent Hub（`picker`）的动作：没有别的通道 | `src-tauri/src/tsp/commands.rs`（Hub 驱动）+ `src-tauri/src/tasks/runner.rs` / `pool.rs`，IPC `focusTspSubagent` / `steerTspSubagent` / `killTspSubagent` / `reviveTspSubagent` |
 
 **列表顺序 = 文档顺序**（surface 按打开顺序，surface 里深度优先；同名的留第一次出现的位置），不按节点表的插入顺序：omp 每次更新子代理卡片是把 `agent` 节点删了重新 `add`（实测 omp 18.12.6 `agent-progress.jsonl`：每个 `agent` 节点被重新 add 一百多次），节点在 Map 里就挪到表尾，按它排时两个运行中的子代理每秒对调几次，没选中时详情跟着第一行来回换（所有者定：杜绝这类问题，2026-11-10）。规则对所有按文档推导的界面数据都成立：遍历用 `shared/tsp/document.ts` 的 `treeNodes` / `liveSurfaces`，不直接迭代 `surface.nodes` / `doc.live`（`scripts/check.ts` 的 `node-map-order` 扫描拦着，顺序无关的用法登记在它的 `ALLOW` 里）；`test/tsp-tree-order.test.ts` 逐条回放 `fixtures/tsp/` 的全部录制，把节点表和 `doc.live` 按固定种子打乱插入顺序，各个推导的结果必须和原文档相同——新加推导函数时加进它的 `PROBES`。
 
@@ -26,7 +26,7 @@ studio 把 omp 的编辑器藏了、用自己的输入框，所以 Hub 开着时
 
 ### 界面
 
-面板（`AgentsPanel`，和文件面板同一栏、同时只开一个）：列表（`AgentRow`：状态点、名字、`后台` 标签、当前工具或任务第一句）→ **点一行 = 选中它、在列表下方看详情**（`AgentDetail`：名字 + 模型 + 进入对话 / 结束 / 恢复，统计格，任务说明原文 Markdown（`HubAgent.assignment`），最终输出、完整记录——工具卡片按顺序排，用的是 `conversation/ProcessDetails` / `ToolViews` 的精简版，不含 task / wait 卡），详情头部的"进入对话"才进这个子代理的对话（聚焦，见下面「聚焦」一节）→ 插话框（`SteerBox`，钉在面板底边）。没选过时详情是列表第一行（同 omp 的 Hub）；列表顺序稳定，所以它不会跳。输入框上方的药丸 `[👥 N | ⚡ N]` 左半段（运行中的子代理数，`countActiveAgents`）点击 = 打开 / 收起这个面板；顶栏文件按钮右边的子代理按钮（`AgentsToggle`，`topbar-agents`）也一样，而且一直在，子代理都结束、药丸左半段消失后仍能打开。驱动 Hub 期间面板顶部显示"正在切到 / 发给 / 结束 / 恢复 <名字>"，omp 的 Hub 一帧也不画。命令面板 `agents.cmd`、斜杠命令（`agents-slash.ts`）同样打开它。
+面板（`AgentsPanel`，和文件面板同一栏、同时只开一个）：列表（`AgentRow`：状态点、名字、`后台` 标签、当前工具或任务第一句）→ **点一行 = 选中它、在列表下方看详情**（`AgentDetail`：名字 + 模型 + 进入对话 / 结束 / 恢复，统计格，任务说明原文 Markdown（`HubAgent.assignment`），最终输出、完整记录——工具卡片按顺序排，用的是 `conversation/ProcessDetails` / `ToolViews` 的精简版，不含 task / wait 卡），详情头部的"进入对话"才进这个子代理的对话（聚焦，见下面「聚焦」一节）→ 插话框（`SteerBox`，钉在面板底边）。没选过时详情是列表第一行（同 omp 的 Hub）；列表顺序稳定，所以它不会跳。输入框上方的药丸 `[👥 N | ⚡ N]` 左半段（运行中的子代理数，`countActiveAgents`）点击 = 打开 / 收起这个面板；顶栏文件按钮右边的子代理按钮（`AgentsToggle`，`topbar-agents`）也一样，而且一直在，子代理都结束、药丸左半段消失后仍能打开。驱动 Hub 期间面板顶部显示"正在切到 / 发给 / 结束 / 恢复 <名字>"，omp 的 Hub 一帧也不画。命令面板 `agents.cmd`、斜杠命令（`agents-slash.ts`）同样打开它。列表把实时文档和历史合并（`mergeAgentHistory`）：文档完整（没聚焦到子代理、已经不是首帧）时，消失的实时项才算结束；文档本来就不完整时只补历史，保留 known 里运行中的状态，不把还在跑的子代理永久折成 `done`。状态点（`dotStatus`）：运行 / 等待 = 呼吸点，失败 = 红，被结束 = 虚线，挂起（`parked`）= 灰色空心，其余 = 空心。
 
 ### 实测：kill / revive（`fixtures/tsp/hub-kill.jsonl`，omp 18.12.5，`deepseek/deepseek-v4-flash`，S1Agents 录制，真实 omp、临时 agent 目录）
 
@@ -46,7 +46,7 @@ studio 把 omp 的编辑器藏了、用自己的输入框，所以 Hub 开着时
 - **同一进程**：回合结束后 `agent` 节点留在各自的 task 卡片下（`<卡片id>.<名字>`，`status:"done"`，统计齐全），两个回合的都在；没有子代理在跑时 hud 里没有 `agents.open`。omp 的 Hub（`/hub`）默认落在 Activity 页，Agents 页列出全部三个（`dot:"success"`，详情徽标叫 `idle`）。所以面板天然显示历史子代理，不用另读。
 - **任务说明**：`agent` 节点的 `task` 属性被压成一行（换行变空格，`# Target No files. # Change 1. …`）；带换行的原文在子节点 `<id>/0`（`k:"md"`，`role:"omp.task.assignment"`）。Hub 的 item `detail` 也是压平的一行。面板详情用原文（`HubAgent.assignment`），列表行用压平的那句。
 - **磁盘**：会话文件旁的同名目录里每个子代理一对 `<名字>.jsonl` + `<名字>.md`，不按回合分。子代理 `.jsonl` 第一条 user 消息是 `Complete assignment thoroughly:\n\n<原文>`，换行保留。
-- **`--resume` 之后**：旧 task 卡片重放出来是 `done`，卡下的 `agent` 节点却**一律是 `status:"pending"`**，没有 `model`，`stats` 只有 `took:0`（用量丢了），几秒后仍是 pending；omp 的 Hub 把它们列成 `dot:"muted"`、徽标 `parked`，`revive` 可用。所以 `listAgents` 把"卡片已结束（不是 pending / running）而节点还写着 pending / running"的子代理当作 `parked`；判断任务后台还有没有工作的 `hasRunningWork`（`shared/tsp/task-status.ts`）同样不算它们，否则恢复过、用过子代理的任务永远不能重开会话：不算运行中（药丸不亮、不能结束），可以恢复和插话。录制里（`hub-steer` / `hub-kill`）子代理在跑时卡片一直是 pending / running，不受影响。
+- **`--resume` 之后**：旧 task 卡片重放出来是 `done`，卡下的 `agent` 节点却**一律是 `status:"pending"`**，没有 `model`，`stats` 只有 `took:0`（用量丢了），几秒后仍是 pending；omp 的 Hub 把它们列成 `dot:"muted"`、徽标 `parked`，`revive` 可用。所以 `listAgents` 把"卡片已结束（不是 pending / running）而节点还写着 pending / running"的子代理当作 `parked`；判断任务后台还有没有工作的 `hasRunningWork`（`shared/tsp/task-status.ts`）同样不算它们，否则恢复过、用过子代理的任务永远不能重开会话：不算运行中（药丸不亮、不能结束），可以恢复和插话。录制里（`hub-steer` / `hub-kill`）子代理在跑时卡片一直是 pending / running，不受影响。**后台子代理例外**（omp 19.4 实测）：`task` 工具调用立刻返回（`Spawned N background agents`），卡片随即是 `done`，子代理却还在跑；所以还要求节点上没有任何活着的痕迹（`tool`、`tools` / `requests` / `tokens` / `age` 大于 0、`done` 完成度估计）才算 `parked`，否则后台子代理会被整批显示成已完成、没有进度环。挂起的状态点也从"已完成"的绿点里分出来（灰色空心）。
 
 ### 实测：完成度估计（`fixtures/tsp/agent-progress.jsonl`，omp 18.12.6，`deepseek/deepseek-v4-flash`，真实 omp、临时 agent 目录）
 
@@ -79,11 +79,11 @@ studio 把 omp 的编辑器藏了、用自己的输入框，所以 Hub 开着时
 ### 被唤醒的子代理：studio 看记录文件（issue #23）
 
 - **判定**（`shared/tsp/subagent-revival.ts` 的 `stepRevival`）：按条目推进"停着 / 在跑"。assistant 的 `stopReason` 是 `toolUse` → 在跑，别的值 → 停着；`yield` 成功返回 → 停着；user 消息 → 在跑；其余条目（`custom_message`、`custom`、其他工具结果）不改变状态。`irc:incoming` 本身不算：omp 19.0.1 的 irc-bridge 在接收方开着 plan mode 时只记下这条、不唤醒（`deliver()` 返回 `injected`，读的是 omp 二进制里的源码，没实测），按它算会一直显示在跑；代价是收到 IRC 到第一次工具调用之间（实测约 1.6 秒）还显示已完成。
-- **主进程**（`main/tsp/subagent-revival-watch.ts`，`TspRunner` 持有）：文档里状态是 `done` 的子代理（`TspDocScans.doneAgents`）从它变成 done 时的文件末尾起看，每秒 stat 一次，只读新增部分；在跑的放进 `TaskState.revivedSubagents`（名字 → 已读字节数）。节点不再是 done、进程退出、换会话时丢掉。集合不空时 `restartable` 为假、回溯和分叉拒绝，和有子代理节点在跑时一样。
-- **不用 `fs.watch`**：omp 一直开着记录文件的句柄往里追加，Windows 上目录监视收不到（2026-11-20 实测：Node 开着句柄追加 6 次，`fs.watch` 0 个事件，`stat` 的大小是对的；真实 omp 下用 `fs.watch` 一次也没认出来）。
+- **主进程**（`src-tauri/src/tsp/subagent_revival.rs`，`TspRunner` 持有）：文档里状态是 `done` 的子代理（`TspDocScans.doneAgents`）从它变成 done 时的文件末尾起看，每秒 stat 一次，只读新增部分；在跑的放进 `TaskState.revivedSubagents`（名字 → 已读字节数）。记录按 `candidate_session_files()` 找（当前 → `leftSessionFiles` → `forkFrom`，第一个存在的 `<名字>.jsonl`），omp 换会话文件时旧记录留在旧文件旁。节点不再是 done、进程退出、候选列表变了时丢掉。集合不空时 `restartable` 为假、回溯和分叉拒绝，和有子代理节点在跑时一样。
+- **不用目录监视**：omp 一直开着记录文件的句柄往里追加，Windows 上目录监视收不到（2026-11-20 实测：另一个进程开着句柄追加 6 次，0 个事件，`stat` 的大小是对的；真实 omp 下用目录监视一次也没认出来）。所以每轮用 `std::fs::metadata` 看大小；终态且长时间没长的条目退避到每 10 轮看一次。
 - **渲染进程**：`withRevived` 把这些 done 的子代理改成 `running`、填上 `revived`；列表行显示"运行中"、不显示用时（omp 给的还是上一轮的，`agentElapsed` 为 null），统计格照旧显示 omp 给的累计值；记录和 Activity 页的重读键带上 `revived`，每写一点就重读。👥 计数加上集合里的个数。进入对话、插话、结束、恢复按 omp 那边的状态（`hubStatus`，即 done）判断，不提供：这几样要经过 omp 的 Hub，它对被唤醒的子代理怎么处理没测过。
-- **限制**：被唤醒的这一轮中途停下、没写出结束的消息而进程还活着时，会一直显示运行中，直到进程退出。只对 `done` 的子代理看文件：`aborted` / `failed` 的不看（被结束的记录末尾常是没有结果的工具调用）；`--resume` 之后旧子代理是 `parked`，重开过的会话里再唤醒它们认不出来。每个 done 的子代理每秒 stat 一次，进程活着就一直看。
-- **测试**：`test/tsp-subagent-revival.test.ts`（判定）；`test/task-tsp.test.ts` "已完成的子代理被 IRC 唤醒"（回放 `task` 录制，开着句柄往 `FixOps.jsonl` 追加：进出集合、能否重开）；`test/agent-model.test.ts`（`withRevived`、用时）；e2e `test/e2e/tsp.e2e.ts` "子代理被 IRC 唤醒"（行状态、用时、👥、重开按钮、没有进入对话 / 结束 / 插话）。
+- **限制**：被唤醒的这一轮中途停下、没写出结束的消息而进程还活着时，会一直显示运行中，直到进程退出。只对 `done` 的子代理看文件：`aborted` / `failed` 的不看（被结束的记录末尾常是没有结果的工具调用）；`--resume` 之后旧子代理是 `parked`，重开过的会话里再唤醒它们认不出来。每个 done 的子代理每秒看一次，进程活着就一直看（终态且长时间没长的条目退避到每 10 轮）。
+- **测试**：`src-tauri/src/tsp/subagent_revival.rs` 的单测（判定、候选文件选择、退避）；`src-tauri/src/features/history/subagent.rs`（候选回退、空记录 / 确定性错误 / 只有 `.md`）；`test/agent-model.test.ts`（`withRevived`、用时）；`test/agents-history.test.ts`（合并历史、`authoritative`）。
 
 ### 实测：退出聚焦（真实 omp，一次性探针，未存为 fixture）
 

@@ -4,7 +4,7 @@ import { useCallback, useState, type ReactNode } from "react";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import type { Project, SessionSummary, TaskId, TaskState } from "../../../../shared/ipc.ts";
 import { sessionTitle } from "../../../../shared/ui/sidebar-model.ts";
-import { Branch, Close, Folder, Trash } from "../../icons.tsx";
+import { Branch, ChatGraph, Close, Folder, Trash } from "../../icons.tsx";
 import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
 import { cleanupOrphans } from "../git/git-actions.ts";
 import { refreshProjects } from "./projects-store.ts";
@@ -25,9 +25,17 @@ interface MenusOptions {
   onRename(task: TaskState): void;
   /** 从任务菜单打开项目级 Chat Graph。 */
   onOpenChatGraph(task: TaskState): void;
+  /** 从历史会话菜单打开项目级 Chat Graph。 */
+  onOpenChatGraphSession(session: SessionSummary): void;
 }
 
-export function useSidebarMenus({ t, selectedTaskId, onRename, onOpenChatGraph }: MenusOptions): {
+export function useSidebarMenus({
+  t,
+  selectedTaskId,
+  onRename,
+  onOpenChatGraph,
+  onOpenChatGraphSession,
+}: MenusOptions): {
   menu: ReactNode;
   openTaskMenu(task: TaskState, anchor: MenuAnchor): void;
   openSessionMenu(session: SessionSummary, anchor: MenuAnchor): void;
@@ -51,8 +59,15 @@ export function useSidebarMenus({ t, selectedTaskId, onRename, onOpenChatGraph }
     });
 
   // 历史会话（终端里开的、归档过的任务的）：没归档的可以归档；都可以删除（删除确认框，经 omp 的 `/delete`）。
-  // 归档了的从"已归档"点开就恢复，菜单里只有删除。
+  // 归档了的从"已归档"点开就恢复,菜单里只有 Chat Graph 和删除。
   const openSessionMenu = (session: SessionSummary, anchor: MenuAnchor) => {
+    const graph: MenuEntry = {
+      id: "chatGraph",
+      label: t("sidebar.chatGraph"),
+      icon: <ChatGraph />,
+      testId: "session-menu-chat-graph",
+      onSelect: () => onOpenChatGraphSession(session),
+    };
     const remove: MenuEntry = {
       id: "delete",
       label: t("task.delete"),
@@ -65,8 +80,10 @@ export function useSidebarMenus({ t, selectedTaskId, onRename, onOpenChatGraph }
       anchor,
       label: t("task.more"),
       items: session.archived
-        ? [remove]
+        ? [graph, { kind: "separator", id: "sep-graph" }, remove]
         : [
+            graph,
+            { kind: "separator", id: "sep-graph" },
             {
               id: "archive",
               label: t("task.archive"),

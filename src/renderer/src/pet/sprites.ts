@@ -22,7 +22,11 @@ export interface SpriteMeta {
   head: { x: number; y: number };
 }
 
-const urls = import.meta.glob<string>("./sprites/*/*.png", { query: "?url", import: "default", eager: true });
+const urls = import.meta.glob<string>("./sprites/*/*.png", {
+  query: "?no-inline",
+  import: "default",
+  eager: true,
+});
 
 function spriteName(stage: Stage, branch: Branch | null): SpriteName {
   if (stage === "egg" || stage === "baby" || stage === "child" || stage === "teen") return stage;

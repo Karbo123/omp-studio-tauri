@@ -130,7 +130,7 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
     );
   };
 
-  const fork = (node: SessionTreeNode, include = true) => {
+  const fork = (node: SessionTreeNode, include: boolean) => {
     if (busy || !idle || !actionable(node)) return;
     setForking(true);
     forkFromNode(taskId, node.entryId, node.kind, include).then(closeSessionTree, (error: unknown) => {
@@ -197,7 +197,11 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
       case "Enter": {
         if (event.nativeEvent.isComposing) return;
         event.preventDefault();
-        if (target) (event.shiftKey ? fork : pick)(target);
+        if (target === undefined) return;
+        // Shift+Enter 分叉：AI 节点默认连这条回答一起要，User 节点只能回到它之前。
+        // Enter 回溯同一口径：User 节点回到它之前并把原文放回输入框，AI 节点停在回答之后。
+        if (event.shiftKey) fork(target, target.kind === "assistant");
+        else pick(target, target.kind === "assistant");
         return;
       }
       case "L":
@@ -219,24 +223,79 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
   /** 行尾 ⋯ / 右键共用的操作菜单：回溯、分叉、标签、复制完整消息。 */
   const menuItems = (node: SessionTreeNode): MenuEntry[] => {
     const actionableNode = actionable(node);
+    // User 节点只有"回到这条消息之前"一种分叉：omp 的 /tree 没有 leaf=user 入口，
+    // "含此条消息"会落到下一条助手消息上，把 AI 回答带进新会话。
+    const forkItems: MenuEntry[] = !actionableNode
+      ? []
+      : node.kind === "user"
+        ? [
+            {
+              id: "fork",
+              label: t("tree.forkUser"),
+              note: t("tree.forkUserTip"),
+              icon: <Branch size={14} />,
+              testId: "session-tree-fork",
+              disabledReason: idle ? undefined : t("tree.forkBusy"),
+              onSelect: () => fork(node, false),
+            },
+          ]
+        : [
+            {
+              id: "fork",
+              label: t("tree.menuForkInclude"),
+              note: t("tree.forkIncludeTip"),
+              icon: <Branch size={14} />,
+              testId: "session-tree-fork-include",
+              disabledReason: idle ? undefined : t("tree.forkBusy"),
+              onSelect: () => fork(node, true),
+            },
+            {
+              id: "fork-exclude",
+              label: t("tree.menuForkExclude"),
+              note: t("tree.forkExcludeTip"),
+              testId: "session-tree-fork-exclude",
+              disabledReason: idle ? undefined : t("tree.forkBusy"),
+              onSelect: () => fork(node, false),
+            },
+          ];
+    const rewindItems: MenuEntry[] = !actionableNode
+      ? [
+          {
+            id: "rewind",
+            label: t("tree.rewindUser"),
+            note: t("tree.rewindUserOnly"),
+            icon: <Rewind size={14} />,
+            testId: "session-tree-rewind",
+            disabledReason: t("tree.rewindUserOnly"),
+            onSelect: () => undefined,
+          },
+        ]
+      : node.kind === "user"
+        ? [
+            // User 节点只有“回到此消息之前”：含此条消息会落到下一条助手消息上，把 AI 回答带回来。
+            {
+              id: "rewind",
+              label: t("tree.rewindUser"),
+              note: t("tree.rewindUserTip"),
+              icon: <Rewind size={14} />,
+              testId: "session-tree-rewind",
+              disabledReason: busy ? t("tree.rewindBusy") : undefined,
+              onSelect: () => pick(node, false),
+            },
+          ]
+        : [
+            {
+              id: "rewind",
+              label: t("tree.menuRewindInclude"),
+              note: t("tree.rewindIncludeTip"),
+              icon: <Rewind size={14} />,
+              testId: "session-tree-rewind-include",
+              disabledReason: busy ? t("tree.rewindBusy") : undefined,
+              onSelect: () => pick(node, true),
+            },
+          ];
     return [
-      {
-        id: "rewind",
-        label: t("tree.menuRewindInclude"),
-        note: t("tree.rewindIncludeTip"),
-        icon: <Rewind size={14} />,
-        testId: "session-tree-rewind-include",
-        disabledReason: actionableNode ? (busy ? t("tree.rewindBusy") : undefined) : t("tree.rewindUserOnly"),
-        onSelect: () => pick(node, true),
-      },
-      {
-        id: "rewind-exclude",
-        label: t("tree.menuRewindExclude"),
-        note: t("tree.rewindExcludeTip"),
-        testId: "session-tree-rewind-exclude",
-        disabledReason: actionableNode ? (busy ? t("tree.rewindBusy") : undefined) : t("tree.rewindUserOnly"),
-        onSelect: () => pick(node, false),
-      },
+      ...rewindItems,
       {
         id: "jump",
         label: t("tree.jumpToMessage"),
@@ -246,24 +305,8 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
         onSelect: () => jump(node),
       },
       { kind: "separator", id: "sep-rewind" },
-      {
-        id: "fork",
-        label: t("tree.menuForkInclude"),
-        note: t("tree.forkIncludeTip"),
-        icon: <Branch size={14} />,
-        testId: "session-tree-fork-include",
-        disabledReason: actionableNode ? (idle ? undefined : t("tree.forkBusy")) : t("tree.forkUserOnly"),
-        onSelect: () => fork(node, true),
-      },
-      {
-        id: "fork-exclude",
-        label: t("tree.menuForkExclude"),
-        note: t("tree.forkExcludeTip"),
-        testId: "session-tree-fork-exclude",
-        disabledReason: actionableNode ? (idle ? undefined : t("tree.forkBusy")) : t("tree.forkUserOnly"),
-        onSelect: () => fork(node, false),
-      },
-      { kind: "separator", id: "sep-fork" },
+      ...forkItems,
+      ...(forkItems.length > 0 ? [{ kind: "separator" as const, id: "sep-fork" }] : []),
       {
         id: "label",
         label: node.label === undefined ? t("tree.addLabel") : t("tree.editLabel"),

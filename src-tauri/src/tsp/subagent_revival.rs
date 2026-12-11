@@ -7,12 +7,16 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
 /// 多久看一次记录文件。
 const POLL: Duration = Duration::from_secs(1);
+/// 长时间没有增长、状态又是 idle 的 done 子代理：放慢到这么久看一次。
+const IDLE_POLL: Duration = Duration::from_secs(5);
+/// 多久没有增长才算「长时间」：覆盖一轮慢工具结束后的尾巴。
+const IDLE_BACKOFF_AFTER: Duration = Duration::from_secs(120);
 /// 一次最多读多少新增字节；超过时跳到末尾这么多、丢掉开头那半行（一条工具结果再大，末尾也足够判断）。
 const READ_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -111,11 +115,16 @@ struct Tracked {
     state: RevivalState,
     /// 上一次读失败的原因：同样的错误每秒都会再来，只记一次。
     last_error: Option<String>,
+    /// 最后一次看到文件增长 / 状态变化的时间：idle 久了就退避。
+    last_growth_at: Instant,
+    /// 上一次真正 stat 的时间。
+    last_poll_at: Option<Instant>,
 }
 
 #[derive(Default)]
 struct WatchState {
-    session_file: Option<String>,
+    /// 候选会话文件列表的 key（`\n` 连接）：变了就丢掉全部 tracked。
+    session_key: String,
     tracked: BTreeMap<String, Tracked>,
     running: BTreeMap<String, u64>,
 }
@@ -162,38 +171,11 @@ impl SubagentRevivalWatch {
     }
 
     /// 文档变了：`done` 是现在文档里状态为 done 的子代理名。新出现的从文件末尾开始盯，不再是 done 的丢掉。
-    pub fn sync(&self, session_file: Option<&str>, done: &HashSet<String>) {
+    /// `files` 是候选列表（当前会话 + 回溯前 + fork 父会话）：omp 换会话文件时旧记录留在旧文件旁，
+    /// 优先当前会话，当前没有文件时回退到历史里实际存在的那个。
+    pub fn sync(&self, files: &[String], done: &HashSet<String>) {
         let mut state = self.lock();
-        if state.session_file.as_deref() != session_file {
-            state.tracked.clear();
-            state.session_file = session_file.map(str::to_owned);
-        }
-        state.tracked.retain(|name, _| done.contains(name));
-        if let Some(session_file) = session_file {
-            for name in done {
-                if state.tracked.contains_key(name) {
-                    continue;
-                }
-                let Some(file) = subagent_jsonl_path(session_file, name) else {
-                    continue;
-                };
-                // 变 done 那一刻的文件末尾是停着的：之后只读新增的部分（stat 失败 = 还没有文件，从头读）。
-                let offset = std::fs::metadata(&file)
-                    .map(|metadata| metadata.len())
-                    .unwrap_or(0);
-                state.tracked.insert(
-                    name.clone(),
-                    Tracked {
-                        file,
-                        offset: Some(offset),
-                        partial: String::new(),
-                        state: RevivalState::Idle,
-                        last_error: None,
-                    },
-                );
-            }
-        }
-        let changed = publish_locked(&mut state);
+        let changed = sync_locked(&mut state, files, done, Instant::now());
         drop(state);
         self.shared.wake.notify_all();
         if changed {
@@ -205,7 +187,6 @@ impl SubagentRevivalWatch {
     pub fn reset(&self) {
         let mut state = self.lock();
         state.tracked.clear();
-        state.session_file = None;
         let changed = publish_locked(&mut state);
         drop(state);
         self.shared.wake.notify_all();
@@ -219,6 +200,85 @@ impl SubagentRevivalWatch {
             .state
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+}
+
+/// 候选列表里第一个实际存在的记录文件；都不存在时用第一个可拼出的路径（还没有文件，从头读）。
+fn candidate_file(files: &[String], name: &str) -> Option<PathBuf> {
+    let mut first = None;
+    for session_file in files {
+        let Some(path) = subagent_jsonl_path(session_file, name) else {
+            continue;
+        };
+        if first.is_none() {
+            first = Some(path.clone());
+        }
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    first
+}
+
+/// 文档变了：`done` 现在是 done 的子代理名。候选列表变了就整个重来；新出现的从文件末尾开始盯。
+fn sync_locked(
+    state: &mut WatchState,
+    files: &[String],
+    done: &HashSet<String>,
+    now: Instant,
+) -> bool {
+    let key = files.join("\n");
+    if key != state.session_key {
+        state.session_key = key;
+        state.tracked.clear();
+    }
+    state.tracked.retain(|name, _| done.contains(name));
+    for name in done {
+        if state.tracked.contains_key(name) {
+            continue;
+        }
+        let Some(file) = candidate_file(files, name) else {
+            continue;
+        };
+        // 变 done 那一刻的文件末尾是停着的：之后只读新增的部分（stat 失败 = 还没有文件，从头读）。
+        let offset = std::fs::metadata(&file)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        state.tracked.insert(
+            name.clone(),
+            Tracked {
+                file,
+                offset: Some(offset),
+                partial: String::new(),
+                state: RevivalState::Idle,
+                last_error: None,
+                last_growth_at: now,
+                last_poll_at: None,
+            },
+        );
+    }
+    publish_locked(state)
+}
+
+/// idle 且长时间没有增长时放慢到 5 秒一次。
+fn back_off(state: RevivalState, since_growth: Duration, since_poll: Duration) -> bool {
+    state == RevivalState::Idle && since_growth > IDLE_BACKOFF_AFTER && since_poll < IDLE_POLL
+}
+
+/// 这一轮该不该 stat。
+fn poll_due(
+    state: RevivalState,
+    last_growth_at: Instant,
+    last_poll_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    match last_poll_at {
+        None => true,
+        Some(last) => !back_off(
+            state,
+            now.duration_since(last_growth_at),
+            now.duration_since(last),
+        ),
     }
 }
 
@@ -252,7 +312,7 @@ fn poll_loop(shared: Weak<Shared>) {
             return;
         };
         let jobs: Vec<(String, ReadJob)> = {
-            let state = shared
+            let mut state = shared
                 .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
@@ -264,22 +324,35 @@ fn poll_loop(shared: Weak<Shared>) {
                     .unwrap_or_else(|poison| poison.into_inner());
                 continue;
             }
-            state
-                .tracked
-                .iter()
-                .map(|(name, tracked)| {
-                    (
-                        name.clone(),
-                        ReadJob {
-                            file: tracked.file.clone(),
-                            offset: tracked.offset,
-                            partial: tracked.partial.clone(),
-                            state: tracked.state,
-                        },
-                    )
-                })
-                .collect()
+            let now = Instant::now();
+            let mut jobs = Vec::new();
+            for (name, tracked) in state.tracked.iter_mut() {
+                if !poll_due(
+                    tracked.state,
+                    tracked.last_growth_at,
+                    tracked.last_poll_at,
+                    now,
+                ) {
+                    continue;
+                }
+                tracked.last_poll_at = Some(now);
+                jobs.push((
+                    name.clone(),
+                    ReadJob {
+                        file: tracked.file.clone(),
+                        offset: tracked.offset,
+                        partial: tracked.partial.clone(),
+                        state: tracked.state,
+                    },
+                ));
+            }
+            jobs
         };
+        if jobs.is_empty() {
+            // 都在 idle 退避里：一秒后再看谁该 stat。
+            std::thread::sleep(POLL);
+            continue;
+        }
         std::thread::sleep(POLL);
         let mut changed = false;
         for (name, job) in jobs {
@@ -291,8 +364,18 @@ fn poll_loop(shared: Weak<Shared>) {
             let Some(tracked) = state.tracked.get_mut(&name) else {
                 continue;
             };
+            // sleep 期间 sync 换了会话 / 重建了条目：这次读到的旧文件结果不能套到新条目上。
+            if tracked.file != job.file
+                || tracked.offset != job.offset
+                || tracked.state != job.state
+            {
+                continue;
+            }
             match outcome {
                 Ok(Some(next)) => {
+                    if tracked.offset != Some(next.offset) || tracked.state != next.state {
+                        tracked.last_growth_at = Instant::now();
+                    }
                     tracked.offset = Some(next.offset);
                     tracked.partial = next.partial;
                     tracked.state = next.state;
@@ -392,6 +475,8 @@ fn read_job(job: &ReadJob) -> Result<Option<ReadOutcome>, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::HashSet;
+    use std::time::Instant;
 
     #[test]
     fn scans_running_and_idle_turns() {
@@ -435,5 +520,102 @@ mod tests {
         assert!(subagent_jsonl_path("C:/s/session.jsonl", "Agent").is_some());
         assert!(subagent_jsonl_path("C:/s/session", "Agent").is_none());
         assert!(subagent_jsonl_path("C:/s/session.jsonl", "../x").is_none());
+    }
+
+    #[test]
+    fn picks_the_first_existing_record_among_candidates() {
+        let dir = std::env::temp_dir().join(format!("omp-studio-revival-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let current = dir.join("current.jsonl");
+        let left = dir.join("left.jsonl");
+        let fork = dir.join("fork.jsonl");
+        let left_record = dir.join("left").join("Agent.jsonl");
+        std::fs::create_dir_all(left_record.parent().unwrap()).unwrap();
+        std::fs::write(&left_record, "left").unwrap();
+        std::fs::create_dir_all(dir.join("fork")).unwrap();
+        std::fs::write(dir.join("fork").join("Agent.jsonl"), "fork").unwrap();
+        let files: Vec<String> = [&current, &left, &fork]
+            .into_iter()
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect();
+
+        // 当前会话没有记录：用回溯前那个实际存在的文件。
+        assert_eq!(candidate_file(&files, "Agent"), Some(left_record.clone()));
+        // 都不存在：用第一个能拼出的路径（文件还没写，从头读）。
+        assert_eq!(
+            candidate_file(&files[..1], "Agent"),
+            Some(dir.join("current").join("Agent.jsonl"))
+        );
+        assert_eq!(candidate_file(&files, "../x"), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resets_only_when_the_candidate_list_changes() {
+        let dir =
+            std::env::temp_dir().join(format!("omp-studio-revival-sync-{}", uuid::Uuid::new_v4()));
+        let current = dir.join("current.jsonl");
+        let left = dir.join("left.jsonl");
+        let left_record = dir.join("left").join("Agent.jsonl");
+        let fork_record = dir.join("fork").join("Agent.jsonl");
+        std::fs::create_dir_all(left_record.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(fork_record.parent().unwrap()).unwrap();
+        std::fs::write(&left_record, "abc").unwrap();
+        std::fs::write(&fork_record, "abcdef").unwrap();
+
+        let files: Vec<String> = [&current, &left]
+            .into_iter()
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect();
+        let fork: Vec<String> = vec![dir.join("fork.jsonl").to_string_lossy().into_owned()];
+        let done: HashSet<String> = ["Agent".to_string()].into_iter().collect();
+        let now = Instant::now();
+        let mut state = WatchState::default();
+
+        sync_locked(&mut state, &files, &done, now);
+        let tracked = state.tracked.get("Agent").unwrap();
+        assert_eq!(tracked.file, left_record);
+        assert_eq!(tracked.offset, Some(3));
+        assert_eq!(tracked.last_poll_at, None);
+
+        // 候选列表没变：保留已读位置，不重新从末尾开始。
+        std::fs::write(&left_record, "abcdef").unwrap();
+        sync_locked(&mut state, &files, &done, now + Duration::from_secs(1));
+        assert_eq!(state.tracked["Agent"].offset, Some(3));
+
+        // 列表变了（回溯换了文件）：重新盯新候选的文件末尾。
+        sync_locked(&mut state, &fork, &done, now + Duration::from_secs(2));
+        let tracked = state.tracked.get("Agent").unwrap();
+        assert_eq!(tracked.file, fork_record);
+        assert_eq!(tracked.offset, Some(6));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn backs_off_only_after_idle_without_growth() {
+        // 每秒轮询时：idle 且 120 秒没增长才放慢到 5 秒；其余每秒都看。
+        assert!(back_off(
+            RevivalState::Idle,
+            Duration::from_secs(130),
+            Duration::from_secs(1)
+        ));
+        assert!(!back_off(
+            RevivalState::Idle,
+            Duration::from_secs(130),
+            Duration::from_secs(5)
+        ));
+        assert!(!back_off(
+            RevivalState::Idle,
+            Duration::from_secs(10),
+            Duration::from_secs(1)
+        ));
+        assert!(!back_off(
+            RevivalState::Running,
+            Duration::from_secs(130),
+            Duration::from_secs(1)
+        ));
+        let now = Instant::now();
+        assert!(poll_due(RevivalState::Idle, now, None, now));
+        assert!(poll_due(RevivalState::Idle, now, Some(now), now));
     }
 }

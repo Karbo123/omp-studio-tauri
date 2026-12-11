@@ -11,8 +11,18 @@ const seen = new Map<TaskId, Map<string, HubAgent>>();
 
 const isActive = (agent: HubAgent): boolean => agent.status === "running" || agent.status === "pending";
 
-/** 合并实时列表和历史：先实时项（新数据），再消失的历史项。 */
-export function mergeAgentHistory(taskId: TaskId, live: readonly HubAgent[]): HubAgent[] {
+/** 任务移除时清掉它的历史，别让 `seen` 随任务数一直涨。 */
+export function clearAgentHistory(taskId: TaskId): void {
+  seen.delete(taskId);
+}
+
+/**
+ * 合并实时列表和历史：先实时项（新数据），再消失的历史项。
+ *
+ * `authoritative = false` 用于实时列表本来就不完整的时候（omp 聚焦到某个子代理、首帧还没拿到文档）：
+ * 这时「不在 live 里」不代表子代理结束了，保留 known 里的原始状态，别把还在跑的永久折成 done。
+ */
+export function mergeAgentHistory(taskId: TaskId, live: readonly HubAgent[], authoritative = true): HubAgent[] {
   let known = seen.get(taskId);
   if (known === undefined) {
     known = new Map();
@@ -26,7 +36,9 @@ export function mergeAgentHistory(taskId: TaskId, live: readonly HubAgent[]): Hu
   const merged = [...live];
   for (const [name, agent] of known) {
     if (liveNames.has(name)) continue;
-    if (isActive(agent)) {
+    if (!authoritative) {
+      merged.push(agent);
+    } else if (isActive(agent)) {
       const done: HubAgent = { ...agent, status: "done" };
       known.set(name, done);
       merged.push(done);

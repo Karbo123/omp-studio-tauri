@@ -77,9 +77,8 @@ export function AgentsTimeline({
           ...record,
           running: isAgentActive(byName.get(record.name)?.status ?? "done"),
         })),
-        now,
       ),
-    [records, byName, now],
+    [records, byName],
   );
 
   const root = useRef<HTMLDivElement>(null);
@@ -97,9 +96,10 @@ export function AgentsTimeline({
   const narrow = width > 0 && width < NARROW_PX;
   const nameWidth = narrow ? NAME_NARROW_PX : NAME_PX;
   const trackWidth = Math.max(0, width - nameWidth - GAP_PX);
-  const duration = Math.max(timeline.end - timeline.start, 1000);
+  const timelineEnd = timeline.live ? Math.max(timeline.end, now) : timeline.end;
+  const duration = Math.max(timelineEnd - timeline.start, 1000);
   const ticks = timelineTicks(duration, Math.max(1, Math.floor(trackWidth / TICK_MIN_PX)));
-  const nowAt = (timeline.end - timeline.start) / duration;
+  const nowAt = (timelineEnd - timeline.start) / duration;
   const hasSpans = timeline.lanes.some((lane) => lane.spans.length > 0);
   // "现在"的刻度离哪个刻度太近就不写那个刻度（两段字叠在一起）。
   const crowded = (at: number) => timeline.live && Math.abs(at / duration - nowAt) * trackWidth < TICK_MIN_PX * 0.6;
@@ -130,7 +130,7 @@ export function AgentsTimeline({
                   )}
                   {timeline.live && (
                     <span className="agents-tl-tick" data-now="" style={{ left: percent(nowAt) }}>
-                      {formatElapsed(timeline.end - timeline.start, "seconds")}
+                      {formatElapsed(timelineEnd - timeline.start, "seconds")}
                     </span>
                   )}
                 </span>
@@ -138,7 +138,7 @@ export function AgentsTimeline({
               <ul className="agents-tl-lanes" aria-label={t("agents.timelineList")}>
                 {timeline.lanes.map((lane) => {
                   const agent = byName.get(lane.name);
-                  const end = laneEnd(lane, now);
+                  const end = laneEnd(lane, timelineEnd);
                   const took = lane.start === null || end === null ? null : formatElapsed(end - lane.start);
                   const cost =
                     !narrow && agent !== undefined && agent.stats.cost !== null ? formatCost(agent.stats.cost) : null;
@@ -175,7 +175,7 @@ export function AgentsTimeline({
                           {timeline.live && <span className="agents-tl-now" style={{ left: percent(nowAt) }} />}
                           {lane.spans.map((span) => {
                             const from = (span.t0 - timeline.start) / duration;
-                            const size = ((span.t1 ?? now) - span.t0) / duration;
+                            const size = ((span.t1 ?? timelineEnd) - span.t0) / duration;
                             return (
                               <span
                                 key={span.id}
@@ -183,7 +183,7 @@ export function AgentsTimeline({
                                 data-testid="agents-timeline-span"
                                 data-state={span.state}
                                 data-tool={span.tool ?? undefined}
-                                title={spanTitle(t, span, timeline.start, now)}
+                                title={spanTitle(t, span, timeline.start, timelineEnd)}
                                 style={
                                   {
                                     left: percent(from),

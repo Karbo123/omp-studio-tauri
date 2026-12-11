@@ -20,6 +20,7 @@ import { showTspMenu, type TspMenuEntry } from "./menu-store.ts";
 import { contextEntries } from "./nodes/menu-model.ts";
 import { watchOutside } from "./outside-actions.ts";
 import { isRecord } from "../../../../shared/type-guards.ts";
+import { splitPathSelector, type PathSelector } from "../../../../shared/path-links.ts";
 
 /** 节点自己才知道怎么做的内置动作（折叠、放大）。 */
 export interface OwnActions {
@@ -56,11 +57,16 @@ function nodeText(node: DocNode, ctx: Pick<TspContext, "taskId" | "sf">): string
     .join(" ");
 }
 
-/** 去掉 file:// 前缀和 `:12`、`#L3` 之类的位置后缀，得到可交给文件预览的路径。 */
-function hrefToPath(href: string): string {
+/** 去掉 file:// 前缀并拆出 `:12`、`:1-80:raw`、`#L3` 之类的位置后缀；路径交给文件预览，行号用来定位。 */
+function hrefToPath(href: string): { path: string; selector: PathSelector | null } {
   let path = href;
   if (/^file:\/\//i.test(path)) {
-    path = decodeURIComponent(path.replace(/^file:\/\//i, ""));
+    try {
+      path = decodeURIComponent(path.replace(/^file:\/\//i, ""));
+    } catch {
+      // 非法 % 编码：保持原样，交给后面的路径处理。
+      path = path.replace(/^file:\/\//i, "");
+    }
     if (/^\/[A-Za-z]:/.test(path)) path = path.slice(1);
   } else {
     try {
@@ -69,7 +75,7 @@ function hrefToPath(href: string): string {
       // 不是 %XX 编码，原样用。
     }
   }
-  return path.replace(/#L\d+(?:-L?\d+)?$/, "").replace(/:\d+(?:[:-]\d+)?$/, "");
+  return splitPathSelector(path);
 }
 
 /** 本地文件链接复用预览的路径解码；网页、内部 URI 和网络共享保留原右键行为。 */
@@ -77,7 +83,7 @@ export function showHrefContextMenu(event: MouseEvent, href: string, ctx: Pick<T
   if (/^file:\/\/(?!\/|[a-z]:)/i.test(href)) return;
   let path: string;
   try {
-    path = hrefToPath(href);
+    path = hrefToPath(href).path;
   } catch (error) {
     reportErrorNow(error);
     return;
@@ -92,7 +98,8 @@ export function openHref(href: string, ctx: Pick<TspContext, "taskId">): void {
     window.studio.openExternal(href).catch((error: unknown) => reportErrorNow(error));
     return;
   }
-  openFilePreview(ctx.taskId, hrefToPath(href));
+  const { path, selector } = hrefToPath(href);
+  openFilePreview(ctx.taskId, path, selector ?? undefined);
 }
 
 /**
@@ -101,7 +108,7 @@ export function openHref(href: string, ctx: Pick<TspContext, "taskId">): void {
  * 不是图片、不存在、太大返回 null；目录外仍拒绝，不自动弹授权。不在这里拼路径去加载，绕不过主进程的校验。
  */
 export async function loadImageHref(href: string, ctx: Pick<TspContext, "taskId">): Promise<string | null> {
-  const file = await window.studio.readPreviewFile({ kind: "task", taskId: ctx.taskId }, hrefToPath(href));
+  const file = await window.studio.readPreviewFile({ kind: "task", taskId: ctx.taskId }, hrefToPath(href).path);
   return file.kind === "image" ? (file.imageUrl ?? null) : null;
 }
 

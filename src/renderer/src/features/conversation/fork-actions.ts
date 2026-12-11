@@ -1,6 +1,6 @@
 // 分叉和回溯（docs/architecture/session-tree.md）：调主进程，再把那条用户消息的文字放进输入框让用户改了重发。
 // 失败时抛出，由调用方报错（斜杠命令由 sendDraft 报错并把草稿放回，会话树面板弹 toast）。
-import type { TaskId } from "../../../../shared/ipc.ts";
+import type { ForkMode, TaskId } from "../../../../shared/ipc.ts";
 import { answerTurnFromEnd, userCardFromEnd } from "../../../../shared/tsp/session-tree.ts";
 import { selectTask } from "../../store/index.ts";
 import { appendToDraft } from "../composer/draft-store.ts";
@@ -72,7 +72,9 @@ export async function forkFromNode(
   kind: "user" | "assistant",
   include: boolean,
 ): Promise<void> {
-  const mode = kind === "user" ? (include ? "at-entry" : "before-user") : include ? "at-entry" : "before-entry";
+  // User 节点永远只回到这条消息之前：omp 的 /tree 没有 leaf=user 的入口，"包含"会落到下一条助手消息上，
+  // 把这一轮的 AI 回答带进新会话。需要回答时从 AI Output 节点分叉。
+  const mode: ForkMode = kind === "user" ? "before-user" : include ? "at-entry" : "before-entry";
   const { task, text } = await window.studio.forkTask(taskId, entryId, mode);
   if (text !== "") appendToDraft(task.id, [{ text }]);
   await selectTask(task.id);

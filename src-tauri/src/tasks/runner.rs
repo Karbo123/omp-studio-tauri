@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
-use crate::features::history::session_tree::{AnswerTarget, LeafOverride};
+use crate::features::history::session_tree::LeafOverride;
 use crate::tsp::commands::{TspCommands, TspCommandsHost};
 use crate::tsp::composer::{
     catalog_thinking_levels, clear_editor_event, find_composer_editor_any, find_message_target,
@@ -250,6 +250,29 @@ fn next_left_session_files(
     }
 }
 
+/// 子代理记录 / 工作流可能落在当前会话旁，也可能落在回溯前的会话、fork 的父会话旁：
+/// omp 换会话文件时旧记录不会搬过来。按「当前 → 回溯前 → 父会话」去重。
+pub fn candidate_session_files(record: &TaskRecord, current: Option<&str>) -> Vec<String> {
+    fn add(files: &mut Vec<String>, file: &str) {
+        if !files.iter().any(|existing| existing == file) {
+            files.push(file.to_string());
+        }
+    }
+    let mut files: Vec<String> = Vec::new();
+    if let Some(current) = current {
+        add(&mut files, current);
+    }
+    if let Some(left) = &record.left_session_files {
+        for file in left {
+            add(&mut files, file);
+        }
+    }
+    if let Some(fork_from) = &record.fork_from {
+        add(&mut files, fork_from);
+    }
+    files
+}
+
 /// 自己占着 omp 输入框（或正在取走文字）的标记；drop 时释放，失败路径也不会漏。
 struct EditorClaim<'a>(&'a AtomicUsize);
 
@@ -295,6 +318,9 @@ pub fn follow_up_text(text: &str) -> String {
     }
 }
 
+/// 会话 id → 会话文件（工作流父会话链里 ID 形态的 `parentSession`）；找不到为 None。
+pub type SessionFileResolver = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// 任务运行时对池的依赖：持久化、事件、启动参数。
 pub trait RunnerHost: Send + Sync {
     fn persist(&self, id: &str, patch: Value) -> Result<TaskRecord, String>;
@@ -323,6 +349,7 @@ pub trait RunnerHost: Send + Sync {
     fn session_in_use(&self, _session_file: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// 任务会话（含父会话链）里关联的 workflow runs；默认不读（测试 / 无工作流目录的实现）。
     fn workflow_runs(&self, _cwd: &str, _session_file: Option<&str>) -> Vec<Value> {
         Vec::new()
     }
@@ -654,6 +681,13 @@ impl TspRunner {
         self.record.lock().session_file.clone()
     }
 
+    /// 子代理记录可能落在当前会话旁，也可能落在回溯前的会话、或 fork 的父会话旁。
+    pub fn candidate_session_files(&self) -> Vec<String> {
+        let current = self.current_session_file();
+        let record = self.record.lock();
+        candidate_session_files(&*record, current.as_deref())
+    }
+
     pub fn restartable(&self) -> bool {
         let status = self.status();
         if status == "stopped" || status == "error" {
@@ -768,6 +802,7 @@ impl TspRunner {
             "dialogs": machine.dialogs,
             "todoPhases": self.todo_phases.lock().clone(),
             "cwd": self.cwd(),
+            "sessionFile": self.current_session_file(),
             "worktreeBranch": record.worktree_branch,
             "runStartedAt": if working { json!(self.run_started_at.load(Ordering::SeqCst)) } else { Value::Null },
             "fastMode": { "enabled": fast, "active": fast },
@@ -1308,9 +1343,8 @@ impl TspRunner {
         self.sync_btw(doc);
         self.sync_goal(doc);
         self.sync_agent_starts(doc);
-        let file = self.current_session_file();
         let done = crate::tsp::agent_hub::done_agent_names(doc);
-        self.revival.sync(file.as_deref(), &done);
+        self.revival.sync(&self.candidate_session_files(), &done);
         self.sync_restartable();
         self.sync_editor_prefill(doc);
         self.sync_workflows();
@@ -2201,13 +2235,13 @@ impl TspRunner {
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
         self.commands().rewind_to(entry_id, summarize)?;
-        if let Some(last_entry_id) = last_entry_id {
-            self.set_leaf_override(Some(last_entry_id), parent);
-        }
+        self.set_leaf_override(last_entry_id, parent);
         Ok(())
     }
 
     /// 回到任意树节点：`include` 为真时历史包含该节点本身，否则停在它之前；返回要放回输入框的用户文字。
+    /// 用户消息只有「之前」一种落点（omp /tree 没有 leaf=user 入口）；要保留某轮回答就操作相邻的 AI Output 节点。
+    /// AI Output 的「之前」会跳过整轮工具调用，停在对应的用户消息上。
     pub fn rewind_at(
         self: &Arc<Self>,
         entry_id: &str,
@@ -2224,58 +2258,47 @@ impl TspRunner {
             .iter()
             .find(|entry| entry.id == entry_id)
             .filter(|entry| crate::features::history::session_tree::is_user_entry(entry));
-        let _guard = self.ui_lock.lock();
-        let _claim = self.claim_editor();
         if let Some(user) = user {
-            if !include {
-                let parent = user.parent_id.clone();
-                let text = crate::features::history::session_tree::entry_text(user);
-                let last_entry_id = entries.last().map(|entry| entry.id.clone());
-                self.commands().rewind_to(entry_id, summarize)?;
-                if let Some(last_entry_id) = last_entry_id {
-                    self.set_leaf_override(Some(last_entry_id), parent);
-                }
-                return Ok((text, summarize));
+            if include {
+                return Err(
+                    "use include=false to rewind a user message, or rewind to the assistant reply to include the answer"
+                        .into(),
+                );
             }
+            let parent = user.parent_id.clone();
+            let text = crate::features::history::session_tree::entry_text(user);
+            let last_entry_id = entries.last().map(|entry| entry.id.clone());
+            let _guard = self.ui_lock.lock();
+            let _claim = self.claim_editor();
+            self.commands().rewind_to(entry_id, summarize)?;
+            self.set_leaf_override(last_entry_id, parent);
+            return Ok((text, summarize));
+        }
+        if !entries.iter().any(|entry| entry.id == entry_id) {
+            return Err("that entry is not in this session".into());
+        }
+        if !include {
+            return Err(
+                "use include=true to rewind an assistant reply, or rewind the corresponding user message to go before the turn"
+                    .into(),
+            );
         }
         let target =
-            crate::features::history::session_tree::entry_target_info(&entries, entry_id, include)?;
-        if !target.at_file_leaf {
+            crate::features::history::session_tree::entry_target_info(&entries, entry_id, true)?;
+        // 文件末尾的答案本来就是文件叶子，跳过 /tree 是对的；但页内已经回溯到别处
+        // （leaf override 还在）时必须真的移动叶子，否则点回最新回答会被静默吞掉。
+        let override_value = self.leaf_override_for_file();
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        if !target.at_file_leaf || override_value.is_some() {
             self.commands().rewind_to(&target.entry_id, summarize)?;
-            if let Some(last_entry_id) = target.last_entry_id.clone() {
-                self.set_leaf_override(Some(last_entry_id), Some(target.entry_id.clone()));
+            if target.at_file_leaf || target.last_entry_id.is_none() {
+                self.set_leaf_override(None, None);
+            } else {
+                self.set_leaf_override(target.last_entry_id.clone(), Some(target.entry_id.clone()));
             }
         }
         Ok((String::new(), summarize))
-    }
-
-    /// 把叶子移到任意条目；已经在文件叶子上时什么都不发。
-    pub fn move_to_entry(
-        self: &Arc<Self>,
-        entry_id: &str,
-        at_file_leaf: bool,
-    ) -> Result<(), String> {
-        if at_file_leaf {
-            return Ok(());
-        }
-        self.assert_turn_finished()?;
-        let file = self
-            .current_session_file()
-            .ok_or_else(|| "this task has no session file yet".to_string())?;
-        let entries =
-            crate::features::history::session_tree::read_session_entries(Path::new(&file))?;
-        let last_entry_id = entries.last().map(|entry| entry.id.clone());
-        let _guard = self.ui_lock.lock();
-        let _claim = self.claim_editor();
-        self.commands().rewind_to(entry_id, false)?;
-        if let Some(last_entry_id) = last_entry_id {
-            self.set_leaf_override(Some(last_entry_id), Some(entry_id.to_string()));
-        }
-        Ok(())
-    }
-
-    pub fn move_to_answer(self: &Arc<Self>, target: &AnswerTarget) -> Result<(), String> {
-        self.move_to_entry(&target.entry_id, target.at_file_leaf)
     }
 
     /// 给会话树里的一个条目打标签 / 清掉标签（label 为 None 或空 = 清除）：活进程走 omp 的 `/tree`。
@@ -3427,5 +3450,168 @@ impl crate::tsp::btw::BtwYieldHost for RunnerBtwYield<'_> {
 
     fn set_closed_overlay(&self, overlay: Option<String>) {
         *self.runner.btw_closed_overlay.lock() = overlay;
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+    use crate::tasks::registry::ModelKey;
+
+    struct Host;
+
+    impl RunnerHost for Host {
+        fn persist(&self, _id: &str, _patch: Value) -> Result<TaskRecord, String> {
+            Err("persist is not used in these tests".into())
+        }
+        fn is_foreground(&self, _id: &str) -> bool {
+            false
+        }
+        fn on_state(&self, _state: Value) {}
+        fn on_batch(&self, _batch: Value) {}
+        fn on_btw(&self, _payload: Value) {}
+        fn on_notice(&self, _notice: Value) {}
+        fn on_composer_prefill(&self, _draft: Value) {}
+        fn build_launch(
+            &self,
+            _record: &TaskRecord,
+            _project: &Project,
+        ) -> Result<LaunchSpec, String> {
+            Err("launch is not used in these tests".into())
+        }
+        fn model_catalog(&self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn assert_can_start(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn appearance(&self) -> (bool, bool) {
+            (true, false)
+        }
+    }
+
+    fn task_record(session_file: Option<String>) -> TaskRecord {
+        TaskRecord {
+            id: "task-1".into(),
+            project_id: "project-1".into(),
+            session_file,
+            title: "title".into(),
+            created_at: 1,
+            updated_at: 2,
+            archived: false,
+            model: Some(ModelKey {
+                provider: "deepseek".into(),
+                model_id: "deepseek-v4-flash".into(),
+            }),
+            thinking_level: None,
+            worktree_path: None,
+            worktree_branch: None,
+            worktree_base: None,
+            fork_from: None,
+            cwd: None,
+            left_session_files: None,
+            extra: serde_json::Map::new(),
+        }
+    }
+
+    fn project() -> Project {
+        Project {
+            id: "project-1".into(),
+            path: "C:/project".into(),
+            name: "project".into(),
+            hidden: false,
+            extra: serde_json::Map::new(),
+        }
+    }
+
+    fn make_runner(session_file: Option<String>) -> Arc<TspRunner> {
+        TspRunner::new(task_record(session_file), project(), Arc::new(Host))
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("omp-studio-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn task_state_reports_the_current_session_file() {
+        let runner = make_runner(Some("C:/sessions/current.jsonl".into()));
+        assert_eq!(
+            runner.state_json()["sessionFile"],
+            json!("C:/sessions/current.jsonl")
+        );
+        assert_eq!(make_runner(None).state_json()["sessionFile"], Value::Null);
+    }
+
+    #[test]
+    fn candidates_put_the_current_file_first_and_dedupe() {
+        let mut record = task_record(Some("C:/sessions/current.jsonl".into()));
+        record.left_session_files = Some(vec![
+            "C:/sessions/current.jsonl".into(),
+            "C:/sessions/left.jsonl".into(),
+        ]);
+        record.fork_from = Some("C:/sessions/left.jsonl".into());
+        assert_eq!(
+            candidate_session_files(&record, Some("C:/sessions/current.jsonl")),
+            ["C:/sessions/current.jsonl", "C:/sessions/left.jsonl"]
+        );
+        // omp 刚报的会话文件还没写进记录：它排在最前；leftSessionFiles 原样跟在后面（上游语义）。
+        assert_eq!(
+            candidate_session_files(&record, Some("C:/sessions/pending.jsonl")),
+            [
+                "C:/sessions/pending.jsonl",
+                "C:/sessions/current.jsonl",
+                "C:/sessions/left.jsonl"
+            ]
+        );
+        assert!(candidate_session_files(&task_record(None), None).is_empty());
+    }
+
+    #[test]
+    fn rewind_at_rejects_user_include_and_assistant_before() {
+        let dir = temp_dir("rewind");
+        let file = dir.join("session.jsonl");
+        let timestamp = "2026-12-11T00:00:00.000Z";
+        let text = [
+            json!({ "type": "session", "version": 3, "id": "s1", "timestamp": timestamp, "cwd": "C:/p" }),
+            json!({
+                "type": "message",
+                "id": "u1",
+                "parentId": null,
+                "message": { "role": "user", "content": [{ "type": "text", "text": "hello" }] },
+            }),
+            json!({
+                "type": "message",
+                "id": "a1",
+                "parentId": "u1",
+                "message": { "role": "assistant", "content": [{ "type": "text", "text": "hi" }] },
+            }),
+        ]
+        .iter()
+        .map(|row| row.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        std::fs::write(&file, format!("{text}\n")).unwrap();
+        let runner = make_runner(Some(file.to_string_lossy().into_owned()));
+
+        assert!(runner
+            .rewind_at("u1", true, false)
+            .unwrap_err()
+            .contains("include=false"));
+        assert!(runner
+            .rewind_at("a1", false, false)
+            .unwrap_err()
+            .contains("include=true"));
+        assert!(runner
+            .rewind_at("nope", true, false)
+            .unwrap_err()
+            .contains("not in this session"));
+        // 文件末尾的回答本来就是叶子：不用发 /tree，也不留叶子覆盖。
+        let (text, summarized) = runner.rewind_at("a1", true, false).unwrap();
+        assert_eq!(text, "");
+        assert!(!summarized);
+        assert!(runner.leaf_override_for_file().is_none());
+        std::fs::remove_dir_all(dir).ok();
     }
 }

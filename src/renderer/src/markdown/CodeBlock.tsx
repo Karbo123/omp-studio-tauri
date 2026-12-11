@@ -135,6 +135,10 @@ export const CodeBlock = memo(function CodeBlock({
     let cursor = 0;
     for (const [at, candidate] of candidates.entries()) {
       if (candidate.start > cursor) parts.push(line.slice(cursor, candidate.start));
+      const suffix =
+        candidate.selector !== undefined && line.startsWith(candidate.selector, candidate.end)
+          ? candidate.selector
+          : "";
       parts.push(
         <PathText
           key={`${index}:${at}`}
@@ -144,7 +148,7 @@ export const CodeBlock = memo(function CodeBlock({
           code
         />,
       );
-      cursor = candidate.end;
+      cursor = candidate.end + suffix.length;
     }
     if (cursor < line.length) parts.push(line.slice(cursor));
     return parts;

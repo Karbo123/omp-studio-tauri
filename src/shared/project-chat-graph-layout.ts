@@ -88,6 +88,34 @@ export interface ProjectChatGraphCurveAdjustment {
 
 export type ProjectChatGraphAdjustments = Readonly<Record<string, ProjectChatGraphCurveAdjustment>>;
 
+/**
+ * 拖拽端点时按布局的同一套规则夹紧：起点不能出左上留白，终点高度不能压到相邻 lane，
+ * 终点水平偏移不能把曲线缩到比自动布局的最小跨度还短。拖拽过程中就夹住，避免超界后回拉有死区。
+ */
+export function clampCurveAdjustment(
+  curve: Pick<ProjectChatGraphCurve, "nodeKeys" | "lane" | "p0" | "parentCurveId">,
+  next: ProjectChatGraphCurveAdjustment,
+): ProjectChatGraphCurveAdjustment {
+  const laneSlack = projectGraphLaneHeight * 0.45;
+  const endDy = next.endDy === undefined ? undefined : Math.min(laneSlack, Math.max(-laneSlack, next.endDy));
+  const laneY = projectGraphPad + curve.lane * projectGraphLaneHeight;
+  const endY = Math.max(projectGraphPad, laneY + (endDy ?? 0));
+  const drop = Math.abs(endY - curve.p0.y);
+  const dropSpan =
+    drop / Math.tan(projectGraphFilletAngle) +
+    projectGraphFilletBaseRadius * Math.tan(projectGraphFilletAngle / 2) +
+    2 * projectGraphCurveEdgePad;
+  const tickSpan = 2 * projectGraphCurveEdgePad + Math.max(0, curve.nodeKeys.length - 1) * projectGraphMinTickGap;
+  const minSpan = Math.max(projectGraphMinAutoSpan, dropSpan + 60, Math.min(960, tickSpan));
+  const minEndDx = minSpan - projectGraphCurveWidth(curve.nodeKeys.length);
+  return {
+    ...(next.startDx === undefined ? {} : { startDx: Math.max(-projectGraphPad, next.startDx) }),
+    ...(next.startDy === undefined ? {} : { startDy: Math.max(-(curve.lane * projectGraphLaneHeight), next.startDy) }),
+    ...(next.endDx === undefined ? {} : { endDx: Math.max(minEndDx, next.endDx) }),
+    ...(endDy === undefined ? {} : { endDy }),
+  };
+}
+
 export interface ProjectChatGraphCubicSample {
   t: number;
   point: ProjectChatGraphPoint;
@@ -456,14 +484,36 @@ export function layoutProjectChatGraph(
     else if (!siblings.includes(child)) siblings.push(child);
     if (!parentOf.has(child)) parentOf.set(child, parent);
   };
+  // 跨会话边以主进程给的 `graph.edges` 为准：三级分叉 S1 → S2 → S3 里，S3 的锚点可能画在 S1
+  // （S2 已经把它当共享前缀去重掉了），只看直接父会话会接到一个不存在的 nodeKey 上，曲线和 lane 都会断。
+  // 旧数据没有边时退回「直接父会话 + crossSessionFrom」。
+  const crossParentOf = new Map<string, { sessionId: string; nodeKey: string; entryId: string }>();
+  for (const edge of graph.edges) {
+    if (!edge.crossSession) continue;
+    const source = byKey.get(edge.source);
+    const target = byKey.get(edge.target);
+    if (source === undefined || target === undefined || crossParentOf.has(target.nodeKey)) continue;
+    crossParentOf.set(target.nodeKey, {
+      sessionId: source.sessionId,
+      nodeKey: source.nodeKey,
+      entryId: source.entryId,
+    });
+  }
+  for (const node of items) {
+    if (node.crossSessionFrom === null || crossParentOf.has(node.nodeKey)) continue;
+    const parentSessionId = sessionById.get(node.sessionId)?.parentId ?? null;
+    if (parentSessionId !== null) {
+      crossParentOf.set(node.nodeKey, {
+        sessionId: parentSessionId,
+        nodeKey: `${parentSessionId}:${node.crossSessionFrom}`,
+        entryId: node.crossSessionFrom,
+      });
+    }
+  }
   for (const node of items) {
     if (node.parentEntryId !== null) addChild(`${node.sessionId}:${node.parentEntryId}`, node.nodeKey);
   }
-  for (const node of items) {
-    if (node.crossSessionFrom === null) continue;
-    const parentSessionId = sessionById.get(node.sessionId)?.parentId ?? null;
-    if (parentSessionId !== null) addChild(`${parentSessionId}:${node.crossSessionFrom}`, node.nodeKey);
-  }
+  for (const [child, cross] of crossParentOf) addChild(cross.nodeKey, child);
 
   // 活跃链路取所有 session 当前叶子路径的并集，并做祖先闭包：
   // 只要某个节点在任意活跃链路上，它通往根的所有前缀都必须是实线。
@@ -487,6 +537,8 @@ export function layoutProjectChatGraph(
   }
   for (const session of graph.sessions) {
     if (sessionsWithActive.has(session.id)) continue;
+    // 明确回溯到第一条消息之前：整条会话都不在当前分支上，不要把末尾节点兜底点亮。
+    if (session.rewoundToRoot === true) continue;
     const last = items.findLast((node) => node.sessionId === session.id);
     if (last === undefined) continue;
     let key: string | undefined = last.nodeKey;
@@ -515,22 +567,41 @@ export function layoutProjectChatGraph(
     hiddenBy.set(node.nodeKey, count);
   }
 
-  // 主孩子：当前分支上的同会话孩子 > 第一个同会话孩子；跨会话孩子永远另起一条曲线。
+  // 主续线 = 最早创建的同会话孩子（同时间按图里的节点顺序）：水平骨干永远是先发出的那条原始主线，
+  // 之后回溯长出来的分支从分叉点向下分叉，不会把最早发出的骨干折下去。跨会话孩子永远另起一条曲线。
+  const orderOf = new Map(items.map((node, index) => [node.nodeKey, index] as const));
+  const earliestOf = (keys: readonly string[]): string | undefined => {
+    let best: string | undefined;
+    for (const key of keys) {
+      if (best === undefined) {
+        best = key;
+        continue;
+      }
+      const left = byKey.get(key)?.timestamp ?? null;
+      const right = byKey.get(best)?.timestamp ?? null;
+      if (left === right) {
+        if ((orderOf.get(key) ?? 0) < (orderOf.get(best) ?? 0)) best = key;
+      } else if (left === null) {
+        continue;
+      } else if (right === null || left < right) {
+        best = key;
+      }
+    }
+    return best;
+  };
   const continuation = new Map<string, string | undefined>();
   for (const [parent, ids] of children) {
     const sameSession = ids.filter((key) => !hidden.has(key) && byKey.get(key)?.crossSessionFrom === null);
-    continuation.set(parent, sameSession.find((key) => byKey.get(key)?.onCurrentBranch === true) ?? sameSession[0]);
+    continuation.set(parent, earliestOf(sameSession));
   }
 
-  // 兄弟分支按确定性规则排序：主续线 → 活跃同会话 → 非活跃同会话 → 跨会话分叉 → 时间戳 → nodeKey。
+  // 兄弟分支按确定性规则排序：最早的主续线 → 其余同会话分支 → 跨会话分叉 → 时间戳 → nodeKey。
   // 不依赖会话文件里节点的先后（旧文件、跨会话拼进来时顺序不稳定），同一张图每次打开都长得一样。
   for (const [parent, ids] of children) {
     const main = continuation.get(parent);
     const rankOf = (key: string): number => {
       if (key === main) return 0;
-      const node = byKey.get(key);
-      if (node?.crossSessionFrom !== null && node?.crossSessionFrom !== undefined) return 3;
-      return node?.onCurrentBranch === true ? 1 : 2;
+      return byKey.get(key)?.crossSessionFrom != null ? 2 : 1;
     };
     ids.sort((a, b) => {
       const rank = rankOf(a) - rankOf(b);
@@ -602,15 +673,49 @@ export function layoutProjectChatGraph(
     placed = true;
   }
 
-  const turnOf = new Map<string, number>();
-  const perSessionTurn = new Map<string, number>();
+  // 轮次只看 User Input：AI Output 和它前面的用户消息共用一个 turn 编号。
+  // 跨会话分叉的子会话从父会话分叉点的轮次接着数，它第一条新提问不会又回到 Turn 1。
+  const sessionItems = new Map<string, ProjectChatGraphNode[]>();
   for (const node of items) {
-    // 轮次只看 User Input：AI Output 和它前面的用户消息共用一个 turn 编号。
-    const previous = perSessionTurn.get(node.sessionId) ?? 0;
-    const turn = node.kind === "user" ? previous + 1 : Math.max(1, previous);
-    perSessionTurn.set(node.sessionId, turn);
-    turnOf.set(node.nodeKey, turn);
+    const list = sessionItems.get(node.sessionId);
+    if (list === undefined) sessionItems.set(node.sessionId, [node]);
+    else list.push(node);
   }
+  const crossAnchorOf = new Map<string, { sessionId: string; nodeKey: string; entryId: string }>();
+  for (const node of items) {
+    if (crossAnchorOf.has(node.sessionId)) continue;
+    const cross = crossParentOf.get(node.nodeKey);
+    if (cross !== undefined) crossAnchorOf.set(node.sessionId, cross);
+  }
+  const turnOf = new Map<string, number>();
+  const turnBase = new Map<string, number>();
+  const computedSessions = new Set<string>();
+  const computeSession = (sessionId: string): void => {
+    if (computedSessions.has(sessionId)) return;
+    // 先标记：会话头互相指认的坏数据不该把递归挂死。
+    computedSessions.add(sessionId);
+    const base = baseOf(sessionId);
+    const anchor = crossAnchorOf.get(sessionId);
+    let turn = base;
+    for (const node of sessionItems.get(sessionId) ?? []) {
+      // 刚 fork 还没发消息时画的那个锚点和父会话是同一条消息（同一个 entryId）：轮次照抄父会话，不再 +1。
+      const placeholder = anchor !== undefined && anchor.entryId === node.entryId;
+      if (!placeholder && node.kind === "user") turn += 1;
+      turnOf.set(node.nodeKey, placeholder ? base : node.kind === "user" ? turn : Math.max(1, turn));
+    }
+  };
+  function baseOf(sessionId: string): number {
+    const cached = turnBase.get(sessionId);
+    if (cached !== undefined) return cached;
+    turnBase.set(sessionId, 0);
+    const anchor = crossAnchorOf.get(sessionId);
+    if (anchor === undefined) return 0;
+    computeSession(anchor.sessionId);
+    const base = turnOf.get(anchor.nodeKey) ?? 0;
+    turnBase.set(sessionId, base);
+    return base;
+  }
+  for (const sessionId of sessionItems.keys()) computeSession(sessionId);
 
   const drawn = new Map<string, ProjectChatGraphLayoutNode>();
   for (const node of visibleItems) {

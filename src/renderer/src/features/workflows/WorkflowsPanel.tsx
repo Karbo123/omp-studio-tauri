@@ -484,7 +484,23 @@ function WorkflowStat({ label, value }: { label: string; value: string }) {
 
 function WorkflowAgentSession({ taskId, agent }: { taskId: TaskId; agent: WorkflowAgentView }) {
   const t = useT();
-  const turns = useMemo(() => buildWorkflowTurns(agent), [agent]);
+  const lastHistoryAt = agent.history.at(-1)?.timestamp;
+  const lastHistoryText = agent.history.at(-1)?.text;
+  // 只在这个子代理自己变了时重建 turns：父面板因别的 agent / 计时器重渲染时不重算整段 transcript。
+  const turns = useMemo(
+    () => buildWorkflowTurns(agent),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      agent.id,
+      agent.status,
+      agent.prompt,
+      agent.history.length,
+      lastHistoryAt,
+      lastHistoryText,
+      agent.resultPreview,
+      agent.error,
+    ],
+  );
   // 没有 prompt、没有历史、也没有结果：只显示一行等待 / 空状态；其余情况 Transcript 已经画出全部内容。
   const empty = agent.prompt === "" && agent.history.length === 0 && agent.resultPreview === null;
 

@@ -1,6 +1,6 @@
 # Rust + Tauri 移植状态
 
-参考实现固定在 `../omp-studio-reference`（commit `fb33fdc0`）。这份文档只记**现在是什么、还缺什么**；逐项改动看 git。
+参考实现固定在 `../omp-studio-reference`（commit `92b6971`；历史重写前是 `fb33fdc0`，对应的新基点是 `b6eecba7`，两棵树一致）。这份文档只记**现在是什么、还缺什么**；逐项改动看 git。
 
 ## 已落地
 
@@ -10,12 +10,12 @@
 | 输入框事实解析（循环、压缩、阶段、目标）与卡片派生状态 | `src-tauri/src/tsp/facts.rs`、`composer.rs`、`goal.rs` | 纯函数 / 夹具单测；真实 omp 会话里用过 |
 | 输入框占用（editorClaims / takingEditor）与图片发送 | `src-tauri/src/tasks/runner.rs`、`tsp/composer.rs`、`tsp/image_paste.rs` | 真实图片消息发送成功；stop 取回排队消息单测 + 冒烟 |
 | 会话文件增量读取、标题 / 备用模型 / 订阅账号 / 用量 / 额外信息 / 图片源码 | `src-tauri/src/tsp/session_files.rs` | 临时文件单测；真实会话文件只读冒烟 |
-| 子代理唤醒监听（issue #23） | `src-tauri/src/tsp/subagent_revival.rs` | 单测 + 任务状态接线 |
+| 子代理唤醒监听（issue #23） | `src-tauri/src/tsp/subagent_revival.rs` | 单测 + 任务状态接线；候选会话文件与 idle 5s 退避 |
 | 门通知（needs_you 系统通知 / soundOnDone） | `src-tauri/src/tasks/gate_notifier.rs` | 单测；任务池接线 |
 | git 状态、diff、stage/unstage/discard、提交、push、PR、worktree | `src-tauri/src/features/git*` | 42 个单测 + 真实 git 检查；真实 omp 建 worktree、移除成功 |
 | 会话列表、恢复、归档、会话树、压缩前历史、聊天图、用量、删除 / 标签 | `src-tauri/src/features/history*`、`tsp/commands.rs` | 单测 + 真实 `~/.omp/agent/sessions` 只读冒烟；真实 `/delete` 删掉会话文件 |
 | `/tree` 回溯、`forkTask` / `forkSession` / `branchTask`、leafOverride | `src-tauri/src/tsp/commands.rs`、`tasks/{runner,pool}.rs`、`history/session_tree.rs` | 分叉点单测；真实 omp 回溯到首条消息后继续对话 |
-| 工作流面板：可用性、Web 控制台、触发设置、运行视图 | `src-tauri/src/features/workflows.rs` | 单测（lexical project key、run 去重 / 排序、设置合并） |
+| 工作流面板：可用性、Web 控制台、触发设置、运行视图 | `src-tauri/src/features/workflows.rs` | 单测（lexical project key、run 去重 / 排序、设置合并、id 形态 parentSession、终态 5 分钟退避） |
 | 终端（pwsh / powershell / ComSpec / Git Bash / WSL / POSIX） | `src-tauri/src/features/terminal*` | 22 个纯逻辑单测；真实 pwsh 冒烟（echo 回显）；PATH 前置自管 omp |
 | omp 设置、模型角色、自定义模型、MCP、Skills、SSH、插件 | `src-tauri/src/features/omp_config*` | 69 个单测；真实 omp 配置 / agent.db 探针 |
 | 启动默认值门（startup defaults gate） | `src-tauri/src/features/omp_config.rs` | 单测；TSP 起进程前最多等 15s |
@@ -27,12 +27,12 @@
 | 登录 / 终端登录 | `src-tauri/src/login.rs`、`terminal_login.rs`、`tsp/login_flow.rs` | 2 个流程夹具单测；真实 omp 登录窗出现、取消返回 cancelled |
 | 任务级命令（切模型、思考强度、快慢模式、压缩、排队、斜杠命令、/context） | `src-tauri/src/tsp/commands.rs`、`src-tauri/src/tasks/runner.rs` | 33 个新单测；真实 omp 命令路径已接 |
 | 会话用量脚注、回复里的 SVG 源码（从会话文件补） | `src-tauri/src/features/history.rs`、`src-tauri/src/tsp/figures.rs` | 按签名找 ```svg 围栏；单测 |
-| 子代理记录（只读存档 jsonl + md） | `src-tauri/src/features/history/subagent.rs` | 临时目录单测；Hub 驱动夹具单测 |
+| 子代理记录（只读存档 jsonl + md） | `src-tauri/src/features/history/subagent.rs` | 临时目录单测；候选会话文件回退（当前 → 回溯前 → fork 父会话） |
 | 路径系统图标（Windows shell HICON → PNG data URL） | `src-tauri/src/features/files.rs` | 单测；真实 README.md 返回 4 KB PNG |
 | MCP OAuth 登录（/mcp reauth） | `src-tauri/src/mcp_reauth.rs` | 真实 omp 对不存在的服务器返回 failed 和原文；独立 Job Object + 6 分钟超时 |
 | 会话请求记录（stats.db messages / tool_calls） | `src-tauri/src/features/stats.rs` | 真实 stats.db 返回 500 条请求和工具调用；`sync_stats_db` 单飞 15 分钟 |
 | 用量额度和每日消耗（omp usage / stats） | `src-tauri/src/features/usage.rs`、`stats.rs` | `omp usage --json` 解析、reset credits、365 天热力图 + 3 分钟缓存 |
-| 会话树分叉与回溯（forkTask / forkSession / branchTask） | `src-tauri/src/tasks/pool.rs`、`src-tauri/src/tsp/commands.rs` | 分叉点单测；真实 omp `--fork` + `/tree` 分叉、就地回溯成功 |
+| 会话树分叉与回溯（forkTask / forkSession / branchTask） | `src-tauri/src/tasks/pool.rs`、`src-tauri/src/features/history/session_tree.rs`、`tasks/runner.rs` | 分叉点 / 裁剪单测；真实 omp before-user / after-answer 裁剪分叉 + `--resume` 续写 + 就地回溯冒烟 |
 | 分享会话（omp share） | `src-tauri/src/features/history.rs` | 输出解析单测；真实上传没跑（会外发会话） |
 | 目标模式（/goal 创建、暂停、恢复、放弃、状态、完成通知） | `src-tauri/src/tsp/goal.rs`、`src-tauri/src/tsp/commands.rs` | 5 个单测（含 goal 夹具回放）；完成通知接任务池 |
 | 内置命令（/tools /session /changelog /memory /mcp） | `src-tauri/src/features/builtin.rs` | 3 个单测；真实服务进程跑通 `/tools` |
@@ -83,6 +83,17 @@
 - 语言 / 主题 / 玻璃：Windows 原生 locale、缓存 `windows_build`、真实 Acrylic、具名主题解析并通知运行中的 TSP 会话（theme + reduceMotion）、`windowReady` 只在首帧生效。
 - 桥：拖放区分图片 / 普通文件，粘贴 Explorer 文件走原生剪贴板列表。
 
+## 2026-12-12 对齐 92b6971（第三轮）
+
+参考仓重写后 HEAD 为 `92b6971`（旧基点 `fb33fdc0` 对应 `b6eecba7`，两棵树一致）；本轮移植 `5d340a4a` 的会话树 / Chat Graph / 子代理面板同步与打包优化：
+
+- 会话树 AI Output：一个线性分支合并成一段（兄弟分支各自成段），`entryIds` 记录整轮助手消息与工具调用 / 结果；标签按时间戳 + 遍历顺序取最新，可跨合并条目生效；`onCurrentBranch` / `current` 看全部 `entryIds`。
+- 分叉改为 studio 自己裁剪新会话文件：`prune_session_for_fork`（`features/history/session_tree.rs`）只保留 `root → 分叉点` 父链、按原行宽重建标题槽、写 omp 的分叉头（`parentSession` / `forkTrigger:"edit"` / `forkedAt` / `branchOf` / `providerPromptCacheKey`）、把不在链上的最终标签重接到链尾；`TaskPool.forkTask` 先原子写新文件（同目录 `<时间戳>_<id>.jsonl`）再用 `--resume` 起进程，原文件不写；`at-entry` / `before-entry` 跳过整轮工具调用停在用户消息前，用户消息不再允许“包含”。
+- Chat Graph：按父会话展示节点去重共享前缀（含三级以上分叉的宿主会话查找）、无共同条目时按时间锚定、回溯到第一条消息之前时标记 `rewoundToRoot` 不再点亮末尾节点；新增会话 id → 文件解析，工作流父会话链同时认 id 与路径。
+- 任务运行时：`TaskState.sessionFile` 下发当前会话文件；子代理记录 / 唤醒监听按「当前 → 回溯前 → fork 父会话」候选列表回退，revival 在长时间无增长后把轮询降到 5s；workflow watch 对终态且 5 分钟未变的 run 每 10 轮才 stat，会话丢失时清空面板；`addProject` 去掉 check-then-add 竞态。
+- 渲染层原样移植上游 34 个文件（agents 面板 / 时间线 / 记录合并、Chat Graph 画布 / 卡片 / 悬浮、侧栏行与菜单、会话树面板与分叉动作、压缩前历史 store、workflow 面板、Markdown 路径 / 代码块、宠物精灵、任务 store、i18n、path-links、project-chat-graph-layout、agent-hub / agent-timeline），并补 5 组前端单测（85 例）。
+- 打包：Vite `cssMinify: "esbuild"`（避免 lightningcss 合并 `animation-timeline`），随上游加入 `esbuild` 依赖；宠物精灵图按资源输出。
+
 ## 仍未接 / 未验证
 
 - **macOS / Linux**：Windows 上编译、真实 omp 和界面冒烟通过；macOS / Linux 的 cfg 分支已保留，但没有真机验证。原生 CDP 目前只有 Windows WebView2 实现。
@@ -94,10 +105,11 @@
 - **更新日志内容**：内嵌的 `CHANGELOG.md` / `CHANGELOG.en.md` 来自固定 worktree（最新 0.13.4），应用版本 0.13.6；补上当前版本条目之前，`getAppInfo.releaseNotes` / `whatsNew` 为 null。
 - **`saveApiKey` 的畸形 `.env` 行**：按计划回退 `omp auth import`；pinned Electron 在“这一行不能安全重写”时直接报错，这是有意保留的计划差异。
 - **宠物语音 / 目标完成通知 / 门通知**：代码路径和单测齐全；没有为每个弹窗做真机截图。
+- **子代理面板 / revival / workflow watch 的新行为**：单测覆盖候选会话文件回退、idle 5s 退避、id 形态 `parentSession`、终态 5 分钟跳过；没有在真实 omp 里制造后台子代理和 workflow run 做端到端回放。
 - **`taskCwd` 归档回退**：比 pinned Electron 多支持了归档任务（计划要求），属于有意的超集。
 
 ## 测试和成本
 
-- `cargo test --lib`：**342 个测试**；`cargo check --tests`、`npm run typecheck`、`npm run build` 通过；`npm test`（vitest，暂无前端测试文件，`--passWithNoTests` 退出 0）。
-- 真实 omp 冒烟（DeepSeek V4.1 Flash，短文本，隔离 `STUDIO_USER_DATA`，omp 19.4.8 用户安装、选择“不接管”）：普通问答 / `followUp`（`/queue`）/ 图片发送 / stop 取回排队并恢复 / 提示词增强 `promptEnhanceStream` 事件 / 会话树 `/tree` 回溯后继续 / 浏览器面板导航与隐藏重建 / 任务经 omp `/delete` 删除并移除会话文件。
+- `cargo test --lib`：**387 个测试**；`cargo check --tests`、`npm run typecheck`、`npm run build` 通过；`npm test`：**5 个文件 85 个用例**（agent-model / agents-history / tsp-agent-hub / tsp-agent-timeline / path-links）。
+- 真实 omp 冒烟（DeepSeek V4.1 Flash，短文本，隔离 `STUDIO_USER_DATA`，omp 19.4.8 用户安装）：上一轮已验证普通问答 / `followUp`（`/queue`）/ 图片发送 / stop 取回排队并恢复 / 提示词增强 `promptEnhanceStream` / `/tree` 回溯 / 浏览器面板导航与隐藏重建 / 任务经 omp `/delete` 删除并移除会话文件；本轮验证 before-user / after-answer 裁剪分叉（新文件只含 `root → 分叉点` 父链、标题槽 255B、分叉头字段、原文件前缀不变）、`--resume` 后继续对话、原会话就地回溯。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。

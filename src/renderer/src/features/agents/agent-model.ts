@@ -14,11 +14,12 @@ const STATUS_KEY: Record<AgentStatus, MessageKey> = {
 
 export const statusKey = (status: AgentStatus): MessageKey => STATUS_KEY[status];
 
-/** 状态点样式（agents.css 的 .agents-dot）：运行 / 等待 = 呼吸点，失败 = 红，被结束 = 虚线，其余 = 空心。 */
-export function dotStatus(status: AgentStatus): "running" | "failed" | "aborted" | "completed" {
+/** 状态点样式（agents.css 的 .agents-dot）：运行 / 等待 = 呼吸点，失败 = 红，被结束 = 虚线，挂起 = 灰空心，其余 = 空心。 */
+export function dotStatus(status: AgentStatus): "running" | "failed" | "aborted" | "parked" | "completed" {
   if (status === "running" || status === "pending") return "running";
   if (status === "failed") return "failed";
   if (status === "aborted") return "aborted";
+  if (status === "parked") return "parked";
   return "completed";
 }
 

@@ -249,11 +249,12 @@ export function Sidebar() {
     selectedTaskId,
     onRename: (task) => setRenamingId(task.id),
     onOpenChatGraph: openTaskGraph,
+    onOpenChatGraphSession: openSessionGraph,
   });
 
   // 行的回调：一份稳定的对象（只在语言变了时换新），回调里读最新的选中任务和菜单，任务行的 memo 才有用。
-  const latest = useRef({ selectedTaskId, openTaskMenu, openSessionMenu, openTaskGraph, openSessionGraph });
-  latest.current = { selectedTaskId, openTaskMenu, openSessionMenu, openTaskGraph, openSessionGraph };
+  const latest = useRef({ selectedTaskId, openTaskMenu, openSessionMenu });
+  latest.current = { selectedTaskId, openTaskMenu, openSessionMenu };
   const rows = useMemo<RowHandlers>(
     () => ({
       t,
@@ -273,8 +274,6 @@ export function Sidebar() {
           return next;
         }),
       onOpenMenu: (task, anchor) => latest.current.openTaskMenu(task, anchor),
-      onOpenChatGraph: (task) => latest.current.openTaskGraph(task),
-      onOpenChatGraphSession: (session) => latest.current.openSessionGraph(session),
       onOpenSessionMenu: (session, anchor) => latest.current.openSessionMenu(session, anchor),
       onStartRename: (task) => setRenamingId(task.id),
       onCommitRename: (task, title) => {

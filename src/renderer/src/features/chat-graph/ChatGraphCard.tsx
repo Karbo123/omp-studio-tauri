@@ -28,7 +28,6 @@ export function ChatGraphCard({
   busyLabel,
   collapsed,
   onClose,
-  onHover,
   onFork,
   onOpen,
   onBranch,
@@ -43,7 +42,6 @@ export function ChatGraphCard({
   busyLabel: string | null;
   collapsed: boolean;
   onClose(): void;
-  onHover(hovered: boolean): void;
   onFork(node: ProjectChatGraphLayoutNode, include: boolean): void;
   onOpen(node: ProjectChatGraphLayoutNode): void;
   onBranch(node: ProjectChatGraphLayoutNode, include: boolean, summarize: boolean): void;
@@ -72,8 +70,6 @@ export function ChatGraphCard({
             ? t("tree.labelSaving")
             : undefined;
   const forkBusy = busy || running;
-  // 这一轮还没有 AI 回复时，"包含本轮回复"的分叉没有意义；"不包含当前节点"随时可用。
-  const forkIncludeDisabled = forkBusy || (node.kind === "user" && !node.hasReply);
   const rewindBusy = busy;
   const openBusy = busy;
 
@@ -106,18 +102,24 @@ export function ChatGraphCard({
           ? t("tree.chatGraphBusy")
           : undefined;
   const menuItems: MenuEntry[] = [
-    {
-      id: "branch-summary",
-      label: t("tree.chatGraphBranchSummary"),
-      disabledReason: branchDisabled,
-      onSelect: () => onBranch(node, true, true),
-    },
-    {
-      id: "branch-summary-exclude",
-      label: t("tree.chatGraphBranchSummaryExclude"),
-      disabledReason: branchDisabled,
-      onSelect: () => onBranch(node, false, true),
-    },
+    ...(node.kind === "user"
+      ? // User 节点只有“回到此前”一种摘要回溯：含此条消息会落到下一条助手消息上，把 AI 回答带回来。
+        [
+          {
+            id: "branch-summary-exclude",
+            label: t("tree.chatGraphBranchSummaryExclude"),
+            disabledReason: branchDisabled,
+            onSelect: () => onBranch(node, false, true),
+          },
+        ]
+      : [
+          {
+            id: "branch-summary",
+            label: t("tree.chatGraphBranchSummary"),
+            disabledReason: branchDisabled,
+            onSelect: () => onBranch(node, true, true),
+          },
+        ]),
     ...(node.branches > 1
       ? [
           {
@@ -153,8 +155,6 @@ export function ChatGraphCard({
       data-node-key={node.nodeKey}
       data-node-kind={node.kind}
       onPointerDown={(event) => event.stopPropagation()}
-      onPointerEnter={() => onHover(true)}
-      onPointerLeave={() => onHover(false)}
     >
       <div className="chat-graph-card-head">
         <div className="chat-graph-card-title">
@@ -222,29 +222,58 @@ export function ChatGraphCard({
         </div>
       )}
       <div className="chat-graph-card-actions">
-        <SplitAction
-          icon={<Rewind size={14} />}
-          label={t("tree.rewindInclude")}
-          tip={t("tree.rewindIncludeTip")}
-          excludeLabel={t("tree.rewindExclude")}
-          excludeTip={t("tree.rewindExcludeTip")}
-          menuLabel={t("tree.rewindMenuLabel")}
-          testId="chat-graph-rewind"
-          disabled={rewindBusy || node.taskId === null}
-          onSelect={(include) => onBranch(node, include, false)}
-        />
-        <SplitAction
-          variant="primary"
-          label={t("tree.forkInclude")}
-          tip={t("tree.forkIncludeTip")}
-          excludeLabel={t("tree.forkExclude")}
-          excludeTip={t("tree.forkExcludeTip")}
-          menuLabel={t("tree.forkMenuLabel")}
-          testId="chat-graph-fork-after"
-          disabled={forkBusy}
-          includeDisabled={forkIncludeDisabled}
-          onSelect={(include) => onFork(node, include)}
-        />
+        {node.kind === "user" ? (
+          // User 节点只有“回到此消息之前”一种回溯：omp 的 /tree 没有 leaf=user 入口，
+          // “包含此条消息”会落到下一条助手消息上，把 AI 回答带回来；要保留回答请点相邻的 AI 节点。
+          <Button
+            size="sm"
+            icon={<Rewind size={14} />}
+            testId="chat-graph-rewind"
+            disabled={rewindBusy || node.taskId === null}
+            title={t("tree.rewindUserTip")}
+            onClick={() => onBranch(node, false, false)}
+          >
+            {t("tree.rewindUser")}
+          </Button>
+        ) : (
+          // AI Output 只有「含此回答」一种回溯：不含回答要操作上一层的用户消息。
+          <Button
+            size="sm"
+            icon={<Rewind size={14} />}
+            testId="chat-graph-rewind"
+            disabled={rewindBusy || node.taskId === null}
+            title={t("tree.rewindIncludeTip")}
+            onClick={() => onBranch(node, true, false)}
+          >
+            {t("tree.rewindInclude")}
+          </Button>
+        )}
+        {node.kind === "user" ? (
+          // User 节点只有一种分叉：回到这条消息之前。omp 的 /tree 没有 leaf=user 的入口，
+          // "包含此条消息"会落到下一条助手消息上，把 AI 回答带进新会话。
+          <Button
+            size="sm"
+            variant="primary"
+            testId="chat-graph-fork-before"
+            disabled={forkBusy}
+            title={t("tree.forkUserTip")}
+            onClick={() => onFork(node, false)}
+          >
+            {t("tree.forkUser")}
+          </Button>
+        ) : (
+          <SplitAction
+            variant="primary"
+            label={t("tree.forkInclude")}
+            tip={t("tree.forkIncludeTip")}
+            excludeLabel={t("tree.forkExclude")}
+            excludeTip={t("tree.forkExcludeTip")}
+            menuLabel={t("tree.forkMenuLabel")}
+            testId="chat-graph-fork-after"
+            disabled={forkBusy}
+            onSelect={(include) => onFork(node, include)}
+          />
+        )}
         {/* 历史会话要先打开成任务；当前任务的节点直接滚到那条消息。 */}
         <Button
           size="sm"
@@ -266,7 +295,15 @@ export function ChatGraphCard({
         >
           <Tag size={14} />
         </IconButton>
-        <IconButton ref={moreRef} size="sm" label={t("tree.chatGraphMore")} testId="chat-graph-more" onClick={openMenu}>
+        <IconButton
+          ref={moreRef}
+          size="sm"
+          label={t("tree.chatGraphMore")}
+          testId="chat-graph-more"
+          aria-haspopup="menu"
+          expanded={menu !== null}
+          onClick={openMenu}
+        >
           <Dots size={14} />
         </IconButton>
       </div>

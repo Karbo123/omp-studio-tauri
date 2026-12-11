@@ -323,6 +323,7 @@ function InlineSurface({
   const surface = useRef<HTMLDivElement>(null);
   // 一轮结束的时刻（lastTurn 每个事件都是新对象，取它的数字）。
   const lastTurnAt = useTaskValue(taskId, (task) => task?.lastTurn?.endedAt ?? null);
+  const sessionFile = useTaskValue(taskId, (task) => task?.sessionFile ?? null);
   const hasUser = useTspHasUserMessage(taskId, surfaceId);
   const { showJump, scrollToBottom } = useStickToBottom(taskId, scroller, column);
   const jumpPresence = usePresence(showJump, "pop");
@@ -346,7 +347,9 @@ function InlineSurface({
       column={column}
       surface={surface}
       mode="inline"
-      head={<PreCompactionHistory taskId={taskId} refreshKey={`${lastTurnAt ?? 0}:${turnCount}`} />}
+      head={
+        <PreCompactionHistory taskId={taskId} refreshKey={`${sessionFile ?? ""}:${lastTurnAt ?? 0}:${turnCount}`} />
+      }
       tail={pendingText !== undefined && !hasUser ? <PendingUser text={pendingText} /> : null}
       line={<ConversationLine taskId={taskId} scroller={scroller} />}
       find={<ConversationFind taskId={taskId} scroller={scroller} column={column} />}
