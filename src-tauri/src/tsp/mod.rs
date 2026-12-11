@@ -3,6 +3,7 @@ pub mod commands;
 pub mod agent_hub;
 pub mod composer;
 pub mod dirs;
+pub mod figures;
 pub mod goal;
 pub mod login_flow;
 pub mod toggles;

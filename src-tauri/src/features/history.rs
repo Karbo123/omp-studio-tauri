@@ -503,6 +503,8 @@ pub fn dispatch(
         "shareTask" => share_task(state, &at(args, 0), &at(args, 1)),
         // ── 会话树、压缩前历史、项目会话图 ──
         "getSessionTree" => get_session_tree(state, &at(args, 0)),
+        "getTspFigureSources" => get_tsp_figure_sources(state, &at(args, 0), &at(args, 1)),
+        "getTspSessionExtras" => get_tsp_session_extras(state, &at(args, 0)),
         "getTspSubagentRecord" => get_tsp_subagent_record(state, &at(args, 0), &at(args, 1)),
         "getPreCompactionHistory" => get_pre_compaction_history(state, &at(args, 0)),
         "getProjectChatGraph" => get_project_chat_graph(state, &at(args, 0)),
@@ -554,4 +556,198 @@ fn get_tsp_subagent_record(state: &AppState, task_id: &Value, name: &Value) -> R
     let name = parse_string(name, "name", 200)?;
     let file = pool(state)?.session_file_of(&task_id)?;
     Ok(subagent::record(file.as_deref(), &name))
+}
+
+fn get_tsp_figure_sources(state: &AppState, task_id: &Value, signature: &Value) -> Result<Value, String> {
+    let task_id = parse_string(task_id, "taskId", 200)?;
+    let signature = parse_string(signature, "signature", 200_000)?;
+    let Some(file) = pool(state)?.session_file_of(&task_id)? else {
+        return Ok(Value::Null);
+    };
+    let Ok(mut handle) = std::fs::File::open(&file) else {
+        return Ok(Value::Null);
+    };
+    use std::io::{Read, Seek, SeekFrom};
+    let size = handle.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let max = 8 * 1024 * 1024;
+    let start = size.saturating_sub(max);
+    if start > 0 {
+        handle.seek(SeekFrom::Start(start)).map_err(|error| error.to_string())?;
+    }
+    let mut bytes = Vec::new();
+    handle.read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = if start > 0 {
+        text.split_once('\n').map(|(_, rest)| rest).unwrap_or("")
+    } else {
+        &text
+    };
+    Ok(match figure_sources_in_session(text, &signature) {
+        Some(svgs) => json!(svgs),
+        None => Value::Null,
+    })
+}
+
+fn figure_sources_in_session(text: &str, signature: &str) -> Option<Vec<String>> {
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if entry.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        let Some(message) = entry.get("message") else {
+            continue;
+        };
+        if message.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let mut content = String::new();
+        match message.get("content") {
+            Some(Value::String(value)) => content.push_str(value),
+            Some(Value::Array(parts)) => {
+                for part in parts {
+                    if part.get("type").and_then(Value::as_str) == Some("text") {
+                        if let Some(value) = part.get("text").and_then(Value::as_str) {
+                            if !content.is_empty() {
+                                content.push('\n');
+                            }
+                            content.push_str(value);
+                        }
+                    }
+                }
+            }
+            _ => continue,
+        }
+        let split = crate::tsp::figures::split_svg_fences(&content);
+        if crate::tsp::figures::figure_signature(&split.segments) == signature {
+            return Some(split.svgs);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod figure_tests {
+    use super::figure_sources_in_session;
+
+    #[test]
+    fn finds_svg_sources_by_signature() {
+        let line = serde_json::json!({
+            "type": "message",
+            "message": { "role": "assistant", "content": [
+                { "type": "text", "text": "before\n```svg\n<svg/>\n```\nafter" }
+            ] }
+        });
+        let text = format!("{line}\n");
+        assert_eq!(
+            figure_sources_in_session(&text, "before\u{0}after"),
+            Some(vec!["<svg/>".to_string()])
+        );
+        assert_eq!(figure_sources_in_session(&text, "other"), None);
+    }
+}
+
+fn get_tsp_session_extras(state: &AppState, task_id: &Value) -> Result<Value, String> {
+    let task_id = parse_string(task_id, "taskId", 200)?;
+    let Some(file) = pool(state)?.session_file_of(&task_id)? else {
+        return Ok(json!({ "turns": [] }));
+    };
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Ok(json!({ "turns": [] }));
+    };
+    Ok(session_extras_in_session(&text))
+}
+
+fn session_extras_in_session(text: &str) -> Value {
+    let mut turns: Vec<Value> = Vec::new();
+    let mut user_at: Option<f64> = None;
+    let mut input = 0.0;
+    let mut output = 0.0;
+    let mut cost = 0.0;
+    let mut cache_read = 0.0;
+    let mut cache_write = 0.0;
+    let finite = |value: Option<&Value>| value.and_then(Value::as_f64).filter(|number| number.is_finite()).unwrap_or(0.0);
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if entry.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        let Some(message) = entry.get("message") else {
+            continue;
+        };
+        let timestamp = finite(message.get("timestamp"));
+        match message.get("role").and_then(Value::as_str) {
+            Some("user") if message.get("attribution").and_then(Value::as_str) != Some("agent") => {
+                turns.push(Value::Null);
+                user_at = (timestamp > 0.0).then_some(timestamp);
+                input = 0.0; output = 0.0; cost = 0.0; cache_read = 0.0; cache_write = 0.0;
+                continue;
+            }
+            Some("developer") if message.get("synthetic").and_then(Value::as_bool) == Some(true) => {
+                user_at = if message.get("userInitiated").and_then(Value::as_bool) == Some(true) && timestamp > 0.0 { Some(timestamp) } else { None };
+                input = 0.0; output = 0.0; cost = 0.0; cache_read = 0.0; cache_write = 0.0;
+                continue;
+            }
+            Some("assistant") => {}
+            _ => continue,
+        }
+        let usage = message.get("usage");
+        let orchestration = usage.and_then(|usage| usage.get("orchestration"));
+        let usage_cost = usage.and_then(|usage| usage.get("cost")).and_then(|cost| cost.get("total"));
+        input += finite(usage.and_then(|usage| usage.get("input")))
+            + finite(usage.and_then(|usage| usage.get("cacheWrite")))
+            + finite(orchestration.and_then(|orchestration| orchestration.get("input")));
+        output += finite(usage.and_then(|usage| usage.get("output")))
+            + finite(orchestration.and_then(|orchestration| orchestration.get("output")));
+        cost += finite(usage_cost);
+        cache_read += finite(usage.and_then(|usage| usage.get("cacheRead")));
+        cache_write += finite(usage.and_then(|usage| usage.get("cacheWrite")));
+        if message.get("stopReason").and_then(Value::as_str) == Some("toolUse") {
+            continue;
+        }
+        if let Some(last) = turns.last_mut() {
+            if input + output > 0.0 || cost > 0.0 {
+                let completed_at = finite(message.get("completedAt"));
+                let elapsed = user_at.filter(|user_at| completed_at > 0.0).map(|user_at| (completed_at - user_at).round()).filter(|elapsed| *elapsed > 0.0);
+                *last = json!({
+                    "elapsedMs": elapsed,
+                    "completedAt": (completed_at > 0.0).then_some(completed_at),
+                    "input": input,
+                    "output": output,
+                    "cost": cost,
+                    "cacheRead": cache_read,
+                    "cacheWrite": cache_write,
+                });
+            }
+        }
+        input = 0.0; output = 0.0; cost = 0.0; cache_read = 0.0; cache_write = 0.0;
+    }
+    json!({ "turns": turns })
+}
+
+#[cfg(test)]
+mod extras_tests {
+    use super::session_extras_in_session;
+
+    #[test]
+    fn accumulates_turn_footers() {
+        let user = serde_json::json!({ "type": "message", "message": { "role": "user", "timestamp": 1000 } });
+        let tool = serde_json::json!({ "type": "message", "message": { "role": "assistant", "stopReason": "toolUse", "usage": { "input": 5, "output": 2, "cacheRead": 1, "cacheWrite": 3, "cost": { "total": 0.5 } } } });
+        let done = serde_json::json!({ "type": "message", "message": { "role": "assistant", "completedAt": 2500, "usage": { "input": 7, "output": 4, "cacheRead": 2, "cacheWrite": 1, "cost": { "total": 0.25 } } } });
+        let text = format!("{user}\n{tool}\n{done}\n");
+        let parsed = session_extras_in_session(&text);
+        let turns = parsed.get("turns").and_then(serde_json::Value::as_array).unwrap();
+        assert_eq!(turns.len(), 1);
+        let footer = turns[0].as_object().unwrap();
+        assert_eq!(footer["input"].as_f64(), Some(16.0));
+        assert_eq!(footer["output"].as_f64(), Some(6.0));
+        assert_eq!(footer["cost"].as_f64(), Some(0.75));
+        assert_eq!(footer["cacheRead"].as_f64(), Some(3.0));
+        assert_eq!(footer["cacheWrite"].as_f64(), Some(4.0));
+        assert_eq!(footer["elapsedMs"].as_f64(), Some(1500.0));
+        assert_eq!(footer["completedAt"].as_f64(), Some(2500.0));
+    }
 }
