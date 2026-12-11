@@ -7,6 +7,14 @@ use crate::events;
 use crate::state::AppState;
 use crate::tasks::pool::TaskPool;
 
+fn refresh_after_credentials(app: &AppHandle, state: &AppState) {
+    state.service.close();
+    crate::features::omp_config::fetch_models::clear_cache();
+    if let Ok(model) = app::get_default_model(state) {
+        events::emit(app, "defaultModel", model);
+    }
+}
+
 pub(crate) fn pool(state: &AppState) -> Result<&std::sync::Arc<TaskPool>, String> {
     state.pool.get().ok_or_else(|| "task pool is not ready".to_string())
 }
@@ -165,7 +173,48 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
                 input.get("text").unwrap_or(&Value::Null),
                 "input.text",
             )?;
-            pool(state)?.send_prompt(&task_id, &text)?;
+            let file_ids: Vec<String> = input
+                .get("fileIds")
+                .and_then(Value::as_array)
+                .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default();
+            let paths = if file_ids.is_empty() {
+                Vec::new()
+            } else {
+                state.composer_files.resolve(&file_ids)?
+            };
+            let body = crate::composer_files::fill_file_slots(&text, &paths);
+            let when_busy = input.get("whenBusy").and_then(Value::as_str).unwrap_or("steer");
+            let images: Vec<(String, String)> = input
+                .get("images")
+                .and_then(Value::as_array)
+                .map(|images| {
+                    images
+                        .iter()
+                        .filter_map(|image| {
+                            let mime = image.get("mimeType").and_then(Value::as_str)?.to_string();
+                            let data = image.get("data").and_then(Value::as_str)?.to_string();
+                            Some((mime, data))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if images.is_empty() {
+                pool(state)?.send_prompt_with(&task_id, &body, when_busy)?;
+            } else {
+                let runner = pool(state)?.runner(&task_id)?;
+                let working = runner
+                    .state_json()
+                    .get("working")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let wire = if when_busy == "followUp" && working {
+                    crate::tasks::runner::follow_up_text(&body)
+                } else {
+                    body
+                };
+                runner.send_prompt_images(wire, images)?;
+            }
             Ok(Value::Null)
         }
         "enhancePrompt" => {
@@ -205,8 +254,7 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         }
         "stopTask" => {
             let task_id = arg::task_id(&at(args, 0))?;
-            pool(state)?.stop_task(&task_id)?;
-            Ok(Value::Null)
+            pool(state)?.stop_task(&task_id)
         }
         "closeTask" => {
             let task_id = arg::task_id(&at(args, 0))?;
@@ -446,6 +494,7 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             let provider = arg::string(&at(args, 0), "providerId")?;
             let outcome = crate::terminal_login::start_terminal_login(app, state, provider.clone())?;
             if outcome.ok {
+                refresh_after_credentials(app, state);
                 Ok(json!({ "ok": true, "providerId": provider }))
             } else {
                 Ok(json!({ "ok": false, "message": outcome.message }))
@@ -459,6 +508,7 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             let provider = arg::string(&at(args, 0), "providerId")?;
             let outcome = crate::login::start_login(app, state, provider.clone())?;
             if outcome.ok {
+                refresh_after_credentials(app, state);
                 Ok(json!({ "ok": true, "providerId": provider }))
             } else {
                 Ok(json!({ "ok": false, "message": outcome.message }))
@@ -497,10 +547,15 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
                 "logout",
                 json!({ "providerId": provider_id, "credentialId": credential_id }),
             )?;
+            refresh_after_credentials(app, state);
             Ok(data.get("signOutError").cloned().unwrap_or(Value::Null))
         }
         "apiKeyEnvSources" => api_key_env_sources(state),
-        "saveApiKey" => save_api_key(state, &at(args, 0), &at(args, 1)),
+        "saveApiKey" => {
+            let result = save_api_key(state, &at(args, 0), &at(args, 1))?;
+            refresh_after_credentials(app, state);
+            Ok(result)
+        }
         "tavilyBackupKeyCount" => Ok(json!(crate::features::tavily::read_backup_keys(state).len())),
         "setTavilyBackupKeys" => {
             let keys = arg::string(&at(args, 0), "keys")?;
@@ -670,9 +725,11 @@ fn save_api_key(state: &AppState, provider_id: &Value, key: &Value) -> Result<Va
     if key.chars().any(|ch| ch.is_control()) {
         return Err("the API key contains control characters (such as a line break or NUL); paste it again".into());
     }
-    let Some((_, names)) = KEY_ENV_TABLE.iter().find(|(id, _)| *id == provider) else {
-        return Err(format!("provider {provider} does not take an API key"));
-    };
+    let names: &[&str] = KEY_ENV_TABLE
+        .iter()
+        .find(|(id, _)| *id == provider)
+        .map(|(_, names)| *names)
+        .unwrap_or(&[]);
     let agent_dir = crate::features::omp_config::agent_dir(state);
     let text = read_env_text(&agent_dir)?;
     let in_env_file = names

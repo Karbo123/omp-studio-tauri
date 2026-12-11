@@ -1083,6 +1083,37 @@ pub struct ForkPoint {
 }
 
 /// 校验分叉点：entryId 为 null 时取当前分支最后一条用户消息。
+/// 任意树节点的回溯落点：include 为真时包含节点本身，否则停在它之前。
+pub fn entry_target(entries: &[SessionEntry], entry_id: &str, include: bool) -> Result<(String, String), String> {
+    let entry = entries
+        .iter()
+        .find(|entry| entry.id == entry_id)
+        .ok_or_else(|| "that entry is not in this session".to_string())?;
+    let user = is_user_entry(entry);
+    let target = if include {
+        if user {
+            entries
+                .iter()
+                .find(|candidate| {
+                    candidate.parent_id.as_deref() == Some(entry_id)
+                        && candidate.raw.get("type").and_then(Value::as_str) == Some("message")
+                })
+                .map(|candidate| candidate.id.clone())
+        } else {
+            Some(entry.id.clone())
+        }
+    } else {
+        entry.parent_id.clone()
+    };
+    let target = target.ok_or_else(|| "that point is before the first session entry".to_string())?;
+    let text = if user && !include {
+        entry_text(entry)
+    } else {
+        String::new()
+    };
+    Ok((target, text))
+}
+
 pub fn prepare_fork(
     entries: &[SessionEntry],
     entry_id: Option<&str>,
@@ -1105,11 +1136,15 @@ pub fn prepare_fork(
                 .ok_or_else(|| "that message has no answer on the current branch".to_string())?;
             Ok(ForkPoint { target: answer.id.clone(), text: String::new() })
         }
-        "before-user" | "before-entry" | "at-entry" => {
+        "before-user" => {
             if !is_user_entry(entry) {
-                return Err("only user messages can be forked".into());
+                return Err("before-user needs a user message".into());
             }
             Ok(ForkPoint { target: entry.id.clone(), text: entry_text(entry) })
+        }
+        "before-entry" | "at-entry" => {
+            let (target, text) = entry_target(entries, &entry.id, mode == "at-entry")?;
+            Ok(ForkPoint { target, text })
         }
         other => Err(format!("unknown fork mode {other}")),
     }

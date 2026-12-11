@@ -11,7 +11,7 @@ use crate::state::AppState;
 
 pub fn dispatch(_app: &tauri::AppHandle, state: &AppState, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
     let result = match name {
-        "getUsageQuota" => quota(state),
+        "getUsageQuota" => quota(state, args.first().and_then(Value::as_bool).unwrap_or(false)),
         "getUsageHeatmap" => heatmap(state, args.first().and_then(Value::as_bool).unwrap_or(false)),
         _ => return None,
     };
@@ -42,7 +42,10 @@ fn run_json(state: &AppState, args: &[&str], timeout: u64) -> Result<Value, Stri
     serde_json::from_str(&output.stdout_text()).map_err(|error| format!("omp returned invalid JSON: {error}"))
 }
 
-fn quota(state: &AppState) -> Result<Value, String> {
+fn quota(state: &AppState, refresh: bool) -> Result<Value, String> {
+    if refresh {
+        let _ = run_json(state, &["usage", "invalidate"], 30);
+    }
     let root = run_json(state, &["usage", "--json"], 60)?;
     let now = Local::now().timestamp_millis();
     let accounts = root

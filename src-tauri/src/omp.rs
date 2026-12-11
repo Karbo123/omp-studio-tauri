@@ -30,7 +30,9 @@ fn env_var_ci(name: &str) -> Option<String> {
 pub fn find_omp_on_path() -> Result<Option<String>, UnsupportedLauncher> {
     let is_windows = cfg!(windows);
     let path_var = env_var_ci("PATH").unwrap_or_default();
-    let dirs: Vec<&str> = path_var.split(';').filter(|part| !part.is_empty()).collect();
+    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path_var)
+        .filter(|part| !part.as_os_str().is_empty())
+        .collect();
     let extensions: Vec<String> = if is_windows {
         env_var_ci("PATHEXT")
             .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into())
@@ -41,10 +43,10 @@ pub fn find_omp_on_path() -> Result<Option<String>, UnsupportedLauncher> {
     } else {
         vec![String::new()]
     };
-    for dir in dirs {
+    for dir in &dirs {
         for ext in &extensions {
-            let candidate = Path::new(dir).join(format!("omp{ext}"));
-            if !candidate.is_file() {
+            let candidate = dir.join(format!("omp{ext}"));
+            if !candidate.is_file() || !is_executable(&candidate) {
                 continue;
             }
             let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
@@ -131,6 +133,19 @@ fn read_manager(exe_path: &str) -> Option<String> {
     let manager = value.get("manager")?.as_str()?;
     let name = value.get("name").and_then(Value::as_str).unwrap_or(manager);
     Some(name.to_string())
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|meta| meta.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_path: &Path) -> bool {
+    true
 }
 
 pub fn inspect_omp(exe_path: &str) -> Result<OmpInstall, String> {

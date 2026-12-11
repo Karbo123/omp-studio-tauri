@@ -7,6 +7,57 @@ use std::sync::Mutex;
 
 use std::sync::OnceLock;
 
+use regex::Regex;
+
+static REDACT: OnceLock<Redactor> = OnceLock::new();
+
+struct Redactor {
+    home: Vec<String>,
+    user: Option<String>,
+    patterns: Vec<(Regex, &'static str)>,
+}
+
+impl Redactor {
+    fn new(home: &std::path::Path) -> Self {
+        let home = home.to_string_lossy().into_owned();
+        let slashed = home.replace('\\', "/");
+        let mut forms: Vec<String> = vec![home.clone(), slashed.clone(), home.replace('\\', "\\\\")];
+        forms.sort();
+        forms.dedup();
+        let user = std::env::var("USERNAME").ok().or_else(|| std::env::var("USER").ok()).filter(|user| !user.is_empty());
+        let patterns = vec![
+            (Regex::new(r#"(https?://[^\s?#"'<>]+)\?[^\s"'<>]*"#).unwrap(), "$1?<redacted>"),
+            (Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+").unwrap(), "$1 <redacted>"),
+            (Regex::new(r"\bsk-[A-Za-z0-9_-]{8,}").unwrap(), "sk-<redacted>"),
+            (Regex::new(r#"(?i)\b([A-Za-z_-]*(?:api[_-]?key|token|secret|password|authorization)[A-Za-z_-]*)(["']?\s*[:=]\s*["']?)[^\s"',;&]+"#).unwrap(), "$1$2<redacted>"),
+        ];
+        Self { home: forms, user, patterns }
+    }
+
+    fn apply(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for form in &self.home {
+            if !form.is_empty() {
+                out = out.replace(form, "~");
+                out = out.replace(&form.to_ascii_lowercase(), "~");
+            }
+        }
+        if let Some(user) = &self.user {
+            if user.len() >= 3 {
+                out = out.replace(user, "<user>");
+            }
+        }
+        for (pattern, replacement) in &self.patterns {
+            out = pattern.replace_all(&out, *replacement).into_owned();
+        }
+        out
+    }
+}
+
+pub fn redact_text(text: &str) -> String {
+    REDACT.get().map(|redactor| redactor.apply(text)).unwrap_or_else(|| text.to_string())
+}
+
 static LOGGER: OnceLock<Mutex<LogFile>> = OnceLock::new();
 
 struct LogFile {
@@ -31,7 +82,13 @@ impl log::Log for SimpleLogger {
 
     fn log(&self, record: &log::Record) {
         let Some(logger) = LOGGER.get() else { return };
-        let line = format!("{} {:5} {} — {}\n", now_stamp(), record.level(), record.target(), record.args());
+        let line = format!(
+            "{} {:5} {} — {}\n",
+            now_stamp(),
+            record.level(),
+            record.target(),
+            redact_text(&record.args().to_string())
+        );
         if let Ok(mut file) = logger.lock() {
             let day = today();
             if file.day != day {
@@ -47,8 +104,9 @@ impl log::Log for SimpleLogger {
     fn flush(&self) {}
 }
 
-pub fn init(logs_dir: PathBuf) {
+pub fn init(logs_dir: PathBuf, home: &std::path::Path) {
     let _ = create_dir_all(&logs_dir);
+    let _ = REDACT.set(Redactor::new(home));
     let _ = LOGGER.set(Mutex::new(LogFile {
         dir: logs_dir,
         day: today(),

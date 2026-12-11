@@ -72,7 +72,51 @@ impl ComposerFileRegistry {
     }
 }
 
+/// 把文字里的 `\u{E000}file:N\u{E001}` 换成 omp 的 `@"路径"` 提及；编号超出 paths 时原样保留。
+pub fn fill_file_slots(text: &str, paths: &[String]) -> String {
+    const OPEN: &str = "\u{E000}file:";
+    const CLOSE: char = '\u{E001}';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(OPEN) {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + OPEN.len()..];
+        let Some(end) = after.find(CLOSE) else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let number = after[..end].parse::<usize>().ok();
+        if let Some(file) = number.and_then(|n| paths.get(n.saturating_sub(1))) {
+            out.push_str("@\"");
+            out.push_str(&file.replace('\\', "/"));
+            out.push('"');
+        } else {
+            out.push_str(&rest[start..start + OPEN.len() + end + CLOSE.len_utf8()]);
+        }
+        rest = &after[end + CLOSE.len_utf8()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// 从磁盘读 JSON（暂时没用到时给后续会话文件读取用）。
 pub fn read_json(path: &Path) -> Option<Value> {
     read_json_file(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fill_file_slots;
+
+    #[test]
+    fn fills_file_slots_and_keeps_unknown_numbers() {
+        let paths = vec!["C:\\work\\a.ts".to_string(), "D:\\x y\\b.ts".to_string()];
+        assert_eq!(
+            fill_file_slots(
+                "see \u{E000}file:1\u{E001} and \u{E000}file:2\u{E001}, \u{E000}file:9\u{E001}",
+                &paths
+            ),
+            "see @\"C:/work/a.ts\" and @\"D:/x y/b.ts\", \u{E000}file:9\u{E001}"
+        );
+    }
 }

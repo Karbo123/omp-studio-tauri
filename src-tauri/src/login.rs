@@ -44,7 +44,7 @@ pub fn start_login(
     let cwd = state.paths.user_data.join("service");
     std::fs::create_dir_all(&cwd).map_err(|error| error.to_string())?;
     let mut child = Command::new(&ready.path)
-        .args(["--mode", "rpc-ui", "--no-session"])
+        .args(["--mode", "rpc-ui", "--no-session", "--model", "anthropic/claude-sonnet-4-5"])
         .current_dir(&cwd)
         .env("NO_COLOR", "1")
         .env("FORCE_COLOR", "0")

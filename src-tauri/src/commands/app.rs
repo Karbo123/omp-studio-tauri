@@ -122,7 +122,11 @@ pub fn set_glass(app: &AppHandle, state: &AppState, value: &Value) -> Result<Val
 
 pub fn set_font_size(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
     let size = validate_font_size(value)?;
-    update_settings(app, state, |settings| settings.font_size = size)
+    let next = update_settings(app, state, |settings| settings.font_size = size)?;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_zoom(size as f64 / crate::settings::DEFAULT_FONT_SIZE as f64);
+    }
+    Ok(next)
 }
 
 pub fn set_proxy(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
@@ -391,34 +395,7 @@ pub fn get_default_model(state: &AppState) -> Result<Value, String> {
             }
         }
     }
-    let pick = models
-        .iter()
-        .find(|model| {
-            model
-                .get("key")
-                .and_then(|key| key.get("modelId"))
-                .and_then(Value::as_str)
-                == Some("deepseek-v4.1-flash")
-        })
-        .or_else(|| {
-            models.iter().find(|model| {
-                model
-                    .get("key")
-                    .and_then(|key| key.get("modelId"))
-                    .and_then(Value::as_str)
-                    .map(|id| id.to_ascii_lowercase().contains("deepseek"))
-                    .unwrap_or(false)
-            })
-        });
-    Ok(pick
-        .map(|model| {
-            json!({
-                "key": model.get("key").cloned().unwrap_or(Value::Null),
-                "name": model.get("name").cloned().unwrap_or(Value::Null),
-                "thinkingLevel": Value::Null,
-            })
-        })
-        .unwrap_or(Value::Null))
+    Ok(Value::Null)
 }
 
 pub fn get_model_defaults() -> Value {

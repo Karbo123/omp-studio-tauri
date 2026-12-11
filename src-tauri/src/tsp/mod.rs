@@ -10,6 +10,8 @@ pub mod goal;
 pub mod login_flow;
 pub mod toggles;
 pub mod document;
+pub mod facts;
+pub mod image_paste;
 pub mod osc7;
 pub mod parser;
 pub mod run_status;

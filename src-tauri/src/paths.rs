@@ -30,8 +30,14 @@ impl Paths {
             home.join("omp-studio").join("chats")
         };
         let omp_agent_dir = match std::env::var_os("PI_CODING_AGENT_DIR") {
-            Some(dir) => PathBuf::from(dir),
-            None => home.join(".omp"),
+            Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+            _ => {
+                let config = std::env::var("PI_CONFIG_DIR")
+                    .ok()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| ".omp".into());
+                home.join(config).join("agent")
+            }
         };
         let logs_dir = user_data.join("logs");
         Self {

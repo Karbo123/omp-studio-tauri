@@ -324,3 +324,41 @@ pub fn dispatch(
     };
     Some(result)
 }
+
+/// 启动默认（owner 2026-10-21 批准）：用户没在 config.yml 明确设过时，打开 goal 的 rpc 自动推进、关掉 omp 首次引导。
+/// 只经 `omp config set` 写，读 config.yml 只读；失败只记 WARN，不挡启动。
+pub fn apply_startup_defaults(state: &AppState) {
+    let dir = agent_dir(state);
+    let yaml = std::fs::read_to_string(dir.join("config.yml")).ok();
+    let explicit = |key: &str| -> bool {
+        let Some(text) = yaml.as_deref() else {
+            return false;
+        };
+        let Ok(root) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
+            return true;
+        };
+        let Some(mapping) = root.as_mapping() else {
+            return true;
+        };
+        let Some((section, name)) = key.split_once('.') else {
+            return mapping.contains_key(key);
+        };
+        if mapping.contains_key(key) {
+            return true;
+        }
+        mapping
+            .get(section)
+            .and_then(serde_yaml::Value::as_mapping)
+            .is_some_and(|nested| nested.contains_key(name))
+    };
+    if !explicit("goal.continuationModes") {
+        if let Err(error) = config_service::set_config_value(state, "goal.continuationModes", &serde_json::json!(["interactive", "rpc"])) {
+            log::warn!("goal.continuationModes startup default failed: {error}");
+        }
+    }
+    if !explicit("startup.setupWizard") {
+        if let Err(error) = config_service::set_config_value(state, "startup.setupWizard", &serde_json::Value::Bool(false)) {
+            log::warn!("startup.setupWizard startup default failed: {error}");
+        }
+    }
+}

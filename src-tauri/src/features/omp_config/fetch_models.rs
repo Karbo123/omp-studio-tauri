@@ -724,6 +724,11 @@ fn models_cache() -> &'static Mutex<ModelsCache> {
     MODELS_CACHE.get_or_init(|| Mutex::new(None))
 }
 
+/// 登录 / 退出 / 改 key 之后模型目录可能变了；下一次 handle_list 重新跑 `omp models`。
+pub fn clear_cache() {
+    *models_cache().lock() = None;
+}
+
 fn finite(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|number| number.is_finite())
 }

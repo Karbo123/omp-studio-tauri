@@ -545,7 +545,6 @@ fn choose_terminal_shell(app: &AppHandle, state: &AppState) -> Result<Value, Str
 
 /// 任务归档 / 删除任务 / 丢弃 worktree 前结束该任务的终端（进程占着目录，Windows 上删不掉）。
 /// 任务池在 dispose runner 之前调用；目前 pool.rs 还没接线（不在本切片可改的文件里）。
-#[allow(dead_code)]
 pub fn close_task_terminal(key: &str) {
     let Some(manager) = MANAGER.get() else { return };
     let session = manager.lock().entries.remove(key);

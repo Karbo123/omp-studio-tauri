@@ -38,12 +38,20 @@ mod windows_impl {
                 if unsafe { controller.ZoomFactor(&mut factor) }.is_err() {
                     return Ok(());
                 }
+                let expected = zoom_handle
+                    .try_state::<crate::state::AppState>()
+                    .map(|state| state.settings.get().font_size as f64 / crate::settings::DEFAULT_FONT_SIZE as f64)
+                    .unwrap_or(1.0);
                 let mut old = zoom_previous.lock().unwrap();
                 if old.is_some_and(|value| (value - factor).abs() < 0.0001) {
                     return Ok(());
                 }
-                let direction = if old.is_some_and(|value| factor < value) { "out" } else { "in" };
                 *old = Some(factor);
+                // Programmatic font-size changes also fire this event; only a user zoom differs from the setting.
+                if (factor - expected).abs() < 0.0001 {
+                    return Ok(());
+                }
+                let direction = if factor < expected { "out" } else { "in" };
                 drop(old);
                 if let Some(window) = zoom_handle.get_webview_window("main") {
                     let cursor = window.cursor_position().ok();
@@ -57,6 +65,7 @@ mod windows_impl {
                         _ => (0.0, 0.0),
                     };
                     crate::events::emit(&zoom_handle, "zoomGesture", serde_json::json!({ "direction": direction, "x": x, "y": y }));
+                    let _ = window.set_zoom(expected);
                 }
                 Ok(())
             }));

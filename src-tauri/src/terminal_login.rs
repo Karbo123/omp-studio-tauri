@@ -204,7 +204,14 @@ pub fn start_terminal_login(app: &AppHandle, state: &AppState, provider: String)
             command: ready.path,
             args: vec!["--no-session".into()],
             cwd: cwd.to_string_lossy().into_owned(),
-            env: HashMap::new(),
+            env: {
+                let mut env: HashMap<String, String> = std::env::vars().collect();
+                env.insert("TERM_PROGRAM".into(), "tern".into());
+                env.insert("TERM_PROGRAM_VERSION".into(), state.app_version.clone());
+                env.insert("TERM".into(), "xterm-256color".into());
+                env.insert("COLORTERM".into(), "truecolor".into());
+                env
+            },
         },
         cols: 80,
         rows: 40,

@@ -138,6 +138,13 @@ impl RunnerHost for PoolHost {
                 }
             }
         }
+        if let Some(state) = self.app.try_state::<AppState>() {
+            if let Some(proxy) = state.settings.get().proxy {
+                for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
+                    env.insert(key.into(), proxy.clone());
+                }
+            }
+        }
         env.insert("TERM_PROGRAM".into(), "tern".into());
         env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
         env.insert("TERM".into(), "xterm-256color".into());
@@ -173,6 +180,59 @@ impl RunnerHost for PoolHost {
         } else {
             Ok(())
         }
+    }
+
+    fn staged_images_dir(&self, task_id: &str) -> Option<std::path::PathBuf> {
+        self.app
+            .try_state::<AppState>()
+            .map(|state| state.paths.user_data.join("staged-images").join(task_id))
+    }
+
+    fn workflow_runs(&self, cwd: &str, session_file: Option<&str>) -> Vec<Value> {
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return Vec::new();
+        };
+        crate::features::workflows::runs_for(cwd, session_file, &state.paths.home, &state.paths.omp_agent_dir)
+    }
+
+    fn session_in_use(&self, session_file: &str) -> Result<bool, String> {
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return Ok(false);
+        };
+        let header =
+            crate::features::history::session_header::read_session_header(std::path::Path::new(session_file))?;
+        let Some(header) = header else {
+            return Ok(false);
+        };
+        let path = self
+            .omp
+            .read()
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "omp is not ready".to_string())?;
+        let output = crate::features::omp_config::run_omp(
+            &path,
+            &state.paths.user_data,
+            vec![
+                "session".into(),
+                "lease".into(),
+                "--json".into(),
+                "--".into(),
+                header.id.clone(),
+            ],
+            std::time::Duration::from_secs(10),
+        )?;
+        if output.code != 0 {
+            return Ok(false);
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let value: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        Ok(value
+            .get("held")
+            .and_then(Value::as_array)
+            .is_some_and(|held| held.iter().any(|id| id.as_str() == Some(header.id.as_str()))))
     }
 
     fn appearance(&self) -> (bool, bool) {
@@ -343,6 +403,7 @@ impl TaskPool {
             .lock()
             .find_project(&record.project_id)
             .ok_or_else(|| format!("task {id} refers to unknown project"))?;
+        crate::features::terminal::close_task_terminal(id);
         runner.close();
         crate::features::git::worktree::remove_worktree(&project.path, &worktree_path, &branch)?;
         self.registry.lock().update_task(
@@ -374,6 +435,59 @@ impl TaskPool {
         let repo_root = crate::features::git::exec::require_repo_root(&project.path)?;
         let result = crate::features::git::worktree::cleanup_orphan_worktrees(&repo_root, &referenced)?;
         Ok(serde_json::to_value(result).map_err(|error| error.to_string())?)
+    }
+
+    /// 对账：会话文件确实没了、没归档、没 worktree、不是前台、没有进程的任务，去掉记录并通知界面。
+    pub fn prune_missing_sessions(&self) -> Vec<String> {
+        let candidates: Vec<String> = self
+            .registry
+            .lock()
+            .list_tasks()
+            .into_iter()
+            .filter(|task| {
+                !task.archived
+                    && task.session_file.is_some()
+                    && task.worktree_path.is_none()
+                    && self.foreground.lock().as_deref() != Some(task.id.as_str())
+                    && self
+                        .runners
+                        .lock()
+                        .get(&task.id)
+                        .is_none_or(|runner| !runner.has_process() && runner.status() != "starting")
+            })
+            .filter_map(|task| task.session_file.clone().map(|file| (task.id, file)))
+            .filter(|(_, file)| session_file_missing(file))
+            .map(|(id, _)| id)
+            .collect();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let mut removed = Vec::new();
+        for id in candidates {
+            let still_missing = self
+                .registry
+                .lock()
+                .find_task(&id)
+                .and_then(|task| task.session_file.clone())
+                .is_some_and(|file| session_file_missing(&file));
+            if !still_missing {
+                continue;
+            }
+            crate::features::terminal::close_task_terminal(&id);
+            if let Some(runner) = self.runners.lock().remove(&id) {
+                runner.dispose();
+            }
+            if self.registry.lock().remove_task(&id).is_ok() {
+                self.tsp_mirrors.lock().remove(&id);
+                if self.foreground.lock().as_deref() == Some(id.as_str()) {
+                    *self.foreground.lock() = None;
+                }
+                events::emit(&self.app, "taskRemoved", json!(id));
+                removed.push(id);
+            }
+        }
+        removed
     }
 
     pub fn open_task(&self, id: &str) -> Result<(), String> {
@@ -432,12 +546,32 @@ impl TaskPool {
     }
 
     pub fn send_prompt(&self, id: &str, text: &str) -> Result<(), String> {
-        self.runner(id)?.send_prompt(text.to_string())
+        self.send_prompt_with(id, text, "steer")
     }
 
-    pub fn stop_task(&self, id: &str) -> Result<(), String> {
-        self.runner(id)?.stop();
-        Ok(())
+    pub fn send_prompt_with(&self, id: &str, text: &str, when_busy: &str) -> Result<(), String> {
+        let runner = self.runner(id)?;
+        let working = runner
+            .state_json()
+            .get("working")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let wire = if when_busy == "followUp" && working {
+            crate::tasks::runner::follow_up_text(text)
+        } else {
+            text.to_string()
+        };
+        runner.send_prompt(wire)
+    }
+
+    pub fn stop_task(&self, id: &str) -> Result<Value, String> {
+        Ok(self.runner(id)?.stop())
+    }
+
+    fn cleanup_staged_images(&self, id: &str) {
+        if let Some(state) = self.app.try_state::<AppState>() {
+            let _ = std::fs::remove_dir_all(state.paths.user_data.join("staged-images").join(id));
+        }
     }
 
     fn cleanup_browser_overlay(&self, id: &str) {
@@ -448,7 +582,6 @@ impl TaskPool {
 
     pub fn close_task(&self, id: &str) -> Result<(), String> {
         self.runner(id)?.close();
-        crate::features::browser::close_task(id);
         self.cleanup_browser_overlay(id);
         Ok(())
     }
@@ -463,7 +596,9 @@ impl TaskPool {
 
     pub fn archive_task(&self, id: &str) -> Result<(), String> {
         let runner = self.runner(id)?;
+        crate::features::terminal::close_task_terminal(id);
         runner.dispose();
+        self.cleanup_staged_images(id);
         runner.set_archived(true)?;
         crate::features::browser::close_task(id);
         self.cleanup_browser_overlay(id);
@@ -478,6 +613,7 @@ impl TaskPool {
 
     pub fn delete_task(&self, id: &str) -> Result<(), String> {
         let runner = self.runner(id)?;
+        crate::features::terminal::close_task_terminal(id);
         let record = runner.record();
         if let Some(file) = record.session_file.as_deref() {
             if std::path::Path::new(file).exists() {
@@ -486,6 +622,7 @@ impl TaskPool {
             }
         }
         runner.dispose();
+        self.cleanup_staged_images(id);
         crate::features::browser::close_task(id);
         self.cleanup_browser_overlay(id);
         self.runners.lock().remove(id);
@@ -671,6 +808,16 @@ pub fn emit_task_removed(app: &AppHandle, id: &str) {
     let _ = app.emit("studio:event:taskRemoved", id);
 }
 
+fn session_file_missing(file: &str) -> bool {
+    match std::fs::metadata(file) {
+        Err(error) => matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+        Ok(_) => false,
+    }
+}
+
 pub fn path_key_of(path: &str) -> String {
     path_key(path)
 }
@@ -809,19 +956,16 @@ impl TaskPool {
     }
 
     /// 在同一个会话文件里把叶子移到一条消息（branchTask）；返回那条用户消息的文字。
-    pub fn branch_task(&self, id: &str, entry_id: &str, summarize: bool) -> Result<(String, bool), String> {
+    pub fn branch_task(&self, id: &str, entry_id: &str, include: bool, summarize: bool) -> Result<(String, bool), String> {
         let runner = self.runner(id)?;
         let file = runner
             .record()
             .session_file
             .ok_or_else(|| "this task has no session file yet".to_string())?;
         let entries = crate::features::history::session_tree::read_session_entries(std::path::Path::new(&file))?;
-        let entry = entries
-            .iter()
-            .find(|entry| entry.id == entry_id)
-            .ok_or_else(|| "that message is not in the session file".to_string())?;
-        let text = crate::features::history::session_tree::entry_text(entry);
-        runner.rewind_to(entry_id, summarize)?;
+        let (target, text) =
+            crate::features::history::session_tree::entry_target(&entries, entry_id, include)?;
+        runner.rewind_to(&target, summarize)?;
         Ok((text, summarize))
     }
 }

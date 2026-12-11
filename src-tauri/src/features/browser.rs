@@ -56,14 +56,38 @@ fn update(app: &AppHandle, task_id: &str, patch: impl FnOnce(&mut Value)) {
 }
 
 fn history_flags(app: &AppHandle, task_id: &str, webview: &tauri::Webview) {
-    let app = app.clone();
-    let task_id = task_id.to_string();
-    let _ = webview.eval_with_callback("history.length > 1 ? '1' : '0'", move |value| {
-        let back = value.trim().trim_matches('"') == "1";
-        update(&app, &task_id, |state| {
-            state["canGoBack"] = json!(back);
+    #[cfg(windows)]
+    {
+        let app = app.clone();
+        let task_id = task_id.to_string();
+        let _ = webview.with_webview(move |platform| {
+            let Ok(core) = (unsafe { platform.controller().CoreWebView2() }) else {
+                return;
+            };
+            let mut back = windows_core::BOOL(0);
+            let mut forward = windows_core::BOOL(0);
+            unsafe {
+                let _ = core.CanGoBack(&mut back);
+                let _ = core.CanGoForward(&mut forward);
+            }
+            update(&app, &task_id, |state| {
+                state["canGoBack"] = json!(back.as_bool());
+                state["canGoForward"] = json!(forward.as_bool());
+            });
         });
-    });
+        return;
+    }
+    #[cfg(not(windows))]
+    {
+        let app = app.clone();
+        let task_id = task_id.to_string();
+        let _ = webview.eval_with_callback("history.length > 1 ? '1' : '0'", move |value| {
+            let back = value.trim().trim_matches('"') == "1";
+            update(&app, &task_id, |state| {
+                state["canGoBack"] = json!(back);
+            });
+        });
+    }
 }
 
 pub fn is_browsable(url: &str) -> bool {
@@ -92,7 +116,8 @@ pub fn address_to_url(text: &str) -> Option<String> {
                 return matches!(url.scheme(), "http" | "https").then(|| url.to_string());
             }
         }
-        if value.contains('.') && !value.contains('/') {
+        let host = value.split(['/', '?', '#']).next().unwrap_or(value);
+        if host.contains('.') && !host.starts_with('.') && !host.ends_with('.') {
             if let Ok(url) = url::Url::parse(&format!("https://{value}")) {
                 return Some(url.to_string());
             }
@@ -154,10 +179,10 @@ pub fn ensure_child(app: &AppHandle, task_id: &str) -> Result<(tauri::Webview, V
 pub fn place(app: &AppHandle, state: &AppState, task_id: &str, bounds: &Value) -> Result<Value, String> {
     crate::commands::pool(state)?.runner(task_id)?;
     if bounds.is_null() {
-        if let Some(mut entry) = browsers().lock().remove(task_id) {
-            let _ = entry.webview.close();
+        if let Some(entry) = browsers().lock().get(task_id) {
+            let _ = entry.webview.hide();
+            return Ok(entry.state.clone());
         }
-        crate::features::browser_cdp::page_closed(task_id);
         return Ok(state_of(task_id, "", "", false));
     }
     let covered = bounds.as_str() == Some("covered");

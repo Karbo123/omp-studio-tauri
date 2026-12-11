@@ -7,7 +7,7 @@ mod mutations;
 mod pins;
 mod session_file;
 pub(crate) mod subagent;
-mod session_header;
+pub(crate) mod session_header;
 pub(crate) mod session_tree;
 mod summaries;
 mod usage;
@@ -125,8 +125,8 @@ fn list_sessions(state: &AppState, project_id: &Value) -> Result<Value, String> 
         value => Some(parse_string(value, "projectId", 200)?),
     };
     let pool = pool(state)?;
-    // 重扫会话列表时 Electron 版顺带对账（pool.pruneMissingSessions）；这个移植版的任务池还没有这个方法，
-    // 已经删掉的会话文件对应的任务记录暂时留着，等任务池接上对账。
+    // 重扫会话列表时顺带对账：会话文件被 omp/终端删掉的任务记录跟着去掉。
+    pool.prune_missing_sessions();
     let scan = index::scan_sessions(&sessions_dir(state));
     let pins = pins::read_session_pins(&agent_dir(state))?;
     let links = summaries::parse_links(&pool.list_session_links());
@@ -179,9 +179,8 @@ fn delete_session(state: &AppState, session_id: &Value) -> Result<Value, String>
     let session_id = parse_string(session_id, "sessionId", 200)?;
     let session = find_session(state, &session_id)?;
     if let Some(task_id) = pool(state)?.task_for_session(&session.file) {
-        return Err(format!(
-            "这个会话正挂在任务 {task_id} 上；请先关闭或删除那个任务"
-        ));
+        pool(state)?.delete_task(&task_id)?;
+        return Ok(Value::Null);
     }
     mutations::delete_session_file(
         Path::new(&session.file),
@@ -474,8 +473,8 @@ fn branch_task(
     let id = parse_string(task_id, "taskId", 200)?;
     let entry_id = parse_string(entry_id, "entryId", 200)?;
     let summarize = parse_optional_bool(summarize, "summarize")?.unwrap_or(false);
-    let _ = parse_optional_bool(include, "include")?;
-    let (text, summarized) = pool(state)?.branch_task(&id, &entry_id, summarize)?;
+    let include = parse_optional_bool(include, "include")?.unwrap_or(false);
+    let (text, summarized) = pool(state)?.branch_task(&id, &entry_id, include, summarize)?;
     Ok(json!({ "text": text, "summarized": summarized }))
 }
 

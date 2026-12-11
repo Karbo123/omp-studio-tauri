@@ -65,8 +65,25 @@ fn terminate(child: &mut std::process::Child) {
 
 pub fn run(options: RunOptions<'_>) -> Result<Output, RunError> {
     let mut command = Command::new(options.program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // cmd /s /c 自己剥一层引号；脚本路径作为 raw arg 传，路径里的空格和括号不会被 Rust 再套一层。
+        if options.program.eq_ignore_ascii_case("cmd.exe")
+            && options.args.len() >= 4
+            && options.args[0] == "/d"
+            && options.args[1] == "/s"
+            && options.args[2] == "/c"
+        {
+            command.args(&options.args[..3]);
+            command.raw_arg(format!("\"{}\"", options.args[3]));
+        } else {
+            command.args(&options.args);
+        }
+    }
+    #[cfg(not(windows))]
+    command.args(&options.args);
     command
-        .args(&options.args)
         .stdin(if options.input.is_some() {
             Stdio::piped()
         } else {

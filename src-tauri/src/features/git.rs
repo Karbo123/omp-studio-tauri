@@ -246,7 +246,7 @@ fn send_review_comments(state: &AppState, args: &[Value]) -> Result<Value, Strin
     let task_id = validate::task_id(&at(args, 0))?;
     let mut comments = validate::review_comments(&at(args, 1))?;
     // 评论里的文件路径最终会出现在发给 agent 的消息里，agent 会据此读文件：必须落在任务的仓库内。
-    let _when_busy = validate::one_of(&at(args, 2), "whenBusy", &["steer", "followUp"])?;
+    let when_busy = validate::one_of(&at(args, 2), "whenBusy", &["steer", "followUp"])?;
     let pool = pool(state)?;
     let cwd = task_cwd(pool, &task_id)?;
     let root = exec::require_repo_root(&cwd)?;
@@ -254,7 +254,7 @@ fn send_review_comments(state: &AppState, args: &[Value]) -> Result<Value, Strin
         comment.file = review::check_repo_path(&root, &comment.file)?;
     }
     let text = review_comments::format_review_comments(&comments, &state.locale())?;
-    pool.send_prompt(&task_id, &text)?;
+    pool.send_prompt_with(&task_id, &text, &when_busy)?;
     Ok(Value::Null)
 }
 

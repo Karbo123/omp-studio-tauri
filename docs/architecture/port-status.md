@@ -44,6 +44,33 @@
 | 任务删除（带会话文件） | `src-tauri/src/tsp/commands.rs`、`tasks/pool.rs` | 真实 omp 发 prompt 产生会话文件，`/delete` 后文件不存在、任务移除 |
 | 诊断导出、窗口主题 | `src-tauri/src/features/diagnostics.rs`、`commands/app.rs` | 编译和界面调用路径；文件内容未人工检查 |
 
+## 2026-12-11 逐项审计
+
+对照 Electron 版固定 worktree 逐模块审计后修掉的偏差（不是“逐行等价”的证明，只是已知偏差）：
+
+- 字号设置真正缩放 WebView（原先只存设置）；原生 Ctrl+滚轮事件后把缩放拉回设置档位。
+- 客户端账号扩展部署到 `<agent 目录>/extensions/studio-accounts`，不再写到 `~/.omp/extensions`。
+- sendPrompt 处理 fileIds、whenBusy、图片（图片走 omp 的 edit + 括号粘贴 + action submit）；sendReviewComments 同样处理 whenBusy。
+- stopTask 返回 RestoredQueue，取回 omp 中断时写回输入框的排队消息。
+- 起进程前检查 worktree / 会话文件 / 会话租约 / cwd；会话文件被删后发消息会清掉记录重新开新会话。
+- 任务状态从文档推导待办、模式、扩展状态、自动压缩、composerPrefill 和 workflow runs。
+- 归档 / 删除 / 丢弃 worktree 前关闭任务终端；终端登录补 Tern 环境。
+- 删除历史会话时，挂在任务上的走任务池的 omp `/delete`；会话列表重扫时对账缺失文件。
+- 分支 / 分叉支持 include 语义和 AI Output 节点。
+- 浏览器面板关闭只隐藏不销毁页面；CDP 连接期间页面保留；前进/后退可用性走 WebView2 原生状态。
+- 设置写盘合并期间不丢最后一次修改；日志写入前脱敏；PATH 按平台分隔符解析。
+- 启动时写 goal 自动推进 / 关闭首次引导的默认（用户明确设过就不碰）。
+- 用量刷新参数、登录/退出/key 之后刷新服务进程和模型目录。
+
+仍未接 / 未验证：
+
+- 第三方 provider 的真实 OAuth 登录流程；登录进程仍用独立 rpc-ui + 占位模型，没有完全复用服务进程。
+- 宠物对任务状态/通知的生长、情绪和 one-shot omp 语音。
+- prompt enhance 的 includeHistory / includeGit 上下文和 fallback 模型选择。
+- 代理只注入了 omp 子进程环境；安装器 / 模型目录 / Tavily / 应用更新等 ureq/curl 路径还没统一走设置里的代理。
+- 未挂任务的会话删除仍直接移进回收站，没有临时 omp `/delete` + 租约检查。
+- 图片发送、原生 zoom/frame、自动更新安装、macOS / Linux 没有真实端到端验证。
+
 ## 还没接
 
 只剩平台验证和少量后台 RPC：
@@ -55,5 +82,5 @@
 ## 测试和成本
 
 - 默认模型选 `local/deepseek-v4.1-flash`，任何真实 omp 冒烟都只发 DeepSeek 的小请求；不要用别的模型跑长文本。
-- `cargo test --lib`：299 个测试；`npm run typecheck`、`npm run build` 通过。
+- `cargo test --lib`：303 个测试；`npm run typecheck`、`npm run build` 通过。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。

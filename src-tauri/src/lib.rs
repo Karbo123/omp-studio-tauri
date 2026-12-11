@@ -49,7 +49,7 @@ pub fn run() {
         .register_uri_scheme_protocol("app", previews::handle_app)
         .setup(|app| {
             let paths = Paths::resolve();
-            logging::init(paths.logs_dir.clone());
+            logging::init(paths.logs_dir.clone(), &paths.home);
             log::info!(
                 "omp-studio {} starting, userData={}",
                 app.package_info().version,
@@ -63,6 +63,7 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let (bounds, maximized) = window_state::load(&window, &state.paths.user_data);
                 window_state::apply(&window, bounds, maximized);
+                let _ = window.set_zoom(state.settings.get().font_size as f64 / crate::settings::DEFAULT_FONT_SIZE as f64);
             }
             if let Err(error) = crate::features::client_accounts::deploy(&state.paths.omp_agent_dir) {
                 log::error!("account provider extension: deploy failed: {error}");
@@ -113,6 +114,7 @@ pub fn run() {
                 log::info!("omp status: {status}");
                 events::emit(&handle, "ompStatus", status);
                 if let Some(state) = handle.try_state::<AppState>() {
+                    crate::features::omp_config::apply_startup_defaults(&state);
                     if let Ok(model) = commands::app::get_default_model(&state) {
                         events::emit(&handle, "defaultModel", model);
                     }

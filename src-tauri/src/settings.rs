@@ -2,8 +2,7 @@
 // 写盘在后台串行做（原子写），退出前等它写完。字段校验和 Electron 版 settings-store.ts 一致：坏字段回落到默认值。
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -109,9 +108,15 @@ impl Default for StudioSettings {
 }
 
 pub struct SettingsStore {
-    value: RwLock<StudioSettings>,
+    value: Arc<RwLock<StudioSettings>>,
     file: std::path::PathBuf,
-    saving: Arc<AtomicBool>,
+    saving: Arc<Mutex<SaveState>>,
+}
+
+#[derive(Default)]
+struct SaveState {
+    running: bool,
+    dirty: bool,
 }
 
 impl SettingsStore {
@@ -131,9 +136,9 @@ impl SettingsStore {
             }
         };
         Self {
-            value: RwLock::new(value),
+            value: Arc::new(RwLock::new(value)),
             file,
-            saving: Arc::new(AtomicBool::new(false)),
+            saving: Arc::new(Mutex::new(SaveState::default())),
         }
     }
 
@@ -158,25 +163,43 @@ impl SettingsStore {
     }
 
     fn save_async(&self) {
-        // 一次只排一个写盘任务；写的是任务真正开始时的最新值。
-        if self.saving.swap(true, Ordering::SeqCst) {
+        // 一次只排一个写盘任务；任务每次开始写时读最新值，写完发现又改了就再写一次。
+        let mut state = self.saving.lock().unwrap_or_else(|poison| poison.into_inner());
+        if state.running {
+            state.dirty = true;
             return;
         }
+        state.running = true;
+        drop(state);
         let file = self.file.clone();
-        let snapshot = self.get();
         let saving = Arc::clone(&self.saving);
-        std::thread::spawn(move || {
+        let value = Arc::clone(&self.value);
+        std::thread::spawn(move || loop {
+            let snapshot = value.read().clone();
             if let Err(error) = write_json_atomic(&file, &snapshot) {
                 log::error!("保存 settings.json 失败: {error}");
             }
-            saving.store(false, Ordering::SeqCst);
+            let mut state = saving.lock().unwrap_or_else(|poison| poison.into_inner());
+            if !state.dirty {
+                state.running = false;
+                break;
+            }
+            state.dirty = false;
         });
     }
 
     /// 退出前等排着的写盘完成（最多等 timeout）。没有写盘在跑时立即返回。
     pub fn flush(&self, timeout: std::time::Duration) {
         let deadline = std::time::Instant::now() + timeout;
-        while self.saving.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        loop {
+            let running = self
+                .saving
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .running;
+            if !running || std::time::Instant::now() >= deadline {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }

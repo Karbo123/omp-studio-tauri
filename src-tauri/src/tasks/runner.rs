@@ -17,7 +17,7 @@ use crate::tsp::session::{LaunchSpec, TspSession, TspSessionBatch, TspSessionCal
 use crate::tsp::task_status::{derive_task_status, has_running_work, resolve_task_status, TspStatusInfo, WaitKind};
 
 use super::machine::{transition, MachineInput, MachineState};
-use super::registry::{Project, TaskRecord};
+use super::registry::{path_key, Project, TaskRecord};
 
 pub const TSP_ASK_DIALOG_ID: &str = "tsp-ask";
 pub const TSP_APPROVAL_DIALOG_ID: &str = "tsp-approval";
@@ -27,6 +27,41 @@ pub const TSP_SCREEN_OPEN: &str =
     "screen_open: an omp panel (such as the Agent Hub) is open; close it before sending";
 const INITIAL_COLS: u16 = 100;
 const COMPOSER_TIMEOUT_MS: u64 = 30_000;
+
+/// `to` 的父会话是 `from`，或反过来：omp 19.2 回溯 / 撤销回溯换文件。
+fn is_rewind_switch(from: &str, to: &str) -> bool {
+    let header = |file: &str| {
+        crate::features::history::session_header::read_session_header(std::path::Path::new(file))
+            .ok()
+            .flatten()
+    };
+    let (Some(from_header), Some(to_header)) = (header(from), header(to)) else {
+        return false;
+    };
+    let parent_is =
+        |parent: Option<&str>, file: &str| parent.is_some_and(|parent| path_key(parent) == path_key(file));
+    parent_is(to_header.parent_session.as_deref(), from)
+        || parent_is(from_header.parent_session.as_deref(), to)
+}
+
+fn session_file_missing(file: &str) -> bool {
+    match std::fs::metadata(file) {
+        Err(error) => matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+        Ok(_) => false,
+    }
+}
+
+/// 运行中"等这一轮结束再发"：交给 omp 的 `/queue`；命令 / shell / eval 原样发。
+pub fn follow_up_text(text: &str) -> String {
+    if text.starts_with(['/', '!', '$']) {
+        text.to_string()
+    } else {
+        format!("/queue {text}")
+    }
+}
 
 /// 任务运行时对池的依赖：持久化、事件、启动参数。
 pub trait RunnerHost: Send + Sync {
@@ -44,6 +79,16 @@ pub trait RunnerHost: Send + Sync {
     fn default_model(&self) -> Option<Value>;
     fn assert_can_start(&self) -> Result<(), String>;
     fn appearance(&self) -> (bool, bool);
+    /// 会话文件是否正被别的 omp 进程占着；默认不检查（测试 / 无租约的实现）。
+    fn session_in_use(&self, _session_file: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn workflow_runs(&self, _cwd: &str, _session_file: Option<&str>) -> Vec<Value> {
+        Vec::new()
+    }
+    fn staged_images_dir(&self, _task_id: &str) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 struct FinalSnapshot {
@@ -68,6 +113,10 @@ pub struct TspRunner {
     last_nodes: Mutex<TspStatusInfo>,
     pending_session_file: Mutex<Option<String>>,
     composer: Mutex<Option<ComposerInfo>>,
+    composer_facts: Mutex<crate::tsp::facts::ComposerFacts>,
+    todo_phases: Mutex<Vec<Value>>,
+    workflows: Mutex<Vec<Value>>,
+    workflow_read_at: Mutex<Option<Instant>>,
     catalog: Mutex<Vec<Value>>,
     default_model: Mutex<Option<Value>>,
     workspace_dirs: Mutex<Vec<String>>,
@@ -204,6 +253,10 @@ impl TspRunner {
             last_nodes: Mutex::new(TspStatusInfo::default()),
             pending_session_file: Mutex::new(session_file),
             composer: Mutex::new(None),
+            composer_facts: Mutex::new(crate::tsp::facts::ComposerFacts::default()),
+            todo_phases: Mutex::new(Vec::new()),
+            workflows: Mutex::new(Vec::new()),
+            workflow_read_at: Mutex::new(None),
             catalog: Mutex::new(Vec::new()),
             default_model: Mutex::new(None),
             workspace_dirs: Mutex::new(Vec::new()),
@@ -311,6 +364,7 @@ impl TspRunner {
             }))
         });
         let fast = composer.as_ref().map(|info| info.fast).unwrap_or(false);
+        let facts = self.composer_facts.lock().clone();
         json!({
             "id": record.id,
             "projectId": record.project_id,
@@ -327,7 +381,7 @@ impl TspRunner {
             "contextUsage": context_usage.unwrap_or(Value::Null),
             "sessionUsage": session_usage.unwrap_or(Value::Null),
             "dialogs": machine.dialogs,
-            "todoPhases": [],
+            "todoPhases": self.todo_phases.lock().clone(),
             "cwd": self.cwd(),
             "worktreeBranch": record.worktree_branch,
             "runStartedAt": if working { json!(self.run_started_at.load(Ordering::SeqCst)) } else { Value::Null },
@@ -339,14 +393,14 @@ impl TspRunner {
             "restartable": self.restartable(),
             "loaderText": nodes.loader,
             "prNumber": self.pr_number.lock().map(Value::from).unwrap_or(Value::Null),
-            "contextCompaction": Value::Null,
-            "composerMode": Value::Null,
-            "extStatuses": [],
+            "contextCompaction": facts.compaction.clone(),
+            "composerMode": facts.mode.clone(),
+            "extStatuses": facts.ext_statuses.clone(),
             "fallbackModel": Value::Null,
             "credentialPins": {},
             "revivedSubagents": {},
             "agentStartedAt": {},
-            "workflows": [],
+            "workflows": self.workflows.lock().clone(),
         })
     }
 
@@ -471,7 +525,45 @@ impl TspRunner {
             }
         }
 
-        let record = self.record.lock().clone();
+        let mut record = self.record.lock().clone();
+        if record
+            .worktree_path
+            .as_deref()
+            .is_some_and(|path| !Path::new(path).is_dir())
+        {
+            let message = "the task's worktree no longer exists".to_string();
+            self.apply(MachineInput::StartFailed(task_error("worktree_missing", &message)));
+            self.publish();
+            return Err(message);
+        }
+        if let Some(file) = record.session_file.as_deref() {
+            if session_file_missing(file) {
+                let message = "the task's session file no longer exists".to_string();
+                self.apply(MachineInput::StartFailed(task_error("session_missing", &message)));
+                self.publish();
+                return Err(message);
+            }
+            if self.host.session_in_use(file).unwrap_or(false) {
+                let message = "the task's session is held by another omp process".to_string();
+                self.apply(MachineInput::StartFailed(task_error("session_in_use", &message)));
+                self.publish();
+                return Err(message);
+            }
+        }
+        if record
+            .cwd
+            .as_deref()
+            .is_some_and(|path| !Path::new(path).is_dir())
+        {
+            log::warn!(
+                "task {} working directory no longer exists, falling back to the default",
+                self.id
+            );
+            if let Ok(next) = self.host.persist(&self.id, json!({ "cwd": null })) {
+                record = next;
+                *self.record.lock() = record.clone();
+            }
+        }
         let launch = match self.host.build_launch(&record, &self.project) {
             Ok(launch) => launch,
             Err(message) => {
@@ -486,6 +578,10 @@ impl TspRunner {
             }
         };
 
+        *self.composer_facts.lock() = crate::tsp::facts::ComposerFacts::default();
+        self.todo_phases.lock().clear();
+        self.workflows.lock().clear();
+        *self.workflow_read_at.lock() = None;
         let (dark, reduce_motion) = self.host.appearance();
         let weak: Weak<Self> = Arc::downgrade(self);
         let callbacks = TspSessionCallbacks {
@@ -689,12 +785,38 @@ impl TspRunner {
         }));
     }
 
+    fn sync_workflows(&self) {
+        let now = Instant::now();
+        {
+            let mut last = self.workflow_read_at.lock();
+            if last.is_some_and(|last| now.duration_since(last) < Duration::from_secs(1)) {
+                return;
+            }
+            *last = Some(now);
+        }
+        let file = self.current_session_file();
+        let runs = self.host.workflow_runs(&self.cwd(), file.as_deref());
+        let mut stored = self.workflows.lock();
+        if *stored != runs {
+            *stored = runs;
+            drop(stored);
+            self.publish();
+        }
+    }
+
     fn handle_change(&self, doc: &TspDocument) {
         let nodes = derive_task_status(doc);
         *self.last_nodes.lock() = nodes.clone();
         self.persist_session_file();
         self.refresh_session_title();
         self.sync_status(&nodes);
+        let facts = crate::tsp::facts::composer_facts(doc);
+        if facts.composer {
+            *self.composer_facts.lock() = facts;
+        }
+        *self.todo_phases.lock() = crate::tsp::facts::todo_phases(doc);
+        self.sync_editor_prefill(doc);
+        self.sync_workflows();
         let next = crate::tsp::composer::derive_composer_info(doc);
         let changed = {
             let mut composer = self.composer.lock();
@@ -899,6 +1021,10 @@ impl TspRunner {
         self.capture_final();
         *self.session.lock() = None;
         self.workspace_dirs.lock().clear();
+        *self.composer_facts.lock() = crate::tsp::facts::ComposerFacts::default();
+        self.todo_phases.lock().clear();
+        self.workflows.lock().clear();
+        *self.workflow_read_at.lock() = None;
         if exit.closing {
             self.apply(MachineInput::Stopped);
         } else {
@@ -1018,7 +1144,26 @@ impl TspRunner {
         if !Path::new(&file).exists() {
             return;
         }
-        match self.host.persist(&self.id, json!({ "sessionFile": file })) {
+        let previous = self.record.lock().session_file.clone();
+        let mut patch = json!({ "sessionFile": file });
+        if let Some(previous) = previous.filter(|previous| previous != &file) {
+            if is_rewind_switch(&previous, &file) {
+                let mut left = self
+                    .record
+                    .lock()
+                    .left_session_files
+                    .clone()
+                    .unwrap_or_default();
+                if !left
+                    .iter()
+                    .any(|candidate| path_key(candidate) == path_key(&previous))
+                {
+                    left.push(previous);
+                }
+                patch["leftSessionFiles"] = json!(left);
+            }
+        }
+        match self.host.persist(&self.id, patch) {
             Ok(record) => *self.record.lock() = record,
             Err(error) => log::warn!("task {} persisting its session file failed: {error}", self.id),
         }
@@ -1032,7 +1177,26 @@ impl TspRunner {
 
     // ───── 操作 ─────
 
+    /// 会话文件被删后从记录里清掉，下一次 start 不带 `--resume`，在同一个任务里开新会话。
+    fn clear_session_file(&self) -> Result<(), String> {
+        let record = self.host.persist(&self.id, json!({ "sessionFile": null }))?;
+        *self.record.lock() = record;
+        *self.pending_session_file.lock() = None;
+        Ok(())
+    }
+
     pub fn send_prompt(self: &Arc<Self>, text: String) -> Result<(), String> {
+        if self
+            .machine
+            .lock()
+            .error
+            .as_ref()
+            .and_then(|error| error.get("kind"))
+            .and_then(Value::as_str)
+            == Some("session_missing")
+        {
+            self.clear_session_file()?;
+        }
         self.start()?;
         let session = self
             .session
@@ -1051,6 +1215,134 @@ impl TspRunner {
         self.touch(at);
         self.publish();
         session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
+        Ok(())
+    }
+
+    pub fn send_prompt_images(self: &Arc<Self>, text: String, images: Vec<(String, String)>) -> Result<(), String> {
+        self.start()?;
+        let session = self
+            .session
+            .lock()
+            .clone()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        let target = self.await_composer(&session, true)?;
+        if self.record.lock().title.is_empty() {
+            let title = first_line(&text);
+            if let Ok(record) = self.host.persist(&self.id, json!({ "title": title })) {
+                *self.record.lock() = record;
+                self.publish();
+            }
+        }
+        let at = now_ms();
+        self.touch(at);
+        self.publish();
+        let staged = match self.stage_images(&images) {
+            Ok(files) => files,
+            Err(error) => return Err(error),
+        };
+        let result = self.send_staged_images(&session, target, &text, &staged);
+        if result.is_err() {
+            for file in &staged {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        result
+    }
+
+    fn stage_images(&self, images: &[(String, String)]) -> Result<Vec<String>, String> {
+        use base64::Engine;
+        let dir = self
+            .host
+            .staged_images_dir(&self.id)
+            .unwrap_or_else(|| std::env::temp_dir().join("omp-studio-images").join(&self.id));
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let stamp = now_ms();
+        let mut files = Vec::new();
+        for (index, (mime, data)) in images.iter().enumerate() {
+            let extension = match mime.as_str() {
+                "image/png" => "png",
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                "image/gif" => "gif",
+                _ => return Err(format!("unsupported image type {mime}")),
+            };
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|error| format!("image data is not base64: {error}"))?;
+            let file = dir.join(format!("{stamp}-{index}.{extension}"));
+            std::fs::write(&file, bytes).map_err(|error| error.to_string())?;
+            files.push(file.to_string_lossy().into_owned());
+        }
+        Ok(files)
+    }
+
+    fn send_staged_images(
+        &self,
+        session: &Arc<TspSession>,
+        target: (String, String),
+        text: &str,
+        files: &[String],
+    ) -> Result<(), String> {
+        use crate::tsp::image_paste::{append_editor_event, image_paste_keys, image_paste_parts};
+        if let Ok(Some(editor)) = session.probe(crate::tsp::composer::find_composer_editor) {
+            if !editor.text.is_empty() {
+                let len = editor.text.encode_utf16().count();
+                session.send_event(json!({
+                    "ev": "edit", "sf": editor.sf, "id": editor.id,
+                    "from": 0, "to": len, "text": "", "cursor": 0, "len": len,
+                }));
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        }
+        for part in image_paste_parts(text, files.len()) {
+            match part {
+                crate::tsp::image_paste::ImagePart::Text(chunk) => {
+                    let editor = session
+                        .probe(crate::tsp::composer::find_composer_editor)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| crate::tsp::composer::ComposerEditor {
+                            sf: target.0.clone(),
+                            id: target.1.clone(),
+                            text: String::new(),
+                        });
+                    let before = editor.text.clone();
+                    session.send_event(append_editor_event(&editor, &chunk));
+                    session.wait_for(
+                        move |doc| {
+                            crate::tsp::composer::find_composer_editor(doc)
+                                .filter(|editor| editor.text != before)
+                        },
+                        Duration::from_millis(10_000),
+                        "omp's input box did not take the text",
+                    )?;
+                }
+                crate::tsp::image_paste::ImagePart::Image(index) => {
+                    let before = session
+                        .probe(crate::tsp::composer::pending_image_count)
+                        .unwrap_or(0);
+                    let file = files.get(index).ok_or_else(|| "missing staged image".to_string())?;
+                    session.send_keys(image_paste_keys(file));
+                    session.wait_for(
+                        move |doc| (crate::tsp::composer::pending_image_count(doc) > before).then_some(()),
+                        Duration::from_millis(10_000),
+                        "omp did not attach the image",
+                    )?;
+                }
+            }
+        }
+        session.send_event(json!({
+            "ev": "action", "sf": target.0, "id": target.1, "act": "submit",
+        }));
+        session.wait_for(
+            |doc| {
+                crate::tsp::composer::find_composer_editor(doc)
+                    .filter(|editor| editor.text.is_empty())
+                    .map(|_| ())
+            },
+            Duration::from_millis(10_000),
+            "omp did not submit the message",
+        )?;
         Ok(())
     }
 
@@ -1270,16 +1562,60 @@ impl TspRunner {
         Ok(detail.map(|detail| serde_json::to_value(detail).unwrap_or(Value::Null)))
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&self) -> Value {
+        let empty = json!({
+            "steering": [], "followUp": [], "imagesDropped": false,
+            "truncated": false, "aborted": true, "backgroundWork": false,
+        });
         let session = self.session.lock().clone();
         let Some(session) = session else {
-            return;
+            return empty;
         };
         if !self.machine.lock().working {
-            return;
+            return empty;
         }
+        let before = session
+            .probe(crate::tsp::composer::find_composer_editor)
+            .ok()
+            .flatten()
+            .map(|editor| editor.text)
+            .unwrap_or_default();
+        let had_queue = session
+            .probe(crate::tsp::composer::has_queued_messages)
+            .ok()
+            .unwrap_or(false);
         self.stop_requested.store(true, Ordering::SeqCst);
+        if had_queue {
+            *self.editor_clearing.lock() = Some(String::new());
+        }
         session.send_keys("\x1b".into());
+        let mut steering = Vec::new();
+        if had_queue {
+            let previous = before.clone();
+            if let Ok(editor) = session.wait_for(
+                move |doc| {
+                    crate::tsp::composer::find_composer_editor(doc)
+                        .filter(|editor| !editor.text.trim().is_empty() && editor.text != previous)
+                },
+                Duration::from_millis(1_500),
+                "omp did not return the queued message to its input box",
+            ) {
+                let text = editor.text.trim().to_string();
+                if !text.is_empty() {
+                    *self.editor_clearing.lock() = Some(text.clone());
+                    let length = editor.text.encode_utf16().count();
+                    session.send_event(json!({
+                        "ev": "edit", "sf": editor.sf, "id": editor.id,
+                        "from": 0, "to": length, "text": "", "cursor": 0, "len": length,
+                    }));
+                    steering.push(json!({ "text": text }));
+                }
+            }
+        }
+        json!({
+            "steering": steering, "followUp": [], "imagesDropped": false,
+            "truncated": false, "aborted": true, "backgroundWork": false,
+        })
     }
 
     pub fn rename(&self, title: String) -> Result<(), String> {

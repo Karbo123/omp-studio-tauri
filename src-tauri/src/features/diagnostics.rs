@@ -44,6 +44,11 @@ fn redact(text: String) -> String {
 }
 
 fn diagnostics_text(state: &AppState) -> String {
+    let text = diagnostics_text_inner(state);
+    crate::logging::redact_text(&text)
+}
+
+fn diagnostics_text_inner(state: &AppState) -> String {
     let mut sections = vec![
         "# omp-studio diagnostics".to_string(),
         format!("generated: {}", chrono::Local::now().to_rfc3339()),

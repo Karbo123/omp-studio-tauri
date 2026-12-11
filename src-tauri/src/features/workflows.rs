@@ -534,3 +534,190 @@ mod tests {
         assert_eq!(next["heuristicTrigger"]["minChars"], 10);
     }
 }
+
+/// 一个任务会话（含 fork 的父会话链）的 workflow run 记录；面板数据源。
+pub fn runs_for(cwd: &str, session_file: Option<&str>, home: &Path, agent_dir: &Path) -> Vec<Value> {
+    let Some(file) = session_file else {
+        return Vec::new();
+    };
+    let Ok(Some(header)) = crate::features::history::session_header::read_session_header(Path::new(file)) else {
+        return Vec::new();
+    };
+    let mut ids = vec![header.id.clone()];
+    let mut parent = header.parent_session.clone();
+    for _ in 0..8 {
+        let Some(path) = parent else { break };
+        let Ok(Some(next)) = crate::features::history::session_header::read_session_header(Path::new(&path)) else {
+            break;
+        };
+        if ids.contains(&next.id) {
+            break;
+        }
+        ids.push(next.id.clone());
+        parent = next.parent_session.clone();
+    }
+    let key = project_key(cwd);
+    let dirs = [
+        agent_dir.join("workflows").join("projects").join(&key).join("runs"),
+        home.join(".omp").join("workflows").join("projects").join(&key).join("runs"),
+        home.join(".pi").join("workflows").join("projects").join(&key).join("runs"),
+    ];
+    let mut runs = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if value
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| ids.iter().any(|candidate| candidate == id))
+            {
+                if let Some(view) = run_view(&value) {
+                    runs.push(view);
+                }
+            }
+        }
+    }
+    runs.sort_by(|a, b| {
+        b.get("startedAt")
+            .and_then(Value::as_str)
+            .cmp(&a.get("startedAt").and_then(Value::as_str))
+    });
+    runs
+}
+
+fn text(value: Option<&Value>) -> Option<String> {
+    value.and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
+fn number(value: Option<&Value>) -> Option<f64> {
+    value.and_then(Value::as_f64).filter(|number| number.is_finite())
+}
+
+fn run_view(value: &Value) -> Option<Value> {
+    let run_id = text(value.get("runId"))?;
+    let name = text(value.get("workflowName"))?;
+    let started_at = text(value.get("startedAt"))?;
+    let status = match value.get("status").and_then(Value::as_str) {
+        Some(status @ ("pending" | "running" | "paused" | "completed" | "failed" | "aborted")) => status,
+        _ => "pending",
+    };
+    let agents: Vec<Value> = value
+        .get("agents")
+        .and_then(Value::as_array)
+        .map(|agents| {
+            agents
+                .iter()
+                .enumerate()
+                .filter_map(|(index, agent)| {
+                    let label = text(agent.get("label"))?;
+                    let status = match agent.get("status").and_then(Value::as_str) {
+                        Some(status @ ("queued" | "running" | "done" | "error" | "skipped")) => status,
+                        _ => "queued",
+                    };
+                    Some(json!({
+                        "id": number(agent.get("id")).unwrap_or(index as f64) as i64,
+                        "label": label,
+                        "phase": text(agent.get("phase")),
+                        "graphId": text(agent.get("graphId")),
+                        "prompt": text(agent.get("prompt")).unwrap_or_default(),
+                        "status": status,
+                        "model": text(agent.get("model")),
+                        "tokens": number(agent.get("tokens")),
+                        "startedAt": text(agent.get("startedAt")),
+                        "endedAt": text(agent.get("endedAt")),
+                        "error": text(agent.get("error")),
+                        "resultPreview": text(agent.get("resultPreview")),
+                        "history": [],
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let tokens = number(value.get("tokenUsage").and_then(|usage| usage.get("total")))
+        .or_else(|| {
+            let sum: f64 = agents
+                .iter()
+                .filter_map(|agent| agent.get("tokens").and_then(Value::as_f64))
+                .sum();
+            (sum > 0.0).then_some(sum)
+        })
+        .unwrap_or(0.0);
+    let updated_at = text(value.get("updatedAt")).unwrap_or_else(|| started_at.clone());
+    let completed_at = text(value.get("completedAt"));
+    let graph = value.get("graph").and_then(|graph| {
+        let nodes: Vec<Value> = graph
+            .get("nodes")
+            .and_then(Value::as_array)
+            .map(|nodes| {
+                nodes
+                    .iter()
+                    .filter_map(|node| {
+                        let id = text(node.get("id"))?;
+                        Some(json!({
+                            "id": id,
+                            "label": text(node.get("label")).unwrap_or_else(|| id.clone()),
+                            "kind": if node.get("kind").and_then(Value::as_str) == Some("decision") { "decision" } else { "work" },
+                            "phase": text(node.get("phase")),
+                        }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if nodes.is_empty() {
+            return None;
+        }
+        let ids: Vec<&str> = nodes.iter().filter_map(|node| node.get("id").and_then(Value::as_str)).collect();
+        let edges: Vec<Value> = graph
+            .get("edges")
+            .and_then(Value::as_array)
+            .map(|edges| {
+                edges
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, edge)| {
+                        let from = text(edge.get("from"))?;
+                        let to = text(edge.get("to"))?;
+                        if !ids.contains(&from.as_str()) || !ids.contains(&to.as_str()) {
+                            return None;
+                        }
+                        Some(json!({
+                            "id": format!("{from}->{to}#{index}"),
+                            "from": from,
+                            "to": to,
+                            "label": text(edge.get("label")),
+                            "kind": if edge.get("kind").and_then(Value::as_str) == Some("loop") { "loop" } else { "flow" },
+                        }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(json!({ "nodes": nodes, "edges": edges }))
+    });
+    Some(json!({
+        "runId": run_id,
+        "name": name,
+        "status": status,
+        "phase": text(value.get("currentPhase")),
+        "phases": value.get("phases").and_then(Value::as_array).cloned().unwrap_or_default(),
+        "graph": graph,
+        "agents": agents,
+        "startedAt": started_at,
+        "updatedAt": updated_at,
+        "completedAt": completed_at,
+        "durationMs": number(value.get("durationMs")),
+        "tokens": tokens,
+        "cost": number(value.get("tokenUsage").and_then(|usage| usage.get("cost"))).unwrap_or(0.0),
+    }))
+}
