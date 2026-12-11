@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::events;
+use crate::features::browser_cdp;
 use crate::state::AppState;
 use crate::tsp::session::LaunchSpec;
 
@@ -118,6 +119,21 @@ impl RunnerHost for PoolHost {
             .or_else(|| record.worktree_path.clone())
             .unwrap_or_else(|| project.path.clone());
         let mut env: HashMap<String, String> = std::env::vars().collect();
+        #[cfg(windows)]
+        if let Ok(endpoint) = browser_cdp::endpoint(&self.app, &record.id) {
+            env.insert("STUDIO_BROWSER_CDP".into(), endpoint.clone());
+            if let Some(state) = self.app.try_state::<AppState>() {
+                let dir = state.paths.user_data.join("browser-overlays");
+                if std::fs::create_dir_all(&dir).is_ok() {
+                    let file = dir.join(format!("{}.yml", record.id));
+                    let body = format!("browser:\n  cdpUrl: {endpoint}\n");
+                    if std::fs::write(&file, body).is_ok() {
+                        args.push("--config".into());
+                        args.push(file.to_string_lossy().to_string());
+                    }
+                }
+            }
+        }
         env.insert("TERM_PROGRAM".into(), "tern".into());
         env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
         env.insert("TERM".into(), "xterm-256color".into());
