@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,7 +21,6 @@ const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 pub struct LoginSession {
-    provider_id: String,
     stdin: Arc<Mutex<ChildStdin>>,
     pending: Arc<Mutex<HashSet<String>>>,
     child: Arc<Mutex<Child>>,
@@ -61,7 +60,6 @@ pub fn start_login(
     let child = Arc::new(Mutex::new(child));
     let cancelled = Arc::new(AtomicBool::new(false));
     let session = LoginSession {
-        provider_id: provider_id.clone(),
         stdin: Arc::clone(&stdin),
         pending: Arc::clone(&pending),
         child: Arc::clone(&child),
@@ -71,7 +69,7 @@ pub fn start_login(
     *state.login.lock() = Some(session);
     let app = app.clone();
     thread::spawn(move || {
-        let outcome = run_login(&app, stdout, &stdin, &pending, &child, &cancelled, &provider_id);
+        let outcome = run_login(&app, stdout, &stdin, &pending, &cancelled, &provider_id);
         crate::service::kill_tree_handle(&child);
         let _ = tx.send(outcome);
     });
@@ -88,7 +86,6 @@ fn run_login(
     stdout: std::process::ChildStdout,
     stdin: &Arc<Mutex<ChildStdin>>,
     pending: &Arc<Mutex<HashSet<String>>>,
-    child: &Arc<Mutex<Child>>,
     cancelled: &Arc<AtomicBool>,
     provider_id: &str,
 ) -> LoginOutcome {
@@ -256,8 +253,3 @@ pub fn cancel(state: &AppState) {
     }
 }
 
-impl LoginSession {
-    pub fn provider_id(&self) -> &str {
-        &self.provider_id
-    }
-}

@@ -36,6 +36,7 @@ pub struct AppState {
     pub service: crate::service::ServiceClient,
     pub login: Mutex<Option<crate::login::LoginSession>>,
     pub terminal_login: Mutex<Option<std::sync::Arc<crate::terminal_login::TerminalLogin>>>,
+    pub mcp_reauth: Mutex<Option<std::sync::Arc<crate::mcp_reauth::McpReauth>>>,
 }
 
 impl AppState {
@@ -65,6 +66,7 @@ impl AppState {
             service: crate::service::ServiceClient::new(),
             login: Mutex::new(None),
             terminal_login: Mutex::new(None),
+            mcp_reauth: Mutex::new(None),
         }
     }
 

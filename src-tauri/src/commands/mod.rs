@@ -302,6 +302,18 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             pool(state)?.read_tsp_context_detail(&task_id)
         }
         "runBuiltin" => run_builtin(state, &at(args, 0), &at(args, 1)),
+        "startMcpReauth" => {
+            let name = arg::string(&at(args, 0), "name")?;
+            let project = match at(args, 1) {
+                Value::Null => None,
+                value => Some(arg::string(&value, "projectId")?),
+            };
+            crate::mcp_reauth::start(app, state, name, project.as_deref())
+        }
+        "cancelMcpReauth" => {
+            crate::mcp_reauth::cancel(state);
+            Ok(Value::Null)
+        }
         "startTerminalLogin" => {
             let provider = arg::string(&at(args, 0), "providerId")?;
             let outcome = crate::terminal_login::start_terminal_login(app, state, provider.clone())?;

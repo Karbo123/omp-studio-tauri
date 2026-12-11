@@ -10,6 +10,7 @@ mod process;
 mod input_history;
 mod logging;
 mod login;
+mod mcp_reauth;
 mod terminal_login;
 mod omp;
 mod paths;
