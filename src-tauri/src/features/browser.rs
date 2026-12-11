@@ -40,7 +40,7 @@ fn state_of(task_id: &str, url: &str, title: &str, loading: bool) -> Value {
 }
 
 fn emit(app: &AppHandle, state: &Value) {
-    let _ = app.emit("browserState", state.clone());
+    crate::events::emit(app, "browserState", state.clone());
 }
 
 fn update(app: &AppHandle, task_id: &str, patch: impl FnOnce(&mut Value)) {
@@ -57,18 +57,12 @@ fn update(app: &AppHandle, task_id: &str, patch: impl FnOnce(&mut Value)) {
 fn history_flags(app: &AppHandle, task_id: &str, webview: &tauri::Webview) {
     let app = app.clone();
     let task_id = task_id.to_string();
-    let _ = webview.eval_with_callback(
-        "JSON.stringify({ back: history.length > 1, forward: false })",
-        move |value| {
-            let Ok(parsed) = serde_json::from_str::<Value>(&value) else {
-                return;
-            };
-            update(&app, &task_id, |state| {
-                state["canGoBack"] = parsed.get("back").cloned().unwrap_or(json!(false));
-                state["canGoForward"] = parsed.get("forward").cloned().unwrap_or(json!(false));
-            });
-        },
-    );
+    let _ = webview.eval_with_callback("history.length > 1 ? '1' : '0'", move |value| {
+        let back = value.trim().trim_matches('"') == "1";
+        update(&app, &task_id, |state| {
+            state["canGoBack"] = json!(back);
+        });
+    });
 }
 
 pub fn is_browsable(url: &str) -> bool {
