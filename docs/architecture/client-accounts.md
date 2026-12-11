@@ -16,6 +16,10 @@
 
 C 的代价：随应用发布一份第三方 JS（MIT），并且 studio 要往 `~/.omp` 里写一个目录（[omp-boundaries.md](omp-boundaries.md)「自己写 omp 配置的例外」第 5 项，仓库所有者 2026-10-26 批准）。**为什么是扩展目录而不是 `-e` 加载**：`-e` 只有部分子命令认（见 3.1"加载"），`omp commit` 用不了账号模型；终端版 omp 也看不到这些 provider，studio 把默认模型设成账号模型后终端版会悄悄换成别的模型（实测 omp 18.12.6：不报错，stderr 也没有提示）。放进扩展目录后两边看到的 provider 一样，代价是每个 omp 进程启动多约 0.1 秒（实测：rpc-ui 到 `ready` 中位数 437 → 547 ms）。
 
+## 0.1 Rust 实现
+
+`src-tauri/src/features/client_accounts.rs` 在应用启动时把 `src-tauri/resources/studio-accounts/` 下的文件（递归，跳过 `.d.mts`）部署到 `<agent 目录>/extensions/studio-accounts/`，生成 `index.js` 和 `.studio-files.json` 清单；内容没变不重写，清单里不再需要的文件删掉，插件自己写的 `tavily-keys.json` 和模型缓存不动。部署失败只记日志，不影响任务。
+
 ## 1. 依据（`@oh-my-pi/pi-coding-agent` / `pi-ai` 18.12.6 源码）
 
 - `ProviderConfigInput`（`src/config/model-registry.ts`）支持 `api`、`streamSimple`、`oauth: {name, login, refreshToken, getApiKey, modifyModels}`、`fetchDynamicModels(apiKey)`、`models[]`、`usage`。
