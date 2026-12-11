@@ -217,6 +217,26 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             Ok(Value::Null)
         }
         "releaseTspDocument" => Ok(Value::Null),
+        "placeBrowser" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let bounds = at(args, 1);
+            if !bounds.is_null() && bounds.as_str() != Some("covered") && !bounds.is_object() {
+                return Err("bounds must be an object, covered or null".into());
+            }
+            crate::features::browser::place(app, state, &task_id, &bounds)
+        }
+        "navigateBrowser" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let text = arg::string(&at(args, 1), "text")?;
+            crate::features::browser::navigate(state, &task_id, &text)?;
+            Ok(Value::Null)
+        }
+        "browserAction" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let action = arg::string(&at(args, 1), "action")?;
+            crate::features::browser::action(state, &task_id, &action)?;
+            Ok(Value::Null)
+        }
         "getTspSnapshot" => {
             let task_id = arg::task_id(&at(args, 0))?;
             if task_id == crate::terminal_login::LOGIN_TASK_ID {
@@ -467,7 +487,6 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "listSessions" => Ok(serde_json::json!([])),
         "getTspSessionExtras" => Ok(serde_json::json!({ "turns": [] })),
         "getTspFigureSources" => Ok(Value::Null),
-        "getBtw" => Ok(serde_json::json!([])),
         "getPetSpend" => Ok(Value::Null),
         "workflowsAvailable" => Ok(serde_json::json!(false)),
         "getWorkflowWebConsole" => Ok(Value::Null),
