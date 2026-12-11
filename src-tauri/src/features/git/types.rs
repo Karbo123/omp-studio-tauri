@@ -284,3 +284,24 @@ mod tests {
         );
     }
 }
+
+#[derive(Serialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCleanupResult {
+    pub removed: Vec<String>,
+    pub kept: Vec<WorktreeKept>,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeKept {
+    pub name: String,
+    pub reason: WorktreeKeptReason,
+}
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeKeptReason {
+    Dirty,
+    Unmerged,
+}

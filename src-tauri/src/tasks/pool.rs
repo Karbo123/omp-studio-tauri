@@ -49,6 +49,10 @@ impl RunnerHost for PoolHost {
         events::emit(&self.app, "tspBatch", batch);
     }
 
+    fn on_btw(&self, payload: Value) {
+        events::emit(&self.app, "btw", payload);
+    }
+
     fn model_catalog(&self) -> Vec<Value> {
         let Some(state) = self.app.try_state::<AppState>() else {
             return Vec::new();
@@ -255,6 +259,16 @@ impl TaskPool {
             project
         };
         let mut fields = Map::new();
+        if input.get("worktree").and_then(Value::as_bool) == Some(true) {
+            let state = self
+                .app
+                .try_state::<AppState>()
+                .ok_or_else(|| "app state is not available".to_string())?;
+            let worktree = crate::features::git::worktree::create_worktree(&state, &project.path)?;
+            fields.insert("worktreePath".into(), json!(worktree.path));
+            fields.insert("worktreeBranch".into(), json!(worktree.branch));
+            fields.insert("worktreeBase".into(), json!(worktree.base_branch));
+        }
         fields.insert("projectId".into(), json!(project.id));
         fields.insert("sessionFile".into(), Value::Null);
         fields.insert("title".into(), json!(""));
@@ -278,6 +292,60 @@ impl TaskPool {
         Ok(state)
     }
 
+    pub fn discard_worktree(&self, id: &str) -> Result<(), String> {
+        let runner = self.runner(id)?;
+        let record = runner.record();
+        let (Some(worktree_path), Some(branch)) = (record.worktree_path.clone(), record.worktree_branch.clone()) else {
+            return Err("the task has no worktree".into());
+        };
+        let key = path_key(&worktree_path);
+        let shared = self
+            .registry
+            .lock()
+            .list_tasks()
+            .into_iter()
+            .any(|task| task.id != id && task.worktree_path.as_deref().is_some_and(|path| path_key(path) == key));
+        if shared {
+            return Err("the worktree is shared with another task".into());
+        }
+        let project = self
+            .registry
+            .lock()
+            .find_project(&record.project_id)
+            .ok_or_else(|| format!("task {id} refers to unknown project"))?;
+        runner.close();
+        crate::features::git::worktree::remove_worktree(&project.path, &worktree_path, &branch)?;
+        self.registry.lock().update_task(
+            id,
+            json!({
+                "worktreePath": null,
+                "worktreeBranch": null,
+                "worktreeBase": null,
+                "cwd": null,
+            }),
+        )?;
+        self.archive_task(id)
+    }
+
+    pub fn cleanup_orphan_worktrees(&self, project_id: &str) -> Result<Value, String> {
+        let project = self
+            .registry
+            .lock()
+            .find_project(project_id)
+            .ok_or_else(|| format!("unknown project {project_id}"))?;
+        let referenced: Vec<String> = self
+            .registry
+            .lock()
+            .list_tasks()
+            .into_iter()
+            .filter(|task| task.project_id == project_id)
+            .filter_map(|task| task.worktree_path)
+            .collect();
+        let repo_root = crate::features::git::exec::require_repo_root(&project.path)?;
+        let result = crate::features::git::worktree::cleanup_orphan_worktrees(&repo_root, &referenced)?;
+        Ok(serde_json::to_value(result).map_err(|error| error.to_string())?)
+    }
+
     pub fn open_task(&self, id: &str) -> Result<(), String> {
         let runner = self.runner(id)?;
         *self.foreground.lock() = Some(id.to_string());
@@ -295,6 +363,42 @@ impl TaskPool {
             .get(id)
             .cloned()
             .ok_or_else(|| format!("unknown task {id}"))
+    }
+
+    pub fn ask_btw(&self, id: &str, question: &str, record_id: Option<&str>) -> Result<String, String> {
+        self.runner(id)?.ask_btw(question, record_id)
+    }
+
+    pub fn cancel_btw(&self, id: &str, record_id: Option<&str>) -> Result<bool, String> {
+        self.runner(id)?.cancel_btw(record_id)
+    }
+
+    pub fn get_btw(&self, id: &str) -> Result<Value, String> {
+        let runner = self.runner(id)?;
+        let mut records = runner.btw_records();
+        if let Some(file) = runner.record().session_file {
+            let disk = crate::tsp::btw_history::read_history(&file);
+            for record in disk {
+                let record_id = record.get("id").and_then(Value::as_str).unwrap_or_default();
+                if records.iter().any(|existing| existing.get("id").and_then(Value::as_str) == Some(record_id)) {
+                    continue;
+                }
+                let question = record.get("question").and_then(Value::as_str).unwrap_or_default();
+                if records.iter().any(|existing| {
+                    existing
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.starts_with("live:"))
+                        && existing.get("question").and_then(Value::as_str) == Some(question)
+                }) {
+                    continue;
+                }
+                records.push(record);
+            }
+            records.sort_by_key(|record| std::cmp::Reverse(record.get("createdAt").and_then(Value::as_i64).unwrap_or(0)));
+            records.truncate(50);
+        }
+        Ok(json!(records))
     }
 
     pub fn send_prompt(&self, id: &str, text: &str) -> Result<(), String> {

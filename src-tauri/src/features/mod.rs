@@ -8,5 +8,6 @@ pub mod git;
 pub mod history;
 pub mod omp_config;
 pub mod shell;
+pub mod tavily;
 pub mod terminal;
 pub mod workflows;

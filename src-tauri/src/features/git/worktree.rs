@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use parking_lot::Mutex;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::settings::{read_json_file, write_json_atomic};
@@ -257,5 +258,445 @@ mod tests {
         // 没有 .omp-studio 的目录不是仓库，也不能开 worktree。
         assert!(!is_repo_root_project(dir.to_str().unwrap()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// ───────── 创建 / 移除 / 清理 ─────────
+
+pub struct CreatedWorktree {
+    pub path: String,
+    pub branch: String,
+    pub base_branch: String,
+}
+
+const BRANCH_PREFIX: &str = "studio/";
+const SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+const SETUP_TAIL: usize = 2000;
+
+fn expand_home(state: &AppState, value: &str) -> Option<std::path::PathBuf> {
+    let expanded = if value == "~" || value.starts_with("~/") || value.starts_with("~\\") {
+        state.paths.home.join(value.trim_start_matches('~').trim_start_matches(['/', '\\']))
+    } else {
+        std::path::PathBuf::from(value)
+    };
+    expanded.is_absolute().then_some(expanded)
+}
+
+fn worktrees_dir(state: &AppState, repo_root: &str) -> std::path::PathBuf {
+    if let Ok(value) = std::env::var("OMP_WORKTREE_DIR") {
+        if let Some(dir) = expand_home(state, &value) {
+            return dir;
+        }
+    }
+    if let Some(path) = state.omp.read().get("path").and_then(Value::as_str) {
+        if let Ok(output) = exec::run(exec::RunOptions {
+            program: path,
+            args: vec!["config".into(), "get".into(), "worktree.base".into(), "--json".into()],
+            cwd: Some(repo_root),
+            env: vec![("NO_COLOR".into(), "1".into())],
+            input: None,
+            timeout: std::time::Duration::from_secs(30),
+            stdout_cap: 1024 * 1024,
+            cancel: None,
+        }) {
+            if output.code == 0 {
+                if let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) {
+                    let value = value.get("value").and_then(Value::as_str).unwrap_or_default();
+                    if let Some(dir) = expand_home(state, value) {
+                        return dir;
+                    }
+                }
+            }
+        }
+    }
+    state.paths.home.join(".omp").join("wt")
+}
+
+fn repo_hash(repo_root: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(path_key(repo_root).as_bytes());
+    format!("{:x}", hasher.finalize())[..7].to_string()
+}
+
+fn run_omp_worktree_add(omp_path: &str, repo_root: &str, branch: &str, path: &str) -> Result<(), String> {
+    if let Some(parent) = Path::new(path).parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let output = exec::run(exec::RunOptions {
+        program: omp_path,
+        args: vec![
+            "worktree".into(),
+            "add".into(),
+            "-C".into(),
+            repo_root.into(),
+            "-b".into(),
+            branch.into(),
+            "-q".into(),
+            path.into(),
+            "HEAD".into(),
+        ],
+        cwd: Some(repo_root),
+        env: vec![("NO_COLOR".into(), "1".into()), ("FORCE_COLOR".into(), "0".into())],
+        input: None,
+        timeout: std::time::Duration::from_secs(120),
+        stdout_cap: 16 * 1024,
+        cancel: None,
+    })
+    .map_err(|error| error.message())?;
+    if output.code != 0 {
+        let message = format!(
+            "{}\n{}",
+            output.stderr.trim(),
+            String::from_utf8_lossy(&output.stdout).trim()
+        );
+        return Err(format!("omp worktree add failed: {}", message.trim()));
+    }
+    Ok(())
+}
+
+fn run_setup_script(script: &SetupScript, repo_root: &str, worktree_path: &str) -> Result<(), String> {
+    let file = Path::new(repo_root).join(&script.name);
+    let file = file.to_string_lossy().into_owned();
+    let (program, args): (&str, Vec<String>) = if file.ends_with(".ps1") {
+        (
+            "powershell.exe",
+            vec![
+                "-NoLogo".into(),
+                "-NoProfile".into(),
+                "-NonInteractive".into(),
+                "-ExecutionPolicy".into(),
+                "Bypass".into(),
+                "-File".into(),
+                file.clone(),
+            ],
+        )
+    } else if file.ends_with(".cmd") {
+        ("cmd.exe", vec!["/d".into(), "/s".into(), "/c".into(), file.clone()])
+    } else {
+        ("sh", vec![file.clone()])
+    };
+    let output = exec::run(exec::RunOptions {
+        program,
+        args,
+        cwd: Some(worktree_path),
+        env: vec![
+            ("OMP_STUDIO_PROJECT_DIR".into(), repo_root.into()),
+            ("OMP_STUDIO_WORKTREE_DIR".into(), worktree_path.into()),
+        ],
+        input: None,
+        timeout: SETUP_TIMEOUT,
+        stdout_cap: SETUP_TAIL * 4,
+        cancel: None,
+    })
+    .map_err(|error| error.message())?;
+    if output.code != 0 {
+        let text = format!(
+            "{}\n{}",
+            output.stderr,
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let tail: String = text.chars().rev().take(SETUP_TAIL).collect::<String>().chars().rev().collect();
+        return Err(format!("{} failed (exit {}): {}", script.name, output.code, tail.trim()));
+    }
+    Ok(())
+}
+
+/// 从当前 HEAD 建 `studio/<slug>` 分支和 worktree，按用户确认过的 setup 脚本初始化。
+/// 失败时回滚，不留半成品。
+pub fn create_worktree(state: &AppState, project_path: &str) -> Result<CreatedWorktree, String> {
+    let repo_root = require_repo_root_project(project_path)?;
+    if !exec::has_commits(&repo_root)? {
+        return Err("the repository has no commits yet; commit once before using a worktree".into());
+    }
+    let base_branch = exec::current_branch(&repo_root)?
+        .ok_or_else(|| "the repository is on a detached HEAD; check out a branch before using a worktree".to_string())?;
+    let approved = find_setup_script(&repo_root);
+    if let Some(script) = &approved {
+        if !setup_approved(state, project_path, &script.sha256) {
+            return Err(format!("setup script not approved: {}", script.name));
+        }
+    }
+    let omp_path = state
+        .omp
+        .read()
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "omp was not found on PATH".to_string())?;
+    let slug = uuid::Uuid::new_v4().to_string()[..8].to_string();
+    let branch = format!("{BRANCH_PREFIX}{slug}");
+    let path = worktrees_dir(state, &repo_root).join(format!("{slug}-{}", repo_hash(&repo_root)));
+    let path_text = path.to_string_lossy().into_owned();
+    run_omp_worktree_add(&omp_path, &repo_root, &branch, &path_text)?;
+    if let Some(script) = approved {
+        let current = find_setup_script(&repo_root);
+        if current.as_ref().map(|current| &current.sha256) != Some(&script.sha256) {
+            let _ = remove_worktree(&repo_root, &path_text, &branch);
+            return Err(format!("setup script not approved: {}", script.name));
+        }
+        if let Err(error) = run_setup_script(&script, &repo_root, &path_text) {
+            let _ = remove_worktree(&repo_root, &path_text, &branch);
+            return Err(error);
+        }
+    }
+    Ok(CreatedWorktree {
+        path: path_text,
+        branch,
+        base_branch,
+    })
+}
+
+struct RegisteredWorktree {
+    path: String,
+    branch: Option<String>,
+}
+
+fn list_worktrees(repo_root: &str) -> Result<Vec<RegisteredWorktree>, String> {
+    let text = exec::git_text(repo_root, &["worktree", "list", "--porcelain", "-z"]).map_err(|error| error.message())?;
+    let mut out = Vec::new();
+    let mut current: Option<RegisteredWorktree> = None;
+    for field in text.split('\0') {
+        if let Some(path) = field.strip_prefix("worktree ") {
+            if let Some(entry) = current.take() {
+                out.push(entry);
+            }
+            current = Some(RegisteredWorktree {
+                path: path.to_string(),
+                branch: None,
+            });
+        } else if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+            if let Some(entry) = current.as_mut() {
+                entry.branch = Some(branch.to_string());
+            }
+        }
+    }
+    if let Some(entry) = current {
+        out.push(entry);
+    }
+    Ok(out)
+}
+
+fn path_identity(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|path| path_key(&path.to_string_lossy()))
+        .unwrap_or_else(|_| path_key(path))
+}
+
+fn registered_worktree(repo_root: &str, worktree_path: &str, branch: &str) -> Result<bool, String> {
+    if !branch.starts_with(BRANCH_PREFIX) {
+        return Err("refusing to delete a branch that is not a studio branch".into());
+    }
+    if let Some(found) = list_worktrees(repo_root)?
+        .into_iter()
+        .find(|entry| path_identity(&entry.path) == path_identity(worktree_path))
+    {
+        if found.branch.as_deref() != Some(branch) {
+            return Err("refusing to remove a worktree that is not on the task's branch".into());
+        }
+        return Ok(true);
+    }
+    if Path::new(worktree_path).exists() {
+        return Err("refusing to remove a directory that is not a registered worktree".into());
+    }
+    Ok(false)
+}
+
+fn remove_dir_retry(path: &str) -> Result<(), String> {
+    for attempt in 0..8 {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if attempt < 7 => std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1))),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
+}
+
+/// 移除 worktree（含未提交改动）和分支；目录已经不在也清理分支。
+pub fn remove_worktree(repo_root: &str, worktree_path: &str, branch: &str) -> Result<(), String> {
+    if registered_worktree(repo_root, worktree_path, branch)? {
+        let _ = exec::git_raw(
+            repo_root,
+            &["worktree", "remove", "--force", worktree_path],
+            None,
+            exec::DEFAULT_TIMEOUT,
+            exec::DEFAULT_STDOUT_CAP,
+        );
+        let _ = exec::git_raw(
+            repo_root,
+            &["worktree", "prune"],
+            None,
+            exec::DEFAULT_TIMEOUT,
+            exec::DEFAULT_STDOUT_CAP,
+        );
+        remove_dir_retry(worktree_path)?;
+    }
+    let _ = exec::git_raw(
+        repo_root,
+        &["worktree", "prune"],
+        None,
+        exec::DEFAULT_TIMEOUT,
+        exec::DEFAULT_STDOUT_CAP,
+    );
+    let exists = exec::git_raw(
+        repo_root,
+        &["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")],
+        None,
+        exec::DEFAULT_TIMEOUT,
+        exec::DEFAULT_STDOUT_CAP,
+    )
+    .map(|output| output.code == 0)
+    .unwrap_or(false);
+    if exists {
+        exec::git_raw(
+            repo_root,
+            &["branch", "-D", "--end-of-options", branch],
+            None,
+            exec::DEFAULT_TIMEOUT,
+            exec::DEFAULT_STDOUT_CAP,
+        )
+        .map_err(|error| error.message())?;
+    }
+    Ok(())
+}
+
+/// 清理没有任务记录引用的 `studio/` worktree；只删干净且已合入 HEAD 的。
+pub fn cleanup_orphan_worktrees(repo_root: &str, referenced: &[String]) -> Result<crate::features::git::types::WorktreeCleanupResult, String> {
+    let _ = exec::git_raw(
+        repo_root,
+        &["worktree", "prune"],
+        None,
+        exec::DEFAULT_TIMEOUT,
+        exec::DEFAULT_STDOUT_CAP,
+    );
+    let used: std::collections::HashSet<String> = referenced.iter().map(|path| path_identity(path)).collect();
+    let mut result = crate::features::git::types::WorktreeCleanupResult::default();
+    for entry in list_worktrees(repo_root)? {
+        let Some(branch) = entry.branch else { continue };
+        if path_identity(&entry.path) == path_identity(repo_root) || !branch.starts_with(BRANCH_PREFIX) {
+            continue;
+        }
+        if used.contains(&path_identity(&entry.path)) {
+            continue;
+        }
+        let name = Path::new(&entry.path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| entry.path.clone());
+        if !status_at(&entry.path)?.files.is_empty() {
+            result.kept.push(crate::features::git::types::WorktreeKept {
+                name,
+                reason: crate::features::git::types::WorktreeKeptReason::Dirty,
+            });
+            continue;
+        }
+        let merged = exec::git_raw(
+            repo_root,
+            &["merge-base", "--is-ancestor", &branch, "HEAD"],
+            None,
+            exec::DEFAULT_TIMEOUT,
+            exec::DEFAULT_STDOUT_CAP,
+        )
+        .map(|output| output.code == 0)
+        .unwrap_or(false);
+        if !merged {
+            result.kept.push(crate::features::git::types::WorktreeKept {
+                name,
+                reason: crate::features::git::types::WorktreeKeptReason::Unmerged,
+            });
+            continue;
+        }
+        remove_worktree(repo_root, &entry.path, &branch)?;
+        result.removed.push(name);
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(cwd: &std::path::Path, args: &[&str]) -> bool {
+        Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
+    fn repo() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("omp-studio-wt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(git(&dir, &["init", "-q"]));
+        assert!(git(&dir, &["config", "user.email", "test@example.com"]));
+        assert!(git(&dir, &["config", "user.name", "test"]));
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        assert!(git(&dir, &["add", "a.txt"]));
+        assert!(git(&dir, &["commit", "-q", "-m", "init"]));
+        dir
+    }
+
+    #[test]
+    fn creates_and_removes_a_real_worktree() {
+        if std::env::var("STUDIO_REAL_OMP").as_deref() != Ok("1") {
+            return;
+        }
+        let omp = match crate::omp::find_omp_on_path() {
+            Ok(Some(path)) => path,
+            _ => return,
+        };
+        let root = repo();
+        let temp = std::env::temp_dir().join(format!("omp-studio-home-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(temp.join(".omp")).unwrap();
+        let paths = crate::paths::Paths {
+            user_data: temp.join("data"),
+            home: temp.clone(),
+            omp_agent_dir: temp.join(".omp"),
+            chats_dir: temp.join("chats"),
+            logs_dir: temp.join("logs"),
+        };
+        std::fs::create_dir_all(&paths.user_data).unwrap();
+        let state = AppState::new(paths, "test".into(), false);
+        *state.omp.write() = serde_json::json!({ "state": "ready", "path": omp });
+        let created = create_worktree(&state, &root.to_string_lossy()).unwrap();
+        assert!(std::path::Path::new(&created.path).exists());
+        assert!(created.branch.starts_with("studio/"));
+        remove_worktree(&root.to_string_lossy(), &created.path, &created.branch).unwrap();
+        assert!(!std::path::Path::new(&created.path).exists());
+        let _ = std::fs::remove_dir_all(&temp);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleans_only_clean_unreferenced_studio_worktrees() {
+        let root = repo();
+        let root_text = root.to_string_lossy().into_owned();
+        let wt = root.join("..").join(format!("wt-{}", uuid::Uuid::new_v4()));
+        assert!(git(&root, &["worktree", "add", "-q", "-b", "studio/clean", wt.to_str().unwrap(), "HEAD"]));
+        let result = cleanup_orphan_worktrees(&root_text, &[]).unwrap();
+        assert_eq!(result.removed.len(), 1);
+        assert!(!wt.exists());
+
+        let wt2 = root.join("..").join(format!("wt-{}", uuid::Uuid::new_v4()));
+        assert!(git(&root, &["worktree", "add", "-q", "-b", "studio/dirty", wt2.to_str().unwrap(), "HEAD"]));
+        std::fs::write(wt2.join("b.txt"), "b").unwrap();
+        let result = cleanup_orphan_worktrees(&root_text, &[]).unwrap();
+        assert!(result.removed.is_empty());
+        assert_eq!(result.kept.len(), 1);
+        assert!(matches!(result.kept[0].reason, crate::features::git::types::WorktreeKeptReason::Dirty));
+        remove_worktree(&root_text, wt2.to_str().unwrap(), "studio/dirty").unwrap();
+
+        let wt3 = root.join("..").join(format!("wt-{}", uuid::Uuid::new_v4()));
+        assert!(git(&root, &["worktree", "add", "-q", "-b", "studio/used", wt3.to_str().unwrap(), "HEAD"]));
+        let result = cleanup_orphan_worktrees(&root_text, &[wt3.to_string_lossy().into_owned()]).unwrap();
+        assert!(result.removed.is_empty());
+        assert!(result.kept.is_empty());
+        assert!(wt3.exists());
+
+        remove_worktree(&root_text, wt3.to_str().unwrap(), "studio/used").unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 }

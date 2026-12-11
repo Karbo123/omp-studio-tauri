@@ -34,6 +34,7 @@ pub trait RunnerHost: Send + Sync {
     fn is_foreground(&self, id: &str) -> bool;
     fn on_state(&self, state: Value);
     fn on_batch(&self, batch: Value);
+    fn on_btw(&self, payload: Value);
     fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String>;
     /// 模型目录（omp models --json），任务状态里的模型名按它换成完整 ModelOption。
     fn model_catalog(&self) -> Vec<Value>;
@@ -81,6 +82,17 @@ pub struct TspRunner {
     observed_levels: Mutex<HashMap<String, Vec<String>>>,
     /// `/slow` 的状态：omp 没有状态节点，按 toast 记；一开始未知，当关。
     slow_enabled: AtomicBool,
+    /// 会话文件里的原始标题（可能带 ` · #12` 后缀）。
+    session_title: Mutex<Option<String>>,
+    /// 标题里的 PR 号（TaskState.prNumber）。
+    pr_number: Mutex<Option<i64>>,
+    /// 读标题的节流：文档每帧都变，标题不需要每帧读。
+    title_read_at: Mutex<Option<Instant>>,
+    /// /btw 镜像（BtwHistoryRecord 的 JSON），按 createdAt 从新到旧。
+    btw_records: Mutex<Vec<Value>>,
+    btw_seq: AtomicU64,
+    btw_closed_overlay: Mutex<Option<String>>,
+    btw_driving: AtomicBool,
     /// 界面操作队列（切模型、切思考强度、压缩……一次只做一个）。
     ui_lock: Mutex<()>,
     disposed: AtomicBool,
@@ -207,6 +219,13 @@ impl TspRunner {
             chosen_key: Mutex::new(None),
             observed_levels: Mutex::new(HashMap::new()),
             slow_enabled: AtomicBool::new(false),
+            session_title: Mutex::new(None),
+            pr_number: Mutex::new(None),
+            title_read_at: Mutex::new(None),
+            btw_records: Mutex::new(Vec::new()),
+            btw_seq: AtomicU64::new(0),
+            btw_closed_overlay: Mutex::new(None),
+            btw_driving: AtomicBool::new(false),
             ui_lock: Mutex::new(()),
             disposed: AtomicBool::new(false),
             start_lock: Mutex::new(()),
@@ -215,6 +234,10 @@ impl TspRunner {
 
     pub fn record(&self) -> TaskRecord {
         self.record.lock().clone()
+    }
+
+    pub fn pr_number(&self) -> Option<i64> {
+        *self.pr_number.lock()
     }
 
     pub fn status(&self) -> String {
@@ -310,7 +333,7 @@ impl TspRunner {
             "workspaceDirs": self.workspace_dirs.lock().clone(),
             "restartable": self.restartable(),
             "loaderText": nodes.loader,
-            "prNumber": Value::Null,
+            "prNumber": self.pr_number.lock().map(Value::from).unwrap_or(Value::Null),
             "contextCompaction": Value::Null,
             "composerMode": Value::Null,
             "extStatuses": [],
@@ -665,6 +688,7 @@ impl TspRunner {
         let nodes = derive_task_status(doc);
         *self.last_nodes.lock() = nodes.clone();
         self.persist_session_file();
+        self.refresh_session_title();
         self.sync_status(&nodes);
         let next = crate::tsp::composer::derive_composer_info(doc);
         let changed = {
@@ -680,6 +704,7 @@ impl TspRunner {
             self.publish();
         }
         self.sync_session_toggles(doc);
+        self.sync_btw(doc);
         self.sync_goal(doc);
         if self.status() == "idle" && !has_running_work(doc) {
             // 重开按钮的可用状态可能变了。
@@ -901,6 +926,82 @@ impl TspRunner {
         }
     }
 
+    /// 从会话文件读 omp 的标题（title_change / title / session 头），更新 PR 号和标题。
+    /// 文档每帧都变，最多一秒读一次；会话文件可能很大，只读头尾。
+    fn refresh_session_title(&self) {
+        let now = Instant::now();
+        {
+            let mut last = self.title_read_at.lock();
+            if last.is_some_and(|last| now.duration_since(last) < Duration::from_secs(1)) {
+                return;
+            }
+            *last = Some(now);
+        }
+        let Some(file) = self.current_session_file() else {
+            return;
+        };
+        let Ok(mut handle) = std::fs::File::open(&file) else {
+            return;
+        };
+        use std::io::{Read, Seek, SeekFrom};
+        let size = handle.metadata().map(|meta| meta.len()).unwrap_or(0);
+        let mut head = vec![0u8; size.min(64 * 1024) as usize];
+        let read = handle.read(&mut head).unwrap_or(0);
+        head.truncate(read);
+        let mut tail = Vec::new();
+        if size > 128 * 1024 {
+            let _ = handle.seek(SeekFrom::End(-(128 * 1024)));
+            let _ = handle.read_to_end(&mut tail);
+        }
+        let head = String::from_utf8_lossy(&head);
+        let tail = String::from_utf8_lossy(&tail);
+        let mut raw: Option<String> = None;
+        for line in head.lines().chain(tail.lines()) {
+            let Ok(entry) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let Some(title) = entry.get("title").and_then(Value::as_str) else {
+                continue;
+            };
+            match entry.get("type").and_then(Value::as_str) {
+                Some("title_change") | Some("title") | Some("session") => raw = Some(title.to_string()),
+                _ => {}
+            }
+        }
+        let Some(raw) = raw else {
+            return;
+        };
+        let previous = self.session_title.lock().replace(raw.clone());
+        if previous.as_deref() == Some(raw.as_str()) {
+            return;
+        }
+        let pr = omp_title_pull_request(&raw);
+        let clean = clean_omp_title(&raw);
+        let mut changed = false;
+        {
+            let mut number = self.pr_number.lock();
+            if *number != pr {
+                *number = pr;
+                changed = true;
+            }
+        }
+        if !clean.is_empty() {
+            let record = self.record.lock().clone();
+            let previous_clean = previous.as_deref().map(clean_omp_title).unwrap_or_default();
+            if record.title.is_empty() || record.title == previous_clean {
+                if record.title != clean {
+                    if let Ok(record) = self.host.persist(&self.id, json!({ "title": clean })) {
+                        *self.record.lock() = record;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.publish();
+        }
+    }
+
     fn persist_session_file(&self) {
         let file = self.pending_session_file.lock().clone();
         let Some(file) = file else {
@@ -916,6 +1017,7 @@ impl TspRunner {
             Ok(record) => *self.record.lock() = record,
             Err(error) => log::warn!("task {} persisting its session file failed: {error}", self.id),
         }
+        self.refresh_session_title();
     }
 
     fn touch(&self, at: i64) {
@@ -1317,5 +1419,418 @@ fn empty_snapshot() -> DocumentSnapshot {
         surfaces: Vec::new(),
         blob_ids: Vec::new(),
         reveal_seq: 0,
+    }
+}
+
+fn strip_icon_glyphs(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !matches!(*ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn omp_title_pull_request(raw: &str) -> Option<i64> {
+    let title = strip_icon_glyphs(raw);
+    let (_, number) = title.rsplit_once(" · #")?;
+    let number = number.trim();
+    if number.is_empty() || !number.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
+}
+
+fn clean_omp_title(raw: &str) -> String {
+    let title = strip_icon_glyphs(raw);
+    let title = match title.rsplit_once(" · #") {
+        Some((head, number)) if !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit()) => head.trim(),
+        _ => title.as_str(),
+    };
+    if title == "omp" { String::new() } else { title.to_string() }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    #[test]
+    fn parses_pull_request_suffix_and_cleans_titles() {
+        assert_eq!(omp_title_pull_request("Fix tests · #12"), Some(12));
+        assert_eq!(omp_title_pull_request("\u{e0b0} Fix tests · #7"), Some(7));
+        assert_eq!(omp_title_pull_request("Fix tests"), None);
+        assert_eq!(clean_omp_title("Fix tests · #12"), "Fix tests");
+        assert_eq!(clean_omp_title("omp · #12"), "");
+        assert_eq!(clean_omp_title("omp"), "");
+    }
+}
+
+// ───── /btw 旁路提问 ─────
+
+fn normalize_question(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn btw_turn_json(view: &crate::tsp::btw::BtwTurnView, base: Option<&Value>, now: i64, last: bool) -> Value {
+    let base = base.filter(|base| base.get("question").and_then(Value::as_str) == Some(view.question.as_str()));
+    let status = if !last {
+        base.and_then(|base| base.get("status")).and_then(Value::as_str).filter(|status| *status != "running").unwrap_or(view.status.as_str())
+    } else {
+        view.status.as_str()
+    };
+    let same = base.is_some_and(|base| {
+        base.get("answer").and_then(Value::as_str) == Some(view.answer.as_str())
+            && base.get("status").and_then(Value::as_str) == Some(status)
+            && base.get("error").and_then(Value::as_str) == view.error.as_deref()
+    });
+    let created_at = base.and_then(|base| base.get("createdAt")).and_then(Value::as_i64).unwrap_or(now);
+    let updated_at = if same {
+        base.and_then(|base| base.get("updatedAt")).and_then(Value::as_i64).unwrap_or(now)
+    } else {
+        now
+    };
+    let mut value = json!({
+        "question": view.question,
+        "answer": view.answer,
+        "status": status,
+        "createdAt": created_at,
+        "updatedAt": updated_at,
+    });
+    if let Some(error) = &view.error {
+        value["error"] = json!(error);
+    }
+    value
+}
+
+fn btw_record_json(id: &str, turns: &[crate::tsp::btw::BtwTurnView], base: Option<&Value>, now: i64) -> Option<Value> {
+    let first = turns.first()?;
+    let mut record = btw_turn_json(first, base, now, turns.len() == 1);
+    record["id"] = json!(id);
+    record["leafId"] = base.and_then(|base| base.get("leafId")).cloned().unwrap_or(Value::Null);
+    if turns.len() > 1 {
+        let follow_ups: Vec<Value> = turns
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(index, turn)| {
+                let previous = base
+                    .and_then(|base| base.get("followUps"))
+                    .and_then(Value::as_array)
+                    .and_then(|items| items.get(index - 1));
+                btw_turn_json(turn, previous, now, index + 1 == turns.len())
+            })
+            .collect();
+        record["followUps"] = json!(follow_ups);
+    }
+    Some(record)
+}
+
+struct BtwDriving<'a>(&'a AtomicBool);
+
+impl<'a> BtwDriving<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for BtwDriving<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl TspRunner {
+    fn btw_record_by_question(&self, question: &str) -> Option<Value> {
+        let wanted = normalize_question(question);
+        self.btw_records
+            .lock()
+            .iter()
+            .find(|record| {
+                record
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| normalize_question(value) == wanted)
+            })
+            .cloned()
+    }
+
+    fn btw_upsert(&self, record: Value) {
+        let id = record.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let mut records = self.btw_records.lock();
+        let previous = records
+            .iter()
+            .find(|candidate| candidate.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .cloned();
+        if previous.as_ref() == Some(&record) {
+            return;
+        }
+        let delta = previous.as_ref().and_then(|previous| {
+            let before = previous.get("followUps").and_then(Value::as_array).and_then(|items| items.last()).unwrap_or(previous);
+            let after = record.get("followUps").and_then(Value::as_array).and_then(|items| items.last()).unwrap_or(&record);
+            let before_answer = before.get("answer").and_then(Value::as_str).unwrap_or_default();
+            let after_answer = after.get("answer").and_then(Value::as_str).unwrap_or_default();
+            let same_turns = previous.get("followUps").and_then(Value::as_array).map(Vec::len).unwrap_or(0)
+                == record.get("followUps").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+            (same_turns
+                && before.get("status") == after.get("status")
+                && after_answer.len() > before_answer.len()
+                && after_answer.starts_with(before_answer))
+                .then(|| after_answer[before_answer.len()..].to_string())
+        });
+        if let Some(index) = records.iter().position(|candidate| candidate.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+            records[index] = record.clone();
+        } else {
+            records.push(record.clone());
+        }
+        records.sort_by_key(|record| std::cmp::Reverse(record.get("createdAt").and_then(Value::as_i64).unwrap_or(0)));
+        records.truncate(50);
+        drop(records);
+        let event = match delta {
+            Some(delta) if !delta.is_empty() => json!({ "type": "delta", "recordId": id, "delta": delta }),
+            _ => json!({ "type": "record", "record": record }),
+        };
+        self.host.on_btw(json!({ "taskId": self.id, "event": event }));
+    }
+
+    fn sync_btw(&self, doc: &crate::tsp::document::TspDocument) {
+        let now = now_ms();
+        let view = crate::tsp::btw::find_btw_view(doc);
+        let notes = crate::tsp::btw::find_btw_notes(doc);
+        let mut topics: Vec<(Option<String>, Vec<crate::tsp::btw::BtwTurnView>)> = Vec::new();
+        if let Some(view) = &view {
+            if !view.turns.is_empty() {
+                let selected = view.list.as_ref().and_then(|list| list.selected.clone());
+                topics.push((selected, view.turns.clone()));
+            }
+        }
+        for note in &notes {
+            if !note.turns.is_empty() {
+                topics.push((None, note.turns.clone()));
+            }
+        }
+        for (selected, turns) in topics {
+            let question = turns.first().map(|turn| turn.question.clone()).unwrap_or_default();
+            let base = self.btw_record_by_question(&question);
+            let id = base
+                .as_ref()
+                .and_then(|base| base.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or(selected)
+                .unwrap_or_else(|| format!("live:{}", self.btw_seq.fetch_add(1, Ordering::SeqCst) + 1));
+            if let Some(record) = btw_record_json(&id, &turns, base.as_ref(), now) {
+                self.btw_upsert(record);
+            }
+        }
+        if let Some(view) = view {
+            let running = crate::tsp::btw::btw_view_running(&view);
+            let should_close = !self.btw_driving.load(Ordering::SeqCst) && !running && view.composer.is_none();
+            let mut closed = self.btw_closed_overlay.lock();
+            if should_close && closed.as_deref() != Some(view.overlay_id.as_str()) {
+                if let Some(id) = view.buttons.get("close") {
+                    if let Some(session) = self.session.lock().clone() {
+                        let _ = session.send_event(json!({
+                            "ev": "action", "sf": view.sf, "id": id, "act": "close",
+                        }));
+                        *closed = Some(view.overlay_id.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn btw_records(&self) -> Vec<Value> {
+        self.btw_records.lock().clone()
+    }
+
+    pub fn ask_btw(self: &Arc<Self>, question: &str, record_id: Option<&str>) -> Result<String, String> {
+        let question = question.trim().to_string();
+        if question.is_empty() {
+            return Err("the question is empty".into());
+        }
+        if question.chars().count() > 8192 {
+            return Err("the question is too long".into());
+        }
+        let _lock = self.ui_lock.lock();
+        self.start()?;
+        let _driving = BtwDriving::new(&self.btw_driving);
+        let session = self.session.lock().clone().ok_or_else(|| "the omp process exited".to_string())?;
+        if self.btw_records.lock().iter().any(|record| {
+            record
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| status == "running")
+                || record
+                    .get("followUps")
+                    .and_then(Value::as_array)
+                    .and_then(|turns| turns.last())
+                    .and_then(|turn| turn.get("status"))
+                    .and_then(Value::as_str)
+                    == Some("running")
+        }) {
+            return Err("A /btw question is still running; cancel it first".into());
+        }
+        let (sf, id) = self.await_composer(&session, false)?;
+        if let Some(record_id) = record_id {
+            return self.follow_up_btw(&session, &sf, &id, record_id, &question);
+        }
+        let text = format!("/btw {question}");
+        session.send_event(json!({ "ev": "send", "sf": sf, "id": id, "text": text }));
+        let wanted = normalize_question(&question);
+        session.wait_for(
+            move |doc| {
+                let view = crate::tsp::btw::find_btw_view(doc);
+                let note = crate::tsp::btw::find_btw_notes(doc);
+                let found = view
+                    .as_ref()
+                    .and_then(|view| view.turns.first())
+                    .or_else(|| note.first().and_then(|note| note.turns.first()))
+                    .is_some_and(|turn| normalize_question(&turn.question) == wanted);
+                found.then_some(())
+            },
+            Duration::from_secs(8),
+            "omp did not open the /btw panel",
+        )?;
+        if let Ok(Some(doc)) = session.probe(|doc| Some(doc.clone())) {
+            self.sync_btw(&doc);
+        }
+        let record = self
+            .btw_record_by_question(&question)
+            .ok_or_else(|| "the /btw record did not appear".to_string())?;
+        Ok(record.get("id").and_then(Value::as_str).unwrap_or_default().to_string())
+    }
+
+    fn follow_up_btw(
+        &self,
+        session: &Arc<TspSession>,
+        sf: &str,
+        composer_id: &str,
+        record_id: &str,
+        question: &str,
+    ) -> Result<String, String> {
+        session.send_event(json!({ "ev": "send", "sf": sf, "id": composer_id, "text": "/btw" }));
+        let wanted = record_id.to_string();
+        session.wait_for(
+            move |doc| {
+                let view = crate::tsp::btw::find_btw_view(doc)?;
+                let list = view.list?;
+                list.items.iter().any(|item| item.record_id == wanted).then_some(())
+            },
+            Duration::from_secs(8),
+            "omp did not open the /btw history",
+        )?;
+        let view = session
+            .probe(|doc| crate::tsp::btw::find_btw_view(doc))?
+            .ok_or_else(|| "the /btw panel closed".to_string())?;
+        let list = view.list.clone().ok_or_else(|| "the /btw history has no list".to_string())?;
+        let item = list
+            .items
+            .iter()
+            .find(|item| item.record_id == record_id)
+            .ok_or_else(|| "the /btw topic is not listed".to_string())?;
+        session.send_event(json!({ "ev": "select", "sf": view.sf, "id": list.id, "item": item.node_id }));
+        let wanted = record_id.to_string();
+        session.wait_for(
+            move |doc| {
+                let view = crate::tsp::btw::find_btw_view(doc)?;
+                (view.list.as_ref().and_then(|list| list.selected.as_deref()) == Some(wanted.as_str())
+                    && view.buttons.contains_key("follow-up"))
+                    .then_some(())
+            },
+            Duration::from_secs(6),
+            "the /btw topic could not be selected",
+        )?;
+        let view = session
+            .probe(|doc| crate::tsp::btw::find_btw_view(doc))?
+            .ok_or_else(|| "the /btw panel closed".to_string())?;
+        let follow = view
+            .buttons
+            .get("follow-up")
+            .cloned()
+            .ok_or_else(|| "the /btw follow-up button is missing".to_string())?;
+        session.send_event(json!({ "ev": "action", "sf": view.sf, "id": follow, "act": "follow-up" }));
+        session.wait_for(
+            |doc| crate::tsp::btw::find_btw_view(doc).and_then(|view| view.composer.map(|composer| composer.0)),
+            Duration::from_secs(6),
+            "the /btw follow-up input did not appear",
+        )?;
+        let view = session
+            .probe(|doc| crate::tsp::btw::find_btw_view(doc))?
+            .ok_or_else(|| "the /btw panel closed".to_string())?;
+        let (input, _) = view.composer.clone().ok_or_else(|| "the /btw follow-up input is missing".to_string())?;
+        let fill = json!({
+            "ev": "edit", "sf": view.sf, "id": input,
+            "from": 0, "to": 0, "text": question, "cursor": question.chars().count(), "len": 0,
+        });
+        session.send_event(fill);
+        let wanted = question.to_string();
+        session.wait_for(
+            move |doc| {
+                let view = crate::tsp::btw::find_btw_view(doc)?;
+                (view.composer.as_ref().is_some_and(|(_, text)| text.trim() == wanted.trim())).then_some(())
+            },
+            Duration::from_secs(6),
+            "the /btw follow-up text did not reach omp",
+        )?;
+        let view = session
+            .probe(|doc| crate::tsp::btw::find_btw_view(doc))?
+            .ok_or_else(|| "the /btw panel closed".to_string())?;
+        let send = view
+            .buttons
+            .get("send")
+            .cloned()
+            .ok_or_else(|| "the /btw send button is missing".to_string())?;
+        session.send_event(json!({ "ev": "action", "sf": view.sf, "id": send, "act": "send" }));
+        let wanted = question.to_string();
+        session.wait_for(
+            move |doc| {
+                let view = crate::tsp::btw::find_btw_view(doc)?;
+                let last = view.turns.last()?;
+                (last.kind == "followUp" && normalize_question(&last.question) == normalize_question(&wanted)).then_some(())
+            },
+            Duration::from_secs(8),
+            "the /btw follow-up did not appear",
+        )?;
+        Ok(record_id.to_string())
+    }
+
+    pub fn cancel_btw(&self, record_id: Option<&str>) -> Result<bool, String> {
+        let _lock = self.ui_lock.lock();
+        let _driving = BtwDriving::new(&self.btw_driving);
+        let session = self.session.lock().clone();
+        let Some(session) = session else {
+            return Ok(false);
+        };
+        let Some(doc) = session.probe(|doc| Some(doc.clone())).ok().flatten() else {
+            return Ok(false);
+        };
+        let view = crate::tsp::btw::find_btw_view(&doc);
+        if let Some(view) = &view {
+            if crate::tsp::btw::btw_view_running(view) {
+                if let Some(id) = view.buttons.get("stop") {
+                    session.send_event(json!({ "ev": "action", "sf": view.sf, "id": id, "act": "stop" }));
+                    let sf = view.sf.clone();
+                    let overlay = view.overlay_id.clone();
+                    let _ = session.wait_for(
+                        move |doc| {
+                            let view = crate::tsp::btw::find_btw_view(doc)?;
+                            (view.overlay_id != overlay || !crate::tsp::btw::btw_view_running(&view)).then_some(())
+                        },
+                        Duration::from_secs(6),
+                        "omp did not stop the /btw answer",
+                    );
+                    let _ = (sf, record_id);
+                    return Ok(true);
+                }
+            }
+        }
+        let notes = crate::tsp::btw::find_btw_notes(&doc);
+        if let Some(note) = notes.iter().find(|note| note.turns.iter().any(|turn| turn.status == "running")) {
+            session.send_event(json!({
+                "ev": "action", "sf": note.sf, "id": note.id, "act": crate::tsp::btw::NOTE_STOP_ACT,
+            }));
+            return Ok(true);
+        }
+        Ok(false)
     }
 }

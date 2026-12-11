@@ -136,6 +136,31 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             pool(state)?.send_prompt(&task_id, &text)?;
             Ok(Value::Null)
         }
+        "askBtw" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let question = arg::string(&at(args, 1), "question")?;
+            let record_id = at(args, 2);
+            let record_id = if record_id.is_null() {
+                None
+            } else {
+                Some(arg::string(&record_id, "recordId")?)
+            };
+            Ok(json!(pool(state)?.ask_btw(&task_id, &question, record_id.as_deref())?))
+        }
+        "cancelBtw" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let record_id = at(args, 1);
+            let record_id = if record_id.is_null() {
+                None
+            } else {
+                Some(arg::string(&record_id, "recordId")?)
+            };
+            Ok(json!(pool(state)?.cancel_btw(&task_id, record_id.as_deref())?))
+        }
+        "getBtw" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.get_btw(&task_id)
+        }
         "stopTask" => {
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.stop_task(&task_id)?;
@@ -165,6 +190,15 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             pool(state)?.archive_task(&task_id)?;
             state.exports.lock().remove(&task_id);
             Ok(Value::Null)
+        }
+        "discardTaskWorktree" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.discard_worktree(&task_id)?;
+            Ok(Value::Null)
+        }
+        "cleanupOrphanWorktrees" => {
+            let project_id = arg::project_id(&at(args, 0))?;
+            pool(state)?.cleanup_orphan_worktrees(&project_id)
         }
         "deleteTask" => {
             let task_id = arg::task_id(&at(args, 0))?;
@@ -401,7 +435,15 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         }
         "apiKeyEnvSources" => api_key_env_sources(state),
         "saveApiKey" => save_api_key(state, &at(args, 0), &at(args, 1)),
-        "tavilyBackupKeyCount" => Ok(json!(0)),
+        "tavilyBackupKeyCount" => Ok(json!(crate::features::tavily::read_backup_keys(state).len())),
+        "setTavilyBackupKeys" => {
+            let keys = arg::string(&at(args, 0), "keys")?;
+            if keys.len() > 8192 {
+                return Err("keys 过长".into());
+            }
+            Ok(json!(crate::features::tavily::set_backup_keys(state, &keys)?))
+        }
+        "tavilyKeyUsage" => Ok(json!(crate::features::tavily::key_usage(state))),
         "listSlashCommands" => {
             let cwd = match at(args, 0) {
                 Value::Null => state.paths.user_data.join("service"),

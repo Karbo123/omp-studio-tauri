@@ -9,15 +9,16 @@ use crate::tasks::registry::TaskRecord;
 
 mod commit_message;
 mod diff;
-mod exec;
+pub(crate) mod exec;
 mod numstat;
+mod pull_request_url;
 mod remote;
 mod review;
 mod review_comments;
 mod status;
 mod types;
 mod validate;
-mod worktree;
+pub(crate) mod worktree;
 
 use types::DraftGitInfo;
 
@@ -230,6 +231,17 @@ fn create_pull_request(state: &AppState, args: &[Value]) -> Result<Value, String
     )?)
 }
 
+fn open_task_pull_request(app: &AppHandle, state: &AppState, task: &Value) -> Result<Value, String> {
+    let task_id = validate::task_id(task)?;
+    let pool = pool(state)?;
+    let runner = pool.runner(&task_id)?;
+    let number = runner.pr_number().ok_or_else(|| "this task has no pull request".to_string())?;
+    let url = pull_request_url::task_pull_request_url(&runner.cwd(), number)?;
+    open::that(&url).map_err(|error| error.to_string())?;
+    let _ = app;
+    Ok(Value::Null)
+}
+
 fn send_review_comments(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let task_id = validate::task_id(&at(args, 0))?;
     let mut comments = validate::review_comments(&at(args, 1))?;
@@ -347,6 +359,7 @@ pub fn dispatch(
         "getDraftGit" => draft_git(state, &at(args, 0)),
         "pushGit" => push(state, &at(args, 0)),
         "createPullRequest" => create_pull_request(state, args),
+        "openTaskPullRequest" => open_task_pull_request(_app, state, &at(args, 0)),
         "sendReviewComments" => send_review_comments(state, args),
         "generateCommitMessage" => generate_commit_message(state, &at(args, 0)),
         "cancelCommitMessage" => cancel_commit_message(state, &at(args, 0)),

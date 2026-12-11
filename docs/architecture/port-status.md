@@ -8,7 +8,7 @@
 |---|---|---|
 | 任务、TSP 文档、伪终端、Job Object | `src-tauri/src/tasks/`、`src-tauri/src/tsp/` | 现有任务状态机 / 文档 / 解析单测；真实 omp 任务跑过 |
 | 输入框卡片派生状态（模型、思考强度、上下文、费用） | `src-tauri/src/tsp/composer.rs` | 纯函数单测；界面显示 DeepSeek V4.1 Flash |
-| git 状态、diff、stage/unstage/discard、提交、push、PR、worktree | `src-tauri/src/features/git*` | 39 个单测 + 8 个真实 git 检查（agent 隔离验证） |
+| git 状态、diff、stage/unstage/discard、提交、push、PR、worktree | `src-tauri/src/features/git*` | 42 个单测 + 真实 git 检查；真实 omp 建 worktree、移除成功 |
 | 会话列表、恢复、归档、会话树、压缩前历史、聊天图、用量 | `src-tauri/src/features/history*` | 35 个单测；真实 `~/.omp/agent/sessions` 只读冒烟 |
 | 终端（pwsh / powershell / ComSpec / Git Bash / WSL / POSIX） | `src-tauri/src/features/terminal*` | 22 个纯逻辑单测；真实 pwsh 冒烟（echo 回显） |
 | omp 设置、模型角色、自定义模型、MCP、Skills、SSH、插件 | `src-tauri/src/features/omp_config*` | 69 个单测；真实 omp 配置 / agent.db 探针 |
@@ -32,19 +32,25 @@
 | 会话删除和标签 | `src-tauri/src/features/history/mutations.rs` | 7 个临时目录单测（回收站、标签追加、半行拒绝） |
 | 宠物窗口和 `window.pet` | `src-tauri/src/pet.rs`、`src/bridge/pet.ts` | 13 个单测；release 里宠物页加载、改名和摸一摸成功 |
 | 工作流面板：可用性、Web 控制台、触发设置 | `src-tauri/src/features/workflows.rs` | 4 个单测（插件登记、项目 key、设置合并和补丁） |
+| worktree 创建、setup 脚本、丢弃、孤儿清理 | `src-tauri/src/features/git/worktree.rs`、`src-tauri/src/tasks/pool.rs` | 真实 omp 建/删 worktree；3 个单测覆盖清理、脏 worktree 保留、引用保留 |
+| PR 打开（标题 `· #N` → remote 地址） | `src-tauri/src/tasks/runner.rs`、`src-tauri/src/features/git/pull_request_url.rs` | 标题解析和 remote 地址单测；没打开过真实 PR |
+| `/btw` 旁路提问（弹窗/便签读取、提问、追问、取消、磁盘历史） | `src-tauri/src/tsp/btw.rs`、`src-tauri/src/tsp/btw_history.rs`、`src-tauri/src/tasks/runner.rs` | 弹窗/便签夹具、历史目录、状态词 4 个单测；没发真实模型请求 |
+| Tavily 备用 key 存储和用量查询 | `src-tauri/src/features/tavily.rs` | 回复解析单测；扩展部署不在这个移植里 |
 
 ## 还没接
 
 按用户可见程度排：
 
-1. **登录和客户端账号**：provider 列表、OAuth 登录（`open_url` / `input` / 取消）、终端登录、账号列表、退出、API key 已接；Tavily 备用 key 还没接。
+1. **登录和客户端账号**：provider 列表、OAuth 登录（`open_url` / `input` / 取消）、终端登录、账号列表、退出、API key、Tavily 备用 key 的存储和用量已接；扩展部署和 key 轮换还没接。
 2. **内置浏览器面板**：CDP、browser manager、页面预览（`src/main/browser`）。
-3. **自动更新**：`getUpdateState` / `checkForUpdate` / `installUpdate`。
+3. **自动更新**：`getUpdateState` / `checkForUpdate` / `installUpdate`；没有发布 feed。
 4. **omp 服务进程 RPC**：已接 provider / 账号 / 退出 / 斜杠命令 / API key / OAuth 登录 / 默认模型 `get_state`；扩展 UI 的其它方法（widget 等）还没接。
-5. **macOS / Linux**：当前只在 Windows 上编译和冒烟；平台分支代码已按条件编译保留，但没有在真机验证。
+5. **omp 安装 / 接管 / 升级**：`installOmp`、`takeOverOmp`、`checkOmpUpdate` 等 8 个命令还没接。
+6. **提示词增强**：`enhancePrompt`、`cancelEnhancePrompt`、流式预览还没接。
+7. **macOS / Linux**：当前只在 Windows 上编译和冒烟；平台分支代码已按条件编译保留，但没有在真机验证。
 
 ## 测试和成本
 
 - 默认模型选 `local/deepseek-v4.1-flash`，任何真实 omp 冒烟都只发 DeepSeek 的小请求；不要用别的模型跑长文本。
-- `cargo test --lib`：277 个测试；`npm run typecheck`、`npm run build` 通过。
+- `cargo test --lib`：286 个测试；`npm run typecheck`、`npm run build` 通过。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。
