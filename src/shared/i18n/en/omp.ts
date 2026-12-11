@@ -13,7 +13,7 @@ export const omp = {
   verifyFailed: "The file failed verification and was discarded.",
   "takeover.title": "Found a script-based omp",
   "takeover.body":
-    "omp-studio can't launch script-based installs (such as npm). It can install an official copy first on your user PATH; your existing one stays.",
+    "omp-studio can't launch script-based installs (such as npm). To use omp-studio, install an official omp and put it first on your user PATH; the existing script file stays.",
   "takeover.exeTitle": "Found an omp you installed yourself",
   "takeover.exeBody":
     "omp-studio can install an official copy and put it first on your user PATH. Your existing install stays as is.",
@@ -22,7 +22,7 @@ export const omp = {
     "omp-studio can install an official copy and put it first on your user PATH. {name}'s copy stays, just no longer first.",
   // macOS / Linux：不改 PATH（没有用户 PATH 可写），omp-studio 装的那份只给它自己用。
   "takeover.bodyStudioOnly":
-    "omp-studio can't launch script-based installs (such as npm). It can install an official copy for its own use; your existing one stays.",
+    "omp-studio can't launch script-based installs (such as npm). To use omp-studio, install an official omp for its own use; the omp in your terminal stays unchanged.",
   "takeover.exeBodyStudioOnly":
     "omp-studio can install an official copy for its own use. Your existing install, and the omp your terminal runs, stay as they are.",
   "takeover.otherBodyStudioOnly":
@@ -31,6 +31,7 @@ export const omp = {
   "takeover.where": "Location: {path}",
   "takeover.whereVersion": "Location: {path} · {version}",
   "takeover.yes": "Let omp-studio manage it",
+  "takeover.install": "Install official omp",
   "takeover.confirmTitle": "Let omp-studio manage omp?",
   "takeover.switch": "Switch to omp-studio",
   "takeover.no": "Cancel",

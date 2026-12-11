@@ -1016,7 +1016,7 @@ export type OmpSource =
 
 export type OmpStatus =
   | { state: "discovering" }
-  /** PATH 上的 omp 首次发现，等用户回答是否接管。launchable=false 是 omp.cmd 这类脚本；managerName 不为 null 时它由别的管理者（如 Tern）管理。 */
+  /** PATH 上第一个 omp 是脚本形式，omp-studio 启动不了，等用户回答是否安装一份官方 omp。launchable 目前恒为 false；managerName 目前恒为 null（保留字段兼容旧状态）。 */
   | { state: "ask_takeover"; path: string; version: string | null; launchable: boolean; managerName: string | null }
   | { state: "installing"; version: string | null; receivedBytes: number; totalBytes: number | null }
   | {
@@ -1728,12 +1728,13 @@ export interface StudioInvokeApi {
 
   // omp 管理
   getOmpStatus(): Promise<OmpStatus>;
+  /** 只有脚本形式（omp-studio 启动不了）会问：是否安装一份官方 omp。 */
   answerTakeover(accept: boolean): Promise<void>;
   /** 自管 omp 的 bin 不在用户 PATH 上时，放回最前面。 */
   addManagedOmpToPath(): Promise<void>;
   /**
-   * 拒绝过接管的 omp（他人管理 / 用户自装）改由 omp-studio 管理：后台下载自管副本、放到用户 PATH 最前，装好后状态换成 studio_managed；
-   * 期间状态保持 ready、用原来的 omp。原来那份不动。
+   * 用户自装 / 他人管理的 omp 改由 omp-studio 管理：后台下载自管副本、放到用户 PATH 最前，装好后状态换成 studio_managed；
+   * 期间状态保持 ready、用原来的 omp。原来安装的文件保留。
    */
   takeOverOmp(): Promise<void>;
   /** 下载、校验或发现失败后重试。 */

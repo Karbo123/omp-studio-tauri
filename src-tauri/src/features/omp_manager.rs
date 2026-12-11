@@ -1,5 +1,5 @@
 // omp-studio 自管的 omp：发现 PATH 上的 / 自管副本、问接管、构建服务下载校验、切换版本、用户 PATH。
-// 状态机与 Electron 版 omp-manager 一致（docs/architecture/omp-install.md）：discovering → (ask_takeover) → missing/ready/unusable/error。
+// 状态机与 Electron 版 omp-manager 一致（docs/architecture/omp-install.md）：discovering → (只有脚本形式的 ask_takeover) → missing/ready/unusable/error。
 // 自管目录：Windows `%LOCALAPPDATA%\omp-studio\omp`，mac `~/Library/Application Support/omp-studio/omp`；
 //   <root>/manager.json          {"manager":"omp-studio","name":"omp-studio"}
 //   <root>/versions/<版本>.exe    保留最近 3 个
@@ -565,41 +565,44 @@ fn resolve(
             version: install.version.clone(),
             source: json!({ "kind": "studio_managed", "onUserPath": true }),
         },
-        _ => {
-            let (exe_path, manager_name) = match &scan.kind {
-                ScanKind::Exe(install) => (install.path.clone(), install.manager_name.clone()),
-                ScanKind::Script(path) => (path.clone(), None),
-                ScanKind::None => unreachable!(),
-            };
-            match record.get(&takeover_key(&exe_path)).and_then(Value::as_str) {
-                Some("accepted") => Decision::UseManaged {
+        // 用户自己装的和别的管理者（Tern 等）管理的可执行 omp：默认直接用 PATH 上第一个，
+        // 不再弹接管。想改由 omp-studio 管理的去设置 → 关于 → omp。
+        // 以前同意过接管的（accepted）仍尊重记录，用自管副本。
+        ScanKind::Exe(install) => {
+            if record
+                .get(&takeover_key(&install.path))
+                .and_then(Value::as_str)
+                == Some("accepted")
+            {
+                return Decision::UseManaged {
                     reason: ManagedReason::Takeover,
-                },
-                Some("declined") => match &scan.kind {
-                    ScanKind::Script(path) => Decision::Unusable { path: path.clone() },
-                    ScanKind::Exe(install) => Decision::Use {
-                        path: install.path.clone(),
-                        version: install.version.clone(),
-                        source: match &manager_name {
-                            Some(name) => {
-                                json!({ "kind": "managed_by_other", "managerName": name })
-                            }
-                            None => json!({ "kind": "user_installed" }),
-                        },
-                    },
-                    ScanKind::None => unreachable!(),
-                },
-                _ => Decision::AskTakeover {
-                    path: exe_path,
-                    version: match &scan.kind {
-                        ScanKind::Exe(install) => Some(install.version.clone()),
-                        _ => None,
-                    },
-                    launchable: matches!(scan.kind, ScanKind::Exe(_)),
-                    manager_name,
+                };
+            }
+            Decision::Use {
+                path: install.path.clone(),
+                version: install.version.clone(),
+                source: match &install.manager_name {
+                    Some(name) => {
+                        json!({ "kind": "managed_by_other", "managerName": name })
+                    }
+                    None => json!({ "kind": "user_installed" }),
                 },
             }
         }
+        // 脚本形式（npm 的 omp.cmd 等）启动不了：第一次发现时问要不要装一份官方版。
+        // 拒绝后是 unusable；同意或以前记录为 accepted 时用自管副本。
+        ScanKind::Script(path) => match record.get(&takeover_key(path)).and_then(Value::as_str) {
+            Some("accepted") => Decision::UseManaged {
+                reason: ManagedReason::Takeover,
+            },
+            Some("declined") => Decision::Unusable { path: path.clone() },
+            _ => Decision::AskTakeover {
+                path: path.clone(),
+                version: None,
+                launchable: false,
+                manager_name: None,
+            },
+        },
     }
 }
 
@@ -1831,6 +1834,89 @@ fn apply_single_stream_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scan_exe(path: &str, manager_id: Option<&str>, manager_name: Option<&str>) -> PathScan {
+        PathScan {
+            kind: ScanKind::Exe(crate::omp::OmpInstall {
+                path: path.into(),
+                version: "19.4.8".into(),
+                manager_id: manager_id.map(str::to_string),
+                manager_name: manager_name.map(str::to_string),
+            }),
+        }
+    }
+
+    #[test]
+    fn launchable_omp_is_used_without_a_takeover_prompt() {
+        let record = serde_json::Map::new();
+        match resolve(&scan_exe("C:\\omp\\omp.exe", None, None), None, &record) {
+            Decision::Use {
+                path,
+                version,
+                source,
+            } => {
+                assert_eq!(path, "C:\\omp\\omp.exe");
+                assert_eq!(version, "19.4.8");
+                assert_eq!(source, json!({ "kind": "user_installed" }));
+            }
+            _ => panic!("a launchable user omp should be used directly"),
+        }
+    }
+
+    #[test]
+    fn launchable_other_manager_omp_is_used_without_a_takeover_prompt() {
+        match resolve(
+            &scan_exe("C:\\Tern\\omp.exe", Some("tern"), Some("Tern")),
+            None,
+            &serde_json::Map::new(),
+        ) {
+            Decision::Use { source, .. } => assert_eq!(
+                source,
+                json!({ "kind": "managed_by_other", "managerName": "Tern" })
+            ),
+            _ => panic!("a launchable Tern omp should be used directly"),
+        }
+    }
+
+    #[test]
+    fn accepted_takeover_still_uses_the_managed_copy() {
+        let path = "C:\\omp\\omp.exe";
+        let mut record = serde_json::Map::new();
+        record.insert(takeover_key(path), json!("accepted"));
+        assert!(matches!(
+            resolve(&scan_exe(path, None, None), None, &record),
+            Decision::UseManaged {
+                reason: ManagedReason::Takeover
+            }
+        ));
+    }
+
+    #[test]
+    fn only_script_launchers_ask_and_declining_makes_them_unusable() {
+        let scan = PathScan {
+            kind: ScanKind::Script("C:\\npm\\omp.cmd".into()),
+        };
+        match resolve(&scan, None, &serde_json::Map::new()) {
+            Decision::AskTakeover {
+                path,
+                version,
+                launchable,
+                manager_name,
+            } => {
+                assert_eq!(path, "C:\\npm\\omp.cmd");
+                assert_eq!(version, None);
+                assert!(!launchable);
+                assert_eq!(manager_name, None);
+            }
+            _ => panic!("a script launcher should ask to install an official omp"),
+        }
+        let mut record = serde_json::Map::new();
+        record.insert(takeover_key("C:\\npm\\omp.cmd"), json!("declined"));
+        assert!(matches!(
+            resolve(&scan, None, &record),
+            Decision::Unusable { .. }
+        ));
+    }
 
     #[test]
     fn activates_and_prunes_versions() {

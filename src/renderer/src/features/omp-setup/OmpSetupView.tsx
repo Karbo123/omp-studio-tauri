@@ -115,23 +115,11 @@ export function OmpSetupView() {
       );
       break;
     case "ask_takeover": {
-      const other = status.managerName;
+      // 可执行的用户自装 / 他人管理 omp 会直接用，不再走这里；这一态只剩 .cmd 这类脚本形式。
       body = (
         <>
-          {title(
-            other !== null
-              ? t("omp.takeover.otherTitle", { name: other })
-              : status.launchable
-                ? t("omp.takeover.exeTitle")
-                : t("omp.takeover.title"),
-          )}
-          <p className="setup-text">
-            {other !== null
-              ? t(studioOnly ? "omp.takeover.otherBodyStudioOnly" : "omp.takeover.otherBody", { name: other })
-              : status.launchable
-                ? t(studioOnly ? "omp.takeover.exeBodyStudioOnly" : "omp.takeover.exeBody")
-                : t(studioOnly ? "omp.takeover.bodyStudioOnly" : "omp.takeover.body")}
-          </p>
+          {title(t("omp.takeover.title"))}
+          <p className="setup-text">{t(studioOnly ? "omp.takeover.bodyStudioOnly" : "omp.takeover.body")}</p>
           <p className="setup-path">
             {status.version
               ? t("omp.takeover.whereVersion", { path: status.path, version: status.version })
@@ -139,14 +127,10 @@ export function OmpSetupView() {
           </p>
           <div className="setup-actions">
             <Button autoFocus onClick={() => answer(window.studio.answerTakeover(false))} testId="takeover-no">
-              {other !== null
-                ? t("omp.takeover.keepOther", { name: other })
-                : status.launchable
-                  ? t("omp.takeover.keep")
-                  : t("omp.takeover.no")}
+              {t("omp.takeover.no")}
             </Button>
             <Button variant="primary" onClick={() => answer(window.studio.answerTakeover(true))} testId="takeover-yes">
-              {t("omp.takeover.yes")}
+              {t("omp.takeover.install")}
             </Button>
           </div>
         </>
