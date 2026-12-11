@@ -58,6 +58,8 @@ npm run tauri:build    # 出 NSIS 安装包和免安装 exe
 - 免安装：`src-tauri/target/release/omp-studio.exe`
 - 安装包：`src-tauri/target/release/bundle/nsis/`
 
+发版（推送 `v*` tag）会在 GitHub Release 同时上传安装版 `omp-studio_<version>_x64-setup.exe` 和免安装版 `omp-studio_<version>_x64_portable.exe`；免安装版不参与自动更新。
+
 ## 状态
 
 移植按功能分片推进：应用外壳、设置、omp 发现、任务运行时（PTY + TSP）、会话历史、评审 / git、文件预览、终端、登录与模型、浏览器面板、宠物、更新。已经完成的部分和验证方式见 `docs/architecture/` 与 git 历史；没有实现的命令会明确报错，不会用假数据让界面看起来正常。

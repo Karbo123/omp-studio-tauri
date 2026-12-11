@@ -58,6 +58,8 @@ Artifacts:
 - Standalone: `src-tauri/target/release/omp-studio.exe`
 - Installer: `src-tauri/target/release/bundle/nsis/`
 
+A release (any pushed `v*` tag) publishes both `omp-studio_<version>_x64-setup.exe` and the standalone `omp-studio_<version>_x64_portable.exe` to the GitHub Release; the standalone build does not participate in auto-update.
+
 ## License
 
 [MIT](LICENSE). omp-studio-tauri is an independent third-party port; omp itself is a separate project.

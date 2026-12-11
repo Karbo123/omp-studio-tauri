@@ -26,8 +26,8 @@ GitHub Releases 可以同时充当 1 和 3，但 `latest.json` 和签名不会�
    }
    ```
 3. GitHub 仓库 Secrets 已设置：`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
-4. 发版工作流 `.github/workflows/release.yml` 在推 `v*` tag 时用 `tauri-apps/tauri-action@v0` 打 `nsis`，把安装包、签名和 `latest.json` 传到 Release。tag 必须比应用当前版本高。
-5. 应用启动后检查 `plugins.updater.endpoints`，下载、验签、安装。Windows 只出 NSIS；免安装 exe 不参与更新。
+4. 发版工作流 `.github/workflows/release.yml` 在推 `v*` tag 时用 `tauri-apps/tauri-action@v0` 打 `nsis`，把安装包、签名和 `latest.json` 传到 Release；同一次构建还会把免安装 exe 作为 `omp-studio_<version>_x64_portable.exe` 上传到同一个 Release。tag 必须比应用当前版本高。
+5. 应用启动后检查 `plugins.updater.endpoints`，下载、验签、安装。Windows 的自动更新只走 NSIS 安装包；免安装 exe 作为普通 Release 资产提供，不参与更新。
 
 没有 Release 时 `check()` 返回 `ReleaseNotFound`，实现把它当成 `up-to-date`，不会让界面停在 `checking`。网络错误、签名错误显示 `error`，可以再点检查重试。
 

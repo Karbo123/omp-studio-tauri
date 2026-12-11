@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   windows:
-    name: Windows NSIS + updater feed
+    name: Windows NSIS + portable + updater feed
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,3 +36,17 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: --target x86_64-pc-windows-msvc
+      - name: Upload the portable exe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $exe = Get-ChildItem "src-tauri/target" -Filter "omp-studio.exe" -Recurse -File |
+            Where-Object { $_.FullName -match "\\release\\" -and $_.FullName -notmatch "\\bundle\\" } |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if ($null -eq $exe) { throw "the portable omp-studio.exe was not built" }
+          $version = "${{ github.ref_name }}" -replace "^v", ""
+          $asset = "omp-studio_${version}_x64_portable.exe"
+          Copy-Item -LiteralPath $exe.FullName -Destination $asset
+          gh release upload "${{ github.ref_name }}" $asset --clobber --repo "${{ github.repository }}"
