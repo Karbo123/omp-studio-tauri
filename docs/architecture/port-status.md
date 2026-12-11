@@ -30,14 +30,13 @@
 4. **自动更新**：`getUpdateState` / `checkForUpdate` / `installUpdate`。
 5. **分享**：`getShareSettings` / `shareTask` 明确返回“不支持”，不伪造上传。
 6. **会话请求记录**：`getTaskSessionTrace` 的 `stats.db` 读取（没有 SQLite 依赖），现在返回空请求表。
-7. **额外工作区根**：`/add-dir` 的文件树和预览根下标；现在只认任务 cwd。
-8. **路径链接图标**：`getPathIcon` 返回 null（Tauri 没有 Electron 的 `app.getFileIcon`），界面用内置图标。
-9. **runBuiltin / goal / 会话开关**：`runBuiltin` 需要 omp 服务进程 RPC；goal 模式返回空；`/skillful` 等开关只发命令、不更新 `TaskState.sessionToggles`。
-10. **omp 服务进程 RPC**：默认模型用 `omp models --json` + DeepSeek 回退，不是 omp 服务进程 `get_state`；模型目录的实时重载没有 `defaultModel` / `ompConfigChanged` 的完整推送。
-11. **macOS / Linux**：当前只在 Windows 上编译和冒烟；平台分支代码已按条件编译保留，但没有在真机验证。
+7. **路径链接图标**：`getPathIcon` 返回 null（Tauri 没有 Electron 的 `app.getFileIcon`），界面用内置图标。
+8. **runBuiltin / goal / 会话开关**：`runBuiltin` 需要 omp 服务进程 RPC；goal 模式返回空；`/skillful` 等开关只发命令、不更新 `TaskState.sessionToggles`。
+9. **omp 服务进程 RPC**：默认模型用 `omp models --json` + DeepSeek 回退，不是 omp 服务进程 `get_state`；模型目录的实时重载没有 `defaultModel` / `ompConfigChanged` 的完整推送。
+10. **macOS / Linux**：当前只在 Windows 上编译和冒烟；平台分支代码已按条件编译保留，但没有在真机验证。
 
 ## 测试和成本
 
 - 默认模型选 `local/deepseek-v4.1-flash`，任何真实 omp 冒烟都只发 DeepSeek 的小请求；不要用别的模型跑长文本。
-- `cargo test --lib`：247 个测试；`npm run typecheck`、`npm run build` 通过。
+- `cargo test --lib`：251 个测试；`npm run typecheck`、`npm run build` 通过。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。

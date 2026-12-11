@@ -442,6 +442,35 @@ impl TaskPool {
         Ok(self.runner(id)?.cwd())
     }
 
+    pub fn task_workspace_dirs(&self, id: &str) -> Result<Vec<String>, String> {
+        Ok(self.runner(id)?.workspace_dirs())
+    }
+
+    /// 在任务自己的 omp 里跑 /dirs /add-dir /remove-dir，并更新 TaskState.workspaceDirs；返回 omp 原文。
+    pub fn run_workspace_dirs_command(&self, id: &str, cmd: &Value) -> Result<String, String> {
+        self.runner(id)?.run_task_command(cmd)
+    }
+
+    /// 面板打开时对账：没有进程时 omp 那边本来就是空列表，什么都不做。
+    pub fn refresh_workspace_dirs(&self, id: &str) -> Result<(), String> {
+        let runner = self.runner(id)?;
+        if !runner.has_process() {
+            return Ok(());
+        }
+        runner.run_task_command(&json!({ "kind": "dirs" }))?;
+        Ok(())
+    }
+
+    /// 按下标（1..n，同文件面板的根下标）移除额外目录。
+    pub fn remove_workspace_dir_at(&self, id: &str, root: i64) -> Result<String, String> {
+        let runner = self.runner(id)?;
+        let dirs = runner.workspace_dirs();
+        if root < 1 || root as usize > dirs.len() {
+            return Err("unknown workspace directory".into());
+        }
+        runner.run_task_command(&json!({ "kind": "removeDir", "path": dirs[root as usize - 1] }))
+    }
+
     pub fn list_session_links(&self) -> Vec<Value> {
         self.registry.lock().session_links()
     }

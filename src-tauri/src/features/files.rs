@@ -1,5 +1,5 @@
 // 文件树、`@` 补全、右侧预览、对话路径链接和“用系统程序打开”。
-// 渲染进程不传根路径：任务只给 id，根目录由主进程从任务池取；额外工作区根（/add-dir）暂时只有 cwd。
+// 渲染进程不传根路径：任务只给 id，根目录由主进程从任务池取；额外工作区根（/add-dir）也由任务池按 omp 的输出维护。
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::AppHandle;
 use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
 use walkdir::WalkDir;
 
 use crate::state::AppState;
@@ -45,6 +46,9 @@ pub fn dispatch(
         "openTaskFile" => open_task_file(state, &args[0], &args[1], args.get(2)),
         "revealTaskFile" => reveal_task_file(state, &args[0], &args[1], args.get(2)),
         "openTaskFolder" => open_task_folder(state, &args[0]),
+        "addWorkspaceDir" => add_workspace_dir(app, state, &args[0]),
+        "removeWorkspaceDir" => remove_workspace_dir(state, &args[0], &args[1]),
+        "refreshWorkspaceDirs" => refresh_workspace_dirs(state, &args[0]),
         _ => return None,
     };
     Some(result)
@@ -96,6 +100,28 @@ fn project_cwd(state: &AppState, project_id: &Value) -> Result<String, String> {
         .ok_or_else(|| "unknown project".to_string())
 }
 
+fn task_roots(state: &AppState, task_id: &Value) -> Result<Vec<String>, String> {
+    let cwd = task_cwd(state, task_id)?;
+    let id = string_arg(task_id, "taskId", 128)?;
+    let mut roots = vec![cwd];
+    roots.extend(pool(state)?.task_workspace_dirs(&id)?);
+    Ok(roots)
+}
+
+fn task_root(state: &AppState, task_id: &Value, root: i64) -> Result<String, String> {
+    if root < 0 || root > 64 {
+        return Err("unknown workspace directory (the list changed; refresh the file panel)".into());
+    }
+    let roots = task_roots(state, task_id)?;
+    if root == 0 {
+        return Ok(roots[0].clone());
+    }
+    roots
+        .get(root as usize)
+        .cloned()
+        .ok_or_else(|| "unknown workspace directory (the list changed; refresh the file panel)".to_string())
+}
+
 /// 文件面板 / 预览的根：task（root 0 = cwd）、project、defaultFolder（chats 目录）、path（对话里打开的绝对目录）。
 fn target_cwd(state: &AppState, target: &Value) -> Result<String, String> {
     let record = record_arg(target, "target")?;
@@ -106,10 +132,7 @@ fn target_cwd(state: &AppState, target: &Value) -> Result<String, String> {
     match kind {
         "task" => {
             let root = record.get("root").and_then(Value::as_i64).unwrap_or(0);
-            if root != 0 {
-                return Err("unknown workspace directory (the list changed; refresh the file panel)".into());
-            }
-            task_cwd(state, record.get("taskId").unwrap_or(&Value::Null))
+            task_root(state, record.get("taskId").unwrap_or(&Value::Null), root)
         }
         "project" => project_cwd(state, record.get("projectId").unwrap_or(&Value::Null)),
         "defaultFolder" => Ok(state.paths.chats_dir.to_string_lossy().to_string()),
@@ -646,8 +669,21 @@ fn read_preview_file(state: &AppState, target: &Value, rel_path: &Value) -> Resu
     let cwd = target_cwd(state, target)?;
     let input = string_arg(rel_path, "relPath", 1024)?;
     // 任务内允许绝对路径（路径链接带过来的）；其它目标只收相对路径。
-    if Path::new(&input).is_absolute() && !target_is_task(target) {
-        return Err("path must be relative to the task directory".into());
+    if Path::new(&input).is_absolute() {
+        if !target_is_task(target) {
+            return Err("path must be relative to the task directory".into());
+        }
+        let roots = task_roots(state, target.get("taskId").unwrap_or(&Value::Null))?;
+        if let Some(index) = roots
+            .iter()
+            .position(|root| is_inside(Path::new(root), Path::new(&input)))
+        {
+            let mut preview = preview_at(state, Path::new(&roots[index]), &input)?;
+            if index > 0 {
+                preview["root"] = json!(index);
+            }
+            return Ok(preview);
+        }
     }
     preview_at(state, Path::new(&cwd), &input)
 }
@@ -664,8 +700,10 @@ fn release_html_preview(state: &AppState, token: &Value) -> Result<Value, String
     Ok(Value::Null)
 }
 
+
+
 fn read_linked_preview_file(state: &AppState, task_id: &Value, input: &Value) -> Result<Value, String> {
-    let cwd = task_cwd(state, task_id)?;
+    let roots = task_roots(state, task_id)?;
     let mut requested = string_arg(input, "path", 1024)?;
     if cfg!(windows) && (requested.starts_with('/') || requested.starts_with('\\')) {
         let bytes = requested.as_bytes();
@@ -677,19 +715,24 @@ fn read_linked_preview_file(state: &AppState, task_id: &Value, input: &Value) ->
     if has_drive_relative(&requested) {
         return Err("file preview only supports local absolute paths".into());
     }
-    let root = Path::new(&cwd);
+    let cwd = Path::new(&roots[0]);
     let file = if Path::new(&requested).is_absolute() {
         PathBuf::from(&requested)
     } else {
-        root.join(&requested)
+        cwd.join(&requested)
     };
-    if is_inside(root, &file) {
-        let mut preview = preview_at(state, root, &file.to_string_lossy())?;
-        preview["path"] = Value::String(file.to_string_lossy().to_string());
-        return Ok(preview);
+    for (index, root) in roots.iter().enumerate() {
+        if is_inside(Path::new(root), &file) {
+            let mut preview = preview_at(state, Path::new(root), &file.to_string_lossy())?;
+            preview["path"] = Value::String(file.to_string_lossy().to_string());
+            if index > 0 {
+                preview["root"] = json!(index);
+            }
+            return Ok(preview);
+        }
     }
     if file.is_file() {
-        let parent = file.parent().unwrap_or(root);
+        let parent = file.parent().unwrap_or(cwd);
         let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
         let mut preview = preview_at(state, parent, &name)?;
         preview["path"] = Value::String(file.to_string_lossy().to_string());
@@ -697,8 +740,7 @@ fn read_linked_preview_file(state: &AppState, task_id: &Value, input: &Value) ->
         preview["canOpen"] = Value::Bool(false);
         return Ok(preview);
     }
-    // 原路径不在：按路径尾段在任务目录的索引里找唯一的那个。
-    let files = indexed_files(root);
+    // 原路径不在：按路径尾段在任务目录和额外工作区的索引里找唯一的那个。
     let segments: Vec<&str> = requested
         .split(['/', '\\'])
         .filter(|segment| !segment.is_empty() && *segment != ".")
@@ -706,14 +748,23 @@ fn read_linked_preview_file(state: &AppState, task_id: &Value, input: &Value) ->
     if segments.len() >= 2 {
         for length in (2..=segments.len()).rev() {
             let suffix = segments[segments.len() - length..].join("/").to_lowercase();
-            let hits: Vec<&String> = files
-                .iter()
-                .filter(|file| file.to_lowercase().ends_with(&suffix))
-                .collect();
+            let mut hits: Vec<(usize, String)> = Vec::new();
+            for (index, root) in roots.iter().enumerate() {
+                for file in indexed_files(Path::new(root)) {
+                    if file.to_lowercase().ends_with(&suffix) {
+                        hits.push((index, root.clone() + "/" + &file));
+                    }
+                }
+            }
+            hits.sort();
+            hits.dedup();
             if hits.len() == 1 {
-                let found = root.join(hits[0]);
-                let mut preview = preview_at(state, root, &found.to_string_lossy())?;
-                preview["path"] = Value::String(found.to_string_lossy().to_string());
+                let (index, found) = &hits[0];
+                let mut preview = preview_at(state, Path::new(&roots[*index]), found)?;
+                preview["path"] = Value::String(found.clone());
+                if *index > 0 {
+                    preview["root"] = json!(index);
+                }
                 return Ok(preview);
             }
         }
@@ -942,10 +993,7 @@ fn open_path_with_system(input: &Value) -> Result<Value, String> {
 }
 
 fn open_task_file(state: &AppState, task_id: &Value, rel_path: &Value, root: Option<&Value>) -> Result<Value, String> {
-    if root.and_then(Value::as_i64).unwrap_or(0) != 0 {
-        return Err("unknown workspace directory (the list changed; refresh the file panel)".into());
-    }
-    let cwd = task_cwd(state, task_id)?;
+    let cwd = task_root(state, task_id, root.and_then(Value::as_i64).unwrap_or(0))?;
     let rel = string_arg(rel_path, "relPath", 1024)?;
     let file = real_inside(Path::new(&cwd), &resolve_inside(Path::new(&cwd), &rel)?)?;
     if !can_open_directly(&file) {
@@ -956,10 +1004,7 @@ fn open_task_file(state: &AppState, task_id: &Value, rel_path: &Value, root: Opt
 }
 
 fn reveal_task_file(state: &AppState, task_id: &Value, rel_path: &Value, root: Option<&Value>) -> Result<Value, String> {
-    if root.and_then(Value::as_i64).unwrap_or(0) != 0 {
-        return Err("unknown workspace directory (the list changed; refresh the file panel)".into());
-    }
-    let cwd = task_cwd(state, task_id)?;
+    let cwd = task_root(state, task_id, root.and_then(Value::as_i64).unwrap_or(0))?;
     let rel = string_arg(rel_path, "relPath", 1024)?;
     let file = real_inside(Path::new(&cwd), &resolve_inside(Path::new(&cwd), &rel)?)?;
     reveal_in_file_manager(&file);
@@ -1095,4 +1140,35 @@ mod tests {
         assert!(!previewable(Path::new("a.png"), PREVIEW_IMAGE_MAX_BYTES + 1));
         assert!(!previewable(Path::new("a.txt"), PREVIEW_TEXT_MAX_BYTES + 1));
     }
+}
+
+// ---------- 额外工作区目录（/add-dir） ----------
+
+fn add_workspace_dir(app: &AppHandle, state: &AppState, task_id: &Value) -> Result<Value, String> {
+    let id = string_arg(task_id, "taskId", 128)?;
+    task_cwd(state, task_id)?; // 任务不存在时先报错，不弹框
+    let Some(folder) = app.dialog().file().blocking_pick_folder() else {
+        return Ok(Value::Null);
+    };
+    let dir = folder.into_path().map_err(|error| error.to_string())?;
+    let text = pool(state)?.run_workspace_dirs_command(
+        &id,
+        &json!({ "kind": "addDir", "path": dir.to_string_lossy() }),
+    )?;
+    Ok(json!({ "text": text }))
+}
+
+fn remove_workspace_dir(state: &AppState, task_id: &Value, root: &Value) -> Result<Value, String> {
+    let id = string_arg(task_id, "taskId", 128)?;
+    let root = root
+        .as_i64()
+        .ok_or_else(|| "root must be an integer".to_string())?;
+    let text = pool(state)?.remove_workspace_dir_at(&id, root)?;
+    Ok(json!({ "text": text }))
+}
+
+fn refresh_workspace_dirs(state: &AppState, task_id: &Value) -> Result<Value, String> {
+    let id = string_arg(task_id, "taskId", 128)?;
+    pool(state)?.refresh_workspace_dirs(&id)?;
+    Ok(Value::Null)
 }

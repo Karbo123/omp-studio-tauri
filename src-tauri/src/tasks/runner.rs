@@ -67,6 +67,7 @@ pub struct TspRunner {
     composer: Mutex<Option<ComposerInfo>>,
     catalog: Mutex<Vec<Value>>,
     default_model: Mutex<Option<Value>>,
+    workspace_dirs: Mutex<Vec<String>>,
     /// 刚在选择器里选的模型：目录里有重名的显示名时以它为准。
     chosen_key: Mutex<Option<(String, String)>>,
     /// 切思考强度时实际转过一圈看到的档位（`provider/model-id` → 档位）。
@@ -182,6 +183,7 @@ impl TspRunner {
             composer: Mutex::new(None),
             catalog: Mutex::new(Vec::new()),
             default_model: Mutex::new(None),
+            workspace_dirs: Mutex::new(Vec::new()),
             chosen_key: Mutex::new(None),
             observed_levels: Mutex::new(HashMap::new()),
             slow_enabled: AtomicBool::new(false),
@@ -292,7 +294,7 @@ impl TspRunner {
                 "browser": Value::Null,
                 "prewalk": Value::Null,
             },
-            "workspaceDirs": [],
+            "workspaceDirs": self.workspace_dirs.lock().clone(),
             "restartable": self.restartable(),
             "loaderText": nodes.loader,
             "prNumber": Value::Null,
@@ -760,6 +762,7 @@ impl TspRunner {
         self.persist_session_file();
         self.capture_final();
         *self.session.lock() = None;
+        self.workspace_dirs.lock().clear();
         if exit.closing {
             self.apply(MachineInput::Stopped);
         } else {
@@ -954,7 +957,44 @@ impl TspRunner {
 
     pub fn run_task_command(self: &Arc<Self>, cmd: &Value) -> Result<String, String> {
         let _guard = self.ui_lock.lock();
-        self.commands().run_task_command(cmd)
+        let kind = cmd.get("kind").and_then(Value::as_str).unwrap_or_default();
+        let reply = self.commands().run_task_command(cmd)?;
+        if matches!(kind, "dirs" | "addDir" | "removeDir") {
+            self.apply_workspace_dirs_output(&reply)?;
+        }
+        Ok(reply)
+    }
+
+    pub fn workspace_dirs(&self) -> Vec<String> {
+        self.workspace_dirs.lock().clone()
+    }
+
+    /// omp 的 /dirs /add-dir /remove-dir 输出 -> TaskState.workspaceDirs；拒绝或认不出时返回原文错误。
+    pub fn apply_workspace_dirs_output(&self, raw: &str) -> Result<Vec<String>, String> {
+        use crate::tsp::dirs::{parse_dirs_output, DirsOutput};
+        match parse_dirs_output(raw) {
+            DirsOutput::Dirs { dirs, .. } => {
+                let changed = {
+                    let mut current = self.workspace_dirs.lock();
+                    if *current == dirs {
+                        false
+                    } else {
+                        *current = dirs.clone();
+                        true
+                    }
+                };
+                if changed {
+                    self.publish();
+                }
+                Ok(dirs)
+            }
+            DirsOutput::Rejected { message, .. } => Err(message),
+            DirsOutput::Unparsed { text } => Err(if text.trim().is_empty() {
+                "omp returned no output".to_string()
+            } else {
+                text
+            }),
+        }
     }
 
     /// 模型目录（omp models --json 的缓存；还没读过时现读一次）。
