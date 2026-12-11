@@ -8,15 +8,17 @@ use crate::state::AppState;
 use crate::tasks::pool::TaskPool;
 
 fn refresh_after_credentials(app: &AppHandle, state: &AppState) {
-    state.service.close();
+    // 服务进程里 omp 缓存的认证状态 / 模型目录是旧的：关掉它并清目录缓存，重新读默认模型推给界面（可能为 null）。
+    state.service.close_service();
     crate::features::omp_config::fetch_models::clear_cache();
-    if let Ok(model) = app::get_default_model(state) {
-        events::emit(app, "defaultModel", model);
-    }
+    events::emit(app, "defaultModel", app::get_default_model(state));
 }
 
 pub(crate) fn pool(state: &AppState) -> Result<&std::sync::Arc<TaskPool>, String> {
-    state.pool.get().ok_or_else(|| "task pool is not ready".to_string())
+    state
+        .pool
+        .get()
+        .ok_or_else(|| "task pool is not ready".to_string())
 }
 
 pub mod app;
@@ -26,7 +28,12 @@ fn at(args: &[Value], index: usize) -> Value {
     args.get(index).cloned().unwrap_or(Value::Null)
 }
 
-pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -> Result<Value, String> {
+pub fn dispatch(
+    app: &AppHandle,
+    state: &AppState,
+    name: &str,
+    args: &[Value],
+) -> Result<Value, String> {
     for handler in [
         crate::features::export::dispatch,
         crate::features::usage::dispatch,
@@ -65,7 +72,9 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "setPetTalk" => app::set_pet_talk(app, state, &at(args, 0)),
         "setYoloConfirmed" => app::set_yolo_confirmed(app, state),
         "setPromptEnhanceSettings" => app::set_prompt_enhance_settings(app, state, &at(args, 0)),
-        "setShowPreCompactionHistory" => app::set_show_pre_compaction_history(app, state, &at(args, 0)),
+        "setShowPreCompactionHistory" => {
+            app::set_show_pre_compaction_history(app, state, &at(args, 0))
+        }
         "openExternal" => app::open_external(app, &at(args, 0)),
         "openLogsFolder" => app::open_logs_folder(app, state),
         "exportDiagnostics" => crate::features::diagnostics::export(app, state),
@@ -78,7 +87,7 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
 
         // ── 启动数据 ──
         "getStartupSnapshot" => Ok(app::get_startup_snapshot()),
-        "getDefaultModel" => app::get_default_model(state),
+        "getDefaultModel" => Ok(app::get_default_model(state)),
         "getModelDefaults" => Ok(app::get_model_defaults()),
         "getModelRoles" => Ok(serde_json::json!({})),
         "getApprovalMode" => Ok(app::get_approval_mode()),
@@ -108,7 +117,11 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             crate::features::omp_manager::retry(app, state)?;
             Ok(Value::Null)
         }
-        "answerTakeover" => Err("omp-studio is not asking about taking over omp".into()),
+        "answerTakeover" => {
+            let accept = arg::boolean(&at(args, 0), "accept")?;
+            crate::features::omp_manager::answer_takeover(app, accept)?;
+            Ok(Value::Null)
+        }
         "checkForUpdate" => {
             crate::features::update::check(app, state)?;
             Ok(Value::Null)
@@ -146,7 +159,9 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
                 return Ok(Value::Null);
             };
             let path = folder.into_path().map_err(|error| error.to_string())?;
-            Ok(serde_json::json!(pool(state)?.ensure_project(&path.to_string_lossy())?))
+            Ok(serde_json::json!(
+                pool(state)?.ensure_project(&path.to_string_lossy())?
+            ))
         }
         "ensureChatsProject" => {
             std::fs::create_dir_all(&state.paths.chats_dir).map_err(|error| error.to_string())?;
@@ -169,14 +184,16 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "sendPrompt" => {
             let task_id = arg::task_id(&at(args, 0))?;
             let input = at(args, 1);
-            let text = arg::string(
-                input.get("text").unwrap_or(&Value::Null),
-                "input.text",
-            )?;
+            let text = arg::string(input.get("text").unwrap_or(&Value::Null), "input.text")?;
             let file_ids: Vec<String> = input
                 .get("fileIds")
                 .and_then(Value::as_array)
-                .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
                 .unwrap_or_default();
             let paths = if file_ids.is_empty() {
                 Vec::new()
@@ -184,7 +201,10 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
                 state.composer_files.resolve(&file_ids)?
             };
             let body = crate::composer_files::fill_file_slots(&text, &paths);
-            let when_busy = input.get("whenBusy").and_then(Value::as_str).unwrap_or("steer");
+            let when_busy = input
+                .get("whenBusy")
+                .and_then(Value::as_str)
+                .unwrap_or("steer");
             let images: Vec<(String, String)> = input
                 .get("images")
                 .and_then(Value::as_array)
@@ -202,26 +222,18 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             if images.is_empty() {
                 pool(state)?.send_prompt_with(&task_id, &body, when_busy)?;
             } else {
-                let runner = pool(state)?.runner(&task_id)?;
-                let working = runner
-                    .state_json()
-                    .get("working")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let wire = if when_busy == "followUp" && working {
-                    crate::tasks::runner::follow_up_text(&body)
-                } else {
-                    body
-                };
-                runner.send_prompt_images(wire, images)?;
+                pool(state)?.send_prompt_images(&task_id, &body, &images, when_busy)?;
             }
             Ok(Value::Null)
         }
         "enhancePrompt" => {
             let target = at(args, 0);
             let text = at(args, 1);
+            let fallback = at(args, 2);
             let options = at(args, 3);
-            Ok(crate::features::prompt_enhance::enhance(app, state, &target, &text, &options)?)
+            Ok(crate::features::prompt_enhance::enhance(
+                app, state, &target, &text, &fallback, &options,
+            )?)
         }
         "cancelEnhancePrompt" => {
             crate::features::prompt_enhance::cancel(state, &at(args, 0))?;
@@ -236,7 +248,11 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             } else {
                 Some(arg::string(&record_id, "recordId")?)
             };
-            Ok(json!(pool(state)?.ask_btw(&task_id, &question, record_id.as_deref())?))
+            Ok(json!(pool(state)?.ask_btw(
+                &task_id,
+                &question,
+                record_id.as_deref()
+            )?))
         }
         "cancelBtw" => {
             let task_id = arg::task_id(&at(args, 0))?;
@@ -246,7 +262,9 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             } else {
                 Some(arg::string(&record_id, "recordId")?)
             };
-            Ok(json!(pool(state)?.cancel_btw(&task_id, record_id.as_deref())?))
+            Ok(json!(
+                pool(state)?.cancel_btw(&task_id, record_id.as_deref())?
+            ))
         }
         "getBtw" => {
             let task_id = arg::task_id(&at(args, 0))?;
@@ -326,7 +344,9 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             if task_id == crate::terminal_login::LOGIN_TASK_ID {
                 match state.terminal_login.lock().clone() {
                     Some(login) => Ok(login.snapshot()),
-                    None => Ok(json!({ "taskId": task_id, "seq": 0, "document": { "surfaces": [], "blobIds": [], "revealSeq": 0 } })),
+                    None => Ok(
+                        json!({ "taskId": task_id, "seq": 0, "document": { "surfaces": [], "blobIds": [], "revealSeq": 0 } }),
+                    ),
                 }
             } else {
                 pool(state)?.get_tsp_snapshot(&task_id)
@@ -335,7 +355,12 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "getTspSeq" => {
             let task_id = arg::task_id(&at(args, 0))?;
             if task_id == crate::terminal_login::LOGIN_TASK_ID {
-                Ok(json!(state.terminal_login.lock().as_ref().map(|login| login.seq()).unwrap_or(0)))
+                Ok(json!(state
+                    .terminal_login
+                    .lock()
+                    .as_ref()
+                    .map(|login| login.seq())
+                    .unwrap_or(0)))
             } else {
                 pool(state)?.get_tsp_seq(&task_id)
             }
@@ -390,12 +415,6 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             pool(state)?.resize_tsp(&task_id, cols as u16)?;
             Ok(Value::Null)
         }
-        "getTaskSessionRef" => {
-            let task_id = arg::task_id(&at(args, 0))?;
-            let file = pool(state)?.session_file_of(&task_id)?;
-            Ok(serde_json::json!({ "taskId": task_id, "sessionFile": file }))
-        }
-
         "setTaskModel" => {
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.set_task_model(&task_id, &at(args, 1))?;
@@ -492,7 +511,8 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         }
         "startTerminalLogin" => {
             let provider = arg::string(&at(args, 0), "providerId")?;
-            let outcome = crate::terminal_login::start_terminal_login(app, state, provider.clone())?;
+            let outcome =
+                crate::terminal_login::start_terminal_login(app, state, provider.clone())?;
             if outcome.ok {
                 refresh_after_credentials(app, state);
                 Ok(json!({ "ok": true, "providerId": provider }))
@@ -529,19 +549,25 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             Ok(Value::Null)
         }
         "listLoginProviders" => {
-            let data = state.service.request(state, "get_login_providers", Value::Null)?;
+            let data = state
+                .service
+                .request(state, "get_login_providers", Value::Null)?;
             Ok(data.get("providers").cloned().unwrap_or_else(|| json!([])))
         }
         "listAccounts" => {
             let provider_id = arg::string(&at(args, 0), "providerId")?;
-            let data = state
-                .service
-                .request(state, "get_logout_accounts", json!({ "providerId": provider_id }))?;
+            let data = state.service.request(
+                state,
+                "get_logout_accounts",
+                json!({ "providerId": provider_id }),
+            )?;
             Ok(data.get("accounts").cloned().unwrap_or_else(|| json!([])))
         }
         "logout" => {
             let provider_id = arg::string(&at(args, 0), "providerId")?;
-            let credential_id = at(args, 1).as_i64().ok_or_else(|| "credentialId must be an integer".to_string())?;
+            let credential_id = at(args, 1)
+                .as_i64()
+                .ok_or_else(|| "credentialId must be an integer".to_string())?;
             let data = state.service.request(
                 state,
                 "logout",
@@ -556,29 +582,31 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             refresh_after_credentials(app, state);
             Ok(result)
         }
-        "tavilyBackupKeyCount" => Ok(json!(crate::features::tavily::read_backup_keys(state).len())),
+        "tavilyBackupKeyCount" => Ok(json!(
+            crate::features::tavily::read_backup_keys(state)?.len()
+        )),
         "setTavilyBackupKeys" => {
             let keys = arg::string(&at(args, 0), "keys")?;
             if keys.len() > 8192 {
                 return Err("keys 过长".into());
             }
-            Ok(json!(crate::features::tavily::set_backup_keys(state, &keys)?))
+            Ok(json!(crate::features::tavily::set_backup_keys(
+                state, &keys
+            )?))
         }
-        "tavilyKeyUsage" => Ok(json!(crate::features::tavily::key_usage(state))),
+        "tavilyKeyUsage" => Ok(json!(crate::features::tavily::key_usage(state)?)),
         "listSlashCommands" => {
             let cwd = match at(args, 0) {
-                Value::Null => state.paths.user_data.join("service"),
-                value => std::path::PathBuf::from(pool(state)?.task_cwd(&arg::task_id(&value)?)?),
+                Value::Null => None,
+                value => {
+                    let task_id = arg::task_id(&value)?;
+                    Some(std::path::PathBuf::from(pool(state)?.task_cwd(&task_id)?))
+                }
             };
-            let data = state.service.request_at(state, &cwd, "get_available_commands")?;
-            Ok(data.get("commands").cloned().unwrap_or_else(|| json!([])))
+            state.service.list_slash_commands(state, cwd.as_deref())
         }
 
         "listModels" | "listRunnerModels" | "listTerminalShells" => Ok(serde_json::json!([])),
-        "listSessions" => Ok(serde_json::json!([])),
-        "getTspSessionExtras" => Ok(serde_json::json!({ "turns": [] })),
-        "getTspFigureSources" => Ok(Value::Null),
-        "getPetSpend" => Ok(Value::Null),
         "workflowsAvailable" => Ok(serde_json::json!(false)),
         "getWorkflowWebConsole" => Ok(Value::Null),
         "getLastCommit" => Ok(Value::Null),
@@ -595,7 +623,11 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
 }
 
 #[tauri::command]
-pub async fn studio_invoke(app: AppHandle, name: String, args: Vec<Value>) -> Result<Value, String> {
+pub async fn studio_invoke(
+    app: AppHandle,
+    name: String,
+    args: Vec<Value>,
+) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         dispatch(&app, &state, &name, &args)
@@ -642,128 +674,82 @@ pub async fn studio_drop_paths(
     Ok(true)
 }
 
-
-// 设置页能填 API key 的内置 provider -> omp 认的环境变量（和 Electron 版 shared/provider-keys.ts 同表）。
-static KEY_ENV_TABLE: &[(&str, &[&str])] = &[
-    ("anthropic", &["ANTHROPIC_API_KEY"]),
-    ("openai", &["OPENAI_API_KEY"]),
-    ("google", &["GEMINI_API_KEY"]),
-    ("groq", &["GROQ_API_KEY"]),
-    ("cerebras", &["CEREBRAS_API_KEY"]),
-    ("fireworks", &["FIREWORKS_API_KEY"]),
-    ("together", &["TOGETHER_API_KEY"]),
-    ("huggingface", &["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"]),
-    ("synthetic", &["SYNTHETIC_API_KEY"]),
-    ("nvidia", &["NVIDIA_API_KEY"]),
-    ("nanogpt", &["NANO_GPT_API_KEY"]),
-    ("novita", &["NOVITA_API_KEY"]),
-    ("venice", &["VENICE_API_KEY"]),
-    ("litellm", &["LITELLM_API_KEY"]),
-    ("xiaomi", &["XIAOMI_API_KEY"]),
-    ("moonshot", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]),
-    ("stepfun", &["STEPFUN_API_KEY"]),
-    ("xai", &["XAI_API_KEY"]),
-    ("openrouter", &["OPENROUTER_API_KEY"]),
-    ("mistral", &["MISTRAL_API_KEY"]),
-    ("zai", &["ZAI_API_KEY"]),
-    ("zhipu-coding-plan", &["ZHIPU_API_KEY"]),
-    ("minimax", &["MINIMAX_API_KEY"]),
-    ("minimax-code", &["MINIMAX_CODE_API_KEY"]),
-    ("minimax-code-cn", &["MINIMAX_CODE_CN_API_KEY"]),
-    ("opencode-go", &["OPENCODE_API_KEY"]),
-    ("opencode-zen", &["OPENCODE_API_KEY"]),
-    ("qianfan", &["QIANFAN_API_KEY"]),
-    ("qwen-portal", &["QWEN_PORTAL_API_KEY"]),
-    ("zenmux", &["ZENMUX_API_KEY"]),
-    ("vercel-ai-gateway", &["AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"]),
-    ("deepinfra", &["DEEPINFRA_API_KEY"]),
-    ("deepseek", &["DEEPSEEK_API_KEY"]),
-    ("siliconflow", &["SILICONFLOW_API_KEY"]),
-    ("siliconflow-cn", &["SILICONFLOW_CN_API_KEY"]),
-    ("kilo", &["KILO_API_KEY"]),
-    ("ollama-cloud", &["OLLAMA_CLOUD_API_KEY"]),
-    ("cline-pass", &["CLINE_API_KEY"]),
-    ("baseten", &["BASETEN_API_KEY"]),
-    ("sambanova", &["SAMBANOVA_API_KEY"]),
-    ("alibaba-coding-plan", &["ALIBABA_CODING_PLAN_API_KEY"]),
-    ("alibaba-token-plan", &["ALIBABA_TOKEN_PLAN_API_KEY"]),
-    ("tavily", &["TAVILY_API_KEY"]),
-    ("exa", &["EXA_API_KEY"]),
-    ("kagi", &["KAGI_API_KEY"]),
-    ("parallel", &["PARALLEL_API_KEY"]),
+// 设置页能填 API key 的内置 provider（变量表、来源判定、.env 写入/凭据库导入都在 features/omp_config/env_file.rs）。
+// 顺序和 omp 的 provider 列表一致；provider_key_env 给出实际取的变量名。
+static KEY_ENV_PROVIDERS: &[&str] = &[
+    "anthropic",
+    "openai",
+    "google",
+    "groq",
+    "cerebras",
+    "fireworks",
+    "together",
+    "huggingface",
+    "synthetic",
+    "nvidia",
+    "nanogpt",
+    "novita",
+    "venice",
+    "litellm",
+    "xiaomi",
+    "moonshot",
+    "stepfun",
+    "xai",
+    "openrouter",
+    "mistral",
+    "zai",
+    "zhipu-coding-plan",
+    "minimax",
+    "minimax-code",
+    "minimax-code-cn",
+    "opencode-go",
+    "opencode-zen",
+    "qianfan",
+    "qwen-portal",
+    "zenmux",
+    "vercel-ai-gateway",
+    "deepinfra",
+    "deepseek",
+    "siliconflow",
+    "siliconflow-cn",
+    "kilo",
+    "ollama-cloud",
+    "cline-pass",
+    "baseten",
+    "sambanova",
+    "alibaba-coding-plan",
+    "alibaba-token-plan",
+    "tavily",
+    "exa",
+    "kagi",
+    "parallel",
 ];
 
 fn api_key_env_sources(state: &AppState) -> Result<Value, String> {
-    use crate::features::omp_config::env_file::{env_source, read_env_text};
+    use crate::features::omp_config::env_file::{provider_key_env, read_env_text};
     let text = read_env_text(&crate::features::omp_config::agent_dir(state))?;
     let mut result = serde_json::Map::new();
-    for (provider, names) in KEY_ENV_TABLE {
-        let chosen = names
-            .iter()
-            .find(|name| env_source(text.as_deref(), name) != "missing")
-            .copied()
-            .unwrap_or(names[0]);
-        result.insert(
-            (*provider).to_string(),
-            json!({ "name": chosen, "source": env_source(text.as_deref(), chosen) }),
-        );
+    for provider in KEY_ENV_PROVIDERS {
+        if let Some((name, source)) = provider_key_env(provider, text.as_deref()) {
+            result.insert(
+                (*provider).to_string(),
+                json!({ "name": name, "source": source }),
+            );
+        }
     }
     Ok(Value::Object(result))
 }
 
 fn save_api_key(state: &AppState, provider_id: &Value, key: &Value) -> Result<Value, String> {
-    use crate::features::omp_config::env_file::{env_file_path, env_source, read_env_text, set_env_line};
     let provider = arg::string(provider_id, "providerId")?;
-    let key = key
-        .as_str()
-        .ok_or_else(|| "key must be a string".to_string())?
-        .trim()
-        .to_string();
-    if key.is_empty() {
-        return Err("the API key is empty".into());
+    if provider.chars().count() > 200 {
+        return Err("providerId 超过 200 个字符".into());
     }
-    if key.chars().any(|ch| ch.is_control()) {
-        return Err("the API key contains control characters (such as a line break or NUL); paste it again".into());
+    let key = arg::string(key, "key")?;
+    if key.chars().count() > 4096 {
+        return Err("key 超过 4096 个字符".into());
     }
-    let names: &[&str] = KEY_ENV_TABLE
-        .iter()
-        .find(|(id, _)| *id == provider)
-        .map(|(_, names)| *names)
-        .unwrap_or(&[]);
-    let agent_dir = crate::features::omp_config::agent_dir(state);
-    let text = read_env_text(&agent_dir)?;
-    let in_env_file = names
-        .iter()
-        .find(|name| env_source(text.as_deref(), name) == "env-file");
-    if let Some(name) = in_env_file {
-        let next = set_env_line(text.as_deref(), name, &key)
-            .map_err(|_| "the .env line is malformed; edit it by hand".to_string())?;
-        std::fs::write(env_file_path(&agent_dir), next).map_err(|error| error.to_string())?;
-        return Ok(Value::Null);
-    }
-    let ready = crate::features::omp_config::omp_ready(state)?;
-    let cwd = state.paths.user_data.join("service");
-    std::fs::create_dir_all(&cwd).map_err(|error| error.to_string())?;
-    let input = serde_json::to_vec(&json!({
-        "version": 1,
-        "credentials": [{ "provider": provider, "credential": { "type": "api_key", "key": key } }],
-    }))
-    .map_err(|error| error.to_string())?;
-    let mut spec = crate::process::CommandSpec::new(&ready.path, vec!["auth".into(), "import".into(), "-".into()]);
-    let cwd_text = cwd.to_string_lossy().into_owned();
-    spec.cwd = Some(&cwd_text);
-    spec.env = crate::features::omp_config::standard_env();
-    spec.input = Some(input);
-    spec.timeout = std::time::Duration::from_secs(30);
-    let output = crate::process::run(spec)?;
-    if output.code != 0 {
-        let tail = crate::features::omp_config::stderr_tail(&output.stderr_text());
-        return Err(format!(
-            "omp auth import exited with code {}{}",
-            output.code,
-            if tail.is_empty() { String::new() } else { format!(": {tail}") }
-        ));
-    }
+    crate::features::omp_config::env_file::save_api_key(state, &provider, &key)?;
     Ok(Value::Null)
 }
 
@@ -799,7 +785,11 @@ fn run_builtin(state: &AppState, command: &Value, scope: &Value) -> Result<Value
                 || entry
                     .get("aliases")
                     .and_then(Value::as_array)
-                    .is_some_and(|aliases| aliases.iter().any(|alias| alias.as_str() == Some(name.as_str()))))
+                    .is_some_and(|aliases| {
+                        aliases
+                            .iter()
+                            .any(|alias| alias.as_str() == Some(name.as_str()))
+                    }))
     });
     if !known {
         return Err(format!("/{name} is not an omp builtin command"));
@@ -812,12 +802,18 @@ fn run_builtin(state: &AppState, command: &Value, scope: &Value) -> Result<Value
         Duration::from_secs(180),
     )?;
     if ack.get("agentInvoked").and_then(Value::as_bool) != Some(false) {
-        return Err(format!("omp treated {text} as a message to the model, not a builtin command"));
+        return Err(format!(
+            "omp treated {text} as a message to the model, not a builtin command"
+        ));
     }
     let mut output = Vec::new();
     let mut failures = Vec::new();
     for frame in frames {
-        match frame.get("type").and_then(Value::as_str).unwrap_or_default() {
+        match frame
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+        {
             "command_output" => output.push(
                 frame
                     .get("text")

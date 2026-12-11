@@ -1,9 +1,18 @@
 // 带图片的一句话：把 studio 输入框里的 `[Image #N, …]` 拆成在 omp 输入框里依次执行的文字段 / 粘贴图片。
-// 对应 Electron 版 shared/tsp/image-paste.ts；omp 的 `send` 会丢掉待发送图片，所以带图时用 edit + 括号粘贴 + action submit。
+// 对应 Electron 版 shared/tsp/image-paste.ts 和 tasks/staged-images.ts；omp 的 `send` 会丢掉待发送图片，所以带图时用 edit + 括号粘贴 + action submit。
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
 use regex::Regex;
 use serde_json::{json, Value};
 
-use super::composer::ComposerEditor;
+use super::composer::{ComposerEditor, CHIP_ROLE};
+use super::document::{find_node, live_surfaces, tree_nodes, TspDocument};
+
+/// 主进程、装好的 studio、同时开着的另一个实例共用这个根目录：只删一天没动过的子目录。
+pub const STAGED_IMAGES_STALE: Duration = Duration::from_secs(24 * 60 * 60);
+
+const PROMPT_IMAGE_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImagePart {
@@ -16,7 +25,7 @@ pub fn image_paste_parts(text: &str, image_count: usize) -> Vec<ImagePart> {
     let pattern = Regex::new(r"\[Image #([1-9]\d*)(?:,[^\]\n]*)?\]").expect("image marker");
     let mut parts = Vec::new();
     let mut referenced = vec![false; image_count];
-    let mut push_text = |chunk: &str, parts: &mut Vec<ImagePart>| {
+    let push_text = |chunk: &str, parts: &mut Vec<ImagePart>| {
         let chunk = if matches!(parts.last(), Some(ImagePart::Image(_))) && chunk.starts_with(' ') {
             &chunk[1..]
         } else {
@@ -66,6 +75,165 @@ pub fn image_paste_keys(file: &str) -> String {
     format!("\x1b[200~\"{}\"\x1b[201~", file.replace('\\', "/"))
 }
 
+/// 带图片的 prompt 落成的临时文件根目录（系统临时目录，按任务分子目录）。
+pub fn staged_images_root() -> PathBuf {
+    std::env::temp_dir().join("omp-studio-images")
+}
+
+/// 删掉 `root` 下修改时间早于 `now` 一天以上的子目录；根目录不在时什么也不做。
+/// 主进程崩溃或被强杀时（没走到 dispose）目录会留下，启动时清。
+pub fn prune_staged_images(root: &Path, now: SystemTime) -> Result<(), String> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("reading {} failed: {error}", root.display())),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let dir = entry.path();
+        // 另一个实例同时在清（或任务刚移除）时目录可能已经没了。
+        let Ok(metadata) = std::fs::metadata(&dir) else {
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age <= STAGED_IMAGES_STALE {
+            continue;
+        }
+        let result = if metadata.is_dir() {
+            std::fs::remove_dir_all(&dir)
+        } else {
+            std::fs::remove_file(&dir)
+        };
+        match result {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("removing {} failed: {error}", dir.display())),
+        }
+    }
+    Ok(())
+}
+
+/// 任务移除 / dispose 时删掉它自己的图片目录（粘贴时 omp 已读进会话，之后不再需要）。
+pub fn remove_staged_images(task_id: &str) -> Result<(), String> {
+    let dir = staged_images_root().join(task_id);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("removing {} failed: {error}", dir.display())),
+    }
+}
+
+/// omp 输入框里的文字连同挂着的图片：点排队消息的 Edit / Esc 退回排队消息时，omp 把文字放回输入框、
+/// 图片重新挂成 `omp.composer.chip`。文字里 omp 的图片占位（`image.p.alt`）换成 `[Image #k]`，
+/// 找不到占位的图片接在末尾；blob 不在文档里的取不回，占位原样留着。
+pub fn editor_draft(doc: &TspDocument, text: &str) -> Value {
+    struct Chip {
+        n: u64,
+        alt: String,
+        mime: String,
+        data: String,
+    }
+    let mut chips: Vec<Chip> = Vec::new();
+    let alt_number = Regex::new(r"#(\d+)$").ok();
+    for surface in live_surfaces(doc) {
+        if !surface.nodes.contains_key("dock") {
+            continue;
+        }
+        for node in tree_nodes(surface, &surface.id) {
+            if node.role() != Some(CHIP_ROLE) {
+                continue;
+            }
+            let Some(image) = find_node(surface, &node.id, |child| child.k == "image") else {
+                continue;
+            };
+            let alt = image.p.get("alt").and_then(Value::as_str);
+            let blob = image
+                .p
+                .get("blob")
+                .and_then(Value::as_str)
+                .and_then(|sha| doc.blob(sha));
+            let Some(blob) = blob else {
+                continue;
+            };
+            let Some(mime) = blob.mime.as_deref() else {
+                continue;
+            };
+            if !PROMPT_IMAGE_MIMES.contains(&mime) {
+                continue;
+            }
+            let Some(alt) = alt else {
+                continue;
+            };
+            let Some(n) = alt_number
+                .as_ref()
+                .and_then(|pattern| pattern.captures(alt))
+                .and_then(|caps| caps.get(1))
+                .and_then(|number| number.as_str().parse::<u64>().ok())
+            else {
+                continue;
+            };
+            chips.push(Chip {
+                n,
+                alt: alt.to_string(),
+                mime: mime.to_string(),
+                data: blob.data.clone(),
+            });
+        }
+    }
+    if chips.is_empty() {
+        return json!({ "text": text });
+    }
+    chips.sort_by_key(|chip| chip.n);
+    let mut out = text.to_string();
+    let mut images = Vec::with_capacity(chips.len());
+    for (index, chip) in chips.into_iter().enumerate() {
+        let marker = format!("[Image #{}]", index + 1);
+        // `#1` 不能吃掉 `#12` 的前半截（Rust regex 没有 look-ahead，手动扫）。
+        let (next, replaced) = replace_chip(&out, &chip.alt, &marker);
+        out = if replaced {
+            next
+        } else {
+            format!("{} {}", out.trim_end(), marker)
+                .trim_start()
+                .to_string()
+        };
+        images.push(json!({ "mimeType": chip.mime, "data": chip.data }));
+    }
+    json!({ "text": out, "images": images })
+}
+
+/// 把输入框里的图片 chip（`chip.alt`）换成按顺序排好的 `[Image #N]`；`alt` 后面紧跟数字时不算（`#1` 不匹配 `#12`）。
+fn replace_chip(text: &str, alt: &str, marker: &str) -> (String, bool) {
+    if alt.is_empty() {
+        return (text.to_string(), false);
+    }
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut found = false;
+    while let Some(index) = rest.find(alt) {
+        let end = index + alt.len();
+        result.push_str(&rest[..index]);
+        if rest[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit())
+        {
+            result.push_str(alt);
+        } else {
+            result.push_str(marker);
+            found = true;
+        }
+        rest = &rest[end..];
+    }
+    result.push_str(rest);
+    (result, found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,7 +252,40 @@ mod tests {
         );
         assert_eq!(
             image_paste_parts("no markers", 2),
-            vec![ImagePart::Text("no markers".into()), ImagePart::Image(0), ImagePart::Image(1)]
+            vec![
+                ImagePart::Text("no markers".into()),
+                ImagePart::Image(0),
+                ImagePart::Image(1)
+            ]
         );
+    }
+
+    #[test]
+    fn restores_editor_text_with_attached_images() {
+        use crate::tsp::document::DocMessage;
+        let mut doc = TspDocument::new();
+        doc.apply(&DocMessage::Open(
+            serde_json::json!({ "id": "s:1", "mode": "inline", "title": "omp", "role": "omp.session" }),
+        ));
+        doc.apply(&DocMessage::Frame(serde_json::json!({
+            "sf": "s:1", "s": 1,
+            "ops": [["add", "dock", "s:1", null, {
+                "id": "dock", "k": "col", "p": {},
+                "c": [{
+                    "id": "dock/chip", "k": "col", "p": { "role": "omp.composer.chip" },
+                    "c": [{ "id": "dock/chip/img", "k": "image", "p": { "alt": "#1", "blob": "AB" } }]
+                }]
+            }]]
+        })));
+        doc.apply(&DocMessage::Blob {
+            id: "ab".into(),
+            mime: Some("image/png".into()),
+            data: "AAAA".into(),
+        });
+        let draft = editor_draft(&doc, "look ");
+        assert_eq!(draft["text"], "look [Image #1]");
+        assert_eq!(draft["images"][0]["mimeType"], "image/png");
+        assert_eq!(draft["images"][0]["data"], "AAAA");
+        assert_eq!(editor_draft(&doc, "none")["text"], "none [Image #1]");
     }
 }

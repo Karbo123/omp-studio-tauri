@@ -80,7 +80,13 @@ pub fn parse_status_v2(text: &str) -> StatusData {
                 None => (rest, ""),
             };
             match key {
-                "branch.oid" => branch.oid = if value == "(initial)" { None } else { Some(value.to_string()) },
+                "branch.oid" => {
+                    branch.oid = if value == "(initial)" {
+                        None
+                    } else {
+                        Some(value.to_string())
+                    }
+                }
                 "branch.head" => {
                     branch.head = if value == "(detached)" {
                         None
@@ -181,9 +187,7 @@ fn can_push_from(root: &str, branch: &GitBranchInfo) -> Result<bool, String> {
     }
     let (remote, _) = push_remote(root, head)?;
     let value = remote.is_some();
-    can_push_cache()
-        .lock()
-        .insert(key, (Instant::now(), value));
+    can_push_cache().lock().insert(key, (Instant::now(), value));
     Ok(value)
 }
 

@@ -8,7 +8,12 @@ pub const MAX_LINE: i64 = 10_000_000;
 pub const MAX_LINES_PER_OP: i64 = 100_000;
 pub const REVIEW_COMMENTS_MAX: usize = 200;
 
-pub fn string(value: &Value, name: &str, max_chars: usize, allow_empty: bool) -> Result<String, String> {
+pub fn string(
+    value: &Value,
+    name: &str,
+    max_chars: usize,
+    allow_empty: bool,
+) -> Result<String, String> {
     let text = value
         .as_str()
         .ok_or_else(|| format!("{name} must be a string"))?;
@@ -48,7 +53,10 @@ pub fn one_of(value: &Value, name: &str, allowed: &[&str]) -> Result<String, Str
     }
 }
 
-pub fn record<'a>(value: &'a Value, name: &str) -> Result<&'a serde_json::Map<String, Value>, String> {
+pub fn record<'a>(
+    value: &'a Value,
+    name: &str,
+) -> Result<&'a serde_json::Map<String, Value>, String> {
     value
         .as_object()
         .ok_or_else(|| format!("{name} must be an object"))
@@ -118,9 +126,9 @@ pub struct ReviewComment {
 }
 
 pub fn review_comments(value: &Value) -> Result<Vec<ReviewComment>, String> {
-    let items = value.as_array().ok_or_else(|| {
-        format!("comments must be an array of 1–{REVIEW_COMMENTS_MAX} items")
-    })?;
+    let items = value
+        .as_array()
+        .ok_or_else(|| format!("comments must be an array of 1–{REVIEW_COMMENTS_MAX} items"))?;
     if items.is_empty() || items.len() > REVIEW_COMMENTS_MAX {
         return Err(format!(
             "comments must be an array of 1–{REVIEW_COMMENTS_MAX} items"

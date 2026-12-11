@@ -6,7 +6,10 @@ pub fn cwd_from_file_uri(uri: &str, windows: bool) -> Option<String> {
     let rest = uri.strip_prefix("file://")?;
     let slash = rest.find('/')?;
     let host = &rest[..slash];
-    let pathname = percent_decode_str(&rest[slash..]).decode_utf8().ok()?.into_owned();
+    let pathname = percent_decode_str(&rest[slash..])
+        .decode_utf8()
+        .ok()?
+        .into_owned();
     if !windows {
         return Some(pathname);
     }
@@ -29,14 +32,21 @@ mod tests {
     #[test]
     fn windows_drive_path() {
         assert_eq!(
-            cwd_from_file_uri("file://DESKTOP-X/C:/Users/me/omp%20work/%E7%9B%AE%E5%BD%95", true).as_deref(),
+            cwd_from_file_uri(
+                "file://DESKTOP-X/C:/Users/me/omp%20work/%E7%9B%AE%E5%BD%95",
+                true
+            )
+            .as_deref(),
             Some("C:\\Users\\me\\omp work\\目录")
         );
     }
 
     #[test]
     fn unix_path() {
-        assert_eq!(cwd_from_file_uri("file://host/home/me/a%20b", false).as_deref(), Some("/home/me/a b"));
+        assert_eq!(
+            cwd_from_file_uri("file://host/home/me/a%20b", false).as_deref(),
+            Some("/home/me/a b")
+        );
     }
 
     #[test]

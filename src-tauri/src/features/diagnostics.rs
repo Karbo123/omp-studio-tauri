@@ -33,27 +33,27 @@ fn tail(path: &PathBuf) -> String {
     text
 }
 
-fn redact(text: String) -> String {
-    let home = std::env::var("USERPROFILE")
-        .or_else(|_| std::env::var("HOME"))
-        .unwrap_or_default();
-    if home.is_empty() {
-        return text;
-    }
-    text.replace(&home, "~").replace(&home.replace('\\', "/"), "~")
-}
-
 fn diagnostics_text(state: &AppState) -> String {
-    let text = diagnostics_text_inner(state);
-    crate::logging::redact_text(&text)
+    crate::logging::redact_text(&diagnostics_text_inner(state))
 }
 
 fn diagnostics_text_inner(state: &AppState) -> String {
+    let webview = tauri::webview_version().unwrap_or_else(|_| "unknown".into());
     let mut sections = vec![
         "# omp-studio diagnostics".to_string(),
         format!("generated: {}", chrono::Local::now().to_rfc3339()),
-        format!("app: {} (packaged: {})", state.app_version, state.is_packaged),
-        format!("os: {} {}", std::env::consts::OS, std::env::consts::ARCH),
+        format!(
+            "app: {} (packaged: {})",
+            state.app_version, state.is_packaged
+        ),
+        format!("runtime: tauri {}, webview {webview}", tauri::VERSION),
+        format!(
+            "os: {} {} {}, locale {}",
+            std::env::consts::OS,
+            std::env::consts::FAMILY,
+            std::env::consts::ARCH,
+            state.locale()
+        ),
         String::new(),
         "## omp".into(),
         serde_json::to_string_pretty(&*state.omp.read()).unwrap_or_default(),
@@ -61,28 +61,29 @@ fn diagnostics_text_inner(state: &AppState) -> String {
         "## settings".into(),
         serde_json::to_string_pretty(&state.settings.get()).unwrap_or_default(),
     ];
-    if let Some(dir) = crate::logging::logs_dir() {
-        let mut files: Vec<_> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file())
-            .collect();
-        files.sort_by_key(|path| std::fs::metadata(path).and_then(|meta| meta.modified()).ok());
-        files.reverse();
-        for path in files.into_iter().take(LOG_DAYS) {
-            sections.push(String::new());
-            sections.push(format!("## {}", path.file_name().and_then(|name| name.to_str()).unwrap_or("log")));
-            sections.push(tail(&path));
-        }
+    for path in crate::logging::log_files().into_iter().take(LOG_DAYS) {
+        sections.push(String::new());
+        sections.push(format!(
+            "## {}",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("log")
+        ));
+        sections.push(tail(&path));
     }
-    redact(sections.join("\n"))
+    sections.join("\n")
 }
 
 pub fn export(app: &AppHandle, state: &AppState) -> Result<Value, String> {
-    let name = format!("omp-studio-diagnostics-{}.txt", chrono::Local::now().format("%Y-%m-%d"));
-    let mut dialog = app.dialog().file().set_file_name(&name).add_filter("Text", &["txt"]);
+    let name = format!(
+        "omp-studio-diagnostics-{}.txt",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_file_name(&name)
+        .add_filter("Text", &["txt"]);
     if let Some(desktop) = dirs::desktop_dir() {
         dialog = dialog.set_directory(desktop);
     }

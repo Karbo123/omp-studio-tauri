@@ -147,7 +147,11 @@ fn sum_models(entries: &[UsageEntry]) -> Vec<ModelUsage> {
         row.cost += usage.cost;
         row.requests += 1;
     }
-    rows.sort_by(|a, b| b.total.partial_cmp(&a.total).unwrap_or(std::cmp::Ordering::Equal));
+    rows.sort_by(|a, b| {
+        b.total
+            .partial_cmp(&a.total)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     rows
 }
 
@@ -180,7 +184,13 @@ impl SessionUsageAccumulator {
             reset: kind == Some("reset_boundary"),
             boundary: matches!(
                 kind,
-                Some("message" | "custom_message" | "branch_summary" | "compaction" | "reset_boundary")
+                Some(
+                    "message"
+                        | "custom_message"
+                        | "branch_summary"
+                        | "compaction"
+                        | "reset_boundary"
+                )
             ),
             usage: usage_of(entry),
         };
@@ -202,7 +212,11 @@ impl SessionUsageAccumulator {
         let mut seen = std::collections::HashSet::new();
         let mut current = match &self.leaf_id {
             None => None,
-            Some(id) => self.by_id.get(id).cloned().or_else(|| self.last_self.clone()),
+            Some(id) => self
+                .by_id
+                .get(id)
+                .cloned()
+                .or_else(|| self.last_self.clone()),
         };
         while let Some(entry) = current {
             if !seen.insert(entry.id.clone()) {
@@ -286,7 +300,8 @@ pub fn read_session_usage(file: Option<&Path>) -> Result<SessionModelUsage, Stri
     use std::path::PathBuf;
     use std::sync::{Mutex, OnceLock};
 
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, i64, SessionModelUsage)>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, i64, SessionModelUsage)>>> =
+        OnceLock::new();
 
     let Some(file) = file else {
         return Ok(SessionModelUsage::default());
@@ -420,7 +435,8 @@ mod tests {
 
     #[test]
     fn compaction_without_first_kept_starts_after_it() {
-        let compaction = serde_json::json!({ "type": "compaction", "id": "c1", "parentId": "a1" }).to_string();
+        let compaction =
+            serde_json::json!({ "type": "compaction", "id": "c1", "parentId": "a1" }).to_string();
         let result = summarize(&[
             reply("a1", None, "opus", 1000.0, 10.0),
             compaction,
@@ -473,10 +489,20 @@ mod tests {
 
     #[test]
     fn active_leaf_override_and_null_leaf() {
-        let base = [user("u1", None), reply("a1", Some("u1"), "opus", 100.0, 1.0), reply("a2", Some("a1"), "opus", 10.0, 0.1)];
+        let base = [
+            user("u1", None),
+            reply("a1", Some("u1"), "opus", 100.0, 1.0),
+            reply("a2", Some("a1"), "opus", 10.0, 0.1),
+        ];
         let with_leaf = |leaf: Value| {
             let mut lines = base.to_vec();
-            lines.push(model_usage("late", Some("a1"), 5.0, 0.05, serde_json::json!({ "activeLeafId": leaf })));
+            lines.push(model_usage(
+                "late",
+                Some("a1"),
+                5.0,
+                0.05,
+                serde_json::json!({ "activeLeafId": leaf }),
+            ));
             summarize(&lines).models
         };
         assert_eq!(with_leaf(serde_json::json!("a2"))[0].total, 110.0);
@@ -490,7 +516,8 @@ mod tests {
             "type": "compaction", "id": "c1", "parentId": "a1", "firstKeptEntryId": "a1"
         })
         .to_string();
-        let reset = serde_json::json!({ "type": "reset_boundary", "id": "r1", "parentId": "a2" }).to_string();
+        let reset = serde_json::json!({ "type": "reset_boundary", "id": "r1", "parentId": "a2" })
+            .to_string();
         let result = summarize(&[
             user("u1", None),
             reply("a1", Some("u1"), "opus", 1000.0, 10.0),

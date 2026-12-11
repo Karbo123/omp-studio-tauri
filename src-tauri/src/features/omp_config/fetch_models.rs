@@ -65,8 +65,14 @@ pub fn merged_env(text: Option<&str>) -> IndexMap<String, String> {
 }
 
 fn gemini_entry(entry: &Map<String, Value>) -> Option<(Value, Value)> {
-    if let Some(methods) = entry.get("supportedGenerationMethods").and_then(Value::as_array) {
-        if !methods.iter().any(|method| method.as_str() == Some("generateContent")) {
+    if let Some(methods) = entry
+        .get("supportedGenerationMethods")
+        .and_then(Value::as_array)
+    {
+        if !methods
+            .iter()
+            .any(|method| method.as_str() == Some("generateContent"))
+        {
             return None;
         }
     }
@@ -78,7 +84,10 @@ fn gemini_entry(entry: &Map<String, Value>) -> Option<(Value, Value)> {
 }
 
 fn listed_as_image(entry: &Map<String, Value>) -> Option<bool> {
-    if let Some(endpoints) = entry.get("supported_endpoint_types").and_then(Value::as_array) {
+    if let Some(endpoints) = entry
+        .get("supported_endpoint_types")
+        .and_then(Value::as_array)
+    {
         if endpoints
             .iter()
             .any(|endpoint| endpoint.as_str() == Some("image-generation"))
@@ -191,6 +200,7 @@ fn http_get(
     url: &str,
     headers: &[(String, String)],
     timeout_ms: u64,
+    proxy: Option<&str>,
 ) -> Result<HttpResponse, HttpError> {
     let mut config = String::new();
     config.push_str(&format!("url = \"{}\"\n", curl_escape(url)));
@@ -203,16 +213,19 @@ fn http_get(
     }
     config.push_str(&format!("max-time = {}\n", timeout_ms / 1000));
     config.push_str("silent\nshow-error\n");
-    let mut spec = crate::process::CommandSpec::new(
-        curl_program(),
-        vec![
-            "-sS".into(),
-            "-K".into(),
-            "-".into(),
-            "-w".into(),
-            "\n__OMP_STUDIO_STATUS__%{http_code}".into(),
-        ],
-    );
+    let mut args: Vec<String> = vec![
+        "-sS".into(),
+        "-K".into(),
+        "-".into(),
+        "-w".into(),
+        "\n__OMP_STUDIO_STATUS__%{http_code}".into(),
+    ];
+    // 设置里的代理（issue #30）：curl 自己认 http/https/socks5；空着跟随环境变量 / 系统代理。
+    if let Some(proxy) = proxy {
+        args.push("--proxy".into());
+        args.push(proxy.to_string());
+    }
+    let mut spec = crate::process::CommandSpec::new(curl_program(), args);
     spec.env = super::standard_env();
     spec.input = Some(config.into_bytes());
     spec.timeout = Duration::from_millis(timeout_ms + 5000);
@@ -239,7 +252,10 @@ fn http_get(
         return Err(HttpError::Network);
     };
     let status_text = String::from_utf8_lossy(&output.stdout[position + sentinel.len()..]);
-    let status = status_text.trim().parse::<u16>().map_err(|_| HttpError::Network)?;
+    let status = status_text
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| HttpError::Network)?;
     Ok(HttpResponse {
         status,
         body: output.stdout[..position].to_vec(),
@@ -253,7 +269,12 @@ fn failure(code: &str, status: Option<u16>) -> Value {
     }
 }
 
-pub fn fetch_model_list(base_url: &str, api: &str, token: Option<&str>) -> Value {
+pub fn fetch_model_list(
+    base_url: &str,
+    api: &str,
+    token: Option<&str>,
+    proxy: Option<&str>,
+) -> Value {
     let Some(base_url) = normalize_base_url(base_url) else {
         return failure("invalid-url", None);
     };
@@ -271,7 +292,12 @@ pub fn fetch_model_list(base_url: &str, api: &str, token: Option<&str>) -> Value
             _ => headers.push(("authorization".into(), format!("Bearer {token}"))),
         }
     }
-    let response = match http_get(&models_url(&base_url, api), &headers, FETCH_TIMEOUT_MS) {
+    let response = match http_get(
+        &models_url(&base_url, api),
+        &headers,
+        FETCH_TIMEOUT_MS,
+        proxy,
+    ) {
         Ok(response) => response,
         Err(HttpError::Timeout) => return failure("timeout", None),
         Err(HttpError::Network) => return failure("network", None),
@@ -339,7 +365,10 @@ fn entry_caps(model: &Map<String, Value>) -> ModelCapabilities {
         .filter(|value| *value > 0);
     let outputs_image = output.iter().any(|modality| modality == "image");
     ModelCapabilities {
-        reasoning: model.get("reasoning").and_then(Value::as_bool).unwrap_or(false),
+        reasoning: model
+            .get("reasoning")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         images: input
             .map(|items| items.iter().any(|item| item.as_str() == Some("image")))
             .unwrap_or(false),
@@ -360,7 +389,9 @@ fn most_common(values: &[i64]) -> Option<i64> {
     let mut best: Option<i64> = None;
     let mut best_count = 0usize;
     for (value, count) in counts {
-        if count > best_count || (count == best_count && best.map(|current| value > current).unwrap_or(true)) {
+        if count > best_count
+            || (count == best_count && best.map(|current| value > current).unwrap_or(true))
+        {
             best = Some(value);
             best_count = count;
         }
@@ -431,10 +462,7 @@ pub fn summarize_catalog(body: &Value) -> IndexMap<String, ModelCapabilities> {
                     .map(|index| id[..index].to_ascii_lowercase()),
                 caps: entry_caps(model),
             };
-            grouped
-                .entry(catalog_key(id))
-                .or_default()
-                .push(entry);
+            grouped.entry(catalog_key(id)).or_default().push(entry);
         }
     }
     grouped
@@ -449,12 +477,13 @@ fn catalog() -> &'static Mutex<Option<Arc<IndexMap<String, ModelCapabilities>>>>
     CATALOG.get_or_init(|| Mutex::new(None))
 }
 
-fn download_catalog() -> Result<IndexMap<String, ModelCapabilities>, String> {
+fn download_catalog(proxy: Option<&str>) -> Result<IndexMap<String, ModelCapabilities>, String> {
     let url = std::env::var("STUDIO_MODELS_DEV_URL").unwrap_or_else(|_| CATALOG_URL.to_string());
     let response = http_get(
         &url,
         &[("accept".into(), "application/json".into())],
         CATALOG_TIMEOUT_MS,
+        proxy,
     )
     .map_err(|_| "models.dev catalog download failed".to_string())?;
     if !(200..=299).contains(&response.status) {
@@ -468,14 +497,14 @@ fn download_catalog() -> Result<IndexMap<String, ModelCapabilities>, String> {
     Ok(summarize_catalog(&body))
 }
 
-pub fn lookup_capabilities(ids: &[String]) -> Value {
+pub fn lookup_capabilities(ids: &[String], proxy: Option<&str>) -> Value {
     {
         let cache = catalog().lock();
         if let Some(table) = cache.as_ref() {
             return select_capabilities(table, ids);
         }
     }
-    let table = match download_catalog() {
+    let table = match download_catalog(proxy) {
         Ok(table) => Arc::new(table),
         Err(error) => {
             log::warn!("models.dev catalog download failed: {error}");
@@ -562,7 +591,12 @@ pub fn handle_fetch(state: &AppState, args: &[Value]) -> Result<Value, String> {
             }
         }
     };
-    let outcome = fetch_model_list(&base_url, &api, token.as_deref());
+    let outcome = fetch_model_list(
+        &base_url,
+        &api,
+        token.as_deref(),
+        state.settings.proxy().as_deref(),
+    );
     let status = outcome
         .get("ok")
         .and_then(Value::as_bool)
@@ -592,7 +626,7 @@ pub fn handle_fetch(state: &AppState, args: &[Value]) -> Result<Value, String> {
     Ok(outcome)
 }
 
-pub fn handle_lookup(args: &[Value]) -> Result<Value, String> {
+pub fn handle_lookup(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let ids = arg_array(args.first().unwrap_or(&Value::Null), "ids")?;
     if ids.len() > 3000 {
         return Err("ids 必须是数组".into());
@@ -601,7 +635,10 @@ pub fn handle_lookup(args: &[Value]) -> Result<Value, String> {
         .iter()
         .map(|id| arg_string(id, "id", super::models_file::LIMIT_MODEL_ID, false))
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(lookup_capabilities(&parsed))
+    Ok(lookup_capabilities(
+        &parsed,
+        state.settings.proxy().as_deref(),
+    ))
 }
 
 pub fn handle_refresh(state: &AppState) -> Result<Value, String> {
@@ -615,6 +652,9 @@ pub fn handle_refresh(state: &AppState) -> Result<Value, String> {
     )?;
     require_success("omp models refresh", &output)?;
     log::info!("omp models refresh: done");
+    // 服务进程的模型注册表是启动时建的：关掉它，下次读模型列表时重新起、读到刷新后的目录。
+    clear_cache();
+    state.service.close_service();
     Ok(Value::Null)
 }
 
@@ -633,7 +673,10 @@ mod tests {
             "https://api.anthropic.com/v1/models"
         );
         assert_eq!(
-            models_url("https://generativelanguage.googleapis.com/v1beta", "google-generative-ai"),
+            models_url(
+                "https://generativelanguage.googleapis.com/v1beta",
+                "google-generative-ai"
+            ),
             "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
         );
     }
@@ -730,7 +773,9 @@ pub fn clear_cache() {
 }
 
 fn finite(value: Option<&Value>) -> Option<f64> {
-    value.and_then(Value::as_f64).filter(|number| number.is_finite())
+    value
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
 }
 
 fn model_option(model: &Value) -> Option<Value> {
@@ -780,6 +825,128 @@ fn model_option(model: &Value) -> Option<Value> {
     }))
 }
 
+/// `--json` 命令的 stdout 已经是一份完整的顶层 JSON 对象：后缀是 `}` 且整份能解析就收工。
+/// 有的机器上 omp 打印完列表后不退出（issue #22），不能等进程退出。
+fn is_complete_json_object(last: &[u8], all: &[u8]) -> bool {
+    let tail = &last[last.len().saturating_sub(64)..];
+    if !String::from_utf8_lossy(tail).trim_end().ends_with('}') {
+        return false;
+    }
+    matches!(serde_json::from_slice::<Value>(all), Ok(Value::Object(_)))
+}
+
+/// 跑一次 `omp ... --json`：收齐顶层 JSON 对象就结束进程，不等它退出；超时/非 0 退出报 omp 的原话。
+fn run_models_json(
+    state: &AppState,
+    args: Vec<String>,
+    timeout: Duration,
+    what: &str,
+) -> Result<Value, String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let ready = super::omp_ready(state)?;
+    let cwd = super::service_cwd(state)?;
+    let mut command = Command::new(&ready.path);
+    command
+        .args(&args)
+        .current_dir(&cwd)
+        .env("NO_COLOR", "1")
+        .env("FORCE_COLOR", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("failed to start {}: {error}", ready.path))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("{what} has no stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| format!("{what} has no stderr"))?;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut reader = stdout;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => {
+                    let _ = tx.send(Vec::new());
+                    break;
+                }
+                Ok(read) => {
+                    if tx.send(buffer[..read].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    let _ = tx.send(Vec::new());
+                    break;
+                }
+            }
+        }
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = std::io::BufReader::new(stderr).read_to_string(&mut text);
+        text
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let mut collected: Vec<u8> = Vec::new();
+    let mut complete = false;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{what} timed out after {:?}", timeout));
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(chunk) if chunk.is_empty() => break,
+            Ok(chunk) => {
+                collected.extend_from_slice(&chunk);
+                if is_complete_json_object(&chunk, &collected) {
+                    complete = true;
+                    let _ = child.kill();
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{what} timed out after {:?}", timeout));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let status = child.wait().map_err(|error| error.to_string())?;
+    let stderr_text = stderr_thread.join().unwrap_or_default();
+    if complete {
+        return serde_json::from_slice(&collected)
+            .map_err(|error| format!("{what} returned invalid JSON: {error}"));
+    }
+    if status.code() != Some(0) {
+        let code = status.code().unwrap_or(-1);
+        let tail = super::stderr_tail(&stderr_text);
+        return Err(if tail.is_empty() {
+            format!("{what} exited with code {code}")
+        } else {
+            format!("{what} exited with code {code}: {tail}")
+        });
+    }
+    serde_json::from_slice(&collected)
+        .map_err(|error| format!("{what} returned invalid JSON: {error}"))
+}
+
 /// 输入框模型选择器的目录：`omp models --json`。refresh = false 时 30 秒内复用上次结果。
 pub fn handle_list(state: &AppState, refresh: bool) -> Result<Value, String> {
     if !refresh {
@@ -789,17 +956,12 @@ pub fn handle_list(state: &AppState, refresh: bool) -> Result<Value, String> {
             }
         }
     }
-    let ready = super::omp_ready(state)?;
-    let cwd = super::service_cwd(state)?;
-    let output = super::run_omp(
-        &ready.path,
-        &cwd,
+    let value = run_models_json(
+        state,
         vec!["models".into(), "--json".into()],
         Duration::from_secs(60),
+        "omp models",
     )?;
-    require_success("omp models", &output)?;
-    let value: Value = serde_json::from_str(&output.stdout_text())
-        .map_err(|error| format!("omp models --json returned invalid JSON: {error}"))?;
     let models: Vec<Value> = value
         .get("models")
         .and_then(Value::as_array)
@@ -811,17 +973,17 @@ pub fn handle_list(state: &AppState, refresh: bool) -> Result<Value, String> {
 
 /// 非对话模型（tiny / search / image / tts / stt / judge…），给设置里的角色选。
 pub fn handle_runner_models(state: &AppState) -> Result<Value, String> {
-    let ready = super::omp_ready(state)?;
-    let cwd = super::service_cwd(state)?;
-    let output = super::run_omp(
-        &ready.path,
-        &cwd,
-        vec!["models".into(), "--kind".into(), "all".into(), "--json".into()],
+    let value = run_models_json(
+        state,
+        vec![
+            "models".into(),
+            "--kind".into(),
+            "all".into(),
+            "--json".into(),
+        ],
         Duration::from_secs(60),
+        "omp models --kind all",
     )?;
-    require_success("omp models --kind all", &output)?;
-    let value: Value = serde_json::from_str(&output.stdout_text())
-        .map_err(|error| format!("omp models --json returned invalid JSON: {error}"))?;
     let models: Vec<Value> = value
         .get("models")
         .and_then(Value::as_array)

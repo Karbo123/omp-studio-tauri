@@ -26,7 +26,10 @@ fn main() -> anyhow::Result<()> {
     command.env("TERM_PROGRAM_VERSION", "0.1.0");
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
-    command.env("PI_CODING_AGENT_DIR", agent_dir.to_string_lossy().to_string());
+    command.env(
+        "PI_CODING_AGENT_DIR",
+        agent_dir.to_string_lossy().to_string(),
+    );
 
     let mut child = pair.slave.spawn_command(command)?;
     drop(pair.slave);

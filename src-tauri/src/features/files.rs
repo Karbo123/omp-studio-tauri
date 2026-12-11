@@ -12,10 +12,10 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::AppHandle;
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
-use walkdir::WalkDir;
 
 use crate::state::AppState;
 use crate::tasks::pool::TaskPool;
+use base64::Engine as _;
 
 const MAX_DIR_ENTRIES: usize = 20_000;
 const MAX_INDEXED_FILES: usize = 10_000;
@@ -37,6 +37,8 @@ pub fn dispatch(
         "listProjectFiles" => list_project_files(state, &args[0], &args[1]),
         "readPreviewFile" => read_preview_file(state, &args[0], &args[1]),
         "readLinkedPreviewFile" => read_linked_preview_file(state, &args[0], &args[1]),
+        "readDroppedImages" => read_dropped_images(&arg(args, 0)),
+        "adoptClipboardFiles" => adopt_clipboard_files(app, state),
         "resolvePathLinks" => resolve_path_links(state, &args[0], &args[1]),
         "openPathWithSystem" => open_path_with_system(&args[0]),
         "getPathIcon" => get_path_icon(&args[0]),
@@ -71,7 +73,10 @@ fn string_arg(value: &Value, field: &str, max: usize) -> Result<String, String> 
     Ok(text.to_string())
 }
 
-fn record_arg<'a>(value: &'a Value, field: &str) -> Result<&'a serde_json::Map<String, Value>, String> {
+fn record_arg<'a>(
+    value: &'a Value,
+    field: &str,
+) -> Result<&'a serde_json::Map<String, Value>, String> {
     value
         .as_object()
         .ok_or_else(|| format!("{field} must be an object"))
@@ -110,16 +115,17 @@ fn task_roots(state: &AppState, task_id: &Value) -> Result<Vec<String>, String> 
 
 fn task_root(state: &AppState, task_id: &Value, root: i64) -> Result<String, String> {
     if root < 0 || root > 64 {
-        return Err("unknown workspace directory (the list changed; refresh the file panel)".into());
+        return Err(
+            "unknown workspace directory (the list changed; refresh the file panel)".into(),
+        );
     }
     let roots = task_roots(state, task_id)?;
     if root == 0 {
         return Ok(roots[0].clone());
     }
-    roots
-        .get(root as usize)
-        .cloned()
-        .ok_or_else(|| "unknown workspace directory (the list changed; refresh the file panel)".to_string())
+    roots.get(root as usize).cloned().ok_or_else(|| {
+        "unknown workspace directory (the list changed; refresh the file panel)".to_string()
+    })
 }
 
 /// 文件面板 / 预览的根：task（root 0 = cwd）、project、defaultFolder（chats 目录）、path（对话里打开的绝对目录）。
@@ -137,7 +143,11 @@ fn target_cwd(state: &AppState, target: &Value) -> Result<String, String> {
         "project" => project_cwd(state, record.get("projectId").unwrap_or(&Value::Null)),
         "defaultFolder" => Ok(state.paths.chats_dir.to_string_lossy().to_string()),
         "path" => {
-            let path = string_arg(record.get("path").unwrap_or(&Value::Null), "target.path", 2048)?;
+            let path = string_arg(
+                record.get("path").unwrap_or(&Value::Null),
+                "target.path",
+                2048,
+            )?;
             assert_local_path(&path)?;
             Ok(path)
         }
@@ -181,7 +191,72 @@ fn assert_local_path(path: &str) -> Result<(), String> {
 }
 
 fn is_inside(root: &Path, file: &Path) -> bool {
-    file.starts_with(root)
+    #[cfg(windows)]
+    {
+        // Windows 的路径大小写不敏感：同一个目录 `C:\Work` / `c:\work` 都算在里面。
+        let mut root_parts = root.components();
+        let mut file_parts = file.components();
+        loop {
+            match (root_parts.next(), file_parts.next()) {
+                (None, _) => return true,
+                (Some(left), Some(right)) => {
+                    let left = left.as_os_str().to_string_lossy();
+                    let right = right.as_os_str().to_string_lossy();
+                    if !left.eq_ignore_ascii_case(&right) {
+                        return false;
+                    }
+                }
+                (Some(_), None) => return false,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        file.starts_with(root)
+    }
+}
+
+/// file 相对 root 的路径（`/` 分隔）；不在里面时为 None。Windows 上大小写不敏感。
+fn relative_inside(root: &Path, file: &Path) -> Option<String> {
+    let root_parts: Vec<_> = root.components().collect();
+    let file_parts: Vec<_> = file.components().collect();
+    if file_parts.len() < root_parts.len() {
+        return None;
+    }
+    for (index, part) in root_parts.iter().enumerate() {
+        let left = part.as_os_str().to_string_lossy();
+        let right = file_parts[index].as_os_str().to_string_lossy();
+        #[cfg(windows)]
+        let same = left.eq_ignore_ascii_case(&right);
+        #[cfg(not(windows))]
+        let same = left == right;
+        if !same {
+            return None;
+        }
+    }
+    Some(
+        file_parts[root_parts.len()..]
+            .iter()
+            .map(|part| part.as_os_str().to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+/// 文件属于哪个根：多个根重叠时用最长的那个（和 Electron 版 path-links.ts 的 rootOf 一致）。
+fn root_of(file: &Path, roots: &[String]) -> Option<(usize, String)> {
+    let mut best: Option<(usize, String)> = None;
+    for (index, root) in roots.iter().enumerate() {
+        let Some(relative) = relative_inside(Path::new(root), file) else {
+            continue;
+        };
+        if best.as_ref().map_or(true, |(best_index, _)| {
+            roots[*best_index].len() < root.len()
+        }) {
+            best = Some((index, relative));
+        }
+    }
+    best
 }
 
 /// 词法上把相对路径限制在 root 内：拒绝绝对路径和越界的 `..`；不碰磁盘。
@@ -217,18 +292,22 @@ fn resolve_inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
 fn to_relative(root: &Path, input: &str) -> Result<String, String> {
     let path = Path::new(input);
     if path.is_absolute() {
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|_| "path escapes the task directory".to_string())?;
-        Ok(relative.to_string_lossy().replace('\\', "/"))
+        // Windows 上大小写不敏感：`c:\Work` 和根 `C:\Work` 是同一个目录。
+        match relative_inside(root, path) {
+            Some(relative) if !relative.is_empty() => Ok(relative),
+            Some(_) => Ok(String::new()),
+            None => Err("path escapes the task directory".to_string()),
+        }
     } else {
         Ok(input.replace('\\', "/"))
     }
 }
 
 fn real_inside(root: &Path, file: &Path) -> Result<PathBuf, String> {
-    let real_root = std::fs::canonicalize(root).map_err(|_| "path escapes the task directory".to_string())?;
-    let real_file = std::fs::canonicalize(file).map_err(|_| "path escapes the task directory".to_string())?;
+    let real_root =
+        std::fs::canonicalize(root).map_err(|_| "path escapes the task directory".to_string())?;
+    let real_file =
+        std::fs::canonicalize(file).map_err(|_| "path escapes the task directory".to_string())?;
     if !is_inside(&real_root, &real_file) {
         return Err("path escapes the task directory".into());
     }
@@ -303,7 +382,9 @@ fn git_ignored(dir: &Path, names: &[String]) -> HashSet<String> {
     }
     let mut spec = crate::process::CommandSpec::new(
         "git",
-        ["check-ignore", "-z", "--stdin"].map(ToString::to_string).to_vec(),
+        ["check-ignore", "-z", "--stdin"]
+            .map(ToString::to_string)
+            .to_vec(),
     );
     spec.cwd = Some(cwd);
     spec.env = vec![
@@ -387,7 +468,10 @@ fn list_directory(state: &AppState, target: &Value, rel_dir: &Value) -> Result<V
         if order != std::cmp::Ordering::Equal {
             return order;
         }
-        natural_cmp(a["name"].as_str().unwrap_or(""), b["name"].as_str().unwrap_or(""))
+        natural_cmp(
+            a["name"].as_str().unwrap_or(""),
+            b["name"].as_str().unwrap_or(""),
+        )
     });
     let truncated = entries.len() > MAX_DIR_ENTRIES;
     entries.truncate(MAX_DIR_ENTRIES);
@@ -410,7 +494,9 @@ fn parse_file_query(value: &Value) -> Result<String, String> {
     let raw = string_arg(value, "query", MAX_QUERY_CHARS)?;
     let query = raw.replace('\\', "/");
     let bytes = query.as_bytes();
-    if query.starts_with('/') || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':') {
+    if query.starts_with('/')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+    {
         return Err("query must be relative to the project directory".into());
     }
     if query.split('/').any(|segment| segment == "..") {
@@ -427,7 +513,9 @@ fn git_files(cwd: &Path) -> Option<Vec<String>> {
     let cwd = cwd.to_str()?;
     let mut spec = crate::process::CommandSpec::new(
         "git",
-        ["ls-files", "-co", "--exclude-standard", "-z"].map(ToString::to_string).to_vec(),
+        ["ls-files", "-co", "--exclude-standard", "-z"]
+            .map(ToString::to_string)
+            .to_vec(),
     );
     spec.cwd = Some(cwd);
     spec.timeout = Duration::from_secs(10);
@@ -450,40 +538,53 @@ fn git_files(cwd: &Path) -> Option<Vec<String>> {
 }
 
 fn walk_files(cwd: &Path) -> Vec<String> {
+    // 广度优先：浅层文件先收满上限（和 Electron 版 files/project-files.ts 的 walkFiles 一致）。
     let mut files = Vec::new();
-    let mut dirs = 0usize;
-    for entry in WalkDir::new(cwd)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            let name = entry.file_name().to_string_lossy();
-            !(entry.file_type().is_dir() && (name == "node_modules" || name == ".git"))
-        })
-        .flatten()
-    {
-        if entry.file_type().is_dir() {
-            dirs += 1;
-            if dirs >= MAX_WALK_DIRS {
-                break;
-            }
-            continue;
+    let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    queue.push_back(String::new());
+    let mut visited = 0usize;
+    while let Some(rel) = queue.pop_front() {
+        if files.len() >= MAX_INDEXED_FILES || visited >= MAX_WALK_DIRS {
+            break;
         }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let Ok(relative) = entry.path().strip_prefix(cwd) else {
+        visited += 1;
+        let dir = if rel.is_empty() {
+            cwd.to_path_buf()
+        } else {
+            cwd.join(&rel)
+        };
+        let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        if !usable_file(&relative) {
-            continue;
+        let mut names: Vec<String> = Vec::new();
+        for entry in read.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let child = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            if kind.is_dir() {
+                if name != "node_modules" && name != ".git" {
+                    queue.push_back(child);
+                }
+            } else if kind.is_file() && usable_file(&child) {
+                names.push(child);
+            }
         }
-        files.push(relative);
-        if files.len() >= MAX_INDEXED_FILES {
-            break;
+        // readdir 的顺序因文件系统而异：按名字排一下，同一台机器上结果稳定。
+        names.sort();
+        for name in names {
+            files.push(name);
+            if files.len() >= MAX_INDEXED_FILES {
+                break;
+            }
         }
     }
     files
@@ -550,16 +651,22 @@ fn list_project_files(state: &AppState, target: &Value, query: &Value) -> Result
     let files = indexed_files(root);
     let mut scored: Vec<(u8, usize, usize, String)> = files
         .into_iter()
-        .filter_map(|file| score_file(&file, &query).map(|(rank, len, depth)| (rank, len, depth, file)))
+        .filter_map(|file| {
+            score_file(&file, &query).map(|(rank, len, depth)| (rank, len, depth, file))
+        })
         .collect();
+    // 前缀 > 文件名前缀 > 文件名包含 > 路径包含 > 子序列；同档里浅的、短的、字母序在前的优先。
     scored.sort_by(|a, b| {
         a.0.cmp(&b.0)
-            .then_with(|| a.1.cmp(&b.1))
             .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.1.cmp(&b.1))
             .then_with(|| a.3.cmp(&b.3))
     });
     scored.truncate(MAX_RESULTS);
-    Ok(json!(scored.into_iter().map(|(_, _, _, file)| file).collect::<Vec<_>>()))
+    Ok(json!(scored
+        .into_iter()
+        .map(|(_, _, _, file)| file)
+        .collect::<Vec<_>>()))
 }
 
 // ---------- 预览 ----------
@@ -613,7 +720,7 @@ fn preview_at(state: &AppState, cwd: &Path, input: &str) -> Result<Value, String
         return Ok(json!({
             "kind": "missing",
             "path": rel,
-            "size": info.len(),
+            "size": 0,
             "canOpen": false,
         }));
     }
@@ -624,10 +731,14 @@ fn preview_at(state: &AppState, cwd: &Path, input: &str) -> Result<Value, String
         .to_ascii_lowercase();
     if let Some(mime) = image_mime(&ext) {
         if info.len() > PREVIEW_IMAGE_MAX_BYTES {
-            return Ok(json!({ "kind": "too_large", "path": rel, "size": info.len(), "canOpen": can_open }));
+            return Ok(
+                json!({ "kind": "too_large", "path": rel, "size": info.len(), "canOpen": can_open }),
+            );
         }
         if ext != "svg" {
-            let token = state.previews.register_image(real.clone(), mime.to_string());
+            let token = state
+                .previews
+                .register_image(real.clone(), mime.to_string());
             return Ok(json!({
                 "kind": "image",
                 "path": rel,
@@ -648,14 +759,22 @@ fn preview_at(state: &AppState, cwd: &Path, input: &str) -> Result<Value, String
         }));
     }
     if info.len() > PREVIEW_TEXT_MAX_BYTES {
-        return Ok(json!({ "kind": "too_large", "path": rel, "size": info.len(), "canOpen": can_open }));
+        return Ok(
+            json!({ "kind": "too_large", "path": rel, "size": info.len(), "canOpen": can_open }),
+        );
     }
     let bytes = std::fs::read(&real).map_err(|error| error.to_string())?;
     if bytes.iter().take(8000).any(|byte| *byte == 0) {
-        return Ok(json!({ "kind": "binary", "path": rel, "size": info.len(), "canOpen": can_open }));
+        return Ok(
+            json!({ "kind": "binary", "path": rel, "size": info.len(), "canOpen": can_open }),
+        );
     }
     let text = String::from_utf8_lossy(&bytes).to_string();
-    let kind = if ext == "html" || ext == "htm" { "html" } else { "text" };
+    let kind = if ext == "html" || ext == "htm" {
+        "html"
+    } else {
+        "text"
+    };
     Ok(json!({
         "kind": kind,
         "path": rel,
@@ -688,6 +807,86 @@ fn read_preview_file(state: &AppState, target: &Value, rel_path: &Value) -> Resu
     preview_at(state, Path::new(&cwd), &input)
 }
 
+/// 拖进输入框的图片：桥里拿不到路径，用这里把图片读成 base64 交给页面构造 File（转换为图片附件）。
+/// 不返回路径，只返回名字、MIME 和内容。
+fn read_dropped_images(paths: &Value) -> Result<Value, String> {
+    let list = paths
+        .as_array()
+        .ok_or_else(|| "paths must be an array".to_string())?;
+    if list.len() > 32 {
+        return Err("at most 32 images".into());
+    }
+    let mut images = Vec::new();
+    for value in list {
+        let Some(raw) = value.as_str() else {
+            continue;
+        };
+        if !Path::new(raw).is_absolute() || assert_local_path(raw).is_err() {
+            continue;
+        }
+        let file = Path::new(raw);
+        let ext = file
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let Some(mime) = image_mime(&ext) else {
+            continue;
+        };
+        let Ok(info) = std::fs::metadata(file) else {
+            continue;
+        };
+        if !info.is_file() || info.len() > PREVIEW_IMAGE_MAX_BYTES {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(file) else {
+            continue;
+        };
+        let name = file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_string();
+        images.push(json!({
+            "name": name,
+            "type": mime,
+            "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+        }));
+    }
+    Ok(Value::Array(images))
+}
+
+/// 粘贴文件（资源管理器里复制的文件 / 文件夹）：WebView2 的 clipboardData.files 拿不到路径。
+/// 路径只在主进程读：普通文件登记成 ComposerFile 并推送 composerFilesAdded，返回其余路径（目录等）给桥里插成文字。
+fn adopt_clipboard_files(app: &AppHandle, state: &AppState) -> Result<Value, String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+    let Ok(list) = clipboard.get().file_list() else {
+        return Ok(json!([]));
+    };
+    let paths: Vec<String> = list
+        .iter()
+        .filter_map(|path| path.to_str())
+        .filter(|path| {
+            // 图片交给输入框自己的粘贴处理（转成图片附件），这里只登记普通文件。
+            let ext = Path::new(path)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            image_mime(&ext).is_none()
+        })
+        .map(str::to_string)
+        .collect();
+    if paths.is_empty() {
+        return Ok(json!([]));
+    }
+    let (files, rest) = state.composer_files.register(&paths);
+    if !files.is_empty() {
+        crate::events::emit(app, "composerFilesAdded", Value::Array(files));
+    }
+    Ok(json!(rest))
+}
+
 fn register_html_preview(state: &AppState, html: &Value) -> Result<Value, String> {
     let html = string_arg(html, "html", HTML_PREVIEW_MAX_CHARS)?;
     let token = state.previews.register_page(html);
@@ -700,15 +899,29 @@ fn release_html_preview(state: &AppState, token: &Value) -> Result<Value, String
     Ok(Value::Null)
 }
 
-
-
-fn read_linked_preview_file(state: &AppState, task_id: &Value, input: &Value) -> Result<Value, String> {
+fn read_linked_preview_file(
+    state: &AppState,
+    task_id: &Value,
+    input: &Value,
+) -> Result<Value, String> {
     let roots = task_roots(state, task_id)?;
     let mut requested = string_arg(input, "path", 1024)?;
-    if cfg!(windows) && (requested.starts_with('/') || requested.starts_with('\\')) {
+    // 模型常把 file URL 的路径部分原样写出来：`/C:/x`、`\C:\x` 都是 `C:\x`。
+    if cfg!(windows) {
         let bytes = requested.as_bytes();
-        if bytes.len() >= 4 && bytes[0] == b'/' && bytes[2] == b':' && (bytes[3] == b'/' || bytes[3] == b'\\') {
+        if bytes.len() >= 4
+            && (bytes[0] == b'/' || bytes[0] == b'\\')
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+            && (bytes[3] == b'/' || bytes[3] == b'\\')
+        {
             requested = requested[1..].to_string();
+        }
+    }
+    // 对话里的路径可能被 URL 编码过（`%20` 之类）；解不开就保留原文。
+    if requested.contains('%') {
+        if let Ok(decoded) = percent_encoding::percent_decode_str(&requested).decode_utf8() {
+            requested = decoded.into_owned();
         }
     }
     assert_local_path(&requested)?;
@@ -733,36 +946,69 @@ fn read_linked_preview_file(state: &AppState, task_id: &Value, input: &Value) ->
     }
     if file.is_file() {
         let parent = file.parent().unwrap_or(cwd);
-        let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let name = file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
         let mut preview = preview_at(state, parent, &name)?;
         preview["path"] = Value::String(file.to_string_lossy().to_string());
         preview["external"] = Value::Bool(true);
         preview["canOpen"] = Value::Bool(false);
         return Ok(preview);
     }
-    // 原路径不在：按路径尾段在任务目录和额外工作区的索引里找唯一的那个。
-    let segments: Vec<&str> = requested
+    // 原路径不在：按路径尾段在任务目录和额外工作区的索引里找唯一的那个（从最长的尾段往短试，第一档有命中就定）。
+    let all: Vec<&str> = requested
         .split(['/', '\\'])
         .filter(|segment| !segment.is_empty() && *segment != ".")
         .collect();
-    if segments.len() >= 2 {
-        for length in (2..=segments.len()).rev() {
+    let segments: Vec<&str> = match all.iter().rposition(|segment| *segment == "..") {
+        Some(index) => all[index + 1..].to_vec(),
+        None => all,
+    };
+    let segments: Vec<&str> = segments
+        .into_iter()
+        .filter(|segment| {
+            let bytes = segment.as_bytes();
+            !(bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        })
+        .collect();
+    if !segments.is_empty() {
+        let shortest = if segments.len() == 1 { 1 } else { 2 };
+        let indexed: Vec<Vec<String>> = roots
+            .iter()
+            .map(|root| indexed_files(Path::new(root)))
+            .collect();
+        for length in (shortest..=segments.len()).rev() {
             let suffix = segments[segments.len() - length..].join("/").to_lowercase();
-            let mut hits: Vec<(usize, String)> = Vec::new();
+            let mut hits: Vec<String> = Vec::new();
             for (index, root) in roots.iter().enumerate() {
-                for file in indexed_files(Path::new(root)) {
-                    if file.to_lowercase().ends_with(&suffix) {
-                        hits.push((index, root.clone() + "/" + &file));
+                for file in &indexed[index] {
+                    let lower = file.to_lowercase();
+                    if lower == suffix || lower.ends_with(&format!("/{suffix}")) {
+                        let joined = Path::new(root)
+                            .join(file.replace('/', std::path::MAIN_SEPARATOR_STR))
+                            .to_string_lossy()
+                            .to_string();
+                        hits.push(joined);
                     }
                 }
             }
             hits.sort();
             hits.dedup();
-            if hits.len() == 1 {
-                let (index, found) = &hits[0];
-                let mut preview = preview_at(state, Path::new(&roots[*index]), found)?;
+            if !hits.is_empty() {
+                // 多个命中时不猜（返回 null，照常显示文件不在）。
+                if hits.len() != 1 {
+                    return Ok(missing_preview(&requested));
+                }
+                let found = &hits[0];
+                let index = roots
+                    .iter()
+                    .position(|root| is_inside(Path::new(root), Path::new(found)))
+                    .unwrap_or(0);
+                let mut preview = preview_at(state, Path::new(&roots[index]), found)?;
                 preview["path"] = Value::String(found.clone());
-                if *index > 0 {
+                if index > 0 {
                     preview["root"] = json!(index);
                 }
                 return Ok(preview);
@@ -782,8 +1028,26 @@ fn normalize_path_input(input: &str, cwd: &Path) -> Option<String> {
     if let Some(stripped) = value
         .strip_prefix('"')
         .and_then(|rest| rest.strip_suffix('"'))
-        .or_else(|| value.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')))
-        .or_else(|| value.strip_prefix('`').and_then(|rest| rest.strip_suffix('`')))
+        .or_else(|| {
+            value
+                .strip_prefix('\'')
+                .and_then(|rest| rest.strip_suffix('\''))
+        })
+        .or_else(|| {
+            value
+                .strip_prefix('`')
+                .and_then(|rest| rest.strip_suffix('`'))
+        })
+        .or_else(|| {
+            value
+                .strip_prefix('“')
+                .and_then(|rest| rest.strip_suffix('”'))
+        })
+        .or_else(|| {
+            value
+                .strip_prefix('‘')
+                .and_then(|rest| rest.strip_suffix('’'))
+        })
     {
         value = stripped.trim().to_string();
     }
@@ -804,6 +1068,11 @@ fn normalize_path_input(input: &str, cwd: &Path) -> Option<String> {
                 }
             }
         }
+    } else if value.contains('%') {
+        // 和 Electron 版的 decodeURIComponent 一样：不是编码的就用原文。
+        if let Ok(decoded) = percent_encoding::percent_decode_str(&value).decode_utf8() {
+            value = decoded.into_owned();
+        }
     }
     if value == "~" || value.starts_with("~/") || value.starts_with("~\\") {
         let rest = if value == "~" { "" } else { &value[1..] };
@@ -816,7 +1085,10 @@ fn normalize_path_input(input: &str, cwd: &Path) -> Option<String> {
         };
     }
     if cfg!(windows) {
-        if let Some(rest) = value.strip_prefix("/mnt/").or_else(|| value.strip_prefix("\\mnt\\")) {
+        if let Some(rest) = value
+            .strip_prefix("/mnt/")
+            .or_else(|| value.strip_prefix("\\mnt\\"))
+        {
             let mut chars = rest.chars();
             if let (Some(drive), Some(rest)) = (chars.next(), Some(chars.as_str())) {
                 value = format!("{}:{}", drive.to_ascii_uppercase(), rest);
@@ -841,12 +1113,15 @@ fn normalize_path_input(input: &str, cwd: &Path) -> Option<String> {
 }
 
 fn strip_selector(value: &str) -> String {
-    let re = regex::Regex::new(r"(?i)(?::\d+(?::\d+)?(?:-\d+)?|#L\d+(?:C\d+)?|\(\d+(?:,\d+)?\))$").unwrap();
+    let re = regex::Regex::new(r"(?i)(?::\d+(?::\d+)?(?:-\d+)?|#L\d+(?:C\d+)?|\(\d+(?:,\d+)?\))$")
+        .unwrap();
     re.replace(value, "").trim_end().to_string()
 }
 
 fn selector_fields(input: &str) -> (Option<u64>, Option<u64>, Option<u64>) {
-    let trimmed = input.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`' | '“' | '”' | '‘' | '’'));
+    let trimmed = input
+        .trim()
+        .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '“' | '”' | '‘' | '’'));
     let colon = regex::Regex::new(r"(?i):(\d+)(?::(\d+))?(?:-(\d+))?$").unwrap();
     if let Some(caps) = colon.captures(trimmed) {
         let line = caps.get(1).and_then(|m| m.as_str().parse().ok());
@@ -887,26 +1162,45 @@ fn previewable(file: &Path, size: u64) -> bool {
     }
     const BINARY: &[&str] = &[
         "pdf", "docx", "xlsx", "pptx", "zip", "gz", "tar", "7z", "rar", "exe", "dll", "bin",
-        "woff", "woff2", "ttf", "otf", "mp3", "mp4", "mov", "avi", "mkv", "wasm", "class",
-        "jar", "pyc",
+        "woff", "woff2", "ttf", "otf", "mp3", "mp4", "mov", "avi", "mkv", "wasm", "class", "jar",
+        "pyc",
     ];
     if BINARY.contains(&ext.as_str()) {
         return false;
     }
-    match std::fs::read(file) {
-        Ok(bytes) => !bytes.iter().take(8000).any(|byte| *byte == 0),
-        Err(_) => false,
+    // 只看前 8000 字节判二进制（和 Electron 版一致），不把整个文件读进内存。
+    use std::io::Read;
+    let Ok(file_handle) = std::fs::File::open(file) else {
+        return false;
+    };
+    let mut head = [0u8; 8000];
+    let mut read = 0usize;
+    let mut handle = file_handle.take(8000);
+    loop {
+        match handle.read(&mut head[read..]) {
+            Ok(0) => break,
+            Ok(length) => read += length,
+            Err(_) => return false,
+        }
+        if read >= head.len() {
+            break;
+        }
     }
+    !head[..read].contains(&0)
 }
 
 fn resolve_path_links(state: &AppState, task_id: &Value, paths: &Value) -> Result<Value, String> {
     let cwd = task_cwd(state, task_id)?;
-    let list = paths.as_array().ok_or_else(|| "paths must be an array".to_string())?;
+    let id = string_arg(task_id, "taskId", 128)?;
+    let mut roots = vec![cwd.clone()];
+    roots.extend(pool(state)?.task_workspace_dirs(&id)?);
+    let list = paths
+        .as_array()
+        .ok_or_else(|| "paths must be an array".to_string())?;
     if list.len() > 64 {
         return Err("at most 64 paths".into());
     }
-    let root = Path::new(&cwd);
-    let real_root = std::fs::canonicalize(root).ok();
+    let cwd_path = Path::new(&cwd);
     let mut out = Vec::with_capacity(list.len());
     for value in list {
         let input = string_arg(value, "path", 2048)?;
@@ -924,7 +1218,7 @@ fn resolve_path_links(state: &AppState, task_id: &Value, paths: &Value) -> Resul
                 "column": column,
             })
         };
-        let Some(absolute) = normalize_path_input(&input, root) else {
+        let Some(absolute) = normalize_path_input(&input, cwd_path) else {
             out.push(missing(""));
             continue;
         };
@@ -944,24 +1238,12 @@ fn resolve_path_links(state: &AppState, task_id: &Value, paths: &Value) -> Resul
             out.push(missing(&absolute));
             continue;
         }
-        let (root_index, relative) = match &real_root {
-            Some(real_root) => match std::fs::canonicalize(file) {
-                Ok(real) if is_inside(real_root, &real) => {
-                    let relative = real
-                        .strip_prefix(real_root)
-                        .map(|path| path.to_string_lossy().replace('\\', "/"))
-                        .unwrap_or_default();
-                    (Value::from(0), Value::String(relative))
-                }
-                _ => (Value::Null, Value::Null),
-            },
+        let root_info = root_of(file, &roots);
+        let (root_index, relative) = match &root_info {
+            Some((index, relative)) => (Value::from(*index), Value::String(relative.clone())),
             None => (Value::Null, Value::Null),
         };
-        let kind = if info.is_dir() {
-            "directory"
-        } else {
-            "file"
-        };
+        let kind = if info.is_dir() { "directory" } else { "file" };
         let previewable = info.is_file() && previewable(file, info.len());
         out.push(json!({
             "input": input,
@@ -992,7 +1274,12 @@ fn open_path_with_system(input: &Value) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-fn open_task_file(state: &AppState, task_id: &Value, rel_path: &Value, root: Option<&Value>) -> Result<Value, String> {
+fn open_task_file(
+    state: &AppState,
+    task_id: &Value,
+    rel_path: &Value,
+    root: Option<&Value>,
+) -> Result<Value, String> {
     let cwd = task_root(state, task_id, root.and_then(Value::as_i64).unwrap_or(0))?;
     let rel = string_arg(rel_path, "relPath", 1024)?;
     let file = real_inside(Path::new(&cwd), &resolve_inside(Path::new(&cwd), &rel)?)?;
@@ -1003,7 +1290,12 @@ fn open_task_file(state: &AppState, task_id: &Value, rel_path: &Value, root: Opt
     Ok(Value::Null)
 }
 
-fn reveal_task_file(state: &AppState, task_id: &Value, rel_path: &Value, root: Option<&Value>) -> Result<Value, String> {
+fn reveal_task_file(
+    state: &AppState,
+    task_id: &Value,
+    rel_path: &Value,
+    root: Option<&Value>,
+) -> Result<Value, String> {
     let cwd = task_root(state, task_id, root.and_then(Value::as_i64).unwrap_or(0))?;
     let rel = string_arg(rel_path, "relPath", 1024)?;
     let file = real_inside(Path::new(&cwd), &resolve_inside(Path::new(&cwd), &rel)?)?;
@@ -1028,7 +1320,9 @@ pub(crate) fn reveal_in_file_manager(file: &Path) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").args(["-R", &file.to_string_lossy()]).spawn();
+        let _ = Command::new("open")
+            .args(["-R", &file.to_string_lossy()])
+            .spawn();
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -1046,7 +1340,12 @@ fn context_file() -> &'static Mutex<Option<PathBuf>> {
     CONTEXT_FILE.get_or_init(|| Mutex::new(None))
 }
 
-fn show_file_context_menu(app: &AppHandle, state: &AppState, target: &Value, path: &Value) -> Result<Value, String> {
+fn show_file_context_menu(
+    app: &AppHandle,
+    state: &AppState,
+    target: &Value,
+    path: &Value,
+) -> Result<Value, String> {
     let cwd = target_cwd(state, target)?;
     let rel = string_arg(path, "path", 1024)?;
     let file = resolve_inside(Path::new(&cwd), &rel)?;
@@ -1065,14 +1364,20 @@ fn show_file_context_menu(app: &AppHandle, state: &AppState, target: &Value, pat
     let reveal = MenuItem::with_id(
         app,
         "ctx-reveal",
-        if zh { "在文件管理器中打开" } else { "Open in file manager" },
+        if zh {
+            "在文件管理器中打开"
+        } else {
+            "Open in file manager"
+        },
         true,
         None::<&str>,
     )
     .map_err(|error| error.to_string())?;
     let menu = Menu::with_items(app, &[&copy, &reveal]).map_err(|error| error.to_string())?;
     *context_file().lock() = Some(file);
-    window.popup_menu(&menu).map_err(|error| error.to_string())?;
+    window
+        .popup_menu(&menu)
+        .map_err(|error| error.to_string())?;
     Ok(Value::Null)
 }
 
@@ -1111,18 +1416,39 @@ mod tests {
 
     #[test]
     fn natural_sort_orders_numbers() {
-        assert_eq!(natural_cmp("file2.txt", "file10.txt"), std::cmp::Ordering::Less);
-        assert_eq!(natural_cmp("file10.txt", "file2.txt"), std::cmp::Ordering::Greater);
-        assert_eq!(natural_cmp("README.md", "readme.md"), std::cmp::Ordering::Equal);
+        assert_eq!(
+            natural_cmp("file2.txt", "file10.txt"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            natural_cmp("file10.txt", "file2.txt"),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            natural_cmp("README.md", "readme.md"),
+            std::cmp::Ordering::Equal
+        );
     }
 
     #[test]
     fn selector_fields_parses_common_forms() {
         assert_eq!(selector_fields("src/main.ts:12"), (Some(12), None, None));
-        assert_eq!(selector_fields("src/main.ts:12:7"), (Some(12), None, Some(7)));
-        assert_eq!(selector_fields("src/main.ts:12-20"), (Some(12), Some(20), None));
-        assert_eq!(selector_fields("src/main.ts#L12C5"), (Some(12), None, Some(5)));
-        assert_eq!(selector_fields("src/main.ts(12,5)"), (Some(12), None, Some(5)));
+        assert_eq!(
+            selector_fields("src/main.ts:12:7"),
+            (Some(12), None, Some(7))
+        );
+        assert_eq!(
+            selector_fields("src/main.ts:12-20"),
+            (Some(12), Some(20), None)
+        );
+        assert_eq!(
+            selector_fields("src/main.ts#L12C5"),
+            (Some(12), None, Some(5))
+        );
+        assert_eq!(
+            selector_fields("src/main.ts(12,5)"),
+            (Some(12), None, Some(5))
+        );
         assert_eq!(selector_fields("src/main.ts"), (None, None, None));
     }
 
@@ -1137,7 +1463,10 @@ mod tests {
     #[test]
     fn previewable_rejects_binary_extensions() {
         assert!(!previewable(Path::new("a.pdf"), 10));
-        assert!(!previewable(Path::new("a.png"), PREVIEW_IMAGE_MAX_BYTES + 1));
+        assert!(!previewable(
+            Path::new("a.png"),
+            PREVIEW_IMAGE_MAX_BYTES + 1
+        ));
         assert!(!previewable(Path::new("a.txt"), PREVIEW_TEXT_MAX_BYTES + 1));
     }
 }
@@ -1202,14 +1531,17 @@ fn windows_file_icon(path: &Path) -> Option<Vec<u8>> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Graphics::Gdi::{
-        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
-        BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
     };
     use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
     use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
 
     let normalized = path.to_string_lossy().replace('/', "\\");
-    let wide: Vec<u16> = OsStr::new(&normalized).encode_wide().chain(std::iter::once(0)).collect();
+    let wide: Vec<u16> = OsStr::new(&normalized)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     let mut info = SHFILEINFOW::default();
     let ok = unsafe {
         SHGetFileInfoW(
@@ -1227,7 +1559,9 @@ fn windows_file_icon(path: &Path) -> Option<Vec<u8>> {
     let mut icon_info = ICONINFO::default();
     let icon_result = unsafe { GetIconInfo(icon, &mut icon_info) };
     if icon_result.is_err() {
-        unsafe { let _ = DestroyIcon(icon); }
+        unsafe {
+            let _ = DestroyIcon(icon);
+        }
         return None;
     }
     let color = icon_info.hbmColor;
@@ -1318,6 +1652,9 @@ mod icon_tests {
         assert!(super::windows_file_icon(&txt).is_some(), "no icon for toml");
         let forward_string = txt.to_string_lossy().replace('\\', "/");
         let forward = std::path::Path::new(&forward_string);
-        assert!(super::windows_file_icon(forward).is_some(), "no icon for forward slashes");
+        assert!(
+            super::windows_file_icon(forward).is_some(),
+            "no icon for forward slashes"
+        );
     }
 }

@@ -11,27 +11,21 @@ pub enum ToggleObservation {
     Prewalk(String),
 }
 
-static SKILL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^Skill listing:? (enabled|disabled|on|off)\b").unwrap()
-});
+static SKILL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^Skill listing:? (enabled|disabled|on|off)\b").unwrap());
 static EXTENDED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^Extended context (?:is )?(enabled|disabled|on|off)\b").unwrap()
 });
-static COMPUTER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^Computer use:? (enabled|disabled|on|off)\b").unwrap()
-});
-static ADVISOR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^Advisor (?:is )?(enabled|disabled|on|off)\b").unwrap()
-});
-static FAST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^Fast mode (?:is )?(enabled|disabled|on|off)\b").unwrap()
-});
-static SLOW: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^Slow mode (?:is )?(enabled|disabled|on|off)\b").unwrap()
-});
-static BROWSER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^Browser mode: (visible|headless)\b").unwrap()
-});
+static COMPUTER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^Computer use:? (enabled|disabled|on|off)\b").unwrap());
+static ADVISOR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^Advisor (?:is )?(enabled|disabled|on|off)\b").unwrap());
+static FAST: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^Fast mode (?:is )?(enabled|disabled|on|off)\b").unwrap());
+static SLOW: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^Slow mode (?:is )?(enabled|disabled|on|off)\b").unwrap());
+static BROWSER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^Browser mode: (visible|headless)\b").unwrap());
 static PREWALK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^prewalk:\s*(.+)$").unwrap());
 
 fn is_on(word: &str) -> bool {
@@ -88,7 +82,9 @@ mod tests {
             Some(on("skillful", false))
         );
         assert_eq!(
-            parse_toggle_toast("Skill listing: on (session override; default from the skillful setting)."),
+            parse_toggle_toast(
+                "Skill listing: on (session override; default from the skillful setting)."
+            ),
             Some(on("skillful", true))
         );
         assert_eq!(
@@ -103,24 +99,40 @@ mod tests {
             parse_toggle_toast("Computer use: disabled · prelude: inactive · configured: …"),
             Some(on("computer", false))
         );
-        assert_eq!(parse_toggle_toast("Advisor is disabled."), Some(on("advisor", false)));
-        assert_eq!(parse_toggle_toast("Fast mode is off."), Some(on("fast", false)));
-        assert_eq!(parse_toggle_toast("Slow mode on: …"), Some(on("slow", true)));
+        assert_eq!(
+            parse_toggle_toast("Advisor is disabled."),
+            Some(on("advisor", false))
+        );
+        assert_eq!(
+            parse_toggle_toast("Fast mode is off."),
+            Some(on("fast", false))
+        );
+        assert_eq!(
+            parse_toggle_toast("Slow mode on: …"),
+            Some(on("slow", true))
+        );
         assert_eq!(
             parse_toggle_toast("Browser mode: headless"),
             Some(ToggleObservation::Browser("headless".into()))
         );
         assert_eq!(
             parse_toggle_toast("prewalk: Prewalk: target already matches"),
-            Some(ToggleObservation::Prewalk("Prewalk: target already matches".into()))
+            Some(ToggleObservation::Prewalk(
+                "Prewalk: target already matches".into()
+            ))
         );
     }
 
     #[test]
     fn ignores_non_status_text() {
-        assert_eq!(parse_toggle_toast("Usage: /browser [headless|visible]"), None);
         assert_eq!(
-            parse_toggle_toast("priority: The current model has no service-tier control for /fast to toggle."),
+            parse_toggle_toast("Usage: /browser [headless|visible]"),
+            None
+        );
+        assert_eq!(
+            parse_toggle_toast(
+                "priority: The current model has no service-tier control for /fast to toggle."
+            ),
             None
         );
         assert_eq!(parse_toggle_toast("Session-only model: x"), None);
@@ -130,7 +142,10 @@ mod tests {
     fn finds_fresh_tail_and_rewrites() {
         let previous = vec!["a".to_string(), "b".to_string()];
         let current = vec!["a".to_string(), "B".to_string(), "c".to_string()];
-        assert_eq!(fresh_toasts(&previous, &current), vec!["B".to_string(), "c".to_string()]);
+        assert_eq!(
+            fresh_toasts(&previous, &current),
+            vec!["B".to_string(), "c".to_string()]
+        );
         assert!(fresh_toasts(&current, &current).is_empty());
     }
 }

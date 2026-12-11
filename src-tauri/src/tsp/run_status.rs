@@ -44,14 +44,19 @@ impl RunStatusMessage {
     pub fn fields(&self) -> Option<&RunStatusFields> {
         match self {
             Self::Clear => None,
-            Self::Working(fields) | Self::Blocked(fields) | Self::Idle(fields) | Self::Done(fields)
+            Self::Working(fields)
+            | Self::Blocked(fields)
+            | Self::Idle(fields)
+            | Self::Done(fields)
             | Self::Error(fields) => Some(fields),
         }
     }
 }
 
 fn decode_base64_utf8(value: &str) -> Option<String> {
-    let bytes = base64::engine::general_purpose::STANDARD.decode(value).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value)
+        .ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -70,7 +75,9 @@ pub fn parse_run_status(body: &str) -> Option<RunStatusMessage> {
         return Some(RunStatusMessage::Clear);
     }
     let kind = fields.get("kind").map(|value| value.to_string());
-    let msg = fields.get("msg").and_then(|value| decode_base64_utf8(value));
+    let msg = fields
+        .get("msg")
+        .and_then(|value| decode_base64_utf8(value));
     let fields = RunStatusFields { kind, msg };
     match state {
         "working" => Some(RunStatusMessage::Working(fields)),
@@ -95,7 +102,10 @@ mod tests {
                 msg: None
             }))
         );
-        assert_eq!(parse_run_status("state=clear"), Some(RunStatusMessage::Clear));
+        assert_eq!(
+            parse_run_status("state=clear"),
+            Some(RunStatusMessage::Clear)
+        );
         assert_eq!(parse_run_status("state=nope"), None);
     }
 
@@ -146,7 +156,11 @@ pub fn apply_run_status(signal: &RunSignal, message: &RunStatusMessage) -> RunSi
             None
         },
         msg: fields.and_then(|fields| fields.msg.clone()),
-        ended: if state == "blocked" { signal.ended.clone() } else { ended },
+        ended: if state == "blocked" {
+            signal.ended.clone()
+        } else {
+            ended
+        },
         state: Some(state),
         gate_shown: false,
     }
@@ -186,7 +200,12 @@ pub fn turn_result(signal: &RunSignal, stop_requested: bool) -> (String, Option<
         Some("error") => ("error".into(), Some(signal.msg.clone().unwrap_or_default())),
         Some("idle") => ("aborted".into(), None),
         _ => (
-            if stop_requested { "aborted" } else { "completed" }.into(),
+            if stop_requested {
+                "aborted"
+            } else {
+                "completed"
+            }
+            .into(),
             None,
         ),
     }

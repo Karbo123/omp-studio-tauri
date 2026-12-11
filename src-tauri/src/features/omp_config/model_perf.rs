@@ -78,7 +78,11 @@ impl Db {
             let mut ordered = Vec::with_capacity(wanted.len());
             for name in wanted {
                 let index = columns.iter().position(|column| column == name);
-                ordered.push(index.and_then(|index| row.get(index).cloned()).unwrap_or(Value::Null));
+                ordered.push(
+                    index
+                        .and_then(|index| row.get(index).cloned())
+                        .unwrap_or(Value::Null),
+                );
             }
             out.push(ordered);
         }
@@ -150,7 +154,11 @@ impl Db {
                         stack.push(child);
                     }
                 }
-                _ => return Err(format!("agent.db has an unexpected b-tree page type {kind}")),
+                _ => {
+                    return Err(format!(
+                        "agent.db has an unexpected b-tree page type {kind}"
+                    ))
+                }
             }
         }
         Ok(out)
@@ -225,12 +233,30 @@ fn apply_wal(raw: &mut Vec<u8>, wal: &[u8], page_size: usize) {
     let mut frames: Vec<(u32, usize, bool)> = Vec::new();
     let mut offset = 32usize;
     while offset + 24 + wal_page_size <= wal.len() {
-        let page_no = u32::from_be_bytes([wal[offset], wal[offset + 1], wal[offset + 2], wal[offset + 3]]);
-        let db_size = u32::from_be_bytes([wal[offset + 4], wal[offset + 5], wal[offset + 6], wal[offset + 7]]);
-        let frame_salt1 =
-            u32::from_be_bytes([wal[offset + 8], wal[offset + 9], wal[offset + 10], wal[offset + 11]]);
-        let frame_salt2 =
-            u32::from_be_bytes([wal[offset + 12], wal[offset + 13], wal[offset + 14], wal[offset + 15]]);
+        let page_no = u32::from_be_bytes([
+            wal[offset],
+            wal[offset + 1],
+            wal[offset + 2],
+            wal[offset + 3],
+        ]);
+        let db_size = u32::from_be_bytes([
+            wal[offset + 4],
+            wal[offset + 5],
+            wal[offset + 6],
+            wal[offset + 7],
+        ]);
+        let frame_salt1 = u32::from_be_bytes([
+            wal[offset + 8],
+            wal[offset + 9],
+            wal[offset + 10],
+            wal[offset + 11],
+        ]);
+        let frame_salt2 = u32::from_be_bytes([
+            wal[offset + 12],
+            wal[offset + 13],
+            wal[offset + 14],
+            wal[offset + 15],
+        ]);
         if frame_salt1 != salt1 || frame_salt2 != salt2 {
             break;
         }
@@ -403,9 +429,7 @@ fn parse_columns(sql: &str) -> Vec<String> {
                 return None;
             }
             let name = trimmed.split_whitespace().next()?;
-            let name = name.trim_matches(|ch| {
-                matches!(ch, '"' | '`' | '\'' | '[' | ']')
-            });
+            let name = name.trim_matches(|ch| matches!(ch, '"' | '`' | '\'' | '[' | ']'));
             if name.is_empty() {
                 None
             } else {

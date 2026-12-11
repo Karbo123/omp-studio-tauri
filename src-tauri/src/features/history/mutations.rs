@@ -1,21 +1,71 @@
-// 会话变更：删除会话文件（移进系统回收站）和给会话树条目追加标签。
-// 标签直接写会话文件，形状和 omp 的 `/tree` 标签一致（`type:"label"` 条目：`targetId` + `label`，`parentId` = 当时的叶子，
-// `label` 为空串 = 清除）。写入先写同目录临时文件再改名，原有行尾不变；这是本移植版唯一直接写 omp 会话文件的地方。
-use std::path::Path;
+// 会话变更：删除会话文件（必须经 omp 的 `/delete`，这里只做确认后的收尾）和给会话树条目追加标签。
+// 标签优先走活进程的 `/tree`（tasks 层）；没有进程时才往会话文件末尾追加一行，
+// 形状和 omp 的 `/tree` 标签一致（`type:"label"` 条目：`targetId` + `label`，`parentId` = 当时的叶子，
+// `label` 为空串 = 清除）。追加不重写整份文件，不会覆盖 omp 并行追加的行。
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::SecondsFormat;
 use serde_json::{Map, Value};
 
+use crate::features::omp_config::{omp_ready, require_success, run_omp, service_cwd};
+use crate::state::AppState;
+
 use super::pins;
 use super::session_file::MAX_SESSION_FILE_BYTES;
+use super::session_header::read_session_header;
 use super::session_tree::{file_leaf_id, is_labellable_entry, parse_session_entries, SessionEntry};
 
-/// 删除会话文件：文件不在时什么也不做；先移进回收站，再清掉置顶（清不掉只记 WARN，文件已经删了）。
+/// `omp session lease --json` 的输出：`{"held":[...],"unknown":[...]}`。格式不对时抛错（宁可不删，也不在拿不准时删）。
+pub fn parse_session_lease(stdout: &str, session_id: &str) -> Result<bool, String> {
+    let parsed: Value = serde_json::from_str(stdout)
+        .map_err(|_| "unexpected output from omp session lease".to_string())?;
+    let held = parsed
+        .get("held")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "unexpected output from omp session lease".to_string())?;
+    Ok(held.iter().any(|id| id.as_str() == Some(session_id)))
+}
+
+/// 会话是否正被别的 omp 进程占着。会话文件不是 omp 会话时抛错；`omp session lease` 失败原话抛出。
+pub fn session_lease_held(state: &AppState, session_file: &Path) -> Result<bool, String> {
+    let session_id = read_session_header(session_file)?
+        .map(|header| header.id)
+        .ok_or_else(|| "not an omp session file".to_string())?;
+    let ready = omp_ready(state)?;
+    let cwd = service_cwd(state)?;
+    let output = run_omp(
+        &ready.path,
+        &cwd,
+        vec![
+            "session".into(),
+            "lease".into(),
+            "--json".into(),
+            "--".into(),
+            session_id.clone(),
+        ],
+        Duration::from_secs(30),
+    )?;
+    require_success("omp session lease", &output)?;
+    parse_session_lease(&output.stdout_text(), &session_id)
+}
+
+/// omp `/delete` 会一并删掉的 artifact / 子代理目录：`<会话文件去掉 .jsonl>`。
+fn session_archive_dir(file: &Path) -> Option<PathBuf> {
+    let name = file.file_name()?.to_str()?;
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".jsonl")?;
+    Some(file.with_file_name(&name[..stem.len()]))
+}
+
+/// 删除会话文件：文件不在时什么也不做。真正的删除由调用方经 omp 的 `/delete` 完成（活进程或临时进程），
+/// 这里删完 artifact 目录并清掉置顶（清不掉只记 WARN，文件已经删了）。
 pub fn delete_session_file(
     file: &Path,
     agent_dir: &Path,
     session_id: &str,
-    trash: impl FnOnce(&Path) -> Result<(), String>,
+    delete: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     match std::fs::metadata(file) {
         Ok(metadata) if metadata.is_file() => {}
@@ -23,7 +73,17 @@ pub fn delete_session_file(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("reading {} failed: {error}", file.display())),
     }
-    trash(file)?;
+    delete(file)?;
+    if let Some(dir) = session_archive_dir(file) {
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => log::warn!(
+                "removing the session archive directory failed after deleting {}: {error}",
+                file.display()
+            ),
+        }
+    }
     if let Err(error) = pins::remove_session_pin(agent_dir, session_id) {
         log::warn!(
             "removing the session pin failed after deleting {}: {error}",
@@ -69,14 +129,21 @@ pub fn append_label_entry(file: &Path, entry_id: &str, label: Option<&str>) -> R
         .map_err(|error| format!("serializing the label entry failed: {error}"))?;
 
     let eol = line_ending(&text);
-    let mut output = String::with_capacity(text.len() + line.len() + eol.len() * 2);
-    output.push_str(&text);
-    if !output.is_empty() && !output.ends_with('\n') {
-        output.push_str(eol);
+    let mut payload = String::with_capacity(line.len() + eol.len() * 2);
+    if !text.is_empty() && !text.ends_with('\n') {
+        payload.push_str(eol);
     }
-    output.push_str(&line);
-    output.push_str(eol);
-    write_text_atomic(file, &output)
+    payload.push_str(&line);
+    payload.push_str(eol);
+    // 只追加一行，不重写原文件：omp 并行追加的行不会被覆盖。
+    let mut handle = std::fs::OpenOptions::new()
+        .append(true)
+        .open(file)
+        .map_err(|error| format!("writing {} failed: {error}", file.display()))?;
+    handle
+        .write_all(payload.as_bytes())
+        .and_then(|_| handle.flush())
+        .map_err(|error| format!("writing {} failed: {error}", file.display()))
 }
 
 fn read_session_for_edit(file: &Path) -> Result<String, String> {
@@ -93,9 +160,10 @@ fn read_session_for_edit(file: &Path) -> Result<String, String> {
             metadata.len()
         ));
     }
-    let bytes =
-        std::fs::read(file).map_err(|error| format!("reading {} failed: {error}", file.display()))?;
-    String::from_utf8(bytes).map_err(|_| format!("session file is not valid UTF-8: {}", file.display()))
+    let bytes = std::fs::read(file)
+        .map_err(|error| format!("reading {} failed: {error}", file.display()))?;
+    String::from_utf8(bytes)
+        .map_err(|_| format!("session file is not valid UTF-8: {}", file.display()))
 }
 
 /// 最后一条非空行必须是完整 JSON：写到一半的行（不管有没有换行结尾）拒绝，避免把标签接在半行后面。
@@ -144,40 +212,6 @@ fn new_entry_id(entries: &[SessionEntry]) -> String {
     random[..8].to_string()
 }
 
-/// 先写同目录的临时文件再改名；Windows 上 rename 覆盖刚被读过的文件可能短暂失败（杀软 / 索引），有限次重试。
-fn write_text_atomic(file: &Path, text: &str) -> Result<(), String> {
-    let extension = file
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or("jsonl");
-    let temp = file.with_extension(format!("{extension}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    std::fs::write(&temp, text).map_err(|error| format!("writing {} failed: {error}", temp.display()))?;
-    let mut last_error = None;
-    for attempt in 1..=8u64 {
-        match std::fs::rename(&temp, file) {
-            Ok(()) => return Ok(()),
-            Err(error) => {
-                let transient = matches!(
-                    error.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Other
-                );
-                if !transient {
-                    let _ = std::fs::remove_file(&temp);
-                    return Err(format!("writing {} failed: {error}", file.display()));
-                }
-                last_error = Some(error);
-                std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
-            }
-        }
-    }
-    let _ = std::fs::remove_file(&temp);
-    Err(format!(
-        "writing {} failed: {}",
-        file.display(),
-        last_error.unwrap_or_else(|| std::io::Error::other("rename failed"))
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,10 +220,8 @@ mod tests {
     use std::path::PathBuf;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "omp-studio-history-{tag}-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("omp-studio-history-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -219,12 +251,15 @@ mod tests {
         assert!(!after[before.len()..].contains('\r'));
         let entries = parse_session_entries(&after).unwrap();
         let label = entries.last().unwrap();
+        assert_eq!(label.raw.get("type").and_then(Value::as_str), Some("label"));
         assert_eq!(
-            label.raw.get("type").and_then(Value::as_str),
-            Some("label")
+            label.raw.get("targetId").and_then(Value::as_str),
+            Some("u1")
         );
-        assert_eq!(label.raw.get("targetId").and_then(Value::as_str), Some("u1"));
-        assert_eq!(label.raw.get("label").and_then(Value::as_str), Some("my label"));
+        assert_eq!(
+            label.raw.get("label").and_then(Value::as_str),
+            Some("my label")
+        );
         // 标签条目沿用文件里最近一条的 runtime（omp 的条目都带）。
         assert_eq!(
             label
@@ -261,7 +296,12 @@ mod tests {
         let entries = parse_session_entries(&after).unwrap();
         assert_eq!(entries.len(), 4);
         assert_eq!(
-            entries.last().unwrap().raw.get("label").and_then(Value::as_str),
+            entries
+                .last()
+                .unwrap()
+                .raw
+                .get("label")
+                .and_then(Value::as_str),
             Some("")
         );
         // 第二次标签的 parentId 是第一次追加的标签条目（文件叶子）。
@@ -311,24 +351,38 @@ mod tests {
     }
 
     #[test]
-    fn delete_moves_the_file_to_the_trash_and_removes_its_pin() {
+    fn parse_session_lease_requires_the_held_array() {
+        assert!(parse_session_lease(r#"{"held":["s1"],"unknown":[]}"#, "s1").unwrap());
+        assert!(!parse_session_lease(r#"{"held":[],"unknown":[]}"#, "s1").unwrap());
+        assert!(parse_session_lease(r#"{"held":"s1"}"#, "s1").is_err());
+        assert!(parse_session_lease("not json", "s1").is_err());
+    }
+
+    #[test]
+    fn delete_removes_the_session_archive_dir_and_pin() {
         let dir = temp_dir("delete");
         let agent = dir.join("agent");
         std::fs::create_dir_all(&agent).unwrap();
         let file = dir.join("session.jsonl");
         std::fs::write(&file, "{}").unwrap();
+        let archive = dir.join("session");
+        std::fs::create_dir_all(archive.join("subagent")).unwrap();
+        std::fs::write(archive.join("subagent").join("Agent.jsonl"), "{}").unwrap();
         std::fs::write(agent.join("session-pins.json"), r#"["01a1696b","other"]"#).unwrap();
 
-        let mut trashed: Option<PathBuf> = None;
+        let mut deleted: Option<PathBuf> = None;
         delete_session_file(&file, &agent, "01a1696b", |path| {
-            trashed = Some(path.to_path_buf());
+            deleted = Some(path.to_path_buf());
             std::fs::remove_file(path).map_err(|error| error.to_string())
         })
         .unwrap();
 
-        assert_eq!(trashed, Some(file.clone()));
+        assert_eq!(deleted, Some(file.clone()));
         assert!(!file.exists());
-        let pins = parse_session_pins(&std::fs::read_to_string(agent.join("session-pins.json")).unwrap()).unwrap();
+        assert!(!archive.exists());
+        let pins =
+            parse_session_pins(&std::fs::read_to_string(agent.join("session-pins.json")).unwrap())
+                .unwrap();
         assert!(!pins.contains("01a1696b"));
         assert!(pins.contains("other"));
         std::fs::remove_dir_all(dir).ok();
@@ -340,13 +394,15 @@ mod tests {
         let agent = dir.join("agent");
         std::fs::create_dir_all(&agent).unwrap();
         let file = dir.join("session.jsonl");
-        delete_session_file(&file, &agent, "s1", |_| panic!("the trash must not be called"))
-            .unwrap();
+        delete_session_file(&file, &agent, "s1", |_| {
+            panic!("deleting a missing file must not be called")
+        })
+        .unwrap();
         std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
-    fn delete_keeps_the_pin_when_the_trash_fails() {
+    fn delete_keeps_the_pin_when_omp_deletion_fails() {
         let dir = temp_dir("delete-failed");
         let agent = dir.join("agent");
         std::fs::create_dir_all(&agent).unwrap();
@@ -354,12 +410,17 @@ mod tests {
         std::fs::write(&file, "{}").unwrap();
         std::fs::write(agent.join("session-pins.json"), r#"["s1"]"#).unwrap();
 
-        let error = delete_session_file(&file, &agent, "s1", |_| Err("trash is full".into())).unwrap_err();
-        assert_eq!(error, "trash is full");
+        let error = delete_session_file(&file, &agent, "s1", |_| {
+            Err("the session is open in another omp process".into())
+        })
+        .unwrap_err();
+        assert_eq!(error, "the session is open in another omp process");
         assert!(file.exists());
-        assert!(parse_session_pins(&std::fs::read_to_string(agent.join("session-pins.json")).unwrap())
-            .unwrap()
-            .contains("s1"));
+        assert!(parse_session_pins(
+            &std::fs::read_to_string(agent.join("session-pins.json")).unwrap()
+        )
+        .unwrap()
+        .contains("s1"));
         std::fs::remove_dir_all(dir).ok();
     }
 }

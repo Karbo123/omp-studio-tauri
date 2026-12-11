@@ -49,7 +49,7 @@ serde_yaml = "0.9"
 walkdir = "2"
 open = "5"
 trash = "5"
-ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+ureq = { version = "2", default-features = false, features = ["tls", "json", "socks-proxy"] }
 similar = "2"
 
 [target.'cfg(windows)'.dependencies]
@@ -60,12 +60,14 @@ windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_System_JobObjects",
   "Win32_System_Threading",
+  "Win32_System_Diagnostics_Debug",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_Security",
   "Win32_UI_Shell",
   "Win32_Storage_FileSystem",
   "Win32_UI_WindowsAndMessaging",
   "Win32_Graphics_Gdi",
+  "Win32_Globalization",
 ] }
 
 [features]

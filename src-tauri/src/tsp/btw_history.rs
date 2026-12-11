@@ -13,7 +13,9 @@ pub fn history_dir(session_file: &str) -> Option<PathBuf> {
 }
 
 fn finite(value: Option<&Value>) -> Option<f64> {
-    value.and_then(Value::as_f64).filter(|number| number.is_finite())
+    value
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
 }
 
 fn parse_turn(value: &Value) -> Option<Value> {
@@ -105,7 +107,9 @@ pub fn read_history(session_file: &str) -> Vec<Value> {
         interrupt(&mut record);
         records.push(record);
     }
-    records.sort_by_key(|record| std::cmp::Reverse(record.get("createdAt").and_then(Value::as_i64).unwrap_or(0)));
+    records.sort_by_key(|record| {
+        std::cmp::Reverse(record.get("createdAt").and_then(Value::as_i64).unwrap_or(0))
+    });
     records.truncate(MAX_RECORDS);
     records
 }

@@ -1,19 +1,29 @@
 // 任务池：项目、任务记录和运行时（TspRunner）的集合。和 Electron 版 src/main/tasks/task-pool.ts 对齐（核心生命周期）。
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::{Duration, SystemTime};
 
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 use crate::events;
-use crate::features::browser_cdp;
+use crate::features::history::session_tree::LeafOverride;
 use crate::state::AppState;
+use crate::tasks::gate_notifier::{GateNotifier, GateNotifierHost, NotifyKind};
+use crate::tsp::image_paste::{prune_staged_images, remove_staged_images, staged_images_root};
 use crate::tsp::session::LaunchSpec;
 
 use super::registry::{path_key, Project, TaskRecord, TaskRegistry};
-use super::runner::{RunnerHost, TspRunner};
+use super::runner::{
+    looks_like_console_title, title_from_prompt, NewTaskDefaults, RunnerHost, TspRunner,
+};
+
+/// 对账时会话文件不在，隔这么久再看一次（Windows 上原子重写时文件可能短暂不在）。
+const MISSING_RECHECK_MS: u64 = 1_500;
 
 pub struct TaskPool {
     app: AppHandle,
@@ -23,6 +33,10 @@ pub struct TaskPool {
     shutting_down: Arc<AtomicBool>,
     omp: Arc<RwLock<Value>>,
     tsp_mirrors: Arc<Mutex<HashSet<String>>>,
+    gate: Arc<GateNotifier>,
+    /// 正在跑的对账（pruneMissingSessions）；同时只跑一次。
+    pruning: AtomicBool,
+    self_weak: OnceLock<Weak<TaskPool>>,
 }
 
 struct PoolHost {
@@ -32,12 +46,31 @@ struct PoolHost {
     shutting_down: Arc<AtomicBool>,
     omp: Arc<RwLock<Value>>,
     tsp_mirrors: Arc<Mutex<HashSet<String>>>,
+    gate: Arc<GateNotifier>,
+    pool: Weak<TaskPool>,
+    /// 删除会话时临时起的 omp：记录只在内存里，不推状态/节点树。
+    temporary: Option<Arc<Mutex<TaskRecord>>>,
 }
 
 impl RunnerHost for PoolHost {
     fn persist(&self, id: &str, patch: Value) -> Result<TaskRecord, String> {
+        if let Some(record) = &self.temporary {
+            return temporary_persist(record, patch);
+        }
         let registry = self.registry.lock();
         registry.update_task(id, patch)
+    }
+
+    fn persist_typed(
+        &self,
+        id: &str,
+        patch: Value,
+    ) -> Result<TaskRecord, super::registry::TaskPersistError> {
+        if let Some(record) = &self.temporary {
+            return temporary_persist(record, patch)
+                .map_err(super::registry::TaskPersistError::Message);
+        }
+        self.registry.lock().update_task_typed(id, patch)
     }
 
     fn is_foreground(&self, id: &str) -> bool {
@@ -45,24 +78,67 @@ impl RunnerHost for PoolHost {
     }
 
     fn on_state(&self, state: Value) {
-        events::emit(&self.app, "taskState", state);
+        if self.temporary.is_some() {
+            return;
+        }
+        let id = state
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let status = state
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        events::emit(&self.app, "taskState", state.clone());
+        if !id.is_empty() {
+            crate::features::browser::set_omp_running(
+                &id,
+                status != "stopped" && status != "error",
+            );
+            crate::pet::on_task_state(&self.app, &state);
+            if status == "stopped" || status == "error" {
+                if let Some(pool) = self.pool.upgrade() {
+                    pool.trim_snapshots();
+                }
+            }
+        }
+        self.gate.on_state(&state);
     }
 
     fn on_batch(&self, batch: Value) {
-        if batch.get("taskId").and_then(Value::as_str).is_some_and(|id| self.tsp_mirrors.lock().contains(id)) {
+        if self.temporary.is_some() {
+            return;
+        }
+        if batch
+            .get("taskId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| self.tsp_mirrors.lock().contains(id))
+        {
             events::emit(&self.app, "tspBatch", batch);
         }
     }
 
     fn on_btw(&self, payload: Value) {
+        if self.temporary.is_some() {
+            return;
+        }
         events::emit(&self.app, "btw", payload);
     }
 
     fn on_notice(&self, notice: Value) {
+        if self.temporary.is_some() {
+            return;
+        }
+        crate::pet::on_task_notice(&self.app, &notice);
         events::emit(&self.app, "taskNotice", notice);
     }
 
     fn on_composer_prefill(&self, draft: Value) {
+        if self.temporary.is_some() {
+            return;
+        }
         events::emit(&self.app, "composerPrefill", draft);
     }
 
@@ -76,18 +152,45 @@ impl RunnerHost for PoolHost {
             .unwrap_or_default()
     }
 
-    fn default_model(&self) -> Option<Value> {
+    fn new_task_defaults(&self, project: &Project) -> Option<NewTaskDefaults> {
         let state = self.app.try_state::<AppState>()?;
-        crate::commands::app::get_default_model(&state).ok().filter(|model| !model.is_null())
+        let defaults = crate::features::omp_config::model_roles::read_model_defaults(
+            &state,
+            Some(&project.path),
+        )
+        .ok()?;
+        let model = defaults
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let thinking_level = defaults
+            .get("thinkingLevel")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let omp_default =
+            Some(crate::commands::app::get_default_model(&state)).filter(|model| !model.is_null());
+        Some(NewTaskDefaults {
+            model,
+            thinking_level,
+            omp_default,
+        })
+    }
+
+    fn await_startup_defaults(&self, timeout: Duration) {
+        crate::features::omp_config::await_startup_defaults(timeout);
     }
 
     fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String> {
         let status = self.omp.read().clone();
         if status.get("state").and_then(Value::as_str) != Some("ready") {
-            let state = status.get("state").and_then(Value::as_str).unwrap_or("missing");
+            let state = status
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("missing");
             return Err(match state {
                 "missing" => "omp was not found on PATH".to_string(),
-                "unusable" => "the omp on PATH is a script launcher, which omp-studio cannot start".to_string(),
+                "unusable" => "the omp on PATH is a script launcher, which omp-studio cannot start"
+                    .to_string(),
                 "error" => status
                     .get("message")
                     .and_then(Value::as_str)
@@ -124,29 +227,28 @@ impl RunnerHost for PoolHost {
             .unwrap_or_else(|| project.path.clone());
         let mut env: HashMap<String, String> = std::env::vars().collect();
         #[cfg(windows)]
-        if let Ok(endpoint) = browser_cdp::endpoint(&self.app, &record.id) {
-            env.insert("STUDIO_BROWSER_CDP".into(), endpoint.clone());
-            if let Some(state) = self.app.try_state::<AppState>() {
-                let dir = state.paths.user_data.join("browser-overlays");
-                if std::fs::create_dir_all(&dir).is_ok() {
-                    let file = dir.join(format!("{}.yml", record.id));
-                    let body = format!("browser:\n  cdpUrl: {endpoint}\n");
-                    if std::fs::write(&file, body).is_ok() {
-                        args.push("--config".into());
-                        args.push(file.to_string_lossy().to_string());
+        if self.temporary.is_none() {
+            if let Ok(endpoint) = crate::features::browser_cdp::endpoint(&self.app, &record.id) {
+                env.insert("STUDIO_BROWSER_CDP".into(), endpoint.clone());
+                if let Some(state) = self.app.try_state::<AppState>() {
+                    let dir = state.paths.user_data.join("browser-overlays");
+                    if std::fs::create_dir_all(&dir).is_ok() {
+                        let file = dir.join(format!("{}.yml", record.id));
+                        let body = format!("browser:\n  cdpUrl: {endpoint}\n");
+                        if std::fs::write(&file, body).is_ok() {
+                            args.push("--config".into());
+                            args.push(file.to_string_lossy().to_string());
+                        }
                     }
                 }
             }
         }
-        if let Some(state) = self.app.try_state::<AppState>() {
-            if let Some(proxy) = state.settings.get().proxy {
-                for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
-                    env.insert(key.into(), proxy.clone());
-                }
-            }
-        }
+        // omp 子进程不走 studio 的代理设置（和 Electron 版一致；代理只用于 omp_manager / fetch_models / updater）。
         env.insert("TERM_PROGRAM".into(), "tern".into());
-        env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
+        env.insert(
+            "TERM_PROGRAM_VERSION".into(),
+            env!("CARGO_PKG_VERSION").into(),
+        );
         env.insert("TERM".into(), "xterm-256color".into());
         env.insert("COLORTERM".into(), "truecolor".into());
         // 自管的 omp 把 bin 放到 PATH 最前（和 Electron 版一致）。
@@ -182,25 +284,25 @@ impl RunnerHost for PoolHost {
         }
     }
 
-    fn staged_images_dir(&self, task_id: &str) -> Option<std::path::PathBuf> {
-        self.app
-            .try_state::<AppState>()
-            .map(|state| state.paths.user_data.join("staged-images").join(task_id))
-    }
-
     fn workflow_runs(&self, cwd: &str, session_file: Option<&str>) -> Vec<Value> {
         let Some(state) = self.app.try_state::<AppState>() else {
             return Vec::new();
         };
-        crate::features::workflows::runs_for(cwd, session_file, &state.paths.home, &state.paths.omp_agent_dir)
+        crate::features::workflows::runs_for(
+            cwd,
+            session_file,
+            &state.paths.home,
+            &state.paths.omp_agent_dir,
+        )
     }
 
     fn session_in_use(&self, session_file: &str) -> Result<bool, String> {
         let Some(state) = self.app.try_state::<AppState>() else {
             return Ok(false);
         };
-        let header =
-            crate::features::history::session_header::read_session_header(std::path::Path::new(session_file))?;
+        let header = crate::features::history::session_header::read_session_header(
+            std::path::Path::new(session_file),
+        )?;
         let Some(header) = header else {
             return Ok(false);
         };
@@ -232,7 +334,10 @@ impl RunnerHost for PoolHost {
         Ok(value
             .get("held")
             .and_then(Value::as_array)
-            .is_some_and(|held| held.iter().any(|id| id.as_str() == Some(header.id.as_str()))))
+            .is_some_and(|held| {
+                held.iter()
+                    .any(|id| id.as_str() == Some(header.id.as_str()))
+            }))
     }
 
     fn appearance(&self) -> (bool, bool) {
@@ -245,14 +350,136 @@ impl RunnerHost for PoolHost {
                 .and_then(|window| window.theme().ok())
                 .map(|theme| theme == tauri::Theme::Dark)
                 .unwrap_or(false),
-            theme => !matches!(theme, "light" | "whale-light" | "sakura" | "catppuccin-latte" | "celadon" | "ink"),
+            theme => !matches!(
+                theme,
+                "light" | "whale-light" | "sakura" | "catppuccin-latte" | "celadon" | "ink"
+            ),
         };
         (dark, settings.reduce_motion)
     }
 }
 
+/// 临时任务的记录只改内存。
+fn temporary_persist(record: &Arc<Mutex<TaskRecord>>, patch: Value) -> Result<TaskRecord, String> {
+    let mut guard = record.lock();
+    let mut current = guard.to_value();
+    if let (Some(current), Some(patch)) = (current.as_object_mut(), patch.as_object()) {
+        for (key, value) in patch {
+            current.insert(key.clone(), value.clone());
+        }
+    }
+    let next: TaskRecord = serde_json::from_value(current).map_err(|error| error.to_string())?;
+    *guard = next.clone();
+    Ok(next)
+}
+
+/// 系统通知的宿主：omp 的通知设置、完成提示音、语言、窗口状态和项目名都从应用状态读。
+struct PoolNotifyHost {
+    app: AppHandle,
+}
+
+impl GateNotifierHost for PoolNotifyHost {
+    fn notify_enabled(&self, task: &Value, kind: NotifyKind) -> bool {
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return false;
+        };
+        let project_path = task
+            .get("projectId")
+            .and_then(Value::as_str)
+            .and_then(|id| {
+                state
+                    .pool
+                    .get()
+                    .and_then(|pool| pool.registry.lock().find_project(id))
+            })
+            .map(|project| project.path);
+        let listed = crate::features::omp_config::config_service::config_list(
+            &state,
+            project_path.as_deref(),
+        )
+        .ok();
+        let key = match kind {
+            NotifyKind::Ask => "ask.notify",
+            NotifyKind::Completion => "completion.notify",
+            NotifyKind::Error => "error.notify",
+        };
+        let value = listed
+            .as_ref()
+            .and_then(|listed| listed.get(key))
+            .and_then(|entry| entry.get("value"))
+            .and_then(Value::as_str);
+        match value {
+            Some("on") => true,
+            Some("off") => false,
+            // omp 18.12.6 的默认值：ask 开、completion 开、error 关。
+            _ => !matches!(kind, NotifyKind::Error),
+        }
+    }
+
+    fn sound_enabled(&self) -> bool {
+        self.app
+            .try_state::<AppState>()
+            .is_some_and(|state| state.settings.get().sound_on_done)
+    }
+
+    fn locale(&self) -> String {
+        self.app
+            .try_state::<AppState>()
+            .map(|state| state.locale())
+            .unwrap_or_else(|| "en".into())
+    }
+
+    fn window_focused(&self) -> bool {
+        self.app
+            .get_webview_window("main")
+            .and_then(|window| window.is_focused().ok())
+            .unwrap_or(false)
+    }
+
+    fn window_hidden(&self) -> bool {
+        self.app
+            .get_webview_window("main")
+            .and_then(|window| window.is_visible().ok())
+            .map(|visible| !visible)
+            .unwrap_or(true)
+    }
+
+    fn project_name(&self, task: &Value) -> String {
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return String::new();
+        };
+        task.get("projectId")
+            .and_then(Value::as_str)
+            .and_then(|id| {
+                state
+                    .pool
+                    .get()
+                    .and_then(|pool| pool.registry.lock().find_project(id))
+            })
+            .map(|project| project.name)
+            .unwrap_or_default()
+    }
+
+    fn show(&self, title: &str, body: &str, _task_id: &str) {
+        if let Err(error) = self
+            .app
+            .notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show()
+        {
+            log::warn!("showing a system notification failed: {error}");
+        }
+    }
+}
+
 impl TaskPool {
-    pub fn new(app: AppHandle, omp: Arc<RwLock<Value>>, shutting_down: Arc<AtomicBool>) -> Arc<Self> {
+    pub fn new(
+        app: AppHandle,
+        omp: Arc<RwLock<Value>>,
+        shutting_down: Arc<AtomicBool>,
+    ) -> Arc<Self> {
         let paths = {
             let state = app.state::<AppState>();
             state.paths.clone()
@@ -267,6 +494,9 @@ impl TaskPool {
         };
         let registry = Arc::new(Mutex::new(registry));
         let foreground = Arc::new(Mutex::new(None));
+        let gate = Arc::new(GateNotifier::new(Arc::new(PoolNotifyHost {
+            app: app.clone(),
+        })));
         let pool = Arc::new(Self {
             app: app.clone(),
             registry: Arc::clone(&registry),
@@ -275,7 +505,11 @@ impl TaskPool {
             shutting_down: Arc::clone(&shutting_down),
             omp: Arc::clone(&omp),
             tsp_mirrors: Arc::new(Mutex::new(HashSet::new())),
+            gate,
+            pruning: AtomicBool::new(false),
+            self_weak: OnceLock::new(),
         });
+        let _ = pool.self_weak.set(Arc::downgrade(&pool));
         pool
     }
 
@@ -287,28 +521,133 @@ impl TaskPool {
             foreground: Arc::clone(&self.foreground),
             shutting_down: Arc::clone(&self.shutting_down),
             omp: Arc::clone(&self.omp),
+            gate: Arc::clone(&self.gate),
+            pool: self.self_weak.get().cloned().unwrap_or_else(Weak::new),
+            temporary: None,
         })
     }
 
-    /// 载入 tasks.json 后为未归档的任务建（还没有进程的）运行时。
+    /// 删除会话时临时起的 omp：不推状态/节点树，记录只在内存里。
+    fn temporary_host(&self, record: TaskRecord) -> Arc<dyn RunnerHost> {
+        Arc::new(PoolHost {
+            app: self.app.clone(),
+            tsp_mirrors: Arc::new(Mutex::new(HashSet::new())),
+            registry: Arc::clone(&self.registry),
+            foreground: Arc::clone(&self.foreground),
+            shutting_down: Arc::clone(&self.shutting_down),
+            omp: Arc::clone(&self.omp),
+            gate: Arc::clone(&self.gate),
+            pool: self.self_weak.get().cloned().unwrap_or_else(Weak::new),
+            temporary: Some(Arc::new(Mutex::new(record))),
+        })
+    }
+
+    /// 载入 tasks.json：换掉误存的控制台标题，为未归档的任务建（还没有进程的）运行时；启动清理。
     pub fn init(self: &Arc<Self>) {
+        self.replace_console_titles();
         let records = self.registry.lock().list_tasks();
-        let host = self.host();
-        let mut runners = self.runners.lock();
         for record in records {
             if record.archived {
                 continue;
             }
             let Some(project) = self.registry.lock().find_project(&record.project_id) else {
-                log::error!("task {} refers to unknown project {}", record.id, record.project_id);
+                log::error!(
+                    "task {} refers to unknown project {}",
+                    record.id,
+                    record.project_id
+                );
                 continue;
             };
-            let runner = TspRunner::new(record, project, Arc::clone(&host));
-            runners.insert(runner.id.clone(), Arc::clone(&runner));
-            let state = runner.state_json();
-            drop(runners);
-            events::emit(&self.app, "taskState", state);
-            runners = self.runners.lock();
+            let runner = TspRunner::new(record, project, self.host());
+            self.runners
+                .lock()
+                .insert(runner.id.clone(), Arc::clone(&runner));
+            self.emit_state(runner.state_json());
+        }
+        let root = staged_images_root();
+        std::thread::spawn(move || {
+            if let Err(error) = prune_staged_images(&root, SystemTime::now()) {
+                log::warn!("pruning staged images failed: {error}");
+            }
+        });
+        self.prune_missing_sessions();
+    }
+
+    /// 2026-11-06 之前 ConPTY 转发的控制台标题被当成任务标题存进了 tasks.json：换成会话文件里的 omp 标题或首条消息首行。
+    fn replace_console_titles(&self) {
+        let records = self.registry.lock().list_tasks();
+        for record in records {
+            if !looks_like_console_title(&record.title) {
+                continue;
+            }
+            let file = record.session_file.as_deref();
+            let title = (|| -> Result<String, String> {
+                let Some(file) = file else {
+                    return Ok(String::new());
+                };
+                let (head_title, first_prompt) = session_head_title(Path::new(file))?;
+                let title = crate::tsp::document::strip_icon_glyphs(
+                    head_title.as_deref().unwrap_or_default(),
+                );
+                Ok(if title.is_empty() {
+                    title_from_prompt(first_prompt.as_deref().unwrap_or_default())
+                } else {
+                    title
+                })
+            })();
+            let title = match title {
+                Ok(title) => title,
+                Err(error) => {
+                    log::warn!(
+                        "task {} replacing the console title failed: {error}",
+                        record.id
+                    );
+                    continue;
+                }
+            };
+            if let Err(error) = self
+                .registry
+                .lock()
+                .update_task(&record.id, json!({ "title": title }))
+            {
+                log::warn!(
+                    "task {} replacing the console title failed: {error}",
+                    record.id
+                );
+            }
+        }
+    }
+
+    /// 一个任务状态推给界面：任务状态、浏览器面板的 omp 运行标记、桌面宠物、通知。
+    fn emit_state(&self, state: Value) {
+        self.emit_task_state(&state);
+        self.gate.on_state(&state);
+    }
+
+    fn emit_task_state(&self, state: &Value) {
+        events::emit(&self.app, "taskState", state.clone());
+        crate::pet::on_task_state(&self.app, state);
+        if let Some(id) = state.get("id").and_then(Value::as_str) {
+            let running = state
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| status != "stopped" && status != "error");
+            crate::features::browser::set_omp_running(id, running);
+        }
+    }
+
+    /// 已停止的任务最多保留 SNAPSHOT_LRU_SIZE 份对话快照，更久没用的释放，再打开时从会话文件恢复。
+    fn trim_snapshots(&self) {
+        let mut stopped: Vec<Arc<TspRunner>> = self
+            .runners
+            .lock()
+            .values()
+            .filter(|runner| !runner.has_process() && runner.has_snapshot())
+            .cloned()
+            .collect();
+        stopped.sort_by_key(|runner| std::cmp::Reverse(runner.last_active_at()));
+        for runner in stopped.into_iter().skip(super::SNAPSHOT_LRU_SIZE) {
+            runner.release_snapshot();
         }
     }
 
@@ -344,7 +683,9 @@ impl TaskPool {
             .find_project(project_id)
             .ok_or_else(|| format!("unknown project {project_id}"))?;
         let project = if project.hidden {
-            self.registry.lock().set_project_hidden(&project.id, false)?
+            self.registry
+                .lock()
+                .set_project_hidden(&project.id, false)?
         } else {
             project
         };
@@ -362,7 +703,10 @@ impl TaskPool {
         fields.insert("projectId".into(), json!(project.id));
         fields.insert("sessionFile".into(), Value::Null);
         fields.insert("title".into(), json!(""));
-        fields.insert("model".into(), input.get("model").cloned().unwrap_or(Value::Null));
+        fields.insert(
+            "model".into(),
+            input.get("model").cloned().unwrap_or(Value::Null),
+        );
         fields.insert(
             "thinkingLevel".into(),
             input.get("thinkingLevel").cloned().unwrap_or(Value::Null),
@@ -385,16 +729,19 @@ impl TaskPool {
     pub fn discard_worktree(&self, id: &str) -> Result<(), String> {
         let runner = self.runner(id)?;
         let record = runner.record();
-        let (Some(worktree_path), Some(branch)) = (record.worktree_path.clone(), record.worktree_branch.clone()) else {
+        let (Some(worktree_path), Some(branch)) =
+            (record.worktree_path.clone(), record.worktree_branch.clone())
+        else {
             return Err("the task has no worktree".into());
         };
         let key = path_key(&worktree_path);
-        let shared = self
-            .registry
-            .lock()
-            .list_tasks()
-            .into_iter()
-            .any(|task| task.id != id && task.worktree_path.as_deref().is_some_and(|path| path_key(path) == key));
+        let shared = self.registry.lock().list_tasks().into_iter().any(|task| {
+            task.id != id
+                && task
+                    .worktree_path
+                    .as_deref()
+                    .is_some_and(|path| path_key(path) == key)
+        });
         if shared {
             return Err("the worktree is shared with another task".into());
         }
@@ -433,70 +780,118 @@ impl TaskPool {
             .filter_map(|task| task.worktree_path)
             .collect();
         let repo_root = crate::features::git::exec::require_repo_root(&project.path)?;
-        let result = crate::features::git::worktree::cleanup_orphan_worktrees(&repo_root, &referenced)?;
+        let result =
+            crate::features::git::worktree::cleanup_orphan_worktrees(&repo_root, &referenced)?;
         Ok(serde_json::to_value(result).map_err(|error| error.to_string())?)
     }
 
     /// 对账：会话文件确实没了、没归档、没 worktree、不是前台、没有进程的任务，去掉记录并通知界面。
-    pub fn prune_missing_sessions(&self) -> Vec<String> {
-        let candidates: Vec<String> = self
-            .registry
-            .lock()
-            .list_tasks()
+    /// 对账：会话文件确实没了、没归档、没 worktree、不是前台、没有进程也不在启动中的任务，去掉记录并通知界面。
+    /// 启动后、窗口回到前台重扫会话列表时各跑一次，调用方不等它；前一次还没跑完时直接返回。
+    pub fn prune_missing_sessions(self: &Arc<Self>) {
+        if self.pruning.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let pool = Arc::clone(self);
+        std::thread::spawn(move || {
+            pool.prune_missing_sessions_blocking();
+            pool.pruning.store(false, Ordering::SeqCst);
+        });
+    }
+
+    fn prune_missing_sessions_blocking(&self) {
+        let records = self.registry.lock().list_tasks();
+        let candidates: Vec<TaskRecord> = records
+            .into_iter()
+            .filter(|task| self.prunable(task))
+            .collect();
+        let suspects: Vec<TaskRecord> = candidates
             .into_iter()
             .filter(|task| {
-                !task.archived
-                    && task.session_file.is_some()
-                    && task.worktree_path.is_none()
-                    && self.foreground.lock().as_deref() != Some(task.id.as_str())
-                    && self
-                        .runners
-                        .lock()
-                        .get(&task.id)
-                        .is_none_or(|runner| !runner.has_process() && runner.status() != "starting")
+                task.session_file
+                    .as_deref()
+                    .is_some_and(session_file_missing)
             })
-            .filter_map(|task| task.session_file.clone().map(|file| (task.id, file)))
-            .filter(|(_, file)| session_file_missing(file))
-            .map(|(id, _)| id)
             .collect();
-        if candidates.is_empty() {
-            return Vec::new();
+        if suspects.is_empty() {
+            return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        let mut removed = Vec::new();
-        for id in candidates {
-            let still_missing = self
-                .registry
-                .lock()
-                .find_task(&id)
-                .and_then(|task| task.session_file.clone())
-                .is_some_and(|file| session_file_missing(&file));
-            if !still_missing {
+        std::thread::sleep(Duration::from_millis(MISSING_RECHECK_MS));
+        for suspect in suspects {
+            if self.shutting_down.load(Ordering::SeqCst) {
+                break;
+            }
+            // 等的这段时间里任务可能被打开、恢复、换了会话文件：按现在的记录重新判断。
+            let Some(record) = self.registry.lock().find_task(&suspect.id) else {
+                continue;
+            };
+            if !self.prunable(&record) {
                 continue;
             }
-            crate::features::terminal::close_task_terminal(&id);
-            if let Some(runner) = self.runners.lock().remove(&id) {
-                runner.dispose();
+            let Some(file) = record.session_file.as_deref() else {
+                continue;
+            };
+            if !session_file_missing(file) {
+                continue;
             }
-            if self.registry.lock().remove_task(&id).is_ok() {
-                self.tsp_mirrors.lock().remove(&id);
-                if self.foreground.lock().as_deref() == Some(id.as_str()) {
-                    *self.foreground.lock() = None;
-                }
-                events::emit(&self.app, "taskRemoved", json!(id));
-                removed.push(id);
+            log::info!(
+                "task {} removed: its session file no longer exists",
+                record.id
+            );
+            if let Err(error) = self.remove_task(&record.id) {
+                log::warn!("task {} removal failed: {error}", record.id);
             }
         }
-        removed
+    }
+
+    fn prunable(&self, record: &TaskRecord) -> bool {
+        if record.archived || record.session_file.is_none() || record.worktree_path.is_some() {
+            return false;
+        }
+        if self.foreground.lock().as_deref() == Some(record.id.as_str()) {
+            return false;
+        }
+        !self
+            .runners
+            .lock()
+            .get(&record.id)
+            .is_some_and(|runner| runner.has_process_or_starting())
+    }
+
+    /// 去掉一条任务记录（会话已经没了 / 用户删除）：先关进程和终端，再删记录、清浏览器/草稿/图片，最后通知界面。
+    fn remove_task(&self, id: &str) -> Result<(), String> {
+        crate::features::terminal::close_task_terminal(id);
+        let runner = self.runners.lock().remove(id);
+        if let Some(runner) = runner {
+            runner.dispose();
+        }
+        self.registry.lock().remove_task(id)?;
+        self.tsp_mirrors.lock().remove(id);
+        if self.foreground.lock().as_deref() == Some(id) {
+            *self.foreground.lock() = None;
+        }
+        self.gate.forget(id);
+        let _ = remove_staged_images(id);
+        crate::features::browser::close_task(id);
+        self.cleanup_browser_overlay(id);
+        emit_task_removed(&self.app, id);
+        Ok(())
     }
 
     pub fn open_task(&self, id: &str) -> Result<(), String> {
         let runner = self.runner(id)?;
         *self.foreground.lock() = Some(id.to_string());
         runner.mark_read();
-        let status = runner.status();
-        if status == "stopped" || status == "starting" || status == "error" {
-            runner.start()?;
+        let error_kind = runner
+            .state_json()
+            .get("error")
+            .and_then(|error| error.get("kind"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let retry = runner.status() == "error" && error_kind.as_deref() == Some("session_in_use");
+        if matches!(runner.status().as_str(), "stopped" | "starting" | "error") || retry {
+            // 启动失败不抛：状态里有 error。
+            let _ = runner.start();
         }
         Ok(())
     }
@@ -509,7 +904,12 @@ impl TaskPool {
             .ok_or_else(|| format!("unknown task {id}"))
     }
 
-    pub fn ask_btw(&self, id: &str, question: &str, record_id: Option<&str>) -> Result<String, String> {
+    pub fn ask_btw(
+        &self,
+        id: &str,
+        question: &str,
+        record_id: Option<&str>,
+    ) -> Result<String, String> {
         self.runner(id)?.ask_btw(question, record_id)
     }
 
@@ -524,10 +924,16 @@ impl TaskPool {
             let disk = crate::tsp::btw_history::read_history(&file);
             for record in disk {
                 let record_id = record.get("id").and_then(Value::as_str).unwrap_or_default();
-                if records.iter().any(|existing| existing.get("id").and_then(Value::as_str) == Some(record_id)) {
+                if records
+                    .iter()
+                    .any(|existing| existing.get("id").and_then(Value::as_str) == Some(record_id))
+                {
                     continue;
                 }
-                let question = record.get("question").and_then(Value::as_str).unwrap_or_default();
+                let question = record
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 if records.iter().any(|existing| {
                     existing
                         .get("id")
@@ -539,29 +945,32 @@ impl TaskPool {
                 }
                 records.push(record);
             }
-            records.sort_by_key(|record| std::cmp::Reverse(record.get("createdAt").and_then(Value::as_i64).unwrap_or(0)));
+            records.sort_by_key(|record| {
+                std::cmp::Reverse(record.get("createdAt").and_then(Value::as_i64).unwrap_or(0))
+            });
             records.truncate(50);
         }
         Ok(json!(records))
     }
 
     pub fn send_prompt(&self, id: &str, text: &str) -> Result<(), String> {
-        self.send_prompt_with(id, text, "steer")
+        self.runner(id)?.send_prompt(text.to_string(), "steer")
     }
 
     pub fn send_prompt_with(&self, id: &str, text: &str, when_busy: &str) -> Result<(), String> {
-        let runner = self.runner(id)?;
-        let working = runner
-            .state_json()
-            .get("working")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let wire = if when_busy == "followUp" && working {
-            crate::tasks::runner::follow_up_text(text)
-        } else {
-            text.to_string()
-        };
-        runner.send_prompt(wire)
+        // whenBusy 的计算在 runner 里（发送前才看有没有在跑）。
+        self.runner(id)?.send_prompt(text.to_string(), when_busy)
+    }
+
+    pub fn send_prompt_images(
+        &self,
+        id: &str,
+        text: &str,
+        images: &[(String, String)],
+        when_busy: &str,
+    ) -> Result<(), String> {
+        self.runner(id)?
+            .send_prompt_images(text.to_string(), images.to_vec(), when_busy)
     }
 
     pub fn stop_task(&self, id: &str) -> Result<Value, String> {
@@ -569,19 +978,28 @@ impl TaskPool {
     }
 
     fn cleanup_staged_images(&self, id: &str) {
-        if let Some(state) = self.app.try_state::<AppState>() {
-            let _ = std::fs::remove_dir_all(state.paths.user_data.join("staged-images").join(id));
-        }
+        let _ = remove_staged_images(id);
     }
 
     fn cleanup_browser_overlay(&self, id: &str) {
         if let Some(state) = self.app.try_state::<AppState>() {
-            let _ = std::fs::remove_file(state.paths.user_data.join("browser-overlays").join(format!("{id}.yml")));
+            let _ = std::fs::remove_file(
+                state
+                    .paths
+                    .user_data
+                    .join("browser-overlays")
+                    .join(format!("{id}.yml")),
+            );
         }
     }
 
     pub fn close_task(&self, id: &str) -> Result<(), String> {
-        self.runner(id)?.close();
+        let runner = self.runner(id)?;
+        if !runner.has_process_or_starting() {
+            return Ok(());
+        }
+        runner.close();
+        self.trim_snapshots();
         self.cleanup_browser_overlay(id);
         Ok(())
     }
@@ -598,41 +1016,156 @@ impl TaskPool {
         let runner = self.runner(id)?;
         crate::features::terminal::close_task_terminal(id);
         runner.dispose();
-        self.cleanup_staged_images(id);
         runner.set_archived(true)?;
-        crate::features::browser::close_task(id);
-        self.cleanup_browser_overlay(id);
         self.runners.lock().remove(id);
         self.tsp_mirrors.lock().remove(id);
         if self.foreground.lock().as_deref() == Some(id) {
             *self.foreground.lock() = None;
         }
-        events::emit(&self.app, "taskRemoved", json!(id));
+        self.gate.forget(id);
+        self.cleanup_staged_images(id);
+        crate::features::browser::close_task(id);
+        self.cleanup_browser_overlay(id);
+        emit_task_removed(&self.app, id);
         Ok(())
     }
 
     pub fn delete_task(&self, id: &str) -> Result<(), String> {
-        let runner = self.runner(id)?;
-        crate::features::terminal::close_task_terminal(id);
-        let record = runner.record();
-        if let Some(file) = record.session_file.as_deref() {
-            if std::path::Path::new(file).exists() {
-                runner.start()?;
-                runner.delete_session(file)?;
+        let record = self
+            .registry
+            .lock()
+            .find_task(id)
+            .ok_or_else(|| format!("unknown task {id}"))?;
+        let runner = self.runners.lock().get(id).cloned();
+        let live = runner.filter(|runner| runner.has_process_or_starting());
+        let state = self
+            .app
+            .try_state::<AppState>()
+            .ok_or_else(|| "app state is not available".to_string())?;
+        let agent_dir = crate::features::omp_config::agent_dir(&state);
+        if let Some(file) = record.session_file.clone() {
+            if !session_file_missing(&file) {
+                let session_id = crate::features::history::session_header::read_session_header(
+                    Path::new(&file),
+                )?
+                .map(|header| header.id)
+                .unwrap_or_default();
+                crate::features::history::mutations::delete_session_file(
+                    Path::new(&file),
+                    &agent_dir,
+                    &session_id,
+                    |file| match &live {
+                        Some(runner) => runner.delete_session(&file.to_string_lossy()),
+                        None => self.delete_with_temporary_process(
+                            file,
+                            Some(&record),
+                            record.cwd.as_deref(),
+                        ),
+                    },
+                )?;
             }
         }
-        runner.dispose();
-        self.cleanup_staged_images(id);
-        crate::features::browser::close_task(id);
-        self.cleanup_browser_overlay(id);
-        self.runners.lock().remove(id);
-        self.tsp_mirrors.lock().remove(id);
-        self.registry.lock().remove_task(id)?;
-        if self.foreground.lock().as_deref() == Some(id) {
-            *self.foreground.lock() = None;
+        self.remove_task(id)
+    }
+
+    /// 删除一条历史会话（已归档的、终端里开的）：挂在任务上的按任务删，没挂的起临时 omp 删。
+    pub fn delete_session(&self, session_file: &str, cwd: &str) -> Result<(), String> {
+        if let Some(existing) = self.registry.lock().find_task_by_session_file(session_file) {
+            return self.delete_task(&existing.id);
         }
-        events::emit(&self.app, "taskRemoved", json!(id));
-        Ok(())
+        if session_file_missing(session_file) {
+            return Ok(());
+        }
+        let state = self
+            .app
+            .try_state::<AppState>()
+            .ok_or_else(|| "app state is not available".to_string())?;
+        let agent_dir = crate::features::omp_config::agent_dir(&state);
+        let file = Path::new(session_file);
+        let session_id = crate::features::history::session_header::read_session_header(file)?
+            .map(|header| header.id)
+            .unwrap_or_default();
+        crate::features::history::mutations::delete_session_file(
+            file,
+            &agent_dir,
+            &session_id,
+            |file| self.delete_with_temporary_process(file, None, Some(cwd)),
+        )
+    }
+
+    /// 没有进程的会话：先问 `omp session lease`（占着就拒绝），再起一个临时 omp `--resume` 发 `/delete`；不进任务表。
+    fn delete_with_temporary_process(
+        &self,
+        file: &Path,
+        owner: Option<&TaskRecord>,
+        cwd: Option<&str>,
+    ) -> Result<(), String> {
+        let state = self
+            .app
+            .try_state::<AppState>()
+            .ok_or_else(|| "app state is not available".to_string())?;
+        if crate::features::history::mutations::session_lease_held(&state, file)? {
+            return Err("the session is open in another omp process".into());
+        }
+        let dir = owner
+            .and_then(|record| record.cwd.clone())
+            .or_else(|| cwd.map(str::to_owned))
+            .or_else(|| {
+                file.parent()
+                    .map(|parent| parent.to_string_lossy().into_owned())
+            });
+        let project = owner
+            .and_then(|record| self.registry.lock().find_project(&record.project_id))
+            .or_else(|| {
+                dir.as_deref()
+                    .and_then(|dir| self.registry.lock().find_project_by_path(dir))
+            })
+            .unwrap_or_else(|| {
+                let path = dir
+                    .clone()
+                    .unwrap_or_else(|| file.to_string_lossy().into_owned());
+                Project {
+                    id: String::new(),
+                    name: Path::new(&path)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    path,
+                    hidden: true,
+                    extra: Map::new(),
+                }
+            });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or_default();
+        let record = match owner {
+            Some(owner) => owner.clone(),
+            None => TaskRecord {
+                id: uuid::Uuid::new_v4().to_string(),
+                project_id: project.id.clone(),
+                session_file: Some(file.to_string_lossy().into_owned()),
+                title: String::new(),
+                created_at: now,
+                updated_at: now,
+                archived: false,
+                model: None,
+                thinking_level: None,
+                worktree_path: None,
+                worktree_branch: None,
+                worktree_base: None,
+                fork_from: None,
+                cwd: dir.clone(),
+                left_session_files: None,
+                extra: Map::new(),
+            },
+        };
+        let host = self.temporary_host(record.clone());
+        let runner = TspRunner::new(record, project, host);
+        let result = runner.delete_session(&file.to_string_lossy());
+        runner.dispose();
+        result
     }
 
     pub fn get_tsp_snapshot(&self, id: &str) -> Result<Value, String> {
@@ -720,7 +1253,10 @@ impl TaskPool {
     }
 
     pub fn read_tsp_context_detail(&self, id: &str) -> Result<Value, String> {
-        Ok(self.runner(id)?.read_context_detail()?.unwrap_or(Value::Null))
+        Ok(self
+            .runner(id)?
+            .read_context_detail()?
+            .unwrap_or(Value::Null))
     }
 
     pub fn resize_tsp(&self, id: &str, cols: u16) -> Result<(), String> {
@@ -743,11 +1279,42 @@ impl TaskPool {
     }
 
     pub fn task_cwd(&self, id: &str) -> Result<String, String> {
-        Ok(self.runner(id)?.cwd())
+        if let Some(runner) = self.runners.lock().get(id).cloned() {
+            return Ok(runner.cwd());
+        }
+        // 已归档的任务没有运行时：按记录回退（cwd > worktree > 项目目录）。
+        let record = self
+            .registry
+            .lock()
+            .find_task(id)
+            .ok_or_else(|| "任务不存在".to_string())?;
+        if let Some(cwd) = record.cwd {
+            return Ok(cwd);
+        }
+        if let Some(worktree) = record.worktree_path {
+            return Ok(worktree);
+        }
+        self.registry
+            .lock()
+            .find_project(&record.project_id)
+            .map(|project| project.path)
+            .ok_or_else(|| "任务不存在".to_string())
     }
 
     pub fn task_title(&self, id: &str) -> Result<String, String> {
         Ok(self.runner(id)?.record().title)
+    }
+
+    /// 各任务在内存里移动过的叶子位置，按会话文件路径索引：项目会话图据此算真实的活跃路径。
+    pub fn leaf_overrides(&self) -> HashMap<String, LeafOverride> {
+        let runners: Vec<Arc<TspRunner>> = self.runners.lock().values().cloned().collect();
+        let mut out = HashMap::new();
+        for runner in runners {
+            if let Some((file, override_value)) = runner.leaf_override_for_file() {
+                out.insert(path_key(&file), override_value);
+            }
+        }
+        out
     }
 
     pub fn task_workspace_dirs(&self, id: &str) -> Result<Vec<String>, String> {
@@ -800,11 +1367,40 @@ impl TaskPool {
     }
 
     pub fn session_file_of(&self, id: &str) -> Result<Option<String>, String> {
-        Ok(self.runner(id)?.record().session_file)
+        let record = self
+            .registry
+            .lock()
+            .find_task(id)
+            .ok_or_else(|| "任务不存在".to_string())?;
+        Ok(record.session_file)
+    }
+
+    /// 给会话树里的条目打标签：活进程优先走 omp 的 `/tree`，没有进程时才往会话文件末尾追加。
+    pub fn label_tree_entry(
+        &self,
+        task_id: &str,
+        entry_id: &str,
+        label: Option<&str>,
+    ) -> Result<(), String> {
+        let record = self
+            .registry
+            .lock()
+            .find_task(task_id)
+            .ok_or_else(|| "任务不存在".to_string())?;
+        if let Some(runner) = self.runners.lock().get(task_id).cloned() {
+            if runner.has_process_or_starting() {
+                return runner.label_entry(entry_id, label);
+            }
+        }
+        let file = record
+            .session_file
+            .ok_or_else(|| "这个任务还没有会话文件".to_string())?;
+        crate::features::history::mutations::append_label_entry(Path::new(&file), entry_id, label)
     }
 }
 
 pub fn emit_task_removed(app: &AppHandle, id: &str) {
+    crate::pet::on_task_removed(app, id);
     let _ = app.emit("studio:event:taskRemoved", id);
 }
 
@@ -822,8 +1418,69 @@ pub fn path_key_of(path: &str) -> String {
     path_key(path)
 }
 
+/// 历史会话建任务记录时的标题：去掉图标字形，取首条消息第一行（太长截断）。
+fn history_title(title: Option<&str>) -> String {
+    let Some(title) = title else {
+        return String::new();
+    };
+    let stripped = crate::tsp::document::strip_icon_glyphs(title);
+    let from_prompt = title_from_prompt(&stripped);
+    if from_prompt.is_empty() {
+        stripped
+    } else {
+        from_prompt
+    }
+}
+
+/// 会话文件开头一小段的标题和首条用户消息（只读，不要求是合法会话）；文件不在时返回空。
+fn session_head_title(file: &Path) -> Result<(Option<String>, Option<String>), String> {
+    use std::io::Read;
+    let metadata = match std::fs::metadata(file) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut handle = std::fs::File::open(file).map_err(|error| error.to_string())?;
+    let mut buffer = vec![0u8; metadata.len().min(256 * 1024) as usize];
+    let read = handle
+        .read(&mut buffer)
+        .map_err(|error| error.to_string())?;
+    buffer.truncate(read);
+    let text = String::from_utf8_lossy(&buffer);
+    let mut title = None;
+    let mut first_prompt = None;
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(object) = value.as_object() else {
+            continue;
+        };
+        if title.is_none() && object.get("type").and_then(Value::as_str) == Some("session") {
+            title = object
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        if first_prompt.is_none()
+            && object.get("type").and_then(Value::as_str) == Some("message")
+            && object
+                .get("message")
+                .and_then(Value::as_object)
+                .and_then(|message| message.get("role"))
+                .and_then(Value::as_str)
+                == Some("user")
+        {
+            first_prompt = crate::features::history::session_tree::user_entry_full_text(object);
+        }
+        if title.is_some() && first_prompt.is_some() {
+            break;
+        }
+    }
+    Ok((title, first_prompt))
+}
+
 impl TaskPool {
-    /// 从一条历史会话恢复任务（侧栏历史点开）：已有任务就复用（归档的恢复成未归档），没有就新建并 `--resume`。
     pub fn resume_session(
         &self,
         session_file: &str,
@@ -832,7 +1489,8 @@ impl TaskPool {
         modified_at: i64,
     ) -> Result<Value, String> {
         let project = self.ensure_project(cwd)?;
-        if let Some(existing) = self.registry.lock().find_task_by_session_file(session_file) {
+        let existing = self.registry.lock().find_task_by_session_file(session_file);
+        if let Some(existing) = existing {
             if let Some(runner) = self.runners.lock().get(&existing.id).cloned() {
                 return Ok(runner.state_json());
             }
@@ -845,20 +1503,15 @@ impl TaskPool {
                 .lock()
                 .insert(runner.id.clone(), Arc::clone(&runner));
             let state = runner.state_json();
-            events::emit(&self.app, "taskState", state.clone());
-            let start = Arc::clone(&runner);
-            std::thread::spawn(move || {
-                if let Err(error) = start.start() {
-                    log::warn!("task {} failed to start: {error}", start.id);
-                }
-            });
+            self.emit_state(state.clone());
+            // 已归档的任务恢复成未归档：不主动起进程（渲染进程打开任务时 openTask 会起），和参考版一致。
             return Ok(state);
         }
         std::fs::metadata(cwd).map_err(|error| format!("project directory is missing: {error}"))?;
         let mut fields = Map::new();
         fields.insert("projectId".into(), json!(project.id));
         fields.insert("sessionFile".into(), json!(session_file));
-        fields.insert("title".into(), json!(title.unwrap_or("")));
+        fields.insert("title".into(), json!(history_title(title)));
         fields.insert("model".into(), Value::Null);
         fields.insert("thinkingLevel".into(), Value::Null);
         fields.insert("updatedAt".into(), json!(modified_at));
@@ -868,7 +1521,7 @@ impl TaskPool {
             .lock()
             .insert(runner.id.clone(), Arc::clone(&runner));
         let state = runner.state_json();
-        events::emit(&self.app, "taskState", state.clone());
+        self.emit_state(state.clone());
         let start = Arc::clone(&runner);
         std::thread::spawn(move || {
             if let Err(error) = start.start() {
@@ -886,12 +1539,15 @@ impl TaskPool {
         title: Option<&str>,
         modified_at: i64,
     ) -> Result<(), String> {
-        if let Some(existing) = self.registry.lock().find_task_by_session_file(session_file) {
+        let existing = self.registry.lock().find_task_by_session_file(session_file);
+        if let Some(existing) = existing {
             if self.runners.lock().contains_key(&existing.id) {
                 return self.archive_task(&existing.id);
             }
             if !existing.archived {
-                self.registry.lock().update_task(&existing.id, json!({ "archived": true }))?;
+                self.registry
+                    .lock()
+                    .update_task(&existing.id, json!({ "archived": true }))?;
             }
             return Ok(());
         }
@@ -899,12 +1555,14 @@ impl TaskPool {
         let mut fields = Map::new();
         fields.insert("projectId".into(), json!(project.id));
         fields.insert("sessionFile".into(), json!(session_file));
-        fields.insert("title".into(), json!(title.unwrap_or("")));
+        fields.insert("title".into(), json!(history_title(title)));
         fields.insert("model".into(), Value::Null);
         fields.insert("thinkingLevel".into(), Value::Null);
         fields.insert("updatedAt".into(), json!(modified_at));
         let record = self.registry.lock().add_task(fields)?;
-        self.registry.lock().update_task(&record.id, json!({ "archived": true }))?;
+        self.registry
+            .lock()
+            .update_task(&record.id, json!({ "archived": true }))?;
         Ok(())
     }
 }
@@ -913,20 +1571,29 @@ impl TaskPool {
 
 impl TaskPool {
     /// 从任务会话的一条用户消息分叉出新任务（omp --fork），再在新进程里把叶子移过去。
-    pub fn fork_task(&self, id: &str, entry_id: Option<&str>, mode: &str) -> Result<(Value, String), String> {
+    pub fn fork_task(
+        &self,
+        id: &str,
+        entry_id: Option<&str>,
+        mode: &str,
+    ) -> Result<(Value, String), String> {
         let source = self.runner(id)?;
+        source.assert_turn_finished()?;
         let record = source.record();
-        if source.status() != "idle" {
-            return Err("the session is busy; wait for the current turn to finish".into());
-        }
-        let file = record
-            .session_file
-            .clone()
+        let file = source
+            .current_session_file()
             .ok_or_else(|| "this task has no session file yet".to_string())?;
-        let entries = crate::features::history::session_tree::read_session_entries(std::path::Path::new(&file))?;
-        let leaf = crate::features::history::session_tree::file_leaf_id(&entries, None)
-            .ok_or_else(|| "this session has no messages yet".to_string())?;
-        let point = crate::features::history::session_tree::prepare_fork(&entries, entry_id, mode, &leaf)?;
+        let entries = crate::features::history::session_tree::read_session_entries(
+            std::path::Path::new(&file),
+        )?;
+        let override_value = source
+            .leaf_override_for_file()
+            .map(|(_, override_value)| override_value);
+        let leaf =
+            crate::features::history::session_tree::file_leaf_id(&entries, override_value.as_ref())
+                .ok_or_else(|| "this session has no messages yet".to_string())?;
+        let point =
+            crate::features::history::session_tree::prepare_fork(&entries, entry_id, mode, &leaf)?;
         let project = self
             .registry
             .lock()
@@ -936,7 +1603,15 @@ impl TaskPool {
         fields.insert("projectId".into(), json!(record.project_id));
         fields.insert("sessionFile".into(), Value::Null);
         fields.insert("forkFrom".into(), json!(file));
-        fields.insert("title".into(), json!(record.title));
+        // 控制台标题（不是 omp 或用户起的）不沿用：留空，分叉起来后用 omp 的标题。
+        fields.insert(
+            "title".into(),
+            json!(if looks_like_console_title(&record.title) {
+                String::new()
+            } else {
+                record.title.clone()
+            }),
+        );
         fields.insert("model".into(), json!(record.model));
         fields.insert("thinkingLevel".into(), json!(record.thinking_level));
         fields.insert("worktreePath".into(), json!(record.worktree_path));
@@ -949,24 +1624,33 @@ impl TaskPool {
             .lock()
             .insert(runner.id.clone(), Arc::clone(&runner));
         runner.start()?;
-        if point.target != leaf {
-            runner.rewind_to(&point.target, false)?;
+        match mode {
+            "before-user" => runner.rewind_to(&point.target, false)?,
+            "after-answer" => {
+                runner.move_to_answer(&crate::features::history::session_tree::AnswerTarget {
+                    entry_id: point.target.clone(),
+                    at_file_leaf: point.at_file_leaf,
+                    last_entry_id: point.last_entry_id.clone(),
+                })?
+            }
+            "at-entry" | "before-entry" => {
+                runner.move_to_entry(&point.target, point.at_file_leaf)?;
+            }
+            other => return Err(format!("unknown fork mode {other}")),
         }
         Ok((runner.state_json(), point.text))
     }
 
     /// 在同一个会话文件里把叶子移到一条消息（branchTask）；返回那条用户消息的文字。
-    pub fn branch_task(&self, id: &str, entry_id: &str, include: bool, summarize: bool) -> Result<(String, bool), String> {
+    pub fn branch_task(
+        &self,
+        id: &str,
+        entry_id: &str,
+        include: bool,
+        summarize: bool,
+    ) -> Result<(String, bool), String> {
         let runner = self.runner(id)?;
-        let file = runner
-            .record()
-            .session_file
-            .ok_or_else(|| "this task has no session file yet".to_string())?;
-        let entries = crate::features::history::session_tree::read_session_entries(std::path::Path::new(&file))?;
-        let (target, text) =
-            crate::features::history::session_tree::entry_target(&entries, entry_id, include)?;
-        runner.rewind_to(&target, summarize)?;
-        Ok((text, summarize))
+        runner.rewind_at(entry_id, include, summarize)
     }
 }
 

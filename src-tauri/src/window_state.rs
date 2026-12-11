@@ -91,20 +91,23 @@ pub fn load(window: &WebviewWindow, user_data: &Path) -> (Option<Bounds>, bool) 
     let value = read_json_file(&file).unwrap_or_else(|| json!({}));
     let scale = window.scale_factor().unwrap_or(1.0);
     let bounds = parse_bounds(value.get("bounds")).map(|bounds| to_physical(bounds, scale));
-    let maximized = value.get("maximized").and_then(Value::as_bool).unwrap_or(false);
+    let maximized = value
+        .get("maximized")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let visible = bounds.map(|bounds| {
         let monitors = window.available_monitors().unwrap_or_default();
         monitors.is_empty()
             || monitors.iter().any(|monitor| {
-                let position = monitor.position();
-                let size = monitor.size();
+                // 任务栏等被占的区域不算；窗口至少要有一块落在某个工作区里。
+                let area = monitor.work_area();
                 intersects(
                     bounds,
                     Bounds {
-                        x: position.x,
-                        y: position.y,
-                        width: size.width,
-                        height: size.height,
+                        x: area.position.x,
+                        y: area.position.y,
+                        width: area.size.width,
+                        height: area.size.height,
                     },
                 )
             })
@@ -146,6 +149,10 @@ fn current_bounds(window: &WebviewWindow) -> Option<Bounds> {
 
 /// 移动 / 缩放 / 最大化后调用；400ms 内最多写一次盘，最大化时记还原后的尺寸。
 pub fn track(window: &WebviewWindow, force: bool) {
+    // 最小化时窗口的位置是屏幕外的填充值，不能拿它覆盖记住的尺寸。
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
     let maximized = window.is_maximized().unwrap_or(false);
     let now = Instant::now();
     let (file, bounds) = {
@@ -162,7 +169,11 @@ pub fn track(window: &WebviewWindow, force: bool) {
         }
         {
             let mut last = tracker.last_write.lock();
-            if !force && last.map(|at| now.duration_since(at) < Duration::from_millis(400)).unwrap_or(false) {
+            if !force
+                && last
+                    .map(|at| now.duration_since(at) < Duration::from_millis(400))
+                    .unwrap_or(false)
+            {
                 return;
             }
             *last = Some(now);

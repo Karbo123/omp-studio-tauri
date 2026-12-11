@@ -6,8 +6,8 @@ use std::io::Read;
 use std::path::Path;
 
 use super::diff::{
-    build_hunk_patch, build_line_patch, diff_of_new_file, looks_binary, split_raw_diff, to_file_diff,
-    LinePatchDirection, RawDiff,
+    build_hunk_patch, build_line_patch, diff_of_new_file, looks_binary, split_raw_diff,
+    to_file_diff, LinePatchDirection, RawDiff,
 };
 use super::exec::{self, failure_message, git, require_repo_root, GitError, DEFAULT_TIMEOUT};
 use super::status::status_at;
@@ -124,13 +124,7 @@ fn read_tracked_diff(
     }
     args.push(entry.path.clone());
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let output = match exec::git_raw(
-        root,
-        &refs,
-        None,
-        DEFAULT_TIMEOUT,
-        GIT_DIFF_MAX_BYTES,
-    ) {
+    let output = match exec::git_raw(root, &refs, None, DEFAULT_TIMEOUT, GIT_DIFF_MAX_BYTES) {
         Ok(output) => output,
         Err(GitError::TooLarge) => return Ok(RawBytes::TooLarge),
         Err(error) => return Err(error.message()),
@@ -196,7 +190,11 @@ pub fn get_file_diff(
         }
         return untracked_diff(&root, &file);
     }
-    let context = if file_context { FILE_CONTEXT } else { HUNK_CONTEXT };
+    let context = if file_context {
+        FILE_CONTEXT
+    } else {
+        HUNK_CONTEXT
+    };
     let raw = read_tracked_diff(&root, &entry, area, context, ignore_whitespace)?;
     match raw {
         RawBytes::TooLarge => Ok(GitFileDiff::TooLarge),
@@ -234,11 +232,15 @@ pub fn unstage_file(cwd: &str, rel: &str) -> Result<(), String> {
     if exec::has_commits(&root)? {
         let mut args = vec!["restore", "--staged", "--"];
         args.extend(paths);
-        git(&root, &args).map(|_| ()).map_err(|error| error.message())
+        git(&root, &args)
+            .map(|_| ())
+            .map_err(|error| error.message())
     } else {
         let mut args = vec!["rm", "--cached", "-q", "--"];
         args.extend(paths);
-        git(&root, &args).map(|_| ()).map_err(|error| error.message())
+        git(&root, &args)
+            .map(|_| ())
+            .map_err(|error| error.message())
     }
 }
 
@@ -316,7 +318,12 @@ pub fn discard_file(cwd: &str, rel: &str) -> Result<(), String> {
 // ───────── hunk 级 ─────────
 
 /// 重新取 diff 并确认第 index 个 hunk 还是界面看到的那个；diff 变过就拒绝，免得改错地方。
-fn load_raw_hunk(root: &str, rel: &str, area: &str, reference: &HunkRef) -> Result<RawDiff, String> {
+fn load_raw_hunk(
+    root: &str,
+    rel: &str,
+    area: &str,
+    reference: &HunkRef,
+) -> Result<RawDiff, String> {
     let file = check_repo_path(root, rel)?;
     let entry = find_entry(root, &file)?;
     if entry.unstaged == Some(super::types::GitChangeKind::Untracked) {
@@ -327,10 +334,15 @@ fn load_raw_hunk(root: &str, rel: &str, area: &str, reference: &HunkRef) -> Resu
     }
     let raw = match read_tracked_diff(root, &entry, area, HUNK_CONTEXT, false)? {
         RawBytes::TooLarge => return Err("the diff is too large for hunk operations".into()),
-        RawBytes::Bytes(bytes) => split_raw_diff(&bytes).ok_or_else(|| "binary files have no hunks".to_string())?,
+        RawBytes::Bytes(bytes) => {
+            split_raw_diff(&bytes).ok_or_else(|| "binary files have no hunks".to_string())?
+        }
     };
     let header = raw.hunks.get(reference.index).and_then(|hunk| {
-        let end = hunk.iter().position(|byte| *byte == b'\n').unwrap_or(hunk.len());
+        let end = hunk
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .unwrap_or(hunk.len());
         Some(String::from_utf8_lossy(&hunk[..end]).into_owned())
     });
     if header.as_deref() != Some(reference.header.as_str()) {
@@ -340,8 +352,14 @@ fn load_raw_hunk(root: &str, rel: &str, area: &str, reference: &HunkRef) -> Resu
 }
 
 fn apply_patch(root: &str, args: &[&str], patch: Vec<u8>) -> Result<(), String> {
-    let output = exec::git_raw(root, args, Some(patch), DEFAULT_TIMEOUT, exec::DEFAULT_STDOUT_CAP)
-        .map_err(|error| error.message())?;
+    let output = exec::git_raw(
+        root,
+        args,
+        Some(patch),
+        DEFAULT_TIMEOUT,
+        exec::DEFAULT_STDOUT_CAP,
+    )
+    .map_err(|error| error.message())?;
     if output.code != 0 {
         return Err(failure_message(&output));
     }
@@ -399,7 +417,13 @@ fn load_lines_patch(
 /// 暂存 hunk 里选中的行（工作区 diff 的子集应用到索引）。
 pub fn stage_lines(cwd: &str, rel: &str, reference: &LinesRef) -> Result<(), String> {
     let root = require_repo_root(cwd)?;
-    let patch = load_lines_patch(&root, rel, "unstaged", reference, LinePatchDirection::Forward)?;
+    let patch = load_lines_patch(
+        &root,
+        rel,
+        "unstaged",
+        reference,
+        LinePatchDirection::Forward,
+    )?;
     apply_patch(
         &root,
         &["apply", "--cached", "--whitespace=nowarn", "-"],
@@ -421,7 +445,13 @@ pub fn unstage_lines(cwd: &str, rel: &str, reference: &LinesRef) -> Result<(), S
 /// 丢弃没暂存的 hunk 里选中的行（工作区 diff 的子集反向应用到工作区）。
 pub fn discard_lines(cwd: &str, rel: &str, reference: &LinesRef) -> Result<(), String> {
     let root = require_repo_root(cwd)?;
-    let patch = load_lines_patch(&root, rel, "unstaged", reference, LinePatchDirection::Reverse)?;
+    let patch = load_lines_patch(
+        &root,
+        rel,
+        "unstaged",
+        reference,
+        LinePatchDirection::Reverse,
+    )?;
     apply_patch(&root, &["apply", "-R", "--whitespace=nowarn", "-"], patch)
 }
 
@@ -450,7 +480,10 @@ mod tests {
             "src 目录/文件 一.txt"
         );
         assert_eq!(normalize_relative("a/../b.txt").unwrap(), "b.txt");
-        assert_eq!(normalize_relative(".GIT/config").unwrap_err(), "path is inside .git");
+        assert_eq!(
+            normalize_relative(".GIT/config").unwrap_err(),
+            "path is inside .git"
+        );
         assert_eq!(normalize_relative("..cache/x").unwrap(), "..cache/x");
     }
 }

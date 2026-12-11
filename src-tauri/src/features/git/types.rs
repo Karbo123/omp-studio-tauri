@@ -121,10 +121,7 @@ pub enum GitMergeResult {
     },
     Blocked {
         reason: MergeBlockedReason,
-        #[serde(
-            rename = "currentBranch",
-            skip_serializing_if = "Option::is_none"
-        )]
+        #[serde(rename = "currentBranch", skip_serializing_if = "Option::is_none")]
         current_branch: Option<Option<String>>,
     },
 }
@@ -156,7 +153,9 @@ pub enum GitCommitMessageResult {
     NothingStaged,
     Cancelled,
     NoModel,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Serialize, Debug)]

@@ -41,7 +41,11 @@ pub fn builtin_text(cmd: &Value) -> Result<String, String> {
         "changelog" => Ok("/changelog".into()),
         "memory" => {
             let op = cmd.get("op").and_then(Value::as_str).unwrap_or_default();
-            if !["view", "stats", "diagnose", "queue", "sync", "clear", "reset", "rebuild"].contains(&op) {
+            if ![
+                "view", "stats", "diagnose", "queue", "sync", "clear", "reset", "rebuild",
+            ]
+            .contains(&op)
+            {
                 return Err(format!("unknown memory op {op}"));
             }
             Ok(format!("/memory {op}"))
@@ -70,7 +74,10 @@ fn mcp_text(cmd: &Value) -> Result<String, String> {
             match spec.get("type").and_then(Value::as_str).unwrap_or_default() {
                 "remote" => {
                     let url = plain_arg(spec.get("url").unwrap_or(&Value::Null), "url")?;
-                    let transport = spec.get("transport").and_then(Value::as_str).unwrap_or_default();
+                    let transport = spec
+                        .get("transport")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
                     if transport != "http" && transport != "sse" {
                         return Err("transport must be http or sse".into());
                     }
@@ -81,7 +88,8 @@ fn mcp_text(cmd: &Value) -> Result<String, String> {
                     Ok(text)
                 }
                 "stdio" => {
-                    let command = quote_arg(spec.get("command").unwrap_or(&Value::Null), "command")?;
+                    let command =
+                        quote_arg(spec.get("command").unwrap_or(&Value::Null), "command")?;
                     let mut text = format!("{head} -- {command}");
                     if let Some(args) = spec.get("args").and_then(Value::as_array) {
                         for arg in args {
@@ -126,8 +134,14 @@ mod tests {
     #[test]
     fn builds_simple_commands() {
         assert_eq!(builtin_text(&json!({"kind":"tools"})).unwrap(), "/tools");
-        assert_eq!(builtin_text(&json!({"kind":"memory","op":"stats"})).unwrap(), "/memory stats");
-        assert_eq!(builtin_text(&json!({"kind":"mcp","op":"list"})).unwrap(), "/mcp list");
+        assert_eq!(
+            builtin_text(&json!({"kind":"memory","op":"stats"})).unwrap(),
+            "/memory stats"
+        );
+        assert_eq!(
+            builtin_text(&json!({"kind":"mcp","op":"list"})).unwrap(),
+            "/mcp list"
+        );
         assert_eq!(
             builtin_text(&json!({"kind":"mcp","op":"remove","name":"x","scope":"user"})).unwrap(),
             "/mcp remove x --scope user"
@@ -157,8 +171,12 @@ mod tests {
     #[test]
     fn rejects_bad_input() {
         assert!(builtin_text(&json!({"kind":"memory","op":"nope"})).is_err());
-        assert!(builtin_text(&json!({"kind":"mcp","op":"remove","name":"a b","scope":"user"})).is_err());
-        assert!(builtin_text(&json!({"kind":"mcp","op":"remove","name":"x","scope":"bad"})).is_err());
+        assert!(
+            builtin_text(&json!({"kind":"mcp","op":"remove","name":"a b","scope":"user"})).is_err()
+        );
+        assert!(
+            builtin_text(&json!({"kind":"mcp","op":"remove","name":"x","scope":"bad"})).is_err()
+        );
         assert_eq!(command_name("/tools x").unwrap(), "tools");
     }
 }

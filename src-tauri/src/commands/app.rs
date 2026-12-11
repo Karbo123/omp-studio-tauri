@@ -4,12 +4,13 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::events::{self, emit_settings};
-use crate::omp;
 use crate::settings::{
     normalize_proxy_url, StudioSettings, FONT_SIZE_STEPS, PROMPT_ENHANCE_CUSTOM_MAX_CHARS,
     PROMPT_ENHANCE_STYLES, THEME_NAMES,
 };
-use crate::shell_state::{CONVERSATION_WIDTH_RANGE, SIDEBAR_FILES_SHARE_RANGE, SIDEBAR_WIDTH_RANGE, TERMINAL_HEIGHT_RANGE};
+use crate::shell_state::{
+    CONVERSATION_WIDTH_RANGE, SIDEBAR_FILES_SHARE_RANGE, SIDEBAR_WIDTH_RANGE, TERMINAL_HEIGHT_RANGE,
+};
 use crate::state::AppState;
 
 use super::arg;
@@ -25,15 +26,16 @@ pub fn platform() -> &'static str {
 }
 
 pub fn app_info(state: &AppState) -> Value {
+    let locale = state.locale();
     json!({
         "version": state.app_version,
         "platform": platform(),
-        "locale": state.locale(),
+        "locale": locale,
         "isPackaged": state.is_packaged,
         "glassSupported": state.glass_supported(),
         "chatsDir": state.paths.chats_dir,
-        "whatsNew": null,
-        "releaseNotes": null,
+        "whatsNew": crate::features::whats_new::whats_new_for_this_launch(&state.paths),
+        "releaseNotes": crate::features::whats_new::studio_release_notes(&state.app_version, &locale),
         "runtime": {
             "tauri": format!("Tauri {}", tauri::VERSION),
             "webview": webview_version(),
@@ -54,7 +56,69 @@ fn update_settings(
 ) -> Result<Value, String> {
     let next = state.settings.update_fields(patch);
     emit_settings(app, &next);
+    // 和 Electron 版 updateSettings 一样：每次设置变化都重新同步系统主题和运行中的 TSP 会话（它们只发有变化的）。
+    apply_appearance(app, state);
     Ok(serde_json::to_value(next).map_err(|error| error.to_string())?)
+}
+
+/// 设置的深浅主题 → 窗口的系统主题（具名主题强制 light/dark，system 跟随系统）+ 运行中 TSP 会话的主题 / 减少动效。
+pub fn apply_appearance(app: &AppHandle, state: &AppState) {
+    let settings = state.settings.get();
+    let system_dark = system_dark(app);
+    let dark = crate::settings::resolved_dark(&settings.theme, system_dark);
+    if let Some(window) = app.get_webview_window("main") {
+        let theme = match settings.theme.as_str() {
+            "system" => None,
+            _ if dark => Some(tauri::Theme::Dark),
+            _ => Some(tauri::Theme::Light),
+        };
+        if let Err(error) = window.set_theme(theme) {
+            log::warn!("setting the window theme failed: {error}");
+        }
+    }
+    if let Some(pool) = state.pool.get() {
+        pool.set_appearance(dark, settings.reduce_motion);
+    }
+}
+
+/// 系统是不是深色：Windows 读注册表（nativeTheme.shouldUseDarkColors 的等价物），其他系统看窗口当前主题。
+fn system_dark(app: &AppHandle) -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        if let Ok(key) = winreg::RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+        {
+            if let Ok(light) = key.get_value::<u32, _>("AppsUseLightTheme") {
+                return light == 0;
+            }
+        }
+    }
+    app.get_webview_window("main")
+        .and_then(|window| window.theme().ok())
+        .map(|theme| theme == tauri::Theme::Dark)
+        .unwrap_or(false)
+}
+
+/// Windows 11 22H2 起的 Acrylic：开着毛玻璃时挂系统材质，关掉时清除（只在支持的构建上做）。
+pub fn apply_glass(app: &AppHandle, state: &AppState) {
+    if !state.glass_supported() {
+        return;
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let effects = if state.settings.get().glass {
+        Some(tauri::utils::config::WindowEffectsConfig {
+            effects: vec![tauri::utils::WindowEffect::Acrylic],
+            ..Default::default()
+        })
+    } else {
+        None
+    };
+    if let Err(error) = window.set_effects(effects) {
+        log::warn!("setting the window effects failed: {error}");
+    }
 }
 
 fn validate_theme(value: &Value) -> Result<String, String> {
@@ -84,10 +148,6 @@ fn validate_one_of(value: &Value, name: &str, allowed: &[&str]) -> Result<String
     }
 }
 
-pub fn get_app_info(state: &AppState) -> Value {
-    app_info(state)
-}
-
 pub fn get_settings(state: &AppState) -> Result<Value, String> {
     serde_json::to_value(state.settings.get()).map_err(|error| error.to_string())
 }
@@ -110,14 +170,20 @@ pub fn set_backdrop(app: &AppHandle, state: &AppState, value: &Value) -> Result<
     update_settings(app, state, |settings| settings.backdrop = backdrop)
 }
 
-pub fn set_backdrop_strength(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+pub fn set_backdrop_strength(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
     let strength = validate_one_of(value, "backdropStrength", &["low", "medium", "high"])?;
     update_settings(app, state, |settings| settings.backdrop_strength = strength)
 }
 
 pub fn set_glass(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
     let glass = arg::boolean(value, "glass")?;
-    update_settings(app, state, |settings| settings.glass = glass)
+    let next = update_settings(app, state, |settings| settings.glass = glass)?;
+    apply_glass(app, state);
+    Ok(next)
 }
 
 pub fn set_font_size(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
@@ -132,41 +198,64 @@ pub fn set_font_size(app: &AppHandle, state: &AppState, value: &Value) -> Result
 pub fn set_proxy(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
     let proxy = match value {
         Value::Null => None,
-        Value::String(text) => Some(
-            normalize_proxy_url(text)
-                .ok_or_else(|| "proxy 必须是 http / https / socks5 地址（不带账号密码和路径）".to_string())?,
-        ),
+        Value::String(text) => Some(normalize_proxy_url(text).ok_or_else(|| {
+            "proxy 必须是 http / https / socks5 地址（不带账号密码和路径）".to_string()
+        })?),
         _ => return Err("proxy 必须是字符串或 null".into()),
     };
     update_settings(app, state, |settings| settings.proxy = proxy)
 }
 
-pub fn set_reduce_motion(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+pub fn set_reduce_motion(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
     let on = arg::boolean(value, "reduceMotion")?;
     update_settings(app, state, |settings| settings.reduce_motion = on)
 }
 
-pub fn set_enter_while_running(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+pub fn set_enter_while_running(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
     let mode = validate_one_of(value, "enterWhileRunning", &["steer", "followUp"])?;
     update_settings(app, state, |settings| settings.enter_while_running = mode)
 }
 
-pub fn set_sound_on_done(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+pub fn set_sound_on_done(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
     let on = arg::boolean(value, "soundOnDone")?;
     update_settings(app, state, |settings| settings.sound_on_done = on)
 }
 
-pub fn set_copy_on_select(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+pub fn set_copy_on_select(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
     let on = arg::boolean(value, "copyOnSelect")?;
     update_settings(app, state, |settings| settings.copy_on_select = on)
 }
 
-pub fn set_tool_heads_only(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+pub fn set_tool_heads_only(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
     let on = arg::boolean(value, "toolHeadsOnly")?;
     update_settings(app, state, |settings| settings.tool_heads_only = on)
 }
 
-pub fn set_group_tool_calls(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+pub fn set_group_tool_calls(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
     let on = arg::boolean(value, "groupToolCalls")?;
     update_settings(app, state, |settings| settings.group_tool_calls = on)
 }
@@ -185,7 +274,11 @@ pub fn set_yolo_confirmed(app: &AppHandle, state: &AppState) -> Result<Value, St
     update_settings(app, state, |settings| settings.yolo_confirmed = true)
 }
 
-pub fn set_prompt_enhance_settings(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+pub fn set_prompt_enhance_settings(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
     let patch = value.as_object().ok_or("promptEnhance 必须是对象")?;
     update_settings(app, state, |settings| {
         let target = &mut settings.prompt_enhance;
@@ -195,7 +288,8 @@ pub fn set_prompt_enhance_settings(app: &AppHandle, state: &AppState, value: &Va
             }
         }
         if let Some(text) = patch.get("customInstruction").and_then(Value::as_str) {
-            target.custom_instruction = text.chars().take(PROMPT_ENHANCE_CUSTOM_MAX_CHARS).collect();
+            target.custom_instruction =
+                text.chars().take(PROMPT_ENHANCE_CUSTOM_MAX_CHARS).collect();
         }
         if let Some(on) = patch.get("includeHistory").and_then(Value::as_bool) {
             target.include_history = on;
@@ -351,10 +445,15 @@ pub fn open_logs_folder(app: &AppHandle, state: &AppState) -> Result<Value, Stri
     Ok(Value::Null)
 }
 
+static WINDOW_REVEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 渲染进程第一帧画完：只有首次显示窗口（重载页面不再抢焦点）。
 pub fn window_ready(app: &AppHandle) -> Result<Value, String> {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.set_focus();
+    if !WINDOW_REVEALED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
     }
     Ok(Value::Null)
 }
@@ -368,34 +467,44 @@ pub fn choose_backdrop_image(app: &AppHandle, state: &AppState) -> Result<Value,
     crate::backdrop::import(app, state, &path)
 }
 
-pub fn get_default_model(state: &AppState) -> Result<Value, String> {
-    let models = crate::features::omp_config::fetch_models::handle_list(state, false)?;
-    let Some(models) = models.as_array() else {
-        return Ok(Value::Null);
-    };
-    if let Ok(data) = state.service.request(state, "get_state", Value::Null) {
-        let model = data.get("model");
-        let provider = model.and_then(|model| model.get("provider")).and_then(Value::as_str);
-        let model_id = model.and_then(|model| model.get("id")).and_then(Value::as_str);
-        if let (Some(provider), Some(model_id)) = (provider, model_id) {
-            if let Some(found) = models.iter().find(|entry| {
-                entry.get("key").and_then(|key| key.get("provider")).and_then(Value::as_str) == Some(provider)
-                    && entry.get("key").and_then(|key| key.get("modelId")).and_then(Value::as_str) == Some(model_id)
-            }) {
-                let thinking = data
-                    .get("configuredThinkingLevel")
-                    .or_else(|| data.get("thinkingLevel"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                return Ok(json!({
-                    "key": found.get("key").cloned().unwrap_or(Value::Null),
-                    "name": found.get("name").cloned().unwrap_or(Value::Null),
-                    "thinkingLevel": thinking,
-                }));
-            }
+/// 新任务实际会用的默认模型：服务进程 `get_state` 读出的当前 model 和 thinkingLevel。
+/// 读不到（omp 没就绪、服务起不来、没有可用模型）一律返回 null；界面按"没有默认模型"处理。
+pub fn get_default_model(state: &AppState) -> Value {
+    if crate::service::service_has_no_model() {
+        return Value::Null;
+    }
+    match read_default_model(state) {
+        Ok(model) => model,
+        Err(error) => {
+            log::warn!("reading the default model failed: {error}");
+            Value::Null
         }
     }
-    Ok(Value::Null)
+}
+
+fn read_default_model(state: &AppState) -> Result<Value, String> {
+    let data = state.service.request(state, "get_state", Value::Null)?;
+    let Some(model) = data.get("model").filter(|model| !model.is_null()) else {
+        return Ok(Value::Null);
+    };
+    let (Some(provider), Some(model_id)) = (
+        model.get("provider").and_then(Value::as_str),
+        model.get("id").and_then(Value::as_str),
+    ) else {
+        return Ok(Value::Null);
+    };
+    // 自动模式下 thinkingLevel 是 omp 这轮挑的档位，configuredThinkingLevel 才是用户的选择（`auto`）；旧 omp 没有这个字段。
+    let thinking = data
+        .get("configuredThinkingLevel")
+        .filter(|value| !value.is_null())
+        .or_else(|| data.get("thinkingLevel"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    Ok(json!({
+        "key": { "provider": provider, "modelId": model_id },
+        "name": model.get("name").cloned().unwrap_or(Value::Null),
+        "thinkingLevel": thinking,
+    }))
 }
 
 pub fn get_model_defaults() -> Value {
@@ -410,21 +519,12 @@ pub fn get_startup_snapshot() -> Value {
     json!({})
 }
 
-pub fn list_empty() -> Value {
-    json!([])
-}
-
-pub fn noop() -> Value {
-    Value::Null
-}
-
-pub fn omp_discover(state: &AppState) -> Value {
-    let _ = state;
-    omp::discover_status()
-}
-
 /// 无边框窗口没有系统三键；渲染进程的遮罩打开时发这个事件，界面里的三键跟着变暗。
-pub fn set_title_bar_theme(app: &AppHandle, theme: &Value, _crossfade: &Value) -> Result<Value, String> {
+pub fn set_title_bar_theme(
+    app: &AppHandle,
+    theme: &Value,
+    _crossfade: &Value,
+) -> Result<Value, String> {
     let name = theme.as_str().unwrap_or("system");
     let value = match name {
         "dark" => Some(tauri::Theme::Dark),
@@ -437,7 +537,11 @@ pub fn set_title_bar_theme(app: &AppHandle, theme: &Value, _crossfade: &Value) -
     Ok(Value::Null)
 }
 
-pub fn set_title_bar_dimmed(app: &AppHandle, dimmed: &Value, fade: &Value) -> Result<Value, String> {
+pub fn set_title_bar_dimmed(
+    app: &AppHandle,
+    dimmed: &Value,
+    fade: &Value,
+) -> Result<Value, String> {
     let dimmed = dimmed.as_bool().ok_or("dimmed must be a boolean")?;
     let fade = fade.as_str().ok_or("fade must be a string")?;
     if !matches!(fade, "scrim" | "palette" | "zoom") {
@@ -468,7 +572,13 @@ pub fn edit_field(app: &AppHandle, command: &Value) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
-pub fn set_show_pre_compaction_history(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
+pub fn set_show_pre_compaction_history(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
     let on = arg::boolean(value, "showPreCompactionHistory")?;
-    update_settings(app, state, |settings| settings.show_pre_compaction_history = on)
+    update_settings(app, state, |settings| {
+        settings.show_pre_compaction_history = on
+    })
 }

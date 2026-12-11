@@ -62,12 +62,8 @@ pub fn extract_json(stdout: &str, what: &str) -> Result<Value, String> {
         ));
     };
     let text = lines[start..].join("\n");
-    serde_json::from_str(&text).map_err(|_| {
-        format!(
-            "Could not read omp {what} output: {}",
-            trim_preview(stdout)
-        )
-    })
+    serde_json::from_str(&text)
+        .map_err(|_| format!("Could not read omp {what} output: {}", trim_preview(stdout)))
 }
 
 /// 输出里的结果句：去掉 `✔` / `✘` 前缀，取第一行有内容的文字；JSON 行跳过。
@@ -87,7 +83,10 @@ pub fn action_message(stdout: &str) -> String {
 }
 
 fn str_or_null(value: Option<&Value>) -> Value {
-    match value.and_then(Value::as_str).filter(|text| !text.is_empty()) {
+    match value
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+    {
         Some(text) => json!(text),
         None => Value::Null,
     }
@@ -506,11 +505,7 @@ pub fn parse_plugin_action(value: &Value) -> Result<PluginAction, String> {
                     "value must be a non-empty single-line string that does not start with '-'",
                 ));
             };
-            if value.is_empty()
-                || value.len() > 2000
-                || control(value)
-                || value.starts_with('-')
-            {
+            if value.is_empty() || value.len() > 2000 || control(value) || value.starts_with('-') {
                 return Err(bad(
                     "value must be a non-empty single-line string that does not start with '-'",
                 ));
@@ -561,9 +556,7 @@ pub fn parse_plugin_action(value: &Value) -> Result<PluginAction, String> {
                 kind: "marketplaceUpdate".into(),
                 ..Default::default()
             }),
-            None => Err(bad(
-                "name must be 1-100 chars of letters, digits, . _ -",
-            )),
+            None => Err(bad("name must be 1-100 chars of letters, digits, . _ -")),
             Some(_) => Ok(PluginAction {
                 kind: "marketplaceUpdate".into(),
                 name: Some(token(record.get("name"), "name")?),
@@ -668,11 +661,7 @@ pub fn plugin_action_args(action: &PluginAction) -> Vec<String> {
             action.name.clone().unwrap_or_default(),
         ],
         "marketplaceUpdate" => match &action.name {
-            None => vec![
-                "plugin".into(),
-                "marketplace".into(),
-                "update".into(),
-            ],
+            None => vec!["plugin".into(), "marketplace".into(), "update".into()],
             Some(name) => vec![
                 "plugin".into(),
                 "marketplace".into(),
@@ -709,17 +698,16 @@ fn run_checked(runner: &OmpRunner, args: Vec<String>) -> Result<String, String> 
     }
     if message.is_empty() {
         let head: Vec<String> = args.iter().take(3).cloned().collect();
-        message = format!(
-            "omp {} exited with code {}",
-            head.join(" "),
-            output.code
-        );
+        message = format!("omp {} exited with code {}", head.join(" "), output.code);
     }
     Err(message)
 }
 
 pub fn list_plugins(runner: &OmpRunner) -> Result<Value, String> {
-    let list = run_checked(runner, vec!["plugin".into(), "list".into(), "--json".into()])?;
+    let list = run_checked(
+        runner,
+        vec!["plugin".into(), "list".into(), "--json".into()],
+    )?;
     let marketplaces = run_checked(
         runner,
         vec!["plugin".into(), "marketplace".into(), "list".into()],
@@ -777,7 +765,11 @@ pub fn parse_plugin_name(value: &Value) -> Result<String, String> {
     plugin_id(Some(value), "plugin")
 }
 
-fn runner_for(state: &AppState, timeout_ms: u64, project: Option<String>) -> Result<OmpRunner, String> {
+fn runner_for(
+    state: &AppState,
+    timeout_ms: u64,
+    project: Option<String>,
+) -> Result<OmpRunner, String> {
     let cwd = match project {
         Some(project) => std::path::PathBuf::from(project),
         None => service_cwd(state)?,
@@ -842,7 +834,10 @@ mod tests {
         assert_eq!(snapshot["npm"][0]["settings"]["n"]["type"], json!("number"));
         assert_eq!(snapshot["marketplace"].as_array().unwrap().len(), 1);
         assert_eq!(
-            snapshot["marketplace"][0]["installs"].as_array().unwrap().len(),
+            snapshot["marketplace"][0]["installs"]
+                .as_array()
+                .unwrap()
+                .len(),
             2
         );
         assert_eq!(snapshot["marketplace"][0]["name"], json!("m"));
@@ -877,28 +872,36 @@ mod tests {
 
     #[test]
     fn validates_actions_and_builds_args() {
-        let action = parse_plugin_action(&json!({"kind": "install", "id": "p@m", "scope": "project"}))
-            .expect("action");
+        let action =
+            parse_plugin_action(&json!({"kind": "install", "id": "p@m", "scope": "project"}))
+                .expect("action");
         assert_eq!(
             plugin_action_args(&action),
             vec!["plugin", "install", "p@m", "--scope", "project", "--json"]
         );
         let action = parse_plugin_action(&json!({"kind": "upgrade", "id": null})).expect("upgrade");
-        assert_eq!(plugin_action_args(&action), vec!["plugin", "upgrade", "--json"]);
-        let action = parse_plugin_action(&json!({"kind": "feature", "id": "p", "feature": "f", "on": true}))
-            .expect("feature");
+        assert_eq!(
+            plugin_action_args(&action),
+            vec!["plugin", "upgrade", "--json"]
+        );
+        let action =
+            parse_plugin_action(&json!({"kind": "feature", "id": "p", "feature": "f", "on": true}))
+                .expect("feature");
         assert_eq!(
             plugin_action_args(&action),
             vec!["plugin", "features", "p", "--enable", "f", "--json"]
         );
-        let action = parse_plugin_action(&json!({"kind": "configSet", "id": "p", "key": "k", "value": "v"}))
-            .expect("config");
+        let action =
+            parse_plugin_action(&json!({"kind": "configSet", "id": "p", "key": "k", "value": "v"}))
+                .expect("config");
         assert_eq!(
             plugin_action_args(&action),
             vec!["plugin", "config", "set", "p", "k", "v"]
         );
-        assert!(parse_plugin_action(&json!({"kind": "configSet", "id": "p", "key": "k", "value": "-1"}))
-            .is_err());
+        assert!(parse_plugin_action(
+            &json!({"kind": "configSet", "id": "p", "key": "k", "value": "-1"})
+        )
+        .is_err());
         assert!(parse_plugin_action(&json!({"kind": "install", "id": "p"})).is_err());
         assert!(parse_plugin_action(&json!({"kind": "nope"})).is_err());
     }
@@ -907,8 +910,10 @@ mod tests {
     fn extracts_messages_and_doctor_checks() {
         assert_eq!(action_message("✔ Installed p\n{\"x\":1}\n"), "Installed p");
         assert_eq!(action_message("{\"enabled\":\"p\"}"), "");
-        let checks = parse_doctor(r#"[{"name":"a","status":"ok","message":"fine"},{"name":"b","status":"weird"}]"#)
-            .expect("doctor");
+        let checks = parse_doctor(
+            r#"[{"name":"a","status":"ok","message":"fine"},{"name":"b","status":"weird"}]"#,
+        )
+        .expect("doctor");
         assert_eq!(checks[0]["status"], json!("ok"));
         assert_eq!(checks[1]["status"], json!("error"));
     }

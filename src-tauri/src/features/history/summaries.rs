@@ -30,7 +30,10 @@ pub fn parse_links(links: &[Value]) -> Vec<SessionLink> {
                     .get("sessionFile")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
-                archived: link.get("archived").and_then(Value::as_bool).unwrap_or(false),
+                archived: link
+                    .get("archived")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 left_session_files: link
                     .get("leftSessionFiles")
                     .and_then(Value::as_array)
@@ -149,7 +152,13 @@ pub fn build_session_summaries(
 mod tests {
     use super::*;
 
-    fn session(id: &str, file: &str, cwd: &str, title: Option<&str>, prompt: Option<&str>) -> IndexedSession {
+    fn session(
+        id: &str,
+        file: &str,
+        cwd: &str,
+        title: Option<&str>,
+        prompt: Option<&str>,
+    ) -> IndexedSession {
         IndexedSession {
             id: id.into(),
             file: file.into(),
@@ -209,7 +218,10 @@ mod tests {
         let only_a = build_session_summaries(&sessions, &projects, &links, Some("pa"), &pins);
         assert_eq!(only_a.len(), 1);
         assert_eq!(only_a[0].id, "s1");
-        assert!(build_session_summaries(&sessions, &projects, &links, Some("missing"), &pins).is_empty());
+        assert!(
+            build_session_summaries(&sessions, &projects, &links, Some("missing"), &pins)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -219,14 +231,12 @@ mod tests {
             session("s2", "C:\\x\\s2.jsonl", "E:\\P", Some("二"), None),
         ];
         let projects = vec![project("pa", "E:\\P")];
-        let links = vec![
-            SessionLink {
-                id: "t1".into(),
-                session_file: Some("C:\\x\\s1.jsonl".into()),
-                archived: true,
-                left_session_files: vec!["C:\\x\\s2.jsonl".into()],
-            },
-        ];
+        let links = vec![SessionLink {
+            id: "t1".into(),
+            session_file: Some("C:\\x\\s1.jsonl".into()),
+            archived: true,
+            left_session_files: vec!["C:\\x\\s2.jsonl".into()],
+        }];
         let result = build_session_summaries(&sessions, &projects, &links, None, &HashSet::new());
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].id, "s1");

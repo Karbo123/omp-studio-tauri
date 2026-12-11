@@ -370,7 +370,10 @@ mod tests {
     #[test]
     fn resolves_defaults_and_drops_unforwardable() {
         let bindings = resolve_omp_keybindings(None);
-        assert_eq!(chords_of(&bindings, "app.thinking.cycle"), vec!["shift+tab"]);
+        assert_eq!(
+            chords_of(&bindings, "app.thinking.cycle"),
+            vec!["shift+tab"]
+        );
         assert_eq!(chords_of(&bindings, "app.retry"), vec!["f5", "alt+r"]);
         // shift+up 不带 Ctrl / Alt，输入框里要用，不转发。
         assert_eq!(chords_of(&bindings, "app.message.dequeue"), vec!["alt+up"]);
@@ -380,7 +383,10 @@ mod tests {
     fn user_overrides_replace_whole_action() {
         let user = json!({"app.thinking.cycle": ["ctrl+alt+t"], "app.retry": []});
         let bindings = resolve_omp_keybindings(Some(&user));
-        assert_eq!(chords_of(&bindings, "app.thinking.cycle"), vec!["ctrl+alt+t"]);
+        assert_eq!(
+            chords_of(&bindings, "app.thinking.cycle"),
+            vec!["ctrl+alt+t"]
+        );
         assert!(chords_of(&bindings, "app.retry").is_empty());
     }
 
@@ -388,7 +394,10 @@ mod tests {
     fn legacy_names_and_invalid_shapes() {
         let user = json!({"cycleThinkingLevel": "ctrl+alt+g", "app.thinking.toggle": 3});
         let bindings = resolve_omp_keybindings(Some(&user));
-        assert_eq!(chords_of(&bindings, "app.thinking.cycle"), vec!["ctrl+alt+g"]);
+        assert_eq!(
+            chords_of(&bindings, "app.thinking.cycle"),
+            vec!["ctrl+alt+g"]
+        );
         assert_eq!(chords_of(&bindings, "app.thinking.toggle"), vec!["ctrl+t"]);
     }
 
@@ -396,7 +405,10 @@ mod tests {
     fn new_name_wins_over_legacy() {
         let user = json!({"app.thinking.cycle": "ctrl+alt+g", "cycleThinkingLevel": "ctrl+alt+h"});
         let bindings = resolve_omp_keybindings(Some(&user));
-        assert_eq!(chords_of(&bindings, "app.thinking.cycle"), vec!["ctrl+alt+g"]);
+        assert_eq!(
+            chords_of(&bindings, "app.thinking.cycle"),
+            vec!["ctrl+alt+g"]
+        );
     }
 
     #[test]

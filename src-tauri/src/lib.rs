@@ -6,40 +6,47 @@ mod composer_files;
 mod drafts;
 mod events;
 mod features;
-mod process;
 mod input_history;
 mod logging;
 mod login;
 mod mcp_reauth;
-mod terminal_login;
 mod omp;
 mod paths;
 mod pet;
 mod previews;
+mod process;
 mod service;
 mod settings;
 mod shell_state;
-mod window_state;
-mod tasks;
-mod tsp;
 mod state;
+mod tasks;
+mod terminal_login;
+mod tsp;
+mod window_state;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
-use tauri::{Manager, WindowEvent};
+use serde_json::{json, Value};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewWindowBuilder};
+use tauri::{AppHandle, Listener, Manager, RunEvent, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
+use url::Url;
 
 use crate::paths::Paths;
 use crate::state::AppState;
 
+const TRAY_ID: &str = "main-tray";
+const TRAY_TASK_LIMIT: usize = 6;
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
+            show_main(app);
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -59,13 +66,21 @@ pub fn run() {
             let state = AppState::new(paths, app.package_info().version.to_string(), is_packaged);
             app.manage(state);
 
-            let state = app.state::<AppState>();
-            if let Some(window) = app.get_webview_window("main") {
+            // tauri.conf.json 里的主窗口是 create:false：这里建，才能挂导航 / 新窗口钩子。
+            let window = create_main_window(app.handle())?;
+            {
+                let state = app.state::<AppState>();
                 let (bounds, maximized) = window_state::load(&window, &state.paths.user_data);
                 window_state::apply(&window, bounds, maximized);
-                let _ = window.set_zoom(state.settings.get().font_size as f64 / crate::settings::DEFAULT_FONT_SIZE as f64);
+                let _ = window.set_zoom(
+                    state.settings.get().font_size as f64
+                        / crate::settings::DEFAULT_FONT_SIZE as f64,
+                );
             }
-            if let Err(error) = crate::features::client_accounts::deploy(&state.paths.omp_agent_dir) {
+            create_tray(app)?;
+            let state = app.state::<AppState>();
+            if let Err(error) = crate::features::client_accounts::deploy(&state.paths.omp_agent_dir)
+            {
                 log::error!("account provider extension: deploy failed: {error}");
             }
             let _ = std::fs::remove_dir_all(state.paths.user_data.join("omp-extensions"));
@@ -77,98 +92,68 @@ pub fn run() {
             let _ = state.pool.set(std::sync::Arc::clone(&pool));
             pool.init();
             let commands_handle = app.handle().clone();
-            state.service.set_commands_listener(std::sync::Arc::new(move |cwd, commands| {
-                let Some(state) = commands_handle.try_state::<AppState>() else {
-                    return;
-                };
-                let Some(pool) = state.pool.get() else {
-                    return;
-                };
-                let key = crate::tasks::pool::path_key_of(&cwd.to_string_lossy());
-                for task in pool.list_tasks() {
-                    let id = task.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
-                    let task_cwd = task.get("cwd").and_then(serde_json::Value::as_str).unwrap_or_default();
-                    if !id.is_empty() && crate::tasks::pool::path_key_of(task_cwd) == key {
-                        crate::events::emit(&commands_handle, "slashCommands", serde_json::json!({
-                            "taskId": id,
-                            "commands": commands,
-                        }));
+            state
+                .service
+                .set_commands_listener(std::sync::Arc::new(move |cwd, commands| {
+                    let Some(state) = commands_handle.try_state::<AppState>() else {
+                        return;
+                    };
+                    let Some(pool) = state.pool.get() else {
+                        return;
+                    };
+                    let key = crate::tasks::pool::path_key_of(&cwd.to_string_lossy());
+                    for task in pool.list_tasks() {
+                        let id = task.get("id").and_then(Value::as_str).unwrap_or_default();
+                        let task_cwd = task.get("cwd").and_then(Value::as_str).unwrap_or_default();
+                        if !id.is_empty() && crate::tasks::pool::path_key_of(task_cwd) == key {
+                            crate::events::emit(
+                                &commands_handle,
+                                "slashCommands",
+                                json!({
+                                    "taskId": id,
+                                    "commands": commands,
+                                }),
+                            );
+                        }
                     }
-                }
-            }));
+                }));
             // 桌面宠物：按 settings.petEnabled 打开透明置顶窗口；之后跟着 settings 事件开关。
             pet::start(app.handle());
             crate::features::native_input::install(app.handle());
             crate::features::update::start(app.handle());
 
-            // omp 发现在后台做，不挡首帧；界面先拿到 discovering，结果到了推 ompStatus。
-            let handle = app.handle().clone();
+            // 设置里的主题 / 减少动效同步到系统窗口和正在跑的任务；毛玻璃在支持的 Windows 构建上挂 Acrylic。
+            commands::app::apply_appearance(app.handle(), &state);
+            commands::app::apply_glass(app.handle(), &state);
+
+            // omp 发现、接管、启动默认值都在 omp_manager 里做；状态经 ompStatus 事件推给界面。
+            crate::features::omp_manager::start(app.handle());
+            // 输入框工具行的默认模型：omp 就绪后读一次再推（和旧启动路径一致；界面之后也会自己问）。
+            let model_handle = app.handle().clone();
             std::thread::spawn(move || {
-                let status = handle
-                    .try_state::<AppState>()
-                    .and_then(|state| crate::features::omp_manager::managed_status(&state))
-                    .unwrap_or_else(omp::discover_status);
-                if let Some(state) = handle.try_state::<AppState>() {
-                    *state.omp.write() = status.clone();
+                let Some(state) = model_handle.try_state::<AppState>() else {
+                    return;
+                };
+                if crate::features::omp_config::wait_omp_ready(&state).is_err() {
+                    return;
                 }
-                log::info!("omp status: {status}");
-                events::emit(&handle, "ompStatus", status);
-                if let Some(state) = handle.try_state::<AppState>() {
-                    crate::features::omp_config::apply_startup_defaults(&state);
-                    if let Ok(model) = commands::app::get_default_model(&state) {
-                        events::emit(&handle, "defaultModel", model);
-                    }
-                }
+                crate::events::emit(
+                    &model_handle,
+                    "defaultModel",
+                    commands::app::get_default_model(&state),
+                );
             });
 
-            // 常驻托盘：关窗口只隐藏；退出走托盘菜单。
-            use tauri::menu::{Menu, MenuItem};
-            use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-            let show_item = MenuItem::with_id(app, "show", "Show omp-studio", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-            let mut tray = TrayIconBuilder::new()
-                .menu(&menu)
-                .tooltip("omp-studio")
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                        }
-                    }
-                    "quit" => {
-                        if let Some(state) = app.try_state::<AppState>() {
-                            state.shutting_down.store(true, Ordering::SeqCst);
-                            if let Some(pool) = state.pool.get() {
-                                pool.shutdown();
-                            }
-                            state.service.close();
-                            state.settings.flush(Duration::from_secs(2));
-                        }
-                        app.exit(0);
-                    }
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        if let Some(window) = tray.app_handle().get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                        }
-                    }
-                });
-            if let Some(icon) = app.default_window_icon().cloned() {
-                tray = tray.icon(icon);
+            // 任务状态变了：托盘提示 / 菜单与任务栏进度跟着刷新（具体任务字段由任务池推）。
+            for event in [
+                "studio:event:taskState",
+                "studio:event:taskRemoved",
+                "studio:event:settings",
+            ] {
+                let handle = app.handle().clone();
+                app.listen(event, move |_| schedule_shell_refresh(&handle));
             }
-            tray.build(app)?;
+            refresh_shell(app.handle());
 
             Ok(())
         })
@@ -185,25 +170,59 @@ pub fn run() {
         .on_window_event(|window, event| {
             match event {
                 WindowEvent::CloseRequested { api, .. } => {
-                    // 常驻托盘：关窗口只隐藏（任务继续跑）；真正的退出走托盘 / 菜单。
+                    let app = window.app_handle();
+                    let shutting_down = app
+                        .try_state::<AppState>()
+                        .is_some_and(|state| state.shutting_down.load(Ordering::SeqCst));
                     if window.label() == "pet" {
                         // 宠物窗口按设置开关，不写主窗口的位置记忆。
                         api.prevent_close();
                         let _ = window.hide();
                         return;
                     }
-                    if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                    // 真正退出时放行（退出链已经把窗口状态写掉）；否则常驻托盘：关窗口只隐藏（任务继续跑）。
+                    if shutting_down {
+                        return;
+                    }
+                    if let Some(webview) = app.get_webview_window(window.label()) {
                         window_state::track(&webview, true);
                     }
                     api.prevent_close();
                     let _ = window.hide();
+                    if window.label() == "main" {
+                        announce_tray(app);
+                    }
                 }
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                     // window-state.json 只记主窗口；宠物的位置在 pet.json。
                     if window.label() == "main" {
-                        if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                        if let Some(webview) =
+                            window.app_handle().get_webview_window(window.label())
+                        {
                             window_state::track(&webview, false);
                         }
+                    }
+                }
+                WindowEvent::ThemeChanged(theme) => {
+                    if window.label() != "main" {
+                        return;
+                    }
+                    if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        let settings = state.settings.get();
+                        // 具名主题不跟系统；跟随系统时才把新的深浅推给运行中的 TSP 会话。
+                        if settings.theme == "system" {
+                            if let Some(pool) = state.pool.get() {
+                                pool.set_appearance(
+                                    *theme == tauri::Theme::Dark,
+                                    settings.reduce_motion,
+                                );
+                            }
+                        }
+                    }
+                }
+                WindowEvent::Destroyed => {
+                    if window.label() == "main" {
+                        release_previews(window.app_handle());
                     }
                 }
                 _ => {}
@@ -212,12 +231,459 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building omp-studio")
         .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                if let Some(state) = app.try_state::<AppState>() {
-                    state.shutting_down.store(true, Ordering::SeqCst);
-                    state.service.close();
-                    state.settings.flush(Duration::from_secs(2));
+            if let RunEvent::ExitRequested { api, .. } = event {
+                // 第一次退出请求拦下来跑完退出链（关 omp 子进程、写设置和窗口状态），
+                // 之后退出链自己调 app.exit(0)，这次的 ExitRequested 直接放行。
+                if SHUTDOWN_FINISHED.load(Ordering::SeqCst) {
+                    return;
                 }
+                api.prevent_exit();
+                begin_shutdown(app);
             }
         });
+}
+
+/// 主窗口：从 tauri.conf.json 的配置建，挂上导航 / 新窗口钩子（和 Electron 版 will-navigate / setWindowOpenHandler 一致）。
+fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .cloned()
+        .expect("tauri.conf.json is missing the main window");
+    let nav_app = app.clone();
+    let new_window_app = app.clone();
+    let load_app = app.clone();
+    WebviewWindowBuilder::from_config(app, &config)?
+        .on_navigation(move |url| {
+            if is_app_url(&nav_app, url) {
+                return true;
+            }
+            if is_web_url(url) {
+                open_external_url(&nav_app, url);
+            }
+            false
+        })
+        .on_new_window(move |url, _features| {
+            if is_web_url(&url) {
+                open_external_url(&new_window_app, &url);
+            }
+            NewWindowResponse::Deny
+        })
+        .on_page_load(move |_window, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                release_previews(&load_app);
+            }
+        })
+        .build()
+}
+
+/// 应用自己的页面：打包后是 tauri://localhost（Windows 也认 http://tauri.localhost），开发时认 dev server 的源。
+fn is_app_url(app: &AppHandle, url: &Url) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" if url.host_str() == Some("tauri.localhost") => true,
+        _ => app
+            .config()
+            .build
+            .dev_url
+            .as_ref()
+            .is_some_and(|dev| url.origin() == dev.origin()),
+    }
+}
+
+fn is_web_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+fn open_external_url(app: &AppHandle, url: &Url) {
+    if let Err(error) = app.opener().open_url(url.as_str(), None::<&str>) {
+        log::warn!("opening {url} in the browser failed: {error}");
+    }
+}
+
+fn release_previews(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.previews.release_all();
+    }
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+// ---------- 托盘 ----------
+
+struct TrayCounts {
+    running: usize,
+    waiting: usize,
+}
+
+fn tray_counts(tasks: &[Value]) -> TrayCounts {
+    let mut counts = TrayCounts {
+        running: 0,
+        waiting: 0,
+    };
+    for task in tasks {
+        match task.get("status").and_then(Value::as_str) {
+            Some("running") | Some("starting") => counts.running += 1,
+            Some("needs_you") => counts.waiting += 1,
+            _ => {}
+        }
+    }
+    counts
+}
+
+fn task_title(task: &Value, zh: bool) -> String {
+    let title = task
+        .get("title")
+        .and_then(Value::as_str)
+        .map(crate::tsp::document::strip_icon_glyphs)
+        .unwrap_or_default();
+    let title = if title.is_empty() {
+        if zh {
+            "新任务".to_string()
+        } else {
+            "New task".to_string()
+        }
+    } else {
+        title
+    };
+    // 菜单标签里的 & 是快捷键标记，任务标题里的要转义。
+    title.replace('&', "&&")
+}
+
+fn create_tray(app: &mut tauri::App) -> tauri::Result<()> {
+    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("omp-studio")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray-open" => show_main(app),
+            "tray-quit" => begin_shutdown(app),
+            id if id.starts_with("tray-task:") => {
+                show_main(app);
+                crate::events::emit(app, "focusTask", json!(&id["tray-task:".len()..]));
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray = tray.icon(icon);
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+static TRAY_SIGNATURE: Mutex<String> = Mutex::new(String::new());
+
+fn refresh_tray(app: &AppHandle) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let locale = state.locale();
+    let zh = locale == "zh-CN";
+    let tasks = state
+        .pool
+        .get()
+        .map(|pool| pool.list_tasks())
+        .unwrap_or_default();
+    let counts = tray_counts(&tasks);
+    let name = "omp-studio";
+    let tooltip = if counts.running == 0 && counts.waiting == 0 {
+        name.to_string()
+    } else if zh {
+        format!(
+            "{name} · {} 个运行中，{} 个等你确认",
+            counts.running, counts.waiting
+        )
+    } else {
+        format!(
+            "{name} · {} running, {} waiting for you",
+            counts.running, counts.waiting
+        )
+    };
+    let busy: Vec<&Value> = tasks
+        .iter()
+        .filter(|task| {
+            matches!(
+                task.get("status").and_then(Value::as_str),
+                Some("running") | Some("starting") | Some("needs_you")
+            )
+        })
+        .take(TRAY_TASK_LIMIT)
+        .collect();
+    let summary = if busy.is_empty() {
+        if zh {
+            "没有任务在运行".to_string()
+        } else {
+            "No tasks running".to_string()
+        }
+    } else if zh {
+        format!("{} 个运行中，{} 个等你确认", counts.running, counts.waiting)
+    } else {
+        format!(
+            "{} running, {} waiting for you",
+            counts.running, counts.waiting
+        )
+    };
+    let open_label = if zh {
+        "打开 omp-studio"
+    } else {
+        "Open omp-studio"
+    };
+    let quit_label = if zh { "退出" } else { "Quit" };
+    let mut labels: Vec<String> = vec![open_label.to_string(), summary.clone()];
+    let mut task_labels: Vec<(String, String)> = Vec::new();
+    for task in &busy {
+        let id = task.get("id").and_then(Value::as_str).unwrap_or_default();
+        if id.is_empty() {
+            continue;
+        }
+        let waiting = task.get("status").and_then(Value::as_str) == Some("needs_you");
+        let label = match (zh, waiting) {
+            (true, true) => format!("等你确认 · {}", task_title(task, true)),
+            (true, false) => format!("运行中 · {}", task_title(task, true)),
+            (false, true) => format!("Waiting for you · {}", task_title(task, false)),
+            (false, false) => format!("Running · {}", task_title(task, false)),
+        };
+        task_labels.push((id.to_string(), label));
+        labels.push(
+            task_labels
+                .last()
+                .map(|(_, label)| label.clone())
+                .unwrap_or_default(),
+        );
+    }
+    labels.push(quit_label.to_string());
+    let signature = format!("{tooltip}\n{}", labels.join("\n"));
+    {
+        let mut last = TRAY_SIGNATURE
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if *last == signature {
+            return;
+        }
+        *last = signature;
+    }
+    let build = || -> Result<Menu<tauri::Wry>, String> {
+        let open = MenuItem::with_id(app, "tray-open", open_label, true, None::<&str>)
+            .map_err(|error| error.to_string())?;
+        let separator = PredefinedMenuItem::separator(app).map_err(|error| error.to_string())?;
+        let summary_item = MenuItem::with_id(app, "tray-summary", &summary, false, None::<&str>)
+            .map_err(|error| error.to_string())?;
+        let mut task_items = Vec::new();
+        for (id, label) in &task_labels {
+            task_items.push(
+                MenuItem::with_id(app, format!("tray-task:{id}"), label, true, None::<&str>)
+                    .map_err(|error| error.to_string())?,
+            );
+        }
+        let separator2 = PredefinedMenuItem::separator(app).map_err(|error| error.to_string())?;
+        let quit = MenuItem::with_id(app, "tray-quit", quit_label, true, None::<&str>)
+            .map_err(|error| error.to_string())?;
+        let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
+            vec![&open, &separator, &summary_item];
+        for item in &task_items {
+            items.push(item);
+        }
+        items.push(&separator2);
+        items.push(&quit);
+        Menu::with_items(app, &items).map_err(|error| error.to_string())
+    };
+    match build() {
+        Ok(menu) => {
+            if let Err(error) = tray.set_menu(Some(menu)) {
+                log::warn!("setting the tray menu failed: {error}");
+            }
+            if let Err(error) = tray.set_tooltip(Some(tooltip)) {
+                log::warn!("setting the tray tooltip failed: {error}");
+            }
+        }
+        Err(error) => log::warn!("building the tray menu failed: {error}"),
+    }
+}
+
+// ---------- 任务栏进度 ----------
+
+static TASKBAR_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn refresh_taskbar(app: &AppHandle) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let running = app
+        .try_state::<AppState>()
+        .and_then(|state| state.pool.get().map(|pool| pool.list_tasks()))
+        .is_some_and(|tasks| {
+            tasks
+                .iter()
+                .any(|task| task.get("status").and_then(Value::as_str) == Some("running"))
+        });
+    if running == TASKBAR_RUNNING.load(Ordering::SeqCst) {
+        return;
+    }
+    TASKBAR_RUNNING.store(running, Ordering::SeqCst);
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let status = if running {
+        tauri::window::ProgressBarStatus::Indeterminate
+    } else {
+        tauri::window::ProgressBarStatus::None
+    };
+    let _ = window.set_progress_bar(tauri::window::ProgressBarState {
+        status: Some(status),
+        progress: None,
+    });
+}
+
+static SHELL_REFRESH_RUNNING: AtomicBool = AtomicBool::new(false);
+static SHELL_REFRESH_DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// 任务状态 / 设置事件 → 托盘和任务栏刷新。放到单独的线程里做：发事件的一方可能还握着任务表的锁。
+fn schedule_shell_refresh(app: &AppHandle) {
+    SHELL_REFRESH_DIRTY.store(true, Ordering::SeqCst);
+    if SHELL_REFRESH_RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        loop {
+            if !SHELL_REFRESH_DIRTY.swap(false, Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            refresh_shell(&handle);
+        }
+        SHELL_REFRESH_RUNNING.store(false, Ordering::SeqCst);
+        if SHELL_REFRESH_DIRTY.load(Ordering::SeqCst) {
+            schedule_shell_refresh(&handle);
+        }
+    });
+}
+
+fn refresh_shell(app: &AppHandle) {
+    refresh_tray(app);
+    refresh_taskbar(app);
+}
+
+// ---------- 关窗口提示 ----------
+
+/// 第一次关窗口（隐藏到托盘）时提示一次；之后不再打扰（window-state.json 的 trayNoticeShown 记住）。
+fn announce_tray(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if tray_notice_shown(&state.paths.user_data) {
+        return;
+    }
+    mark_tray_notice_shown(&state.paths.user_data);
+    let zh = state.locale() == "zh-CN";
+    let (title, body) = tray_notice_text(zh);
+    if let Err(error) = app.notification().builder().title(title).body(body).show() {
+        log::warn!("showing the tray notice failed: {error}");
+    }
+}
+
+fn tray_notice_text(zh: bool) -> (&'static str, &'static str) {
+    if cfg!(target_os = "macos") {
+        return if zh {
+            (
+                "omp-studio 仍在菜单栏运行",
+                "关闭窗口不会中止任务。要退出，请按 ⌘Q，或点菜单栏图标选择“退出”。",
+            )
+        } else {
+            ("omp-studio is still running in the menu bar", "Closing the window does not stop your tasks. To quit, press ⌘Q or use the menu bar icon and choose “Quit”.")
+        };
+    }
+    if cfg!(target_os = "linux") {
+        return if zh {
+            ("omp-studio 仍在后台运行", "关闭窗口不会中止任务。要退出，请按 Ctrl+Q，或在托盘图标的菜单里选择“退出”。再次打开 omp-studio 即可找回窗口。")
+        } else {
+            ("omp-studio is still running in the background", "Closing the window does not stop your tasks. To quit, press Ctrl+Q or choose “Quit” from the tray icon. Open omp-studio again to bring the window back.")
+        };
+    }
+    if zh {
+        (
+            "omp-studio 仍在托盘运行",
+            "关闭窗口不会中止任务。要退出，请右键托盘图标，选择“退出”。",
+        )
+    } else {
+        ("omp-studio is still running in the tray", "Closing the window does not stop your tasks. To quit, right-click the tray icon and choose “Quit”.")
+    }
+}
+
+fn tray_notice_shown(user_data: &std::path::Path) -> bool {
+    settings::read_json_file(&user_data.join("window-state.json"))
+        .and_then(|value| value.get("trayNoticeShown").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+fn mark_tray_notice_shown(user_data: &std::path::Path) {
+    let file = user_data.join("window-state.json");
+    let mut value = settings::read_json_file(&file).unwrap_or_else(|| json!({}));
+    let Some(record) = value.as_object_mut() else {
+        return;
+    };
+    record.insert("trayNoticeShown".into(), json!(true));
+    if let Err(error) = settings::write_json_atomic(&file, &value) {
+        log::warn!("saving window-state.json failed: {error}");
+    }
+}
+
+// ---------- 退出 ----------
+
+static SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN_FINISHED: AtomicBool = AtomicBool::new(false);
+
+/// 唯一的退出入口（托盘点退出 / 系统退出）：只跑一遍收尾，再 app.exit(0)。
+fn begin_shutdown(app: &AppHandle) {
+    if SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        run_shutdown(&handle);
+        SHUTDOWN_FINISHED.store(true, Ordering::SeqCst);
+        handle.exit(0);
+    });
+}
+
+fn run_shutdown(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    state.shutting_down.store(true, Ordering::SeqCst);
+    if let Some(pool) = state.pool.get() {
+        pool.shutdown();
+    }
+    crate::features::browser::close_all();
+    crate::mcp_reauth::cancel(&state);
+    crate::features::prompt_enhance::cancel_all(&state);
+    pet::shutdown(app);
+    crate::terminal_login::cancel_terminal_login(&state);
+    state.service.close();
+    if let Some(window) = app.get_webview_window("main") {
+        // 没有单独的 flush：强制写一次窗口状态就是退出前的落盘。
+        window_state::track(&window, true);
+    }
+    state.previews.release_all();
+    state.settings.flush(Duration::from_secs(2));
 }

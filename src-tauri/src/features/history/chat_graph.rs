@@ -11,12 +11,15 @@ use serde_json::{json, Value};
 use crate::tasks::registry::path_key;
 
 use super::index::IndexedSession;
-use super::session_tree::{build_tree_from_entries, read_session_entries, LeafOverride, SessionEntry, SessionTreeNode};
+use super::session_tree::{
+    build_tree_from_entries, read_session_entries, LeafOverride, SessionEntry, SessionTreeNode,
+};
 use super::summaries::SessionLink;
 
 fn session_started_at(file: &str) -> Option<i64> {
     let name = Path::new(file).file_name()?.to_str()?;
-    let pattern = regex::Regex::new(r"(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z").ok()?;
+    let pattern =
+        regex::Regex::new(r"(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z").ok()?;
     let captures = pattern.captures(name)?;
     let text = format!(
         "{}T{}:{}:{}.{}Z",
@@ -43,7 +46,10 @@ fn has_assistant_reply(
     children_by_parent: &HashMap<String, Vec<String>>,
     raw_by_id: &HashMap<String, serde_json::Map<String, Value>>,
 ) -> bool {
-    let mut stack: Vec<String> = children_by_parent.get(start_id).cloned().unwrap_or_default();
+    let mut stack: Vec<String> = children_by_parent
+        .get(start_id)
+        .cloned()
+        .unwrap_or_default();
     let mut seen: HashSet<String> = HashSet::new();
     while let Some(id) = stack.pop() {
         if !seen.insert(id.clone()) {
@@ -218,16 +224,17 @@ pub fn build_project_chat_graph(
     let mut nodes: Vec<Value> = Vec::new();
     let mut edges: Vec<Value> = Vec::new();
     let mut edge_keys: HashSet<String> = HashSet::new();
-    let mut add_edge = |source: String, target: String, cross_session: bool, edges: &mut Vec<Value>| {
-        let key = format!("{source}>{target}");
-        if edge_keys.insert(key) {
-            edges.push(json!({
-                "source": source,
-                "target": target,
-                "crossSession": cross_session,
-            }));
-        }
-    };
+    let mut add_edge =
+        |source: String, target: String, cross_session: bool, edges: &mut Vec<Value>| {
+            let key = format!("{source}>{target}");
+            if edge_keys.insert(key) {
+                edges.push(json!({
+                    "source": source,
+                    "target": target,
+                    "crossSession": cross_session,
+                }));
+            }
+        };
 
     for entry in &built {
         let cross_from = fork_source(entry);
@@ -276,7 +283,9 @@ pub fn build_project_chat_graph(
                 );
             }
             let cross_session_from = match (&cross_from, first_user) {
-                (Some(from), Some(first)) if message.kind == "user" && message.entry_id == first.entry_id => {
+                (Some(from), Some(first))
+                    if message.kind == "user" && message.entry_id == first.entry_id =>
+                {
                     Some(from.clone())
                 }
                 _ => None,
@@ -353,7 +362,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("omp-studio-graph-{}", uuid::Uuid::new_v4()));
         let bucket = dir.join("sessions").join("bucket");
         std::fs::create_dir_all(&bucket).unwrap();
-        std::fs::write(bucket.join("2026-10-21T18-14-31-448Z_parent.jsonl"), BRANCHED).unwrap();
+        std::fs::write(
+            bucket.join("2026-10-21T18-14-31-448Z_parent.jsonl"),
+            BRANCHED,
+        )
+        .unwrap();
         let child = format!(
             "{}{}{}",
             "{\"type\":\"session\",\"version\":3,\"id\":\"child\",\"timestamp\":\"2026-10-22T00:00:00.000Z\",\"cwd\":\"C:/work/project\",\"parentSession\":\"01a15fac-0518-70e8-83a4-c77fcf32657b\"}\n",
@@ -364,7 +377,8 @@ mod tests {
 
         let scan = scan_sessions(&dir.join("sessions"));
         assert_eq!(scan.sessions.len(), 2);
-        let graph = build_project_chat_graph("c:/WORK/project", &scan.sessions, &[], &HashMap::new());
+        let graph =
+            build_project_chat_graph("c:/WORK/project", &scan.sessions, &[], &HashMap::new());
         assert_eq!(graph["skippedSessions"], 0);
         assert_eq!(graph["sessions"].as_array().unwrap().len(), 2);
         assert_eq!(graph["nodes"].as_array().unwrap().len(), 8);
@@ -376,7 +390,10 @@ mod tests {
             .find(|session| session["id"] == "01a15fac-0518-70e8-83a4-c77fcf32657b")
             .unwrap();
         assert_eq!(parent["parentId"], Value::Null);
-        let child = sessions.iter().find(|session| session["id"] == "child").unwrap();
+        let child = sessions
+            .iter()
+            .find(|session| session["id"] == "child")
+            .unwrap();
         assert_eq!(child["parentId"], "01a15fac-0518-70e8-83a4-c77fcf32657b");
         assert_eq!(child["startedAt"], 1792627200000i64);
 
@@ -401,7 +418,10 @@ mod tests {
             .iter()
             .find(|edge| edge["crossSession"] == true)
             .unwrap();
-        assert_eq!(cross["source"], "01a15fac-0518-70e8-83a4-c77fcf32657b:47b8e31d");
+        assert_eq!(
+            cross["source"],
+            "01a15fac-0518-70e8-83a4-c77fcf32657b:47b8e31d"
+        );
         assert_eq!(cross["target"], "child:c1");
         std::fs::remove_dir_all(dir).ok();
     }

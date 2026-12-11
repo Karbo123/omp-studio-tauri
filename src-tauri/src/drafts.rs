@@ -24,7 +24,10 @@ impl DraftStore {
     }
 
     fn load(&self) -> Result<BTreeMap<String, String>, String> {
-        let mut guard = self.cache.lock().map_err(|_| "drafts lock poisoned".to_string())?;
+        let mut guard = self
+            .cache
+            .lock()
+            .map_err(|_| "drafts lock poisoned".to_string())?;
         if let Some(cache) = guard.as_ref() {
             return Ok(cache.clone());
         }

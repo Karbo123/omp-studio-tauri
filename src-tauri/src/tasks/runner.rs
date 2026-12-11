@@ -1,23 +1,39 @@
 // TSP 任务的运行时：一个任务 = 一个项目目录 + 一个 omp 会话 + （存活时）一个伪终端里的交互式 omp（TspSession）。
 // 状态来自 omp 发来的节点树和 OSC 7501；状态机是 machine.rs。和 Electron 版 src/main/tasks/tsp-runner.ts 对齐。
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
+use crate::features::history::session_tree::{AnswerTarget, LeafOverride};
 use crate::tsp::commands::{TspCommands, TspCommandsHost};
-use crate::tsp::composer::{agent_hub_open, live_screen_open, ComposerInfo};
+use crate::tsp::composer::{
+    catalog_thinking_levels, clear_editor_event, find_composer_editor_any, find_message_target,
+    foreign_editor_text, merge_composer_info, to_task_thinking_level, ComposerEditor, ComposerInfo,
+    MessageTarget, TSP_COMPOSER_UNAVAILABLE,
+};
 use crate::tsp::document::{DocBlob, DocumentSnapshot, TspDocument};
+use crate::tsp::goal::{GoalCompletionTracker, GOAL_COMPLETE_SETTLE_MS};
+use crate::tsp::image_paste::{
+    append_editor_event, editor_draft, image_paste_keys, image_paste_parts, remove_staged_images,
+    staged_images_root, ImagePart,
+};
 use crate::tsp::run_status::{apply_run_status, begin_run, observe_gate, turn_result, RunSignal};
-use crate::tsp::session::{LaunchSpec, TspSession, TspSessionBatch, TspSessionCallbacks, TspSessionExit, TspSessionOptions};
-use crate::tsp::task_status::{derive_task_status, has_running_work, resolve_task_status, TspStatusInfo, WaitKind};
+use crate::tsp::session::{
+    LaunchSpec, TspSession, TspSessionBatch, TspSessionCallbacks, TspSessionExit, TspSessionOptions,
+};
+use crate::tsp::session_files::{hold_session_file, read_session_snapshot, SessionFileHold};
+use crate::tsp::subagent_revival::SubagentRevivalWatch;
+use crate::tsp::task_status::{
+    derive_task_status, has_running_work, resolve_task_status, TspStatusInfo, WaitKind,
+};
 
 use super::machine::{transition, MachineInput, MachineState};
-use super::registry::{path_key, Project, TaskRecord};
+use super::registry::{path_key, Project, TaskPersistError, TaskRecord};
 
 pub const TSP_ASK_DIALOG_ID: &str = "tsp-ask";
 pub const TSP_APPROVAL_DIALOG_ID: &str = "tsp-approval";
@@ -27,6 +43,221 @@ pub const TSP_SCREEN_OPEN: &str =
     "screen_open: an omp panel (such as the Agent Hub) is open; close it before sending";
 const INITIAL_COLS: u16 = 100;
 const COMPOSER_TIMEOUT_MS: u64 = 30_000;
+/// 一次输入框确认（填字、挂图、提交、清空）的上限。
+const CONFIRM_TIMEOUT_MS: u64 = 5_000;
+/// 取回 omp 输入框里的草稿（读文字/图片 → `edit` 清空 → 等清空确认）的上限。
+const TAKE_EDITOR_TIMEOUT_MS: u64 = 3_000;
+/// 按 Esc 后 omp 把排队消息写回自己输入框的上限。
+const QUEUE_RESTORE_MS: u64 = 3_000;
+/// 最近的终端标题留几条（PR 号只从 omp 自己的标题里取）。
+const TERMINAL_TITLES_KEPT: usize = 8;
+
+/// 新任务默认值（omp 对这个项目的 `modelRoles.default` / `defaultThinkingLevel`）：任务记录没指定模型时显示。
+#[derive(Clone, Debug, Default)]
+pub struct NewTaskDefaults {
+    pub model: Option<String>,
+    pub thinking_level: Option<String>,
+    /// omp 自己选的默认模型（`modelRoles.default` 没设置时兜底）。
+    pub omp_default: Option<Value>,
+}
+
+/// 会话标题：首条用户消息的第一行，超过 60 个字符时截到 59 个加 `…`。
+pub(crate) fn title_from_prompt(text: &str) -> String {
+    let first_line = text
+        .split(['\r', '\n'])
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .trim();
+    let chars: Vec<char> = first_line.chars().collect();
+    if chars.len() > 60 {
+        format!("{}…", chars[..59].iter().collect::<String>().trim_end())
+    } else {
+        chars.into_iter().collect()
+    }
+}
+
+/// Windows 控制台标题（`Administrator: C:\…\cmd.exe`、`Windows PowerShell`）：omp 跑工具时起的进程改的，不是任务标题。
+pub(crate) fn looks_like_console_title(title: &str) -> bool {
+    let title = title.trim();
+    let rest = match title.split_once(": ") {
+        Some((prefix, rest))
+            if !prefix.is_empty() && prefix.len() <= 32 && !prefix.contains(['\\', '/']) =>
+        {
+            rest
+        }
+        _ => title,
+    };
+    if rest.eq_ignore_ascii_case("Windows PowerShell") {
+        return true;
+    }
+    let Some((path, _command)) = rest.split_once(" - ") else {
+        return is_console_executable(rest);
+    };
+    is_console_executable(path)
+}
+
+fn is_console_executable(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".exe", ".com", ".cmd", ".bat"]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+        && (path.chars().nth(1) == Some(':'))
+}
+
+/// 从弱到强的思考档位（`off`/`auto` 不是 effort）。
+const EFFORT_ORDER: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+fn clamp_thinking_level(level: &str, levels: &[String]) -> Option<String> {
+    if levels.iter().any(|candidate| candidate == level) {
+        return Some(level.to_string());
+    }
+    let rank = |value: &str| EFFORT_ORDER.iter().position(|effort| *effort == value);
+    let from = rank(level)?;
+    let mut best: Option<(usize, usize)> = None;
+    for candidate in levels {
+        let Some(at) = rank(candidate) else {
+            continue;
+        };
+        let distance = at.abs_diff(from);
+        let replace = match best {
+            None => true,
+            Some((best_distance, best_at)) => {
+                distance < best_distance || (distance == best_distance && at < best_at)
+            }
+        };
+        if replace {
+            best = Some((distance, at));
+        }
+    }
+    best.and_then(|(_, at)| EFFORT_ORDER.get(at).map(|effort| (*effort).to_string()))
+}
+
+/// 新任务默认值 → 目录里的模型和实际会被 omp 采用的思考档位。
+pub fn resolve_new_task_defaults(
+    defaults: &NewTaskDefaults,
+    catalog: &[Value],
+) -> (Option<Value>, Option<String>) {
+    let matches_role = |model: &Value, role: &str| -> bool {
+        let Some(key) = model.get("key") else {
+            return false;
+        };
+        let provider = key
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let model_id = key
+            .get("modelId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let id = format!("{provider}/{model_id}");
+        role == id || role.starts_with(&format!("{id}:"))
+    };
+    let bare_match = |role: &str| -> Option<Value> {
+        let wanted = role.split(':').next().unwrap_or(role).to_ascii_lowercase();
+        let hits: Vec<&Value> = catalog
+            .iter()
+            .filter(|model| {
+                model
+                    .get("key")
+                    .and_then(|key| key.get("modelId"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|model_id| model_id.to_ascii_lowercase() == wanted)
+            })
+            .collect();
+        (hits.len() == 1).then(|| hits[0].clone())
+    };
+    let model = match defaults.model.as_deref() {
+        Some(role) => catalog
+            .iter()
+            .find(|model| matches_role(model, role))
+            .cloned()
+            .or_else(|| bare_match(role)),
+        None => defaults.omp_default.as_ref().and_then(|omp| {
+            let key = omp.get("key")?;
+            let provider = key.get("provider").and_then(Value::as_str)?;
+            let model_id = key.get("modelId").and_then(Value::as_str)?;
+            catalog
+                .iter()
+                .find(|model| matches_role(model, &format!("{provider}/{model_id}")))
+                .cloned()
+        }),
+    };
+    let Some(model) = model else {
+        let configured = defaults
+            .thinking_level
+            .as_deref()
+            .filter(|level| *level != "off")
+            .and_then(|level| to_task_thinking_level(Some(level)))
+            .map(str::to_string)
+            .or_else(|| {
+                defaults
+                    .omp_default
+                    .as_ref()
+                    .and_then(|omp| omp.get("thinkingLevel"))
+                    .and_then(Value::as_str)
+                    .and_then(|level| to_task_thinking_level(Some(level)))
+                    .map(str::to_string)
+            });
+        return (None, configured);
+    };
+    let mut levels = vec!["auto".to_string()];
+    if let Some(efforts) = model.get("thinkingEfforts").and_then(Value::as_array) {
+        levels.extend(efforts.iter().filter_map(Value::as_str).map(str::to_string));
+    } else {
+        levels.extend(EFFORT_ORDER.iter().map(|effort| (*effort).to_string()));
+    }
+    let configured = defaults
+        .thinking_level
+        .as_deref()
+        .filter(|level| *level != "off")
+        .and_then(|level| to_task_thinking_level(Some(level)))
+        .map(str::to_string)
+        .or_else(|| {
+            defaults
+                .omp_default
+                .as_ref()
+                .and_then(|omp| omp.get("thinkingLevel"))
+                .and_then(Value::as_str)
+                .and_then(|level| to_task_thinking_level(Some(level)))
+                .map(str::to_string)
+        });
+    let thinking_level = configured.and_then(|level| clamp_thinking_level(&level, &levels));
+    (Some(model), thinking_level)
+}
+
+/// `leftSessionFiles`：`to` 本身不算（撤销回溯回到了它），`left` 是这次留下的；没变化为 None。
+fn next_left_session_files(
+    current: Option<&[String]>,
+    to: &str,
+    left: Option<&str>,
+) -> Option<Vec<String>> {
+    let base = current.unwrap_or_default();
+    let to_key = path_key(to);
+    let mut next: Vec<String> = base
+        .iter()
+        .filter(|file| path_key(file) != to_key)
+        .cloned()
+        .collect();
+    if let Some(left) = left {
+        if !next.iter().any(|file| path_key(file) == path_key(left)) {
+            next.push(left.to_string());
+        }
+    }
+    if next.len() == base.len() && next.iter().zip(base).all(|(a, b)| a == b) {
+        None
+    } else {
+        Some(next)
+    }
+}
+
+/// 自己占着 omp 输入框（或正在取走文字）的标记；drop 时释放，失败路径也不会漏。
+struct EditorClaim<'a>(&'a AtomicUsize);
+
+impl Drop for EditorClaim<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// `to` 的父会话是 `from`，或反过来：omp 19.2 回溯 / 撤销回溯换文件。
 fn is_rewind_switch(from: &str, to: &str) -> bool {
@@ -38,8 +269,9 @@ fn is_rewind_switch(from: &str, to: &str) -> bool {
     let (Some(from_header), Some(to_header)) = (header(from), header(to)) else {
         return false;
     };
-    let parent_is =
-        |parent: Option<&str>, file: &str| parent.is_some_and(|parent| path_key(parent) == path_key(file));
+    let parent_is = |parent: Option<&str>, file: &str| {
+        parent.is_some_and(|parent| path_key(parent) == path_key(file))
+    };
     parent_is(to_header.parent_session.as_deref(), from)
         || parent_is(from_header.parent_session.as_deref(), to)
 }
@@ -66,6 +298,10 @@ pub fn follow_up_text(text: &str) -> String {
 /// 任务运行时对池的依赖：持久化、事件、启动参数。
 pub trait RunnerHost: Send + Sync {
     fn persist(&self, id: &str, patch: Value) -> Result<TaskRecord, String>;
+    /// 保留“会话文件属于别的任务”这个类型（任务记录要原样保留）；默认按普通错误处理。
+    fn persist_typed(&self, id: &str, patch: Value) -> Result<TaskRecord, TaskPersistError> {
+        self.persist(id, patch).map_err(TaskPersistError::Message)
+    }
     fn is_foreground(&self, id: &str) -> bool;
     fn on_state(&self, state: Value);
     fn on_batch(&self, batch: Value);
@@ -75,19 +311,20 @@ pub trait RunnerHost: Send + Sync {
     fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String>;
     /// 模型目录（omp models --json），任务状态里的模型名按它换成完整 ModelOption。
     fn model_catalog(&self) -> Vec<Value>;
-    /// omp 的默认模型（输入框卡片和任务记录都没有模型时显示）。
-    fn default_model(&self) -> Option<Value>;
+    /// omp 对这个项目的新任务默认值（任务记录没有模型时用来显示）。
+    fn new_task_defaults(&self, _project: &Project) -> Option<NewTaskDefaults> {
+        None
+    }
     fn assert_can_start(&self) -> Result<(), String>;
     fn appearance(&self) -> (bool, bool);
+    /// 等 omp 启动默认值写完（任务进程用到它）：同步阻塞，默认不等。
+    fn await_startup_defaults(&self, _timeout: Duration) {}
     /// 会话文件是否正被别的 omp 进程占着；默认不检查（测试 / 无租约的实现）。
     fn session_in_use(&self, _session_file: &str) -> Result<bool, String> {
         Ok(false)
     }
     fn workflow_runs(&self, _cwd: &str, _session_file: Option<&str>) -> Vec<Value> {
         Vec::new()
-    }
-    fn staged_images_dir(&self, _task_id: &str) -> Option<std::path::PathBuf> {
-        None
     }
 }
 
@@ -111,14 +348,16 @@ pub struct TspRunner {
     stop_requested: AtomicBool,
     signal: Mutex<RunSignal>,
     last_nodes: Mutex<TspStatusInfo>,
-    pending_session_file: Mutex<Option<String>>,
+    /// omp 报的当前会话文件：外层 None = 还没报过（用任务记录里的），Some(None) = omp 清空了它。
+    pending_session_file: Mutex<Option<Option<String>>>,
     composer: Mutex<Option<ComposerInfo>>,
     composer_facts: Mutex<crate::tsp::facts::ComposerFacts>,
     todo_phases: Mutex<Vec<Value>>,
     workflows: Mutex<Vec<Value>>,
     workflow_read_at: Mutex<Option<Instant>>,
     catalog: Mutex<Vec<Value>>,
-    default_model: Mutex<Option<Value>>,
+    /// 新任务默认值（记录没有模型时显示）。
+    new_task_default: Mutex<Option<NewTaskDefaultResolved>>,
     workspace_dirs: Mutex<Vec<String>>,
     /// 本会话被 /命令改过的开关值（null = 没动过，界面用配置默认值补）。
     session_toggles: Mutex<Value>,
@@ -127,29 +366,67 @@ pub struct TspRunner {
     goal_record: Mutex<Option<crate::tsp::goal::GoalRecord>>,
     goal: Mutex<Option<Value>>,
     goal_fallback: Mutex<String>,
+    goal_completion: Arc<GoalCompletionTracker>,
     /// 刚在选择器里选的模型：目录里有重名的显示名时以它为准。
     chosen_key: Mutex<Option<(String, String)>>,
     /// 切思考强度时实际转过一圈看到的档位（`provider/model-id` → 档位）。
     observed_levels: Mutex<HashMap<String, Vec<String>>>,
     /// `/slow` 的状态：omp 没有状态节点，按 toast 记；一开始未知，当关。
     slow_enabled: AtomicBool,
-    /// 会话文件里的原始标题（可能带 ` · #12` 后缀）。
+    /// 会话文件里 omp 记的标题（去掉了图标字形；可能带 ` · #12` 后缀）。
     session_title: Mutex<Option<String>>,
     /// 标题里的 PR 号（TaskState.prNumber）。
     pr_number: Mutex<Option<i64>>,
-    /// 读标题的节流：文档每帧都变，标题不需要每帧读。
+    /// 读会话文件的节流：文档每帧都变，标题/账号/备用模型不需要每帧读。
     title_read_at: Mutex<Option<Instant>>,
+    /// 占住的会话文件读取器（和用量、会话树共用）；文件换了就换一个。
+    held_session_file: Mutex<Option<(String, SessionFileHold)>>,
+    /// omp 报的会话文件已经挂在别的任务上：记录不改，同一个文件不重试、不重复记日志。
+    taken_session_file: Mutex<Option<String>>,
+    persisting_session_file: AtomicBool,
+    /// 标题的来源：用户改名之后（既不是空、也不是下面两个）omp 的标题不再覆盖。
+    provisional_title: Mutex<Option<String>>,
+    adopted_title: Mutex<Option<String>>,
+    /// 最近几次终端标题（OSC 0/2）原文，只用来取 PR 号；别的进程的标题会夹在中间。
+    terminal_titles: Mutex<Vec<String>>,
+    /// 会话文件里记的在用备用模型（TaskState.fallbackModel）。
+    fallback_model: Mutex<Option<String>>,
+    /// 会话文件里记的在用订阅账号（TaskState.credentialPins）。
+    credential_pins: Mutex<BTreeMap<String, String>>,
+    /// 被主代理用 IRC 唤醒、又在跑的子代理（TaskState.revivedSubagents）。
+    revival: Arc<SubagentRevivalWatch>,
+    /// 子代理开始跑的时刻（TaskState.agentStartedAt）。
+    agent_started_at: Mutex<Value>,
+    /// 最近一次文档扫描里有没有还在跑的工具/子代理（restartable 用）。
+    running_work: AtomicBool,
+    /// `/tree` 回溯后文件还没写新条目时的叶子位置：(会话文件, override)；文件未知时外层的 None。
+    leaf_override: Mutex<Option<(Option<String>, LeafOverride)>>,
     /// /btw 镜像（BtwHistoryRecord 的 JSON），按 createdAt 从新到旧。
     btw_records: Mutex<Vec<Value>>,
     btw_seq: AtomicU64,
     btw_closed_overlay: Mutex<Option<String>>,
     btw_driving: AtomicBool,
-    /// omp 的输入框里有 studio 没写的文字时，正在把它搬走的标记（重复帧不重复发）。
-    editor_clearing: Mutex<Option<String>>,
+    /// 界面操作对 omp 输入框的占用（自己读 / 写输入框时通用回填让开）。
+    editor_claims: AtomicUsize,
+    /// 通用回填正在取走 omp 输入框里的文字（取走 → 清空确认之间不重复触发）。
+    taking_editor: AtomicBool,
     /// 界面操作队列（切模型、切思考强度、压缩……一次只做一个）。
     ui_lock: Mutex<()>,
+    /// 上一次发布出去的 loaderText / restartable（变了才补发）。
+    published_loader: Mutex<Option<String>>,
+    published_restartable: AtomicBool,
+    /// 正在起进程（对账时不能把启动中的任务当成没进程）。
+    starting: AtomicBool,
+    /// 自己（构造 SubagentRevivalWatch 的回调用）。
+    self_ref: Arc<Mutex<Option<Weak<TspRunner>>>>,
     disposed: AtomicBool,
     start_lock: Mutex<()>,
+}
+
+#[derive(Clone, Debug)]
+struct NewTaskDefaultResolved {
+    model: Option<Value>,
+    thinking_level: Option<String>,
 }
 
 fn now_ms() -> i64 {
@@ -165,8 +442,13 @@ fn task_error(kind: &str, message: impl Into<String>) -> Value {
 
 fn matches_model_key(model: &Value, provider: &str, model_id: &str) -> bool {
     let key = model.get("key");
-    key.and_then(|key| key.get("provider")).and_then(Value::as_str) == Some(provider)
-        && key.and_then(|key| key.get("modelId")).and_then(Value::as_str) == Some(model_id)
+    key.and_then(|key| key.get("provider"))
+        .and_then(Value::as_str)
+        == Some(provider)
+        && key
+            .and_then(|key| key.get("modelId"))
+            .and_then(Value::as_str)
+            == Some(model_id)
 }
 
 fn model_key(model: &Value) -> Option<(String, String)> {
@@ -200,7 +482,9 @@ fn resolve_model(
                     && model
                         .get("name")
                         .and_then(Value::as_str)
-                        .is_some_and(|catalog_name| crate::tsp::composer::shown_name_matches(catalog_name, name))
+                        .is_some_and(|catalog_name| {
+                            crate::tsp::composer::shown_name_matches(catalog_name, name)
+                        })
             }) {
                 return Some(found.clone());
             }
@@ -209,7 +493,9 @@ fn resolve_model(
             model
                 .get("name")
                 .and_then(Value::as_str)
-                .is_some_and(|catalog_name| crate::tsp::composer::shown_name_matches(catalog_name, name))
+                .is_some_and(|catalog_name| {
+                    crate::tsp::composer::shown_name_matches(catalog_name, name)
+                })
         }) {
             return Some(found.clone());
         }
@@ -222,22 +508,23 @@ fn resolve_model(
 }
 
 fn thinking_levels_of(model: &Value) -> Value {
-    let Some(efforts) = model.get("thinkingEfforts").and_then(Value::as_array) else {
-        return Value::Null;
-    };
-    if efforts.is_empty() {
-        return Value::Null;
-    }
-    let mut levels = vec![json!("auto"), json!("off")];
-    levels.extend(efforts.iter().cloned());
-    Value::Array(levels)
+    catalog_thinking_levels(model)
 }
 
 impl TspRunner {
     pub fn new(record: TaskRecord, project: Project, host: Arc<dyn RunnerHost>) -> Arc<Self> {
         let last_active = record.updated_at;
-        let session_file = record.session_file.clone();
-        Arc::new(Self {
+        let self_ref: Arc<Mutex<Option<Weak<TspRunner>>>> = Arc::new(Mutex::new(None));
+        let revival = SubagentRevivalWatch::new({
+            let self_ref = Arc::clone(&self_ref);
+            move || {
+                let runner = self_ref.lock().as_ref().and_then(Weak::upgrade);
+                if let Some(runner) = runner {
+                    runner.publish();
+                }
+            }
+        });
+        let runner = Arc::new(Self {
             id: record.id.clone(),
             project,
             host,
@@ -251,14 +538,14 @@ impl TspRunner {
             stop_requested: AtomicBool::new(false),
             signal: Mutex::new(RunSignal::default()),
             last_nodes: Mutex::new(TspStatusInfo::default()),
-            pending_session_file: Mutex::new(session_file),
+            pending_session_file: Mutex::new(None),
             composer: Mutex::new(None),
             composer_facts: Mutex::new(crate::tsp::facts::ComposerFacts::default()),
             todo_phases: Mutex::new(Vec::new()),
             workflows: Mutex::new(Vec::new()),
             workflow_read_at: Mutex::new(None),
             catalog: Mutex::new(Vec::new()),
-            default_model: Mutex::new(None),
+            new_task_default: Mutex::new(None),
             workspace_dirs: Mutex::new(Vec::new()),
             session_toggles: Mutex::new(json!({
                 "skillful": Value::Null,
@@ -273,21 +560,41 @@ impl TspRunner {
             goal_record: Mutex::new(None),
             goal: Mutex::new(None),
             goal_fallback: Mutex::new(String::new()),
+            goal_completion: Arc::new(GoalCompletionTracker::new()),
             chosen_key: Mutex::new(None),
             observed_levels: Mutex::new(HashMap::new()),
             slow_enabled: AtomicBool::new(false),
             session_title: Mutex::new(None),
             pr_number: Mutex::new(None),
             title_read_at: Mutex::new(None),
+            held_session_file: Mutex::new(None),
+            taken_session_file: Mutex::new(None),
+            persisting_session_file: AtomicBool::new(false),
+            provisional_title: Mutex::new(None),
+            adopted_title: Mutex::new(None),
+            terminal_titles: Mutex::new(Vec::new()),
+            fallback_model: Mutex::new(None),
+            credential_pins: Mutex::new(BTreeMap::new()),
+            revival,
+            agent_started_at: Mutex::new(json!({})),
+            running_work: AtomicBool::new(false),
+            leaf_override: Mutex::new(None),
             btw_records: Mutex::new(Vec::new()),
             btw_seq: AtomicU64::new(0),
             btw_closed_overlay: Mutex::new(None),
             btw_driving: AtomicBool::new(false),
-            editor_clearing: Mutex::new(None),
+            editor_claims: AtomicUsize::new(0),
+            taking_editor: AtomicBool::new(false),
             ui_lock: Mutex::new(()),
+            published_loader: Mutex::new(None),
+            published_restartable: AtomicBool::new(false),
+            starting: AtomicBool::new(false),
+            self_ref,
             disposed: AtomicBool::new(false),
             start_lock: Mutex::new(()),
-        })
+        });
+        *runner.self_ref.lock() = Some(Arc::downgrade(&runner));
+        runner
     }
 
     pub fn record(&self) -> TaskRecord {
@@ -306,6 +613,30 @@ impl TspRunner {
         self.session.lock().is_some()
     }
 
+    /// 有进程，或正在起：对账、删会话按它判断，不漏掉启动中的任务。
+    pub fn has_process_or_starting(&self) -> bool {
+        self.has_process() || self.starting.load(Ordering::SeqCst)
+    }
+
+    /// 上次发布出去的 TaskState.latestActiveAt：池按它做快照 LRU。
+    pub fn last_active_at(&self) -> i64 {
+        self.last_active.load(Ordering::SeqCst)
+    }
+
+    pub fn has_snapshot(&self) -> bool {
+        self.session.lock().is_none() && self.final_snapshot.lock().is_some()
+    }
+
+    pub fn release_snapshot(&self) {
+        if self.session.lock().is_none() {
+            *self.final_snapshot.lock() = None;
+        }
+    }
+
+    pub fn working(&self) -> bool {
+        self.machine.lock().working
+    }
+
     pub fn cwd(&self) -> String {
         let record = self.record.lock();
         record
@@ -313,6 +644,14 @@ impl TspRunner {
             .clone()
             .or_else(|| record.worktree_path.clone())
             .unwrap_or_else(|| self.project.path.clone())
+    }
+
+    /// 当前会话文件（omp 报的优先，其次任务记录）。
+    pub fn current_session_file(&self) -> Option<String> {
+        if let Some(file) = self.pending_session_file.lock().clone() {
+            return file;
+        }
+        self.record.lock().session_file.clone()
     }
 
     pub fn restartable(&self) -> bool {
@@ -325,8 +664,15 @@ impl TspRunner {
             return false;
         }
         drop(machine);
-        // 不能在会话线程里向会话要快照（会等自己）：用最近一次 on_change 记下的节点状态判断。
-        !self.last_nodes.lock().working
+        let workflows_running = self.workflows.lock().iter().any(|run| {
+            run.get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| status == "running" || status == "pending")
+        });
+        !self.running_work.load(Ordering::SeqCst)
+            && !self.revival.active()
+            && !btw_running(&self.btw_records.lock())
+            && !workflows_running
     }
 
     pub fn state_json(&self) -> Value {
@@ -335,24 +681,51 @@ impl TspRunner {
         let nodes = self.last_nodes.lock().clone();
         let working = machine.working;
         let composer = self.composer.lock().clone();
-        let model = self
-            .resolve_current_model(&record, composer.as_ref())
-            .or_else(|| self.default_model.lock().clone());
-        let thinking_level = composer
-            .as_ref()
-            .and_then(|info| info.effort.clone())
-            .or_else(|| record.thinking_level.clone());
-        let thinking_levels = model
-            .as_ref()
-            .map(|model| self.thinking_levels_for(model))
-            .unwrap_or(Value::Null);
-        let context_usage = composer.as_ref().and_then(|info| info.context.as_ref()).and_then(|context| {
-            Some(json!({
-                "tokens": context.tokens?,
-                "contextWindow": context.context_window?,
-                "percent": context.percent,
-            }))
+        let catalog = self.catalog.lock().clone();
+        let chosen = self.chosen_key.lock().clone();
+        // 输入框卡片上没有模型时，模型的档位/思考强度都不显示，退回任务记录里的值（再退回新任务默认值）。
+        let composer_model = composer.as_ref().and_then(|info| {
+            info.model_name.as_ref()?;
+            resolve_model(&record, Some(info), &catalog, chosen.as_ref())
         });
+        let record_model = resolve_model(&record, None, &catalog, None);
+        let new_default = self.new_task_default.lock().clone();
+        let model = composer_model.clone().or(record_model).or_else(|| {
+            new_default
+                .as_ref()
+                .and_then(|default| default.model.clone())
+        });
+        let thinking_level = match &composer_model {
+            Some(_) => composer
+                .as_ref()
+                .and_then(|info| info.effort.as_deref())
+                .and_then(|effort| to_task_thinking_level(Some(effort)))
+                .map(|level| json!(level))
+                .unwrap_or(Value::Null),
+            None => record
+                .thinking_level
+                .clone()
+                .map(Value::String)
+                .or_else(|| {
+                    new_default
+                        .as_ref()
+                        .and_then(|default| default.thinking_level.clone())
+                        .map(Value::String)
+                })
+                .unwrap_or(Value::Null),
+        };
+        let thinking_levels = match (&composer_model, model.as_ref()) {
+            (Some(_), Some(model)) => self.thinking_levels_for(model),
+            _ => Value::Null,
+        };
+        let model_window = model
+            .as_ref()
+            .and_then(|model| model.get("contextWindow"))
+            .and_then(Value::as_u64);
+        let context_usage = crate::tsp::composer::context_usage(
+            composer.as_ref().and_then(|info| info.context.as_ref()),
+            model_window,
+        );
         let session_usage = composer.as_ref().and_then(|info| {
             let cost = info.cost?;
             Some(json!({
@@ -365,6 +738,18 @@ impl TspRunner {
         });
         let fast = composer.as_ref().map(|info| info.fast).unwrap_or(false);
         let facts = self.composer_facts.lock().clone();
+        let fallback = self
+            .fallback_model
+            .lock()
+            .clone()
+            .map(Value::String)
+            .unwrap_or(Value::Null);
+        let pins: serde_json::Map<String, Value> = self
+            .credential_pins
+            .lock()
+            .iter()
+            .map(|(provider, hash)| (provider.clone(), Value::String(hash.clone())))
+            .collect();
         json!({
             "id": record.id,
             "projectId": record.project_id,
@@ -396,10 +781,10 @@ impl TspRunner {
             "contextCompaction": facts.compaction.clone(),
             "composerMode": facts.mode.clone(),
             "extStatuses": facts.ext_statuses.clone(),
-            "fallbackModel": Value::Null,
-            "credentialPins": {},
-            "revivedSubagents": {},
-            "agentStartedAt": {},
+            "fallbackModel": fallback,
+            "credentialPins": Value::Object(pins),
+            "revivedSubagents": self.revival.running_json(),
+            "agentStartedAt": self.agent_started_at.lock().clone(),
             "workflows": self.workflows.lock().clone(),
         })
     }
@@ -408,10 +793,33 @@ impl TspRunner {
         if self.disposed.load(Ordering::SeqCst) {
             return;
         }
-        self.host.on_state(self.state_json());
+        let state = self.state_json();
+        *self.published_loader.lock() = state
+            .get("loaderText")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.published_restartable.store(
+            state
+                .get("restartable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            Ordering::SeqCst,
+        );
+        self.host.on_state(state);
     }
 
-    fn resolve_current_model(&self, record: &TaskRecord, composer: Option<&ComposerInfo>) -> Option<Value> {
+    /// 后台作业、子代理、旁路提问、workflow 的起止不经过状态机：变了才补发。
+    fn sync_restartable(&self) {
+        if self.restartable() != self.published_restartable.load(Ordering::SeqCst) {
+            self.publish();
+        }
+    }
+
+    fn resolve_current_model(
+        &self,
+        record: &TaskRecord,
+        composer: Option<&ComposerInfo>,
+    ) -> Option<Value> {
         let catalog = self.catalog.lock();
         let chosen = self.chosen_key.lock();
         resolve_model(record, composer, &catalog, chosen.as_ref())
@@ -419,13 +827,12 @@ impl TspRunner {
 
     /// 当前模型的档位列表：切思考强度转满一圈看到的优先，其次目录里报的 efforts。
     fn thinking_levels_for(&self, model: &Value) -> Value {
-        let observed = model_key(model)
-            .and_then(|(provider, model_id)| {
-                self.observed_levels
-                    .lock()
-                    .get(&format!("{provider}/{model_id}"))
-                    .cloned()
-            });
+        let observed = model_key(model).and_then(|(provider, model_id)| {
+            self.observed_levels
+                .lock()
+                .get(&format!("{provider}/{model_id}"))
+                .cloned()
+        });
         match observed {
             Some(levels) => Value::Array(levels.into_iter().map(Value::String).collect()),
             None => thinking_levels_of(model),
@@ -448,7 +855,7 @@ impl TspRunner {
         self.publish();
     }
 
-    /// 按当前文档重读输入框卡片（命令改完 omp 的控件之后）。
+    /// 按当前文档重读输入框卡片（命令改完 omp 的控件之后）；卡片不在的帧沿用上次的值。
     fn sync_composer(&self) {
         let Some(session) = self.session.lock().clone() else {
             return;
@@ -458,8 +865,9 @@ impl TspRunner {
         };
         let changed = {
             let mut composer = self.composer.lock();
-            if *composer != next {
-                *composer = next;
+            let merged = merge_composer_info(composer.as_ref(), next);
+            if *composer != merged {
+                *composer = merged;
                 true
             } else {
                 false
@@ -512,11 +920,15 @@ impl TspRunner {
         if let Err(error) = self.host.assert_can_start() {
             return Err(error);
         }
+        self.starting.store(true, Ordering::SeqCst);
+        let result = self.start_locked();
+        self.starting.store(false, Ordering::SeqCst);
+        result
+    }
+
+    fn start_locked(self: &Arc<Self>) -> Result<(), String> {
         self.apply(MachineInput::Start);
         self.publish();
-        if self.default_model.lock().is_none() {
-            *self.default_model.lock() = self.host.default_model();
-        }
         if self.catalog.lock().is_empty() {
             let catalog = self.host.model_catalog();
             if !catalog.is_empty() {
@@ -532,20 +944,29 @@ impl TspRunner {
             .is_some_and(|path| !Path::new(path).is_dir())
         {
             let message = "the task's worktree no longer exists".to_string();
-            self.apply(MachineInput::StartFailed(task_error("worktree_missing", &message)));
+            self.apply(MachineInput::StartFailed(task_error(
+                "worktree_missing",
+                &message,
+            )));
             self.publish();
             return Err(message);
         }
         if let Some(file) = record.session_file.as_deref() {
             if session_file_missing(file) {
                 let message = "the task's session file no longer exists".to_string();
-                self.apply(MachineInput::StartFailed(task_error("session_missing", &message)));
+                self.apply(MachineInput::StartFailed(task_error(
+                    "session_missing",
+                    &message,
+                )));
                 self.publish();
                 return Err(message);
             }
             if self.host.session_in_use(file).unwrap_or(false) {
                 let message = "the task's session is held by another omp process".to_string();
-                self.apply(MachineInput::StartFailed(task_error("session_in_use", &message)));
+                self.apply(MachineInput::StartFailed(task_error(
+                    "session_in_use",
+                    &message,
+                )));
                 self.publish();
                 return Err(message);
             }
@@ -564,6 +985,20 @@ impl TspRunner {
                 *self.record.lock() = record.clone();
             }
         }
+        // 新任务默认值：输入框出现之前 TaskState 就要有模型；任务记录已有模型时不需要。
+        if record.model.is_none() {
+            if let Some(defaults) = self.host.new_task_defaults(&self.project) {
+                let catalog = self.catalog.lock().clone();
+                let (model, thinking_level) = resolve_new_task_defaults(&defaults, &catalog);
+                *self.new_task_default.lock() = Some(NewTaskDefaultResolved {
+                    model,
+                    thinking_level,
+                });
+                self.publish();
+            }
+        }
+        // omp 的启动默认值（goal 自动推进、首次引导）要在任务进程用到它之前写完。
+        self.host.await_startup_defaults(Duration::from_secs(15));
         let launch = match self.host.build_launch(&record, &self.project) {
             Ok(launch) => launch,
             Err(message) => {
@@ -578,10 +1013,17 @@ impl TspRunner {
             }
         };
 
+        // 新进程的 7501 从头累积；握手前就可能到（omp 一启动就发 `state=idle`），所以在起进程之前清。
         *self.composer_facts.lock() = crate::tsp::facts::ComposerFacts::default();
         self.todo_phases.lock().clear();
         self.workflows.lock().clear();
         *self.workflow_read_at.lock() = None;
+        *self.last_nodes.lock() = TspStatusInfo::default();
+        *self.signal.lock() = RunSignal::default();
+        self.running_work.store(false, Ordering::SeqCst);
+        *self.agent_started_at.lock() = json!({});
+        self.revival.reset();
+        self.reset_btw();
         let (dark, reduce_motion) = self.host.appearance();
         let weak: Weak<Self> = Arc::downgrade(self);
         let callbacks = TspSessionCallbacks {
@@ -613,7 +1055,7 @@ impl TspRunner {
                 let weak = weak.clone();
                 Box::new(move |file| {
                     if let Some(runner) = weak.upgrade() {
-                        *runner.pending_session_file.lock() = file;
+                        *runner.pending_session_file.lock() = Some(file);
                         runner.persist_session_file();
                     }
                 })
@@ -649,30 +1091,49 @@ impl TspRunner {
             cols: INITIAL_COLS,
             rows: 40,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
-            appearance: crate::tsp::session::Appearance { dark, reduce_motion },
+            appearance: crate::tsp::session::Appearance {
+                dark,
+                reduce_motion,
+            },
             callbacks,
         };
 
         let session = match TspSession::start(options) {
             Ok(session) => session,
             Err(message) => {
-                self.apply(MachineInput::StartFailed(task_error("spawn_failed", &message)));
+                self.apply(MachineInput::StartFailed(task_error(
+                    "spawn_failed",
+                    &message,
+                )));
                 self.publish();
                 return Err(message);
             }
         };
 
+        // 先记下会话（退出回调据此处理），再等握手。
+        *self.final_snapshot.lock() = None;
+        *self.session.lock() = Some(session.clone());
         if let Err(message) = session.ready() {
             let exit = session.exit_info();
-            let kind = if exit.is_some() { "exited" } else { "handshake_failed" };
+            let kind = if exit.is_some() {
+                "exited"
+            } else {
+                "handshake_failed"
+            };
             let text = exit
                 .as_ref()
                 .map(|exit| exit.text_tail.clone())
                 .filter(|text| !text.trim().is_empty())
                 .map(|text| format!("\n{}", text.trim()))
                 .unwrap_or_default();
-            session.close(Duration::from_secs(5));
-            self.apply(MachineInput::StartFailed(task_error(kind, format!("{message}{text}"))));
+            let current = self.session.lock().take();
+            if let Some(current) = current {
+                current.close(Duration::from_secs(5));
+            }
+            self.apply(MachineInput::StartFailed(task_error(
+                kind,
+                format!("{message}{text}"),
+            )));
             self.publish();
             return Err(message);
         }
@@ -693,22 +1154,13 @@ impl TspRunner {
         *self.goal_record.lock() = None;
         *self.goal.lock() = None;
         *self.goal_fallback.lock() = String::new();
-
-        let previous_seq = self
-            .final_snapshot
-            .lock()
-            .as_ref()
-            .map(|snapshot| snapshot.seq)
-            .unwrap_or(0);
-        self.seq_base.store(previous_seq, Ordering::SeqCst);
-        *self.session.lock() = Some(session.clone());
-        *self.signal.lock() = RunSignal::default();
+        self.goal_completion.reset();
         self.apply(MachineInput::Ready);
         self.publish();
         self.persist_session_file();
-        if let Ok((_, snapshot)) = session.snapshot() {
-            // 握手之后先按当前文档同步一次（omp 在 hello 之后马上发首帧）。
-            let _ = snapshot;
+        // omp 在回复 hello 之前就可能已经发了第一批帧：握手前的变化没有进状态机；按当前文档补一次。
+        if let Ok(Some(doc)) = session.probe(|doc| Some(doc.clone())) {
+            self.handle_change(&doc);
         }
         Ok(())
     }
@@ -716,6 +1168,9 @@ impl TspRunner {
     pub fn close(&self) {
         let _guard = self.start_lock.lock();
         self.capture_final();
+        if let Some(snapshot) = self.final_snapshot.lock().as_ref() {
+            self.seq_base.store(snapshot.seq + 1, Ordering::SeqCst);
+        }
         let session = self.session.lock().take();
         if let Some(session) = session {
             session.close(Duration::from_secs(5));
@@ -729,6 +1184,9 @@ impl TspRunner {
     pub fn dispose(&self) {
         self.disposed.store(true, Ordering::SeqCst);
         self.close();
+        self.revival.reset();
+        *self.held_session_file.lock() = None;
+        let _ = remove_staged_images(&self.id);
     }
 
     pub fn restart(self: &Arc<Self>) -> Result<(), String> {
@@ -804,46 +1262,68 @@ impl TspRunner {
         }
     }
 
-    fn handle_change(&self, doc: &TspDocument) {
+    fn handle_change(self: &Arc<Self>, doc: &TspDocument) {
         let nodes = derive_task_status(doc);
         *self.last_nodes.lock() = nodes.clone();
+        self.running_work
+            .store(has_running_work(doc), Ordering::SeqCst);
         self.persist_session_file();
-        self.refresh_session_title();
-        self.sync_status(&nodes);
+        self.refresh_session_meta();
+
         let facts = crate::tsp::facts::composer_facts(doc);
+        let mut facts_changed = false;
         if facts.composer {
-            *self.composer_facts.lock() = facts;
+            let mut stored = self.composer_facts.lock();
+            if *stored != facts {
+                *stored = facts;
+                facts_changed = true;
+            }
         }
-        *self.todo_phases.lock() = crate::tsp::facts::todo_phases(doc);
-        self.sync_editor_prefill(doc);
-        self.sync_workflows();
-        let next = crate::tsp::composer::derive_composer_info(doc);
-        let changed = {
-            let mut composer = self.composer.lock();
-            if *composer != next {
-                *composer = next;
+        let todo_phases = crate::tsp::facts::todo_phases(doc);
+        let todo_changed = {
+            let mut stored = self.todo_phases.lock();
+            if *stored != todo_phases {
+                *stored = todo_phases;
                 true
             } else {
                 false
             }
         };
-        if changed {
+        self.sync_status(&nodes);
+        let next = crate::tsp::composer::derive_composer_info(doc);
+        let composer_changed = {
+            let mut composer = self.composer.lock();
+            let merged = merge_composer_info(composer.as_ref(), next);
+            if *composer != merged {
+                *composer = merged;
+                true
+            } else {
+                false
+            }
+        };
+        if facts_changed || todo_changed || composer_changed {
             self.publish();
         }
         self.sync_session_toggles(doc);
         self.sync_btw(doc);
         self.sync_goal(doc);
-        if self.status() == "idle" && !has_running_work(doc) {
-            // 重开按钮的可用状态可能变了。
-        }
+        self.sync_agent_starts(doc);
+        let file = self.current_session_file();
+        let done = crate::tsp::agent_hub::done_agent_names(doc);
+        self.revival.sync(file.as_deref(), &done);
+        self.sync_restartable();
+        self.sync_editor_prefill(doc);
+        self.sync_workflows();
     }
 
-    /// 文档变化时读新出现的状态 toast，合进 sessionToggles；变了才发布。
-    fn current_session_file(&self) -> Option<String> {
-        if let Some(file) = self.pending_session_file.lock().clone() {
-            return Some(file);
+    fn sync_agent_starts(&self, doc: &TspDocument) {
+        let active = crate::tsp::agent_hub::active_agent_names(doc);
+        let previous = self.agent_started_at.lock().clone();
+        if let Some(next) = crate::tsp::agent_hub::track_agent_starts(&previous, &active, now_ms())
+        {
+            *self.agent_started_at.lock() = next;
+            self.publish();
         }
-        self.record.lock().session_file.clone()
     }
 
     /// 输入框卡片的目标事实变化时，重读会话文件尾部，合成 TaskState.goal；卡片不在时沿用上次。
@@ -852,23 +1332,39 @@ impl TspRunner {
         let Some(fact) = derive_goal_fact(doc) else {
             return;
         };
-        if *self.goal_fact.lock() == fact {
+        let previous = self.goal_fact.lock().clone();
+        if previous == fact {
             return;
         }
         *self.goal_fact.lock() = fact.clone();
-        let record = if fact.is_some() {
-            self.current_session_file()
-                .and_then(|file| read_goal_session(&file))
-                .and_then(|state| state.record)
-        } else {
-            None
-        };
-        let goal = fact.as_ref().map(|fact| {
-            task_goal_from_fact(fact, record.as_ref(), &self.goal_fallback.lock())
-        });
+        let session = fact
+            .as_ref()
+            .and_then(|_| self.current_session_file())
+            .and_then(|file| read_goal_session(&file));
+        // `/goal` 清掉 / 完成 / 放弃的记录不能拿来填目标文字和时长。
+        let record = session
+            .as_ref()
+            .and_then(|state| state.live_record().cloned());
+        let goal = fact
+            .as_ref()
+            .map(|fact| task_goal_from_fact(fact, record.as_ref(), &self.goal_fallback.lock()));
         *self.goal_record.lock() = record;
         *self.goal.lock() = goal;
         self.publish();
+        // 事实行从有到无：omp 在完成目标时先写 complete 记录、事实行随后消失；隔一会儿再读，确认是完成而不是暂停/丢弃。
+        if previous.is_some() && fact.is_none() {
+            if let Some(file) = self.current_session_file() {
+                let tracker = Arc::clone(&self.goal_completion);
+                let host = Arc::clone(&self.host);
+                let id = self.id.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(GOAL_COMPLETE_SETTLE_MS));
+                    if tracker.check(&file).is_some() {
+                        host.on_notice(json!({ "taskId": id, "kind": "goal_complete" }));
+                    }
+                });
+            }
+        }
     }
 
     fn sync_session_toggles(&self, doc: &crate::tsp::document::TspDocument) {
@@ -940,7 +1436,8 @@ impl TspRunner {
                 self.run_started_at.store(now_ms(), Ordering::SeqCst);
                 machine = transition(&machine, MachineInput::AgentStart);
             } else {
-                let (status, error) = turn_result(&signal, self.stop_requested.load(Ordering::SeqCst));
+                let (status, error) =
+                    turn_result(&signal, self.stop_requested.load(Ordering::SeqCst));
                 self.stop_requested.store(false, Ordering::SeqCst);
                 let ended_at = now_ms();
                 self.touch(ended_at);
@@ -948,7 +1445,8 @@ impl TspRunner {
                     &machine,
                     MachineInput::PromptResult {
                         status,
-                        error: error.map(|message| json!({ "message": message, "retryable": false })),
+                        error: error
+                            .map(|message| json!({ "message": message, "retryable": false })),
                         at: ended_at,
                         foreground: self.host.is_foreground(&self.id),
                     },
@@ -961,7 +1459,9 @@ impl TspRunner {
             .iter()
             .find(|dialog| {
                 dialog.get("id").and_then(Value::as_str).is_some_and(|id| {
-                    id == TSP_ASK_DIALOG_ID || id == TSP_APPROVAL_DIALOG_ID || id == TSP_MODAL_DIALOG_ID
+                    id == TSP_ASK_DIALOG_ID
+                        || id == TSP_APPROVAL_DIALOG_ID
+                        || id == TSP_MODAL_DIALOG_ID
                 })
             })
             .cloned();
@@ -1013,6 +1513,9 @@ impl TspRunner {
         {
             *self.machine.lock() = machine;
             self.publish();
+        } else if *self.published_loader.lock() != nodes.loader {
+            // loader 的文字变了而状态机没动（上面没发布过）：补发一次。
+            self.publish();
         }
     }
 
@@ -1020,31 +1523,94 @@ impl TspRunner {
         self.persist_session_file();
         self.capture_final();
         *self.session.lock() = None;
+        if let Some(snapshot) = self.final_snapshot.lock().as_ref() {
+            self.seq_base.store(snapshot.seq + 1, Ordering::SeqCst);
+        }
         self.workspace_dirs.lock().clear();
         *self.composer_facts.lock() = crate::tsp::facts::ComposerFacts::default();
         self.todo_phases.lock().clear();
         self.workflows.lock().clear();
         *self.workflow_read_at.lock() = None;
+        *self.last_nodes.lock() = TspStatusInfo::default();
+        *self.signal.lock() = RunSignal::default();
+        self.stop_requested.store(false, Ordering::SeqCst);
+        self.running_work.store(false, Ordering::SeqCst);
+        *self.goal_fact.lock() = None;
+        *self.goal_record.lock() = None;
+        *self.goal.lock() = None;
+        *self.goal_fallback.lock() = String::new();
+        self.goal_completion.reset();
+        self.revival.reset();
+        *self.agent_started_at.lock() = json!({});
+        self.reset_btw();
         if exit.closing {
             self.apply(MachineInput::Stopped);
-        } else {
-            let message = if exit.text_tail.trim().is_empty() {
-                format!(
-                    "omp exited with {}",
-                    exit.exit_code.map(|code| code.to_string()).unwrap_or_else(|| "unknown status".into())
-                )
-            } else {
-                exit.text_tail.trim().to_string()
-            };
-            self.apply(MachineInput::Failed(task_error("exited", message)));
+            self.publish();
+            return;
         }
+        // 启动阶段的退出由 start 的失败路径处理（它会把状态设成 error）。
+        if self.status() == "starting" {
+            return;
+        }
+        let message = if exit.text_tail.trim().is_empty() {
+            format!(
+                "omp exited with {}",
+                exit.exit_code
+                    .map(|code| code.to_string())
+                    .unwrap_or_else(|| "unknown status".into())
+            )
+        } else {
+            exit.text_tail.trim().to_string()
+        };
+        self.apply(MachineInput::Failed(task_error("exited", message)));
         self.publish();
     }
 
+    /// 终端标题（OSC 0/2）不直接当任务标题：它只是“omp 可能改了标题”的信号，标题以会话文件为准。
     fn handle_title(&self, title: String) {
-        // OSC 0/2 是终端标题（omp 的占位 "omp"、cmd/PowerShell 的控制台标题），不当任务标题：
-        // 任务标题取首条消息首行，之后以 omp 记在会话文件里的标题为准。
-        let _ = title;
+        {
+            let mut titles = self.terminal_titles.lock();
+            if titles.last() == Some(&title) {
+                return;
+            }
+            titles.push(title);
+            if titles.len() > TERMINAL_TITLES_KEPT {
+                titles.remove(0);
+            }
+        }
+        self.sync_pull_request();
+        self.refresh_session_meta();
+    }
+
+    /// PR 号只从 omp 自己的终端标题里取：去掉后缀后和会话标题一样，或是没有标题时的占位 `omp`；取最近的一条。
+    fn sync_pull_request(&self) {
+        let session_title = self.session_title.lock().clone().unwrap_or_default();
+        let raw = self
+            .terminal_titles
+            .lock()
+            .iter()
+            .rev()
+            .find(|title| {
+                let shown = clean_omp_title(title);
+                shown.is_empty() || shown == session_title
+            })
+            .cloned();
+        let Some(raw) = raw else {
+            return;
+        };
+        let pr = omp_title_pull_request(&raw);
+        let changed = {
+            let mut number = self.pr_number.lock();
+            if *number != pr {
+                *number = pr;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.publish();
+        }
     }
 
     fn handle_cwd(&self, cwd: String) {
@@ -1057,9 +1623,9 @@ impl TspRunner {
         }
     }
 
-    /// 从会话文件读 omp 的标题（title_change / title / session 头），更新 PR 号和标题。
-    /// 文档每帧都变，最多一秒读一次；会话文件可能很大，只读头尾。
-    fn refresh_session_title(&self) {
+    /// 从会话文件读 omp 的标题、备用模型、订阅账号（增量读取，共用文件读取器）。
+    /// 文档每帧都变，最多一秒读一次。
+    fn refresh_session_meta(&self) {
         let now = Instant::now();
         {
             let mut last = self.title_read_at.lock();
@@ -1071,103 +1637,138 @@ impl TspRunner {
         let Some(file) = self.current_session_file() else {
             return;
         };
-        let Ok(mut handle) = std::fs::File::open(&file) else {
-            return;
-        };
-        use std::io::{Read, Seek, SeekFrom};
-        let size = handle.metadata().map(|meta| meta.len()).unwrap_or(0);
-        let mut head = vec![0u8; size.min(64 * 1024) as usize];
-        let read = handle.read(&mut head).unwrap_or(0);
-        head.truncate(read);
-        let mut tail = Vec::new();
-        if size > 128 * 1024 {
-            let _ = handle.seek(SeekFrom::End(-(128 * 1024)));
-            let _ = handle.read_to_end(&mut tail);
-        }
-        let head = String::from_utf8_lossy(&head);
-        let tail = String::from_utf8_lossy(&tail);
-        let mut raw: Option<String> = None;
-        for line in head.lines().chain(tail.lines()) {
-            let Ok(entry) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let Some(title) = entry.get("title").and_then(Value::as_str) else {
-                continue;
-            };
-            match entry.get("type").and_then(Value::as_str) {
-                Some("title_change") | Some("title") | Some("session") => raw = Some(title.to_string()),
-                _ => {}
+        if !self.disposed.load(Ordering::SeqCst) {
+            let mut held = self.held_session_file.lock();
+            if held
+                .as_ref()
+                .is_none_or(|(held_file, _)| held_file != &file)
+            {
+                *held = Some((file.clone(), hold_session_file(Path::new(&file))));
             }
         }
-        let Some(raw) = raw else {
-            return;
-        };
-        let previous = self.session_title.lock().replace(raw.clone());
-        if previous.as_deref() == Some(raw.as_str()) {
-            return;
-        }
-        let pr = omp_title_pull_request(&raw);
-        let clean = clean_omp_title(&raw);
-        let mut changed = false;
-        {
-            let mut number = self.pr_number.lock();
-            if *number != pr {
-                *number = pr;
-                changed = true;
-            }
-        }
-        if !clean.is_empty() {
-            let record = self.record.lock().clone();
-            let previous_clean = previous.as_deref().map(clean_omp_title).unwrap_or_default();
-            if record.title.is_empty() || record.title == previous_clean {
-                if record.title != clean {
-                    if let Ok(record) = self.host.persist(&self.id, json!({ "title": clean })) {
-                        *self.record.lock() = record;
+        match read_session_snapshot(Path::new(&file)) {
+            Ok(snapshot) => {
+                let mut changed = false;
+                {
+                    let mut fallback = self.fallback_model.lock();
+                    if *fallback != snapshot.fallback {
+                        *fallback = snapshot.fallback;
                         changed = true;
                     }
                 }
+                {
+                    let mut pins = self.credential_pins.lock();
+                    if *pins != snapshot.pins {
+                        *pins = snapshot.pins;
+                        changed = true;
+                    }
+                }
+                self.on_session_title(snapshot.title);
+                if changed {
+                    self.publish();
+                }
             }
+            Err(error) => log::warn!("task {} reading its session file failed: {error}", self.id),
         }
-        if changed {
-            self.publish();
+    }
+
+    /// omp 记在会话文件里的标题：用户改过名（既不是空、也不是临时标题、也不是上次采用的 omp 标题）时不覆盖。
+    fn on_session_title(&self, raw: Option<String>) {
+        let title = raw.map(|raw| strip_icon_glyphs(&raw)).unwrap_or_default();
+        {
+            let mut current = self.session_title.lock();
+            if current.as_deref() == Some(title.as_str()) {
+                return;
+            }
+            *current = Some(title.clone());
+        }
+        self.sync_pull_request();
+        if title.is_empty() {
+            return;
+        }
+        let current = self.record.lock().title.clone();
+        if title == current {
+            *self.adopted_title.lock() = Some(title);
+            return;
+        }
+        let provisional = self.provisional_title.lock().clone();
+        let adopted = self.adopted_title.lock().clone();
+        if !current.is_empty()
+            && Some(&current) != provisional.as_ref()
+            && Some(&current) != adopted.as_ref()
+            && !looks_like_console_title(&current)
+        {
+            return;
+        }
+        *self.adopted_title.lock() = Some(title.clone());
+        match self.host.persist(&self.id, json!({ "title": title })) {
+            Ok(record) => {
+                *self.record.lock() = record;
+                self.publish();
+            }
+            Err(error) => log::warn!("task {} saving the omp title failed: {error}", self.id),
         }
     }
 
     fn persist_session_file(&self) {
-        let file = self.pending_session_file.lock().clone();
-        let Some(file) = file else {
+        if self.persisting_session_file.swap(true, Ordering::SeqCst) {
             return;
+        }
+        let file = self.pending_session_file.lock().clone().flatten();
+        let result = self.persist_session_file_locked(file);
+        self.persisting_session_file.store(false, Ordering::SeqCst);
+        match result {
+            Ok(()) => self.refresh_session_meta(),
+            Err(TaskPersistError::Taken(error)) => {
+                *self.taken_session_file.lock() = Some(error.session_file.clone());
+                log::warn!(
+                    "task {} kept its session file: omp switched to a session that belongs to task {}",
+                    self.id,
+                    error.owner
+                );
+            }
+            Err(error) => log::warn!(
+                "task {} persisting the session file failed: {error}",
+                self.id
+            ),
+        }
+    }
+
+    fn persist_session_file_locked(&self, file: Option<String>) -> Result<(), TaskPersistError> {
+        let Some(file) = file else {
+            return Ok(());
         };
         if self.record.lock().session_file.as_deref() == Some(file.as_str()) {
-            return;
+            return Ok(());
+        }
+        if self.taken_session_file.lock().as_deref() == Some(file.as_str()) {
+            return Ok(());
         }
         if !Path::new(&file).exists() {
-            return;
+            return Ok(());
         }
-        let previous = self.record.lock().session_file.clone();
+        let record = self.record.lock().clone();
+        // omp 19.2 起回溯 / 撤销回溯在同一个进程里换会话文件：离开的那个记下来，会话列表不另列。
+        let left = record
+            .session_file
+            .as_deref()
+            .filter(|previous| *previous != file.as_str() && is_rewind_switch(previous, &file))
+            .map(str::to_owned);
+        let left_session_files =
+            next_left_session_files(record.left_session_files.as_deref(), &file, left.as_deref());
         let mut patch = json!({ "sessionFile": file });
-        if let Some(previous) = previous.filter(|previous| previous != &file) {
-            if is_rewind_switch(&previous, &file) {
-                let mut left = self
-                    .record
-                    .lock()
-                    .left_session_files
-                    .clone()
-                    .unwrap_or_default();
-                if !left
-                    .iter()
-                    .any(|candidate| path_key(candidate) == path_key(&previous))
-                {
-                    left.push(previous);
-                }
-                patch["leftSessionFiles"] = json!(left);
-            }
+        if record.fork_from.is_some() {
+            patch["forkFrom"] = Value::Null;
         }
-        match self.host.persist(&self.id, patch) {
-            Ok(record) => *self.record.lock() = record,
-            Err(error) => log::warn!("task {} persisting its session file failed: {error}", self.id),
+        if let Some(left) = left_session_files {
+            patch["leftSessionFiles"] = json!(left);
         }
-        self.refresh_session_title();
+        let record = self.host.persist_typed(&self.id, patch)?;
+        *self.record.lock() = record;
+        // 换了会话文件：之前记的页内叶子位置不算了（条目 id 在复制出的新文件里可能还在，不能只看 id）。
+        *self.leaf_override.lock() = None;
+        self.publish();
+        Ok(())
     }
 
     fn touch(&self, at: i64) {
@@ -1179,22 +1780,31 @@ impl TspRunner {
 
     /// 会话文件被删后从记录里清掉，下一次 start 不带 `--resume`，在同一个任务里开新会话。
     fn clear_session_file(&self) -> Result<(), String> {
-        let record = self.host.persist(&self.id, json!({ "sessionFile": null }))?;
+        let record = self
+            .host
+            .persist(&self.id, json!({ "sessionFile": null }))?;
         *self.record.lock() = record;
-        *self.pending_session_file.lock() = None;
+        *self.pending_session_file.lock() = Some(None);
         Ok(())
     }
 
-    pub fn send_prompt(self: &Arc<Self>, text: String) -> Result<(), String> {
-        if self
-            .machine
+    fn claim_editor(&self) -> EditorClaim<'_> {
+        self.editor_claims.fetch_add(1, Ordering::SeqCst);
+        EditorClaim(&self.editor_claims)
+    }
+
+    fn session_missing(&self) -> bool {
+        self.machine
             .lock()
             .error
             .as_ref()
             .and_then(|error| error.get("kind"))
             .and_then(Value::as_str)
             == Some("session_missing")
-        {
+    }
+
+    pub fn send_prompt(self: &Arc<Self>, text: String, when_busy: &str) -> Result<(), String> {
+        if self.session_missing() {
             self.clear_session_file()?;
         }
         self.start()?;
@@ -1204,43 +1814,50 @@ impl TspRunner {
             .clone()
             .ok_or_else(|| "the omp process exited".to_string())?;
         let target = self.await_composer(&session, true)?;
-        if self.record.lock().title.is_empty() {
-            let title = first_line(&text);
-            if let Ok(record) = self.host.persist(&self.id, json!({ "title": title })) {
-                *self.record.lock() = record;
-                self.publish();
-            }
-        }
+        self.set_provisional_title(&text);
         let at = now_ms();
         self.touch(at);
         self.publish();
-        session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
+        // 运行中的“等这一轮结束再发”用 omp 的 `/queue`；空闲时就是普通的一轮。
+        let wire = if when_busy == "followUp" && self.working() {
+            follow_up_text(&text)
+        } else {
+            text
+        };
+        session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": wire }));
         Ok(())
     }
 
-    pub fn send_prompt_images(self: &Arc<Self>, text: String, images: Vec<(String, String)>) -> Result<(), String> {
+    pub fn send_prompt_images(
+        self: &Arc<Self>,
+        text: String,
+        images: Vec<(String, String)>,
+        when_busy: &str,
+    ) -> Result<(), String> {
+        if self.session_missing() {
+            self.clear_session_file()?;
+        }
         self.start()?;
+        // 粘贴是裸按键：和切模型、回溯这些界面操作一样排队；排到之后重新等输入框，期间通用回填让开。
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         let session = self
             .session
             .lock()
             .clone()
             .ok_or_else(|| "the omp process exited".to_string())?;
         let target = self.await_composer(&session, true)?;
-        if self.record.lock().title.is_empty() {
-            let title = first_line(&text);
-            if let Ok(record) = self.host.persist(&self.id, json!({ "title": title })) {
-                *self.record.lock() = record;
-                self.publish();
-            }
-        }
+        self.set_provisional_title(&text);
         let at = now_ms();
         self.touch(at);
         self.publish();
-        let staged = match self.stage_images(&images) {
-            Ok(files) => files,
-            Err(error) => return Err(error),
+        let wire = if when_busy == "followUp" && self.working() {
+            follow_up_text(&text)
+        } else {
+            text
         };
-        let result = self.send_staged_images(&session, target, &text, &staged);
+        let staged = self.stage_images(&images)?;
+        let result = self.send_staged_images(&session, target, &wire, &staged);
         if result.is_err() {
             for file in &staged {
                 let _ = std::fs::remove_file(file);
@@ -1249,31 +1866,68 @@ impl TspRunner {
         result
     }
 
+    fn set_provisional_title(&self, text: &str) {
+        if !self.record.lock().title.is_empty() {
+            return;
+        }
+        let title = title_from_prompt(text);
+        if title.is_empty() {
+            return;
+        }
+        *self.provisional_title.lock() = Some(title.clone());
+        if let Ok(record) = self.host.persist(&self.id, json!({ "title": title })) {
+            *self.record.lock() = record;
+            self.publish();
+        }
+    }
+
     fn stage_images(&self, images: &[(String, String)]) -> Result<Vec<String>, String> {
         use base64::Engine;
-        let dir = self
-            .host
-            .staged_images_dir(&self.id)
-            .unwrap_or_else(|| std::env::temp_dir().join("omp-studio-images").join(&self.id));
-        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-        let stamp = now_ms();
         let mut files = Vec::new();
-        for (index, (mime, data)) in images.iter().enumerate() {
-            let extension = match mime.as_str() {
-                "image/png" => "png",
-                "image/jpeg" => "jpg",
-                "image/webp" => "webp",
-                "image/gif" => "gif",
-                _ => return Err(format!("unsupported image type {mime}")),
-            };
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .map_err(|error| format!("image data is not base64: {error}"))?;
-            let file = dir.join(format!("{stamp}-{index}.{extension}"));
-            std::fs::write(&file, bytes).map_err(|error| error.to_string())?;
-            files.push(file.to_string_lossy().into_owned());
+        let result = (|| -> Result<(), String> {
+            let dir = staged_images_root().join(&self.id);
+            std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+            let stamp = now_ms();
+            for (index, (mime, data)) in images.iter().enumerate() {
+                let extension = match mime.as_str() {
+                    "image/png" => "png",
+                    "image/jpeg" => "jpg",
+                    "image/webp" => "webp",
+                    "image/gif" => "gif",
+                    _ => return Err(format!("unsupported image type {mime}")),
+                };
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|error| format!("image data is not base64: {error}"))?;
+                let file = dir.join(format!("{stamp}-{index}.{extension}"));
+                std::fs::write(&file, bytes).map_err(|error| error.to_string())?;
+                files.push(file.to_string_lossy().into_owned());
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for file in &files {
+                let _ = std::fs::remove_file(file);
+            }
+            return Err(error);
         }
         Ok(files)
+    }
+
+    /// 取走 omp 输入框里的草稿：读出文字和挂着的图片、发 `edit` 清空、等清空确认；本来就空返回 None。
+    fn take_editor_text(&self, session: &Arc<TspSession>) -> Result<Option<Value>, String> {
+        let Some(editor) = session.probe(foreign_editor_text)? else {
+            return Ok(None);
+        };
+        let text = editor.text.clone();
+        let draft = session.probe(move |doc| editor_draft(doc, &text))?;
+        session.send_event(clear_editor_event(&editor));
+        session.wait_for(
+            |doc| foreign_editor_text(doc).is_none().then_some(()),
+            Duration::from_millis(TAKE_EDITOR_TIMEOUT_MS),
+            "omp's input box did not clear",
+        )?;
+        Ok(Some(draft))
     }
 
     fn send_staged_images(
@@ -1283,25 +1937,16 @@ impl TspRunner {
         text: &str,
         files: &[String],
     ) -> Result<(), String> {
-        use crate::tsp::image_paste::{append_editor_event, image_paste_keys, image_paste_parts};
-        if let Ok(Some(editor)) = session.probe(crate::tsp::composer::find_composer_editor) {
-            if !editor.text.is_empty() {
-                let len = editor.text.encode_utf16().count();
-                session.send_event(json!({
-                    "ev": "edit", "sf": editor.sf, "id": editor.id,
-                    "from": 0, "to": len, "text": "", "cursor": 0, "len": len,
-                }));
-                std::thread::sleep(Duration::from_millis(80));
-            }
-        }
+        // 通用回填还没来得及搬走的文字不能混进这条消息。
+        let _ = self.take_editor_text(session)?;
         for part in image_paste_parts(text, files.len()) {
             match part {
-                crate::tsp::image_paste::ImagePart::Text(chunk) => {
+                ImagePart::Text(chunk) => {
                     let editor = session
-                        .probe(crate::tsp::composer::find_composer_editor)
+                        .probe(find_composer_editor_any)
                         .ok()
                         .flatten()
-                        .unwrap_or_else(|| crate::tsp::composer::ComposerEditor {
+                        .unwrap_or_else(|| ComposerEditor {
                             sf: target.0.clone(),
                             id: target.1.clone(),
                             text: String::new(),
@@ -1310,22 +1955,25 @@ impl TspRunner {
                     session.send_event(append_editor_event(&editor, &chunk));
                     session.wait_for(
                         move |doc| {
-                            crate::tsp::composer::find_composer_editor(doc)
-                                .filter(|editor| editor.text != before)
+                            find_composer_editor_any(doc).filter(|editor| editor.text != before)
                         },
-                        Duration::from_millis(10_000),
+                        Duration::from_millis(CONFIRM_TIMEOUT_MS),
                         "omp's input box did not take the text",
                     )?;
                 }
-                crate::tsp::image_paste::ImagePart::Image(index) => {
+                ImagePart::Image(index) => {
                     let before = session
                         .probe(crate::tsp::composer::pending_image_count)
                         .unwrap_or(0);
-                    let file = files.get(index).ok_or_else(|| "missing staged image".to_string())?;
+                    let file = files
+                        .get(index)
+                        .ok_or_else(|| "missing staged image".to_string())?;
                     session.send_keys(image_paste_keys(file));
                     session.wait_for(
-                        move |doc| (crate::tsp::composer::pending_image_count(doc) > before).then_some(()),
-                        Duration::from_millis(10_000),
+                        move |doc| {
+                            (crate::tsp::composer::pending_image_count(doc) > before).then_some(())
+                        },
+                        Duration::from_millis(CONFIRM_TIMEOUT_MS),
                         "omp did not attach the image",
                     )?;
                 }
@@ -1334,13 +1982,14 @@ impl TspRunner {
         session.send_event(json!({
             "ev": "action", "sf": target.0, "id": target.1, "act": "submit",
         }));
+        // 提交后 omp 清空输入框；清空之前放开的话，通用回填会把刚发出的文字当成预填搬回去。
         session.wait_for(
             |doc| {
-                crate::tsp::composer::find_composer_editor(doc)
-                    .filter(|editor| editor.text.is_empty())
-                    .map(|_| ())
+                find_composer_editor_any(doc)
+                    .is_none_or(|editor| editor.text.is_empty())
+                    .then_some(())
             },
-            Duration::from_millis(10_000),
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
             "omp did not submit the message",
         )?;
         Ok(())
@@ -1353,19 +2002,25 @@ impl TspRunner {
     ) -> Result<(String, String), String> {
         let deadline = Instant::now() + Duration::from_millis(COMPOSER_TIMEOUT_MS);
         loop {
+            let driving = self.btw_driving.load(Ordering::SeqCst);
             let state = session.probe(move |document| {
-                if live_screen_open(document) || agent_hub_open(document) {
-                    return Some(Err(TSP_SCREEN_OPEN.to_string()));
+                // 后台驱动旁路提问期间不往主会话发别的消息（聚焦模式下会变成对那个子代理的插话）。
+                if driving {
+                    return None;
                 }
-                let info = derive_task_status(document);
-                if let Some(ask) = &info.ask {
-                    // 审批在等时用户消息照发（omp 会拒绝审批并把消息当插话）；切模型、斜杠命令不碰它。
-                    if !(allow_approval && ask.approval) {
-                        return Some(Err(crate::tsp::composer::TSP_COMPOSER_UNAVAILABLE.to_string()));
+                match find_message_target(document) {
+                    MessageTarget::Panel => Some(Err(TSP_SCREEN_OPEN.to_string())),
+                    MessageTarget::Ask => Some(Err(TSP_COMPOSER_UNAVAILABLE.to_string())),
+                    MessageTarget::Ready { sf, id, approval } => {
+                        // 审批在等时用户消息照发（omp 会拒绝审批并把消息当插话）；切模型、斜杠命令不碰它。
+                        if approval && !allow_approval {
+                            Some(Err(TSP_COMPOSER_UNAVAILABLE.to_string()))
+                        } else {
+                            Some(Ok((sf, id)))
+                        }
                     }
+                    MessageTarget::Pending => None,
                 }
-                crate::tsp::composer::find_composer_editor(document)
-                    .map(|editor| Ok((editor.sf, editor.id)))
             })?;
             match state {
                 Some(Ok(target)) => return Ok(target),
@@ -1373,7 +2028,7 @@ impl TspRunner {
                 None => {}
             }
             if Instant::now() >= deadline {
-                return Err("omp's input box is not available".into());
+                return Err("omp's input box did not become ready in time".into());
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -1389,6 +2044,7 @@ impl TspRunner {
 
     pub fn delete_session(self: &Arc<Self>, file: &str) -> Result<(), String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.commands().delete_session(file)
     }
 
@@ -1401,14 +2057,15 @@ impl TspRunner {
         }
         let result = {
             let _guard = self.ui_lock.lock();
+            let _claim = self.claim_editor();
             self.commands().set_model(provider, model_id)
         };
         if result.is_ok() {
             // 下次 `--resume` 用这个模型：和 Electron 版一样记进任务记录。
-            if let Ok(record) = self
-                .host
-                .persist(&self.id, json!({ "model": { "provider": provider, "modelId": model_id } }))
-            {
+            if let Ok(record) = self.host.persist(
+                &self.id,
+                json!({ "model": { "provider": provider, "modelId": model_id } }),
+            ) {
                 *self.record.lock() = record;
                 self.publish();
             }
@@ -1419,6 +2076,7 @@ impl TspRunner {
     pub fn set_thinking_level(self: &Arc<Self>, level: &str) -> Result<(), String> {
         let result = {
             let _guard = self.ui_lock.lock();
+            let _claim = self.claim_editor();
             self.commands().set_thinking_level(level)
         };
         if result.is_ok() {
@@ -1442,61 +2100,231 @@ impl TspRunner {
 
     pub fn set_fast_mode(self: &Arc<Self>, enabled: bool) -> Result<(), String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.commands().set_fast_mode(enabled)
     }
 
     pub fn set_slow_mode(self: &Arc<Self>, enabled: bool) -> Result<(), String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.commands().set_slow_mode(enabled)
     }
 
     pub fn focus_subagent(self: &Arc<Self>, name: &str) -> Result<(), String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.commands().focus_subagent(name)
     }
 
     pub fn steer_subagent(self: &Arc<Self>, name: &str, text: &str) -> Result<(), String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.commands().steer_subagent(name, text)
     }
 
     pub fn kill_subagent(self: &Arc<Self>, name: &str) -> Result<(), String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.commands().kill_subagent(name)
     }
 
     pub fn revive_subagent(self: &Arc<Self>, name: &str) -> Result<(), String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.commands().revive_subagent(name)
     }
 
+    /// 回溯和分叉要求这一轮已经结束：omp 的 `/tree` 在运行中会打断或搅乱这一轮。
+    pub fn assert_turn_finished(&self) -> Result<(), String> {
+        let dialogs = self.machine.lock().dialogs.clone();
+        if self.working()
+            || !dialogs.is_empty()
+            || self.running_work.load(Ordering::SeqCst)
+            || self.revival.active()
+        {
+            return Err("the session is busy; wait for the current turn to finish".into());
+        }
+        Ok(())
+    }
+
+    fn set_leaf_override(&self, after_entry_id: Option<String>, leaf_id: Option<String>) {
+        match after_entry_id {
+            Some(after_entry_id) => {
+                let file = self.current_session_file();
+                *self.leaf_override.lock() = Some((
+                    file,
+                    LeafOverride {
+                        after_entry_id,
+                        leaf_id,
+                    },
+                ));
+            }
+            None => *self.leaf_override.lock() = None,
+        }
+    }
+
+    /// 当前会话文件上的叶子位置（含文件）；没有页内回溯、或文件已经换掉时为 None。
+    pub fn leaf_override_for_file(&self) -> Option<(String, LeafOverride)> {
+        let file = self.current_session_file()?;
+        let mut guard = self.leaf_override.lock();
+        let Some((stored_file, override_value)) = guard.as_mut() else {
+            return None;
+        };
+        if stored_file.is_none() {
+            *stored_file = Some(file.clone());
+        }
+        if stored_file.as_deref() == Some(file.as_str()) {
+            Some((file, override_value.clone()))
+        } else {
+            *guard = None;
+            None
+        }
+    }
+
+    /// 就地回到一条用户消息之前（列表/侧栏的 Edit）：omp 的 `/tree` 激活用户消息会把叶子移到它的父条目。
     pub fn rewind_to(self: &Arc<Self>, entry_id: &str, summarize: bool) -> Result<(), String> {
+        self.assert_turn_finished()?;
+        let file = self
+            .current_session_file()
+            .ok_or_else(|| "this task has no session file yet".to_string())?;
+        let entries =
+            crate::features::history::session_tree::read_session_entries(Path::new(&file))?;
+        let entry = entries
+            .iter()
+            .find(|entry| entry.id == entry_id)
+            .ok_or_else(|| "that message is not in the session file".to_string())?;
+        if !crate::features::history::session_tree::is_user_entry(entry) {
+            return Err("that is not a user message of this session".into());
+        }
+        let parent = entry.parent_id.clone();
+        let last_entry_id = entries.last().map(|entry| entry.id.clone());
         let _guard = self.ui_lock.lock();
-        self.commands().rewind_to(entry_id, summarize)
+        let _claim = self.claim_editor();
+        self.commands().rewind_to(entry_id, summarize)?;
+        if let Some(last_entry_id) = last_entry_id {
+            self.set_leaf_override(Some(last_entry_id), parent);
+        }
+        Ok(())
+    }
+
+    /// 回到任意树节点：`include` 为真时历史包含该节点本身，否则停在它之前；返回要放回输入框的用户文字。
+    pub fn rewind_at(
+        self: &Arc<Self>,
+        entry_id: &str,
+        include: bool,
+        summarize: bool,
+    ) -> Result<(String, bool), String> {
+        self.assert_turn_finished()?;
+        let file = self
+            .current_session_file()
+            .ok_or_else(|| "this task has no session file yet".to_string())?;
+        let entries =
+            crate::features::history::session_tree::read_session_entries(Path::new(&file))?;
+        let user = entries
+            .iter()
+            .find(|entry| entry.id == entry_id)
+            .filter(|entry| crate::features::history::session_tree::is_user_entry(entry));
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        if let Some(user) = user {
+            if !include {
+                let parent = user.parent_id.clone();
+                let text = crate::features::history::session_tree::entry_text(user);
+                let last_entry_id = entries.last().map(|entry| entry.id.clone());
+                self.commands().rewind_to(entry_id, summarize)?;
+                if let Some(last_entry_id) = last_entry_id {
+                    self.set_leaf_override(Some(last_entry_id), parent);
+                }
+                return Ok((text, summarize));
+            }
+        }
+        let target =
+            crate::features::history::session_tree::entry_target_info(&entries, entry_id, include)?;
+        if !target.at_file_leaf {
+            self.commands().rewind_to(&target.entry_id, summarize)?;
+            if let Some(last_entry_id) = target.last_entry_id.clone() {
+                self.set_leaf_override(Some(last_entry_id), Some(target.entry_id.clone()));
+            }
+        }
+        Ok((String::new(), summarize))
+    }
+
+    /// 把叶子移到任意条目；已经在文件叶子上时什么都不发。
+    pub fn move_to_entry(
+        self: &Arc<Self>,
+        entry_id: &str,
+        at_file_leaf: bool,
+    ) -> Result<(), String> {
+        if at_file_leaf {
+            return Ok(());
+        }
+        self.assert_turn_finished()?;
+        let file = self
+            .current_session_file()
+            .ok_or_else(|| "this task has no session file yet".to_string())?;
+        let entries =
+            crate::features::history::session_tree::read_session_entries(Path::new(&file))?;
+        let last_entry_id = entries.last().map(|entry| entry.id.clone());
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        self.commands().rewind_to(entry_id, false)?;
+        if let Some(last_entry_id) = last_entry_id {
+            self.set_leaf_override(Some(last_entry_id), Some(entry_id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn move_to_answer(self: &Arc<Self>, target: &AnswerTarget) -> Result<(), String> {
+        self.move_to_entry(&target.entry_id, target.at_file_leaf)
+    }
+
+    /// 给会话树里的一个条目打标签 / 清掉标签（label 为 None 或空 = 清除）：活进程走 omp 的 `/tree`。
+    pub fn label_entry(
+        self: &Arc<Self>,
+        entry_id: &str,
+        label: Option<&str>,
+    ) -> Result<(), String> {
+        self.assert_turn_finished()?;
+        let file = self.current_session_file();
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        self.commands()
+            .label_entry(file.as_deref(), entry_id, label)
     }
 
     pub fn goal(self: &Arc<Self>, op: &str, objective: Option<&str>) -> Result<Value, String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.commands().goal(op, objective)
     }
 
     pub fn compact(self: &Arc<Self>) -> Result<(), String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.commands().compact()
     }
 
     pub fn handoff(self: &Arc<Self>) -> Result<(), String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.commands().handoff()
     }
 
     pub fn submit_queued_messages(self: &Arc<Self>) -> Result<(), String> {
+        if self.editor_claims.load(Ordering::SeqCst) > 1
+            || self.taking_editor.load(Ordering::SeqCst)
+            || self.btw_driving.load(Ordering::SeqCst)
+        {
+            return Err(TSP_COMPOSER_UNAVAILABLE.into());
+        }
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.commands().submit_queued_messages()
     }
 
     pub fn run_task_command(self: &Arc<Self>, cmd: &Value) -> Result<String, String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         let kind = cmd.get("kind").and_then(Value::as_str).unwrap_or_default();
         let reply = self.commands().run_task_command(cmd)?;
         if matches!(kind, "dirs" | "addDir" | "removeDir") {
@@ -1552,12 +2380,14 @@ impl TspRunner {
 
     pub fn read_context(self: &Arc<Self>) -> Result<Option<Value>, String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         let report = self.commands().read_context()?;
         Ok(report.map(|report| serde_json::to_value(report).unwrap_or(Value::Null)))
     }
 
     pub fn read_context_detail(self: &Arc<Self>) -> Result<Option<Value>, String> {
         let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         let detail = self.commands().read_context_detail()?;
         Ok(detail.map(|detail| serde_json::to_value(detail).unwrap_or(Value::Null)))
     }
@@ -1574,44 +2404,50 @@ impl TspRunner {
         if !self.machine.lock().working {
             return empty;
         }
-        let before = session
-            .probe(crate::tsp::composer::find_composer_editor)
-            .ok()
-            .flatten()
-            .map(|editor| editor.text)
-            .unwrap_or_default();
+        // 旁路提问的弹窗开着时 Esc 会落在它上面：先取消旁路提问、关弹窗、等它撤掉，再给主轮发 Esc。
+        {
+            let host = RunnerBtwYield {
+                runner: self,
+                session: &session,
+            };
+            crate::tsp::btw::yield_to_main(&host);
+        }
+        // 让开期间进程可能已经退出（omp 崩溃、标签页被关）：没有可停的，也不往已退出的 pty 写 Esc。
+        if session.has_exited()
+            || !self
+                .session
+                .lock()
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &session))
+        {
+            return empty;
+        }
         let had_queue = session
             .probe(crate::tsp::composer::has_queued_messages)
-            .ok()
             .unwrap_or(false);
         self.stop_requested.store(true, Ordering::SeqCst);
-        if had_queue {
-            *self.editor_clearing.lock() = Some(String::new());
-        }
+        // 有排队消息时 omp 把它们写回自己的输入框：这条路径自己读、自己清，通用回填先让开。
+        let claim = had_queue.then(|| self.claim_editor());
         session.send_keys("\x1b".into());
         let mut steering = Vec::new();
         if had_queue {
-            let previous = before.clone();
-            if let Ok(editor) = session.wait_for(
-                move |doc| {
-                    crate::tsp::composer::find_composer_editor(doc)
-                        .filter(|editor| !editor.text.trim().is_empty() && editor.text != previous)
-                },
-                Duration::from_millis(1_500),
-                "omp did not return the queued message to its input box",
-            ) {
-                let text = editor.text.trim().to_string();
-                if !text.is_empty() {
-                    *self.editor_clearing.lock() = Some(text.clone());
-                    let length = editor.text.encode_utf16().count();
-                    session.send_event(json!({
-                        "ev": "edit", "sf": editor.sf, "id": editor.id,
-                        "from": 0, "to": length, "text": "", "cursor": 0, "len": length,
-                    }));
-                    steering.push(json!({ "text": text }));
-                }
+            match session
+                .wait_for(
+                    foreign_editor_text,
+                    Duration::from_millis(QUEUE_RESTORE_MS),
+                    "omp did not return the queued message to its input box",
+                )
+                .and_then(|_| self.take_editor_text(&session))
+            {
+                Ok(Some(draft)) => steering.push(draft),
+                Ok(None) => {}
+                Err(error) => log::warn!(
+                    "task {} taking back the queued message failed: {error}",
+                    self.id
+                ),
             }
         }
+        drop(claim);
         json!({
             "steering": steering, "followUp": [], "imagesDropped": false,
             "truncated": false, "aborted": true, "backgroundWork": false,
@@ -1626,19 +2462,29 @@ impl TspRunner {
     }
 
     pub fn set_archived(&self, archived: bool) -> Result<(), String> {
-        let record = self.host.persist(&self.id, json!({ "archived": archived }))?;
+        let record = self
+            .host
+            .persist(&self.id, json!({ "archived": archived }))?;
         *self.record.lock() = record;
         Ok(())
     }
 
     pub fn send_event(&self, event: Value) -> Result<(), String> {
-        let session = self.session.lock().clone().ok_or_else(|| "the omp process exited".to_string())?;
+        let session = self
+            .session
+            .lock()
+            .clone()
+            .ok_or_else(|| "the omp process exited".to_string())?;
         session.send_event(event);
         Ok(())
     }
 
     pub fn send_keys(&self, data: String) -> Result<(), String> {
-        let session = self.session.lock().clone().ok_or_else(|| "the omp process exited".to_string())?;
+        let session = self
+            .session
+            .lock()
+            .clone()
+            .ok_or_else(|| "the omp process exited".to_string())?;
         session.send_keys(data);
         Ok(())
     }
@@ -1651,7 +2497,10 @@ impl TspRunner {
 
     pub fn set_appearance(&self, dark: bool, reduce_motion: bool) {
         if let Some(session) = self.session.lock().clone() {
-            session.set_appearance(crate::tsp::session::Appearance { dark, reduce_motion });
+            session.set_appearance(crate::tsp::session::Appearance {
+                dark,
+                reduce_motion,
+            });
         }
     }
 
@@ -1675,7 +2524,12 @@ impl TspRunner {
     pub fn tsp_seq(&self) -> u64 {
         match self.session.lock().clone() {
             Some(session) => self.seq_base.load(Ordering::SeqCst) + session.flushed_seq(),
-            None => self.final_snapshot.lock().as_ref().map(|snapshot| snapshot.seq).unwrap_or(0),
+            None => self
+                .final_snapshot
+                .lock()
+                .as_ref()
+                .map(|snapshot| snapshot.seq)
+                .unwrap_or(0),
         }
     }
 
@@ -1750,16 +2604,6 @@ impl TspCommandsHost for RunnerCommands {
     }
 }
 
-fn first_line(text: &str) -> String {
-    text.lines()
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .chars()
-        .take(200)
-        .collect()
-}
-
 fn empty_snapshot() -> DocumentSnapshot {
     DocumentSnapshot {
         surfaces: Vec::new(),
@@ -1770,7 +2614,9 @@ fn empty_snapshot() -> DocumentSnapshot {
 
 fn strip_icon_glyphs(text: &str) -> String {
     text.chars()
-        .filter(|ch| !matches!(*ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD))
+        .filter(
+            |ch| !matches!(*ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD),
+        )
         .collect::<String>()
         .trim()
         .to_string()
@@ -1789,10 +2635,18 @@ fn omp_title_pull_request(raw: &str) -> Option<i64> {
 fn clean_omp_title(raw: &str) -> String {
     let title = strip_icon_glyphs(raw);
     let title = match title.rsplit_once(" · #") {
-        Some((head, number)) if !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit()) => head.trim(),
+        Some((head, number))
+            if !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit()) =>
+        {
+            head.trim()
+        }
         _ => title.as_str(),
     };
-    if title == "omp" { String::new() } else { title.to_string() }
+    if title == "omp" {
+        String::new()
+    } else {
+        title.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -1816,10 +2670,20 @@ fn normalize_question(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn btw_turn_json(view: &crate::tsp::btw::BtwTurnView, base: Option<&Value>, now: i64, last: bool) -> Value {
-    let base = base.filter(|base| base.get("question").and_then(Value::as_str) == Some(view.question.as_str()));
+fn btw_turn_json(
+    view: &crate::tsp::btw::BtwTurnView,
+    base: Option<&Value>,
+    now: i64,
+    last: bool,
+) -> Value {
+    let base = base.filter(|base| {
+        base.get("question").and_then(Value::as_str) == Some(view.question.as_str())
+    });
     let status = if !last {
-        base.and_then(|base| base.get("status")).and_then(Value::as_str).filter(|status| *status != "running").unwrap_or(view.status.as_str())
+        base.and_then(|base| base.get("status"))
+            .and_then(Value::as_str)
+            .filter(|status| *status != "running")
+            .unwrap_or(view.status.as_str())
     } else {
         view.status.as_str()
     };
@@ -1828,9 +2692,14 @@ fn btw_turn_json(view: &crate::tsp::btw::BtwTurnView, base: Option<&Value>, now:
             && base.get("status").and_then(Value::as_str) == Some(status)
             && base.get("error").and_then(Value::as_str) == view.error.as_deref()
     });
-    let created_at = base.and_then(|base| base.get("createdAt")).and_then(Value::as_i64).unwrap_or(now);
+    let created_at = base
+        .and_then(|base| base.get("createdAt"))
+        .and_then(Value::as_i64)
+        .unwrap_or(now);
     let updated_at = if same {
-        base.and_then(|base| base.get("updatedAt")).and_then(Value::as_i64).unwrap_or(now)
+        base.and_then(|base| base.get("updatedAt"))
+            .and_then(Value::as_i64)
+            .unwrap_or(now)
     } else {
         now
     };
@@ -1847,11 +2716,19 @@ fn btw_turn_json(view: &crate::tsp::btw::BtwTurnView, base: Option<&Value>, now:
     value
 }
 
-fn btw_record_json(id: &str, turns: &[crate::tsp::btw::BtwTurnView], base: Option<&Value>, now: i64) -> Option<Value> {
+fn btw_record_json(
+    id: &str,
+    turns: &[crate::tsp::btw::BtwTurnView],
+    base: Option<&Value>,
+    now: i64,
+) -> Option<Value> {
     let first = turns.first()?;
     let mut record = btw_turn_json(first, base, now, turns.len() == 1);
     record["id"] = json!(id);
-    record["leafId"] = base.and_then(|base| base.get("leafId")).cloned().unwrap_or(Value::Null);
+    record["leafId"] = base
+        .and_then(|base| base.get("leafId"))
+        .cloned()
+        .unwrap_or(Value::Null);
     if turns.len() > 1 {
         let follow_ups: Vec<Value> = turns
             .iter()
@@ -1901,7 +2778,11 @@ impl TspRunner {
     }
 
     fn btw_upsert(&self, record: Value) {
-        let id = record.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let id = record
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
         let mut records = self.btw_records.lock();
         let previous = records
             .iter()
@@ -1911,31 +2792,61 @@ impl TspRunner {
             return;
         }
         let delta = previous.as_ref().and_then(|previous| {
-            let before = previous.get("followUps").and_then(Value::as_array).and_then(|items| items.last()).unwrap_or(previous);
-            let after = record.get("followUps").and_then(Value::as_array).and_then(|items| items.last()).unwrap_or(&record);
-            let before_answer = before.get("answer").and_then(Value::as_str).unwrap_or_default();
-            let after_answer = after.get("answer").and_then(Value::as_str).unwrap_or_default();
-            let same_turns = previous.get("followUps").and_then(Value::as_array).map(Vec::len).unwrap_or(0)
-                == record.get("followUps").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+            let before = previous
+                .get("followUps")
+                .and_then(Value::as_array)
+                .and_then(|items| items.last())
+                .unwrap_or(previous);
+            let after = record
+                .get("followUps")
+                .and_then(Value::as_array)
+                .and_then(|items| items.last())
+                .unwrap_or(&record);
+            let before_answer = before
+                .get("answer")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let after_answer = after
+                .get("answer")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let same_turns = previous
+                .get("followUps")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0)
+                == record
+                    .get("followUps")
+                    .and_then(Value::as_array)
+                    .map(Vec::len)
+                    .unwrap_or(0);
             (same_turns
                 && before.get("status") == after.get("status")
                 && after_answer.len() > before_answer.len()
                 && after_answer.starts_with(before_answer))
-                .then(|| after_answer[before_answer.len()..].to_string())
+            .then(|| after_answer[before_answer.len()..].to_string())
         });
-        if let Some(index) = records.iter().position(|candidate| candidate.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+        if let Some(index) = records
+            .iter()
+            .position(|candidate| candidate.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
             records[index] = record.clone();
         } else {
             records.push(record.clone());
         }
-        records.sort_by_key(|record| std::cmp::Reverse(record.get("createdAt").and_then(Value::as_i64).unwrap_or(0)));
+        records.sort_by_key(|record| {
+            std::cmp::Reverse(record.get("createdAt").and_then(Value::as_i64).unwrap_or(0))
+        });
         records.truncate(50);
         drop(records);
         let event = match delta {
-            Some(delta) if !delta.is_empty() => json!({ "type": "delta", "recordId": id, "delta": delta }),
+            Some(delta) if !delta.is_empty() => {
+                json!({ "type": "delta", "recordId": id, "delta": delta })
+            }
             _ => json!({ "type": "record", "record": record }),
         };
-        self.host.on_btw(json!({ "taskId": self.id, "event": event }));
+        self.host
+            .on_btw(json!({ "taskId": self.id, "event": event }));
     }
 
     fn sync_btw(&self, doc: &crate::tsp::document::TspDocument) {
@@ -1955,7 +2866,10 @@ impl TspRunner {
             }
         }
         for (selected, turns) in topics {
-            let question = turns.first().map(|turn| turn.question.clone()).unwrap_or_default();
+            let question = turns
+                .first()
+                .map(|turn| turn.question.clone())
+                .unwrap_or_default();
             let base = self.btw_record_by_question(&question);
             let id = base
                 .as_ref()
@@ -1963,14 +2877,17 @@ impl TspRunner {
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .or(selected)
-                .unwrap_or_else(|| format!("live:{}", self.btw_seq.fetch_add(1, Ordering::SeqCst) + 1));
+                .unwrap_or_else(|| {
+                    format!("live:{}", self.btw_seq.fetch_add(1, Ordering::SeqCst) + 1)
+                });
             if let Some(record) = btw_record_json(&id, &turns, base.as_ref(), now) {
                 self.btw_upsert(record);
             }
         }
         if let Some(view) = view {
             let running = crate::tsp::btw::btw_view_running(&view);
-            let should_close = !self.btw_driving.load(Ordering::SeqCst) && !running && view.composer.is_none();
+            let should_close =
+                !self.btw_driving.load(Ordering::SeqCst) && !running && view.composer.is_none();
             let mut closed = self.btw_closed_overlay.lock();
             if should_close && closed.as_deref() != Some(view.overlay_id.as_str()) {
                 if let Some(id) = view.buttons.get("close") {
@@ -1989,18 +2906,26 @@ impl TspRunner {
         self.btw_records.lock().clone()
     }
 
-    pub fn ask_btw(self: &Arc<Self>, question: &str, record_id: Option<&str>) -> Result<String, String> {
+    pub fn ask_btw(
+        self: &Arc<Self>,
+        question: &str,
+        record_id: Option<&str>,
+    ) -> Result<String, String> {
         let question = question.trim().to_string();
         if question.is_empty() {
             return Err("the question is empty".into());
         }
-        if question.chars().count() > 8192 {
+        if !crate::tsp::btw::btw_question_ok(&question) {
             return Err("the question is too long".into());
         }
         let _lock = self.ui_lock.lock();
         self.start()?;
         let _driving = BtwDriving::new(&self.btw_driving);
-        let session = self.session.lock().clone().ok_or_else(|| "the omp process exited".to_string())?;
+        let session = self
+            .session
+            .lock()
+            .clone()
+            .ok_or_else(|| "the omp process exited".to_string())?;
         if self.btw_records.lock().iter().any(|record| {
             record
                 .get("status")
@@ -2043,7 +2968,11 @@ impl TspRunner {
         let record = self
             .btw_record_by_question(&question)
             .ok_or_else(|| "the /btw record did not appear".to_string())?;
-        Ok(record.get("id").and_then(Value::as_str).unwrap_or_default().to_string())
+        Ok(record
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
     }
 
     fn follow_up_btw(
@@ -2060,7 +2989,10 @@ impl TspRunner {
             move |doc| {
                 let view = crate::tsp::btw::find_btw_view(doc)?;
                 let list = view.list?;
-                list.items.iter().any(|item| item.record_id == wanted).then_some(())
+                list.items
+                    .iter()
+                    .any(|item| item.record_id == wanted)
+                    .then_some(())
             },
             Duration::from_secs(8),
             "omp did not open the /btw history",
@@ -2068,20 +3000,26 @@ impl TspRunner {
         let view = session
             .probe(|doc| crate::tsp::btw::find_btw_view(doc))?
             .ok_or_else(|| "the /btw panel closed".to_string())?;
-        let list = view.list.clone().ok_or_else(|| "the /btw history has no list".to_string())?;
+        let list = view
+            .list
+            .clone()
+            .ok_or_else(|| "the /btw history has no list".to_string())?;
         let item = list
             .items
             .iter()
             .find(|item| item.record_id == record_id)
             .ok_or_else(|| "the /btw topic is not listed".to_string())?;
-        session.send_event(json!({ "ev": "select", "sf": view.sf, "id": list.id, "item": item.node_id }));
+        session.send_event(
+            json!({ "ev": "select", "sf": view.sf, "id": list.id, "item": item.node_id }),
+        );
         let wanted = record_id.to_string();
         session.wait_for(
             move |doc| {
                 let view = crate::tsp::btw::find_btw_view(doc)?;
-                (view.list.as_ref().and_then(|list| list.selected.as_deref()) == Some(wanted.as_str())
+                (view.list.as_ref().and_then(|list| list.selected.as_deref())
+                    == Some(wanted.as_str())
                     && view.buttons.contains_key("follow-up"))
-                    .then_some(())
+                .then_some(())
             },
             Duration::from_secs(6),
             "the /btw topic could not be selected",
@@ -2094,26 +3032,37 @@ impl TspRunner {
             .get("follow-up")
             .cloned()
             .ok_or_else(|| "the /btw follow-up button is missing".to_string())?;
-        session.send_event(json!({ "ev": "action", "sf": view.sf, "id": follow, "act": "follow-up" }));
+        session
+            .send_event(json!({ "ev": "action", "sf": view.sf, "id": follow, "act": "follow-up" }));
         session.wait_for(
-            |doc| crate::tsp::btw::find_btw_view(doc).and_then(|view| view.composer.map(|composer| composer.0)),
+            |doc| {
+                crate::tsp::btw::find_btw_view(doc)
+                    .and_then(|view| view.composer.map(|composer| composer.0))
+            },
             Duration::from_secs(6),
             "the /btw follow-up input did not appear",
         )?;
         let view = session
             .probe(|doc| crate::tsp::btw::find_btw_view(doc))?
             .ok_or_else(|| "the /btw panel closed".to_string())?;
-        let (input, _) = view.composer.clone().ok_or_else(|| "the /btw follow-up input is missing".to_string())?;
+        let (input, _) = view
+            .composer
+            .clone()
+            .ok_or_else(|| "the /btw follow-up input is missing".to_string())?;
         let fill = json!({
             "ev": "edit", "sf": view.sf, "id": input,
-            "from": 0, "to": 0, "text": question, "cursor": question.chars().count(), "len": 0,
+            "from": 0, "to": 0, "text": question, "cursor": question.encode_utf16().count(), "len": 0,
         });
         session.send_event(fill);
         let wanted = question.to_string();
         session.wait_for(
             move |doc| {
                 let view = crate::tsp::btw::find_btw_view(doc)?;
-                (view.composer.as_ref().is_some_and(|(_, text)| text.trim() == wanted.trim())).then_some(())
+                (view
+                    .composer
+                    .as_ref()
+                    .is_some_and(|(_, text)| text.trim() == wanted.trim()))
+                .then_some(())
             },
             Duration::from_secs(6),
             "the /btw follow-up text did not reach omp",
@@ -2132,7 +3081,9 @@ impl TspRunner {
             move |doc| {
                 let view = crate::tsp::btw::find_btw_view(doc)?;
                 let last = view.turns.last()?;
-                (last.kind == "followUp" && normalize_question(&last.question) == normalize_question(&wanted)).then_some(())
+                (last.kind == "followUp"
+                    && normalize_question(&last.question) == normalize_question(&wanted))
+                .then_some(())
             },
             Duration::from_secs(8),
             "the /btw follow-up did not appear",
@@ -2154,13 +3105,17 @@ impl TspRunner {
         if let Some(view) = &view {
             if crate::tsp::btw::btw_view_running(view) {
                 if let Some(id) = view.buttons.get("stop") {
-                    session.send_event(json!({ "ev": "action", "sf": view.sf, "id": id, "act": "stop" }));
+                    session.send_event(
+                        json!({ "ev": "action", "sf": view.sf, "id": id, "act": "stop" }),
+                    );
                     let sf = view.sf.clone();
                     let overlay = view.overlay_id.clone();
                     let _ = session.wait_for(
                         move |doc| {
                             let view = crate::tsp::btw::find_btw_view(doc)?;
-                            (view.overlay_id != overlay || !crate::tsp::btw::btw_view_running(&view)).then_some(())
+                            (view.overlay_id != overlay
+                                || !crate::tsp::btw::btw_view_running(&view))
+                            .then_some(())
                         },
                         Duration::from_secs(6),
                         "omp did not stop the /btw answer",
@@ -2171,7 +3126,10 @@ impl TspRunner {
             }
         }
         let notes = crate::tsp::btw::find_btw_notes(&doc);
-        if let Some(note) = notes.iter().find(|note| note.turns.iter().any(|turn| turn.status == "running")) {
+        if let Some(note) = notes
+            .iter()
+            .find(|note| note.turns.iter().any(|turn| turn.status == "running"))
+        {
             session.send_event(json!({
                 "ev": "action", "sf": note.sf, "id": note.id, "act": crate::tsp::btw::NOTE_STOP_ACT,
             }));
@@ -2210,7 +3168,11 @@ mod real_omp_tests {
         fn on_btw(&self, _payload: Value) {}
         fn on_notice(&self, _notice: Value) {}
         fn on_composer_prefill(&self, _draft: Value) {}
-        fn build_launch(&self, _record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String> {
+        fn build_launch(
+            &self,
+            _record: &TaskRecord,
+            project: &Project,
+        ) -> Result<LaunchSpec, String> {
             let omp = crate::omp::find_omp_on_path()
                 .map_err(|_| "omp on PATH is a script launcher".to_string())?
                 .ok_or_else(|| "omp was not found on PATH".to_string())?;
@@ -2228,7 +3190,7 @@ mod real_omp_tests {
         fn model_catalog(&self) -> Vec<Value> {
             Vec::new()
         }
-        fn default_model(&self) -> Option<Value> {
+        fn new_task_defaults(&self, _project: &Project) -> Option<NewTaskDefaults> {
             None
         }
         fn assert_can_start(&self) -> Result<(), String> {
@@ -2261,7 +3223,10 @@ mod real_omp_tests {
             created_at: 0,
             updated_at: 0,
             archived: false,
-            model: Some(ModelKey { provider: "local".into(), model_id: "deepseek-v4.1-flash".into() }),
+            model: Some(ModelKey {
+                provider: "local".into(),
+                model_id: "deepseek-v4.1-flash".into(),
+            }),
             thinking_level: None,
             worktree_path: None,
             worktree_branch: None,
@@ -2278,19 +3243,27 @@ mod real_omp_tests {
         });
         let runner = TspRunner::new(record, project, host.clone());
         runner.start().expect("start omp");
-        runner.send_prompt("Reply with exactly the word: pong".into()).expect("send prompt");
+        runner
+            .send_prompt("Reply with exactly the word: pong".into(), "steer")
+            .expect("send prompt");
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             let state = host.state.lock().clone();
             if state.get("status").and_then(Value::as_str) == Some("idle")
-                && state.get("lastTurn").and_then(|turn| turn.get("status")).and_then(Value::as_str) == Some("completed")
+                && state
+                    .get("lastTurn")
+                    .and_then(|turn| turn.get("status"))
+                    .and_then(Value::as_str)
+                    == Some("completed")
             {
                 break;
             }
             assert!(Instant::now() < deadline, "prompt did not finish: {state}");
             std::thread::sleep(Duration::from_millis(200));
         }
-        let id = runner.ask_btw("Reply with exactly the word: ping", None).expect("ask btw");
+        let id = runner
+            .ask_btw("Reply with exactly the word: ping", None)
+            .expect("ask btw");
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             let records = runner.btw_records();
@@ -2309,31 +3282,150 @@ mod real_omp_tests {
 }
 
 impl TspRunner {
-    /// omp 自己往输入框里写了东西（Ctrl+R 历史、取回排队消息、预填）：搬进 studio 的输入框并清空 omp 那边。
-    fn sync_editor_prefill(&self, doc: &crate::tsp::document::TspDocument) {
+    /// omp 自己往输入框里写了东西（Ctrl+R 历史、取回排队消息、预填）：搬到 studio 的输入框并清空 omp 那边。
+    /// 读/清要等 omp 确认，不能在会话回调线程里同步做：起一个线程；期间 `taking_editor` 挡住重复触发。
+    fn sync_editor_prefill(self: &Arc<Self>, doc: &crate::tsp::document::TspDocument) {
         if self.btw_driving.load(Ordering::SeqCst) {
             return;
         }
-        let Some(editor) = crate::tsp::composer::find_composer_editor(doc) else {
-            return;
-        };
-        let text = editor.text.trim().to_string();
-        if text.is_empty() {
-            *self.editor_clearing.lock() = None;
+        if self.editor_claims.load(Ordering::SeqCst) > 0
+            || self.taking_editor.load(Ordering::SeqCst)
+        {
             return;
         }
-        if self.editor_clearing.lock().as_deref() == Some(text.as_str()) {
+        if foreign_editor_text(doc).is_none() {
             return;
         }
         let Some(session) = self.session.lock().clone() else {
             return;
         };
-        *self.editor_clearing.lock() = Some(text.clone());
-        let length = editor.text.encode_utf16().count();
-        session.send_event(json!({
-            "ev": "edit", "sf": editor.sf, "id": editor.id,
-            "from": 0, "to": length, "text": "", "cursor": 0, "len": length,
-        }));
-        self.host.on_composer_prefill(json!({ "taskId": self.id, "draft": { "text": text } }));
+        if self
+            .taking_editor
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let runner = Arc::clone(self);
+        std::thread::spawn(move || {
+            let result = runner.take_editor_text(&session);
+            match result {
+                Ok(Some(draft)) => {
+                    if runner
+                        .session
+                        .lock()
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &session))
+                    {
+                        runner
+                            .host
+                            .on_composer_prefill(json!({ "taskId": runner.id, "draft": draft }));
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => log::warn!(
+                    "task {} moving omp's input box text failed: {error}",
+                    runner.id
+                ),
+            }
+            runner.taking_editor.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// 进程退出 / 新进程：把还在跑的一问记成 interrupted，清掉已关闭弹窗的记录。
+    fn reset_btw(&self) {
+        *self.btw_closed_overlay.lock() = None;
+        let now = now_ms();
+        let mut changed = false;
+        let records = {
+            let mut records = self.btw_records.lock();
+            for record in records.iter_mut() {
+                if record.get("status").and_then(Value::as_str) == Some("running") {
+                    record["status"] = json!("interrupted");
+                    record["updatedAt"] = json!(now);
+                    changed = true;
+                }
+                if let Some(last) = record
+                    .get_mut("followUps")
+                    .and_then(Value::as_array_mut)
+                    .and_then(|turns| turns.last_mut())
+                {
+                    if last.get("status").and_then(Value::as_str) == Some("running") {
+                        last["status"] = json!("interrupted");
+                        last["updatedAt"] = json!(now);
+                        changed = true;
+                    }
+                }
+            }
+            records.clone()
+        };
+        if changed {
+            self.host.on_btw(json!({
+                "taskId": self.id,
+                "event": { "type": "records", "records": records },
+            }));
+        }
+    }
+}
+
+fn btw_running(records: &[Value]) -> bool {
+    records.iter().any(|record| {
+        record.get("status").and_then(Value::as_str) == Some("running")
+            || record
+                .get("followUps")
+                .and_then(Value::as_array)
+                .and_then(|turns| turns.last())
+                .and_then(|turn| turn.get("status"))
+                .and_then(Value::as_str)
+                == Some("running")
+    })
+}
+
+/// 停止前让开旁路提问弹窗的宿主实现（用会话自己的探测和等待）。
+struct RunnerBtwYield<'a> {
+    runner: &'a TspRunner,
+    session: &'a Arc<TspSession>,
+}
+
+impl crate::tsp::btw::BtwYieldHost for RunnerBtwYield<'_> {
+    fn document(&self) -> Option<TspDocument> {
+        self.session.probe(|doc| Some(doc.clone())).ok().flatten()
+    }
+
+    fn send_event(&self, event: Value) {
+        self.session.send_event(event);
+    }
+
+    fn await_btw(
+        &self,
+        wait: crate::tsp::btw::BtwWait,
+        timeout: Duration,
+        message: &str,
+    ) -> Result<(), String> {
+        self.session.wait_for(
+            move |doc| {
+                let view = crate::tsp::btw::find_btw_view(doc);
+                let ready = match wait {
+                    crate::tsp::btw::BtwWait::FollowUpClosed => {
+                        view.as_ref().is_none_or(|view| view.composer.is_none())
+                    }
+                    crate::tsp::btw::BtwWait::NotRunning => view
+                        .as_ref()
+                        .is_none_or(|view| !crate::tsp::btw::btw_view_running(view)),
+                    crate::tsp::btw::BtwWait::Closed => view.is_none(),
+                };
+                ready.then_some(())
+            },
+            timeout,
+            message,
+        )
+    }
+
+    fn closed_overlay(&self) -> Option<String> {
+        self.runner.btw_closed_overlay.lock().clone()
+    }
+
+    fn set_closed_overlay(&self, overlay: Option<String>) {
+        *self.runner.btw_closed_overlay.lock() = overlay;
     }
 }

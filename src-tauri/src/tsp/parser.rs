@@ -199,7 +199,13 @@ impl TspStreamParser {
                     } else if byte == BEL {
                         self.end_string(string);
                     } else {
-                        append(&mut string.chunks, &mut string.length, &mut string.overflow, string.kind, byte);
+                        append(
+                            &mut string.chunks,
+                            &mut string.length,
+                            &mut string.overflow,
+                            string.kind,
+                            byte,
+                        );
                         self.state = State::String(string);
                     }
                 }
@@ -223,18 +229,24 @@ impl TspStreamParser {
     fn escape(&mut self, byte: u8) {
         match byte {
             LEFT_BRACKET => self.state = State::Csi(Vec::new()),
-            RIGHT_BRACKET => self.state = State::String(StringState {
-                kind: StringKind::Osc,
-                ..Default::default()
-            }),
-            UNDERSCORE => self.state = State::String(StringState {
-                kind: StringKind::Apc,
-                ..Default::default()
-            }),
-            0x50 | 0x58 | 0x5e => self.state = State::String(StringState {
-                kind: StringKind::Skip,
-                ..Default::default()
-            }),
+            RIGHT_BRACKET => {
+                self.state = State::String(StringState {
+                    kind: StringKind::Osc,
+                    ..Default::default()
+                })
+            }
+            UNDERSCORE => {
+                self.state = State::String(StringState {
+                    kind: StringKind::Apc,
+                    ..Default::default()
+                })
+            }
+            0x50 | 0x58 | 0x5e => {
+                self.state = State::String(StringState {
+                    kind: StringKind::Skip,
+                    ..Default::default()
+                })
+            }
             ESC => self.state = State::Esc,
             _ => self.state = State::Ground,
         }
@@ -393,7 +405,13 @@ impl TspStreamParser {
     }
 }
 
-fn append(chunks: &mut Vec<Vec<u8>>, length: &mut usize, overflow: &mut bool, kind: StringKind, byte: u8) {
+fn append(
+    chunks: &mut Vec<Vec<u8>>,
+    length: &mut usize,
+    overflow: &mut bool,
+    kind: StringKind,
+    byte: u8,
+) {
     if *overflow || kind == StringKind::Skip {
         return;
     }

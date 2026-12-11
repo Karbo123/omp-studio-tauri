@@ -69,7 +69,9 @@ impl ImageFormat {
                     brands.push(ascii(at, at + 4));
                     at += 4;
                 }
-                brands.iter().any(|brand| brand == "avif" || brand == "avis")
+                brands
+                    .iter()
+                    .any(|brand| brand == "avif" || brand == "avis")
             }
         }
     }
@@ -80,15 +82,25 @@ pub fn import(app: &AppHandle, state: &AppState, source: &Path) -> Result<Value,
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default();
-    let format = ImageFormat::from_extension(extension)
-        .ok_or_else(|| format!("backdrop file is not a supported image type: {}", source.display()))?;
+    let format = ImageFormat::from_extension(extension).ok_or_else(|| {
+        format!(
+            "backdrop file is not a supported image type: {}",
+            source.display()
+        )
+    })?;
     let metadata = std::fs::metadata(source).map_err(|error| error.to_string())?;
     if metadata.len() > MAX_BYTES {
-        return Err(format!("backdrop image is too large (over {} MB)", MAX_BYTES / 1024 / 1024));
+        return Err(format!(
+            "backdrop image is too large (over {} MB)",
+            MAX_BYTES / 1024 / 1024
+        ));
     }
     let bytes = std::fs::read(source).map_err(|error| error.to_string())?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err(format!("backdrop image is too large (over {} MB)", MAX_BYTES / 1024 / 1024));
+        return Err(format!(
+            "backdrop image is too large (over {} MB)",
+            MAX_BYTES / 1024 / 1024
+        ));
     }
     if !format.has_signature(&bytes) {
         return Err(format!(

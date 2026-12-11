@@ -132,7 +132,10 @@ pub fn transition(state: &MachineState, input: MachineInput) -> MachineState {
             if !is_live(state) {
                 return state.clone();
             }
-            let id = request.get("id").and_then(Value::as_str).unwrap_or_default();
+            let id = request
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
             let mut dialogs: Vec<Value> = state
                 .dialogs
                 .iter()
@@ -215,7 +218,9 @@ mod tests {
     fn dialog_wins_over_working() {
         let state = transition(
             &running(),
-            MachineInput::DialogOpen(json!({ "id": "tsp-ask", "kind": "confirm", "title": "?", "message": "", "receivedAt": 1 })),
+            MachineInput::DialogOpen(
+                json!({ "id": "tsp-ask", "kind": "confirm", "title": "?", "message": "", "receivedAt": 1 }),
+            ),
         );
         assert_eq!(state.status, "needs_you");
         let state = transition(&state, MachineInput::DialogClose("tsp-ask".into()));
@@ -244,7 +249,10 @@ mod tests {
             &running(),
             MachineInput::DialogOpen(json!({ "id": "x", "kind": "confirm" })),
         );
-        let failed = transition(&state, MachineInput::Failed(json!({ "kind": "exited", "message": "boom" })));
+        let failed = transition(
+            &state,
+            MachineInput::Failed(json!({ "kind": "exited", "message": "boom" })),
+        );
         assert_eq!(failed.status, "error");
         assert!(failed.dialogs.is_empty());
         let stopped = transition(&failed, MachineInput::Stopped);

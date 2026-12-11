@@ -70,7 +70,10 @@ impl ShellStore {
         self.value = patch;
         let mut file = read_json_file(&self.file).unwrap_or_else(|| json!({}));
         if let Some(record) = file.as_object_mut() {
-            record.insert("shell".into(), serde_json::to_value(&self.value).unwrap_or(Value::Null));
+            record.insert(
+                "shell".into(),
+                serde_json::to_value(&self.value).unwrap_or(Value::Null),
+            );
         } else {
             file = json!({ "shell": serde_json::to_value(&self.value).unwrap_or(Value::Null) });
         }

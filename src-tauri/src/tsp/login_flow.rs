@@ -53,8 +53,8 @@ pub fn derive_login_flow(doc: &TspDocument) -> LoginFlow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
     use crate::tsp::document::{DocMessage, TspDocument};
+    use serde_json::Value;
 
     fn replay(jsonl: &str) -> TspDocument {
         let mut document = TspDocument::new();
@@ -86,7 +86,10 @@ mod tests {
 
     #[test]
     fn reads_failure() {
-        assert!(matches!(derive_login_flow(&replay(FAILED)), LoginFlow::Failed(_)));
+        assert!(matches!(
+            derive_login_flow(&replay(FAILED)),
+            LoginFlow::Failed(_)
+        ));
     }
 
     #[test]

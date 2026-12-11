@@ -14,7 +14,12 @@ const EXPORT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_TITLE_CHARS: usize = 80;
 const ILLEGAL: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
-pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+pub fn dispatch(
+    app: &AppHandle,
+    state: &AppState,
+    name: &str,
+    args: &[Value],
+) -> Option<Result<Value, String>> {
     let result = match name {
         "exportTaskHtml" => export_task_html(app, state, args.first().unwrap_or(&Value::Null)),
         "revealTaskExport" => reveal_task_export(state, args.first().unwrap_or(&Value::Null)),
@@ -44,17 +49,17 @@ fn sanitize_file_stem(title: &str) -> String {
         .collect();
     let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let stem: String = cleaned.chars().take(MAX_TITLE_CHARS).collect();
-    let stem = stem.trim_matches(|ch: char| ch == '.' || ch.is_whitespace()).to_string();
+    let stem = stem
+        .trim_matches(|ch: char| ch == '.' || ch.is_whitespace())
+        .to_string();
     if stem.is_empty() {
         return "omp-session".into();
     }
     let lower = stem.to_ascii_lowercase();
-    let reserved = matches!(
-        lower.as_str(),
-        "con" | "prn" | "aux" | "nul"
-    ) || (lower.len() == 4
-        && (lower.starts_with("com") || lower.starts_with("lpt"))
-        && lower.as_bytes()[3].is_ascii_digit());
+    let reserved = matches!(lower.as_str(), "con" | "prn" | "aux" | "nul")
+        || (lower.len() == 4
+            && (lower.starts_with("com") || lower.starts_with("lpt"))
+            && lower.as_bytes()[3].is_ascii_digit());
     if reserved {
         format!("{stem}_")
     } else {
@@ -68,7 +73,11 @@ fn export_file_name(title: &str) -> String {
 }
 
 fn export_target(path: &Path) -> PathBuf {
-    if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("html")) {
+    if path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
+    {
         path.to_path_buf()
     } else {
         let mut value = path.to_string_lossy().into_owned();
@@ -77,7 +86,11 @@ fn export_target(path: &Path) -> PathBuf {
     }
 }
 
-fn export_task_html(app: &AppHandle, state: &AppState, task_id_value: &Value) -> Result<Value, String> {
+fn export_task_html(
+    app: &AppHandle,
+    state: &AppState,
+    task_id_value: &Value,
+) -> Result<Value, String> {
     let id = task_id(task_id_value)?;
     let pool = state.pool.get().ok_or("task pool is not ready")?;
     let title = pool.task_title(&id)?;
@@ -94,7 +107,10 @@ fn export_task_html(app: &AppHandle, state: &AppState, task_id_value: &Value) ->
     let default_path = if default_dir.is_empty() {
         default_name
     } else {
-        Path::new(&default_dir).join(default_name).to_string_lossy().into_owned()
+        Path::new(&default_dir)
+            .join(default_name)
+            .to_string_lossy()
+            .into_owned()
     };
     let Some(file) = app
         .dialog()
@@ -127,7 +143,9 @@ fn export_task_html(app: &AppHandle, state: &AppState, task_id_value: &Value) ->
         .exports
         .lock()
         .insert(id, target.to_string_lossy().into_owned());
-    Ok(json!({ "fileName": target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default() }))
+    Ok(
+        json!({ "fileName": target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default() }),
+    )
 }
 
 fn reveal_task_export(state: &AppState, task_id_value: &Value) -> Result<Value, String> {
@@ -157,7 +175,13 @@ mod tests {
 
     #[test]
     fn forces_html_extension() {
-        assert_eq!(export_target(Path::new("C:/x/a.html")), PathBuf::from("C:/x/a.html"));
-        assert_eq!(export_target(Path::new("C:/x/a")), PathBuf::from("C:/x/a.html"));
+        assert_eq!(
+            export_target(Path::new("C:/x/a.html")),
+            PathBuf::from("C:/x/a.html")
+        );
+        assert_eq!(
+            export_target(Path::new("C:/x/a")),
+            PathBuf::from("C:/x/a.html")
+        );
     }
 }

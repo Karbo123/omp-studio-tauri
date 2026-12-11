@@ -73,6 +73,40 @@ pub struct SessionFileTakenError {
     pub owner: String,
 }
 
+/// `update_task` 的失败：会话文件被别的任务占着（调用方要让旧记录原样保留）或普通写盘错误。
+#[derive(Debug)]
+pub enum TaskPersistError {
+    Taken(SessionFileTakenError),
+    Message(String),
+}
+
+impl std::fmt::Display for TaskPersistError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TaskPersistError::Taken(error) => write!(
+                formatter,
+                "session file {} already belongs to task {}",
+                error.session_file, error.owner
+            ),
+            TaskPersistError::Message(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for TaskPersistError {}
+
+impl From<TaskPersistError> for String {
+    fn from(error: TaskPersistError) -> Self {
+        error.to_string()
+    }
+}
+
+impl From<String> for TaskPersistError {
+    fn from(message: String) -> Self {
+        TaskPersistError::Message(message)
+    }
+}
+
 pub struct TaskRegistry {
     file: PathBuf,
     data: Mutex<TasksFile>,
@@ -151,7 +185,12 @@ impl TaskRegistry {
     }
 
     pub fn find_project(&self, id: &str) -> Option<Project> {
-        self.data.lock().projects.iter().find(|project| project.id == id).cloned()
+        self.data
+            .lock()
+            .projects
+            .iter()
+            .find(|project| project.id == id)
+            .cloned()
     }
 
     pub fn find_project_by_path(&self, dir: &str) -> Option<Project> {
@@ -172,9 +211,10 @@ impl TaskRegistry {
             }
             return self.set_project_hidden(&existing.id, false);
         }
-        let resolved = std::fs::canonicalize(dir)
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| dir.to_string());
+        // Node 的 path.resolve：词法解析，不加 Windows 的 `\\?\` 前缀（tasks.json 和 Electron 版共用）。
+        let resolved = crate::features::workflows::lexical_resolve(dir)
+            .to_string_lossy()
+            .into_owned();
         let name = Path::new(&resolved)
             .file_name()
             .and_then(|name| name.to_str())
@@ -213,7 +253,12 @@ impl TaskRegistry {
     }
 
     pub fn find_task(&self, id: &str) -> Option<TaskRecord> {
-        self.data.lock().tasks.iter().find(|task| task.id == id).cloned()
+        self.data
+            .lock()
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .cloned()
     }
 
     pub fn find_task_by_session_file(&self, session_file: &str) -> Option<TaskRecord> {
@@ -230,7 +275,11 @@ impl TaskRegistry {
             .cloned()
     }
 
-    fn assert_session_file_free(&self, session_file: Option<&str>, owner: Option<&str>) -> Result<(), SessionFileTakenError> {
+    fn assert_session_file_free(
+        &self,
+        session_file: Option<&str>,
+        owner: Option<&str>,
+    ) -> Result<(), SessionFileTakenError> {
         let Some(session_file) = session_file else {
             return Ok(());
         };
@@ -258,15 +307,35 @@ impl TaskRegistry {
             .and_then(Value::as_str)
             .map(str::to_owned);
         self.assert_session_file_free(session_file.as_deref(), None)
-            .map_err(|error| format!("session file {} already belongs to task {}", error.session_file, error.owner))?;
+            .map_err(|error| {
+                format!(
+                    "session file {} already belongs to task {}",
+                    error.session_file, error.owner
+                )
+            })?;
         let now = now_ms();
         fields.insert("id".into(), json!(uuid::Uuid::new_v4().to_string()));
         fields.insert("createdAt".into(), json!(now));
-        fields.insert("updatedAt".into(), json!(fields.get("updatedAt").and_then(Value::as_i64).unwrap_or(now)));
+        fields.insert(
+            "updatedAt".into(),
+            json!(fields
+                .get("updatedAt")
+                .and_then(Value::as_i64)
+                .unwrap_or(now)),
+        );
         fields.insert("archived".into(), json!(false));
-        fields.insert("worktreePath".into(), fields.get("worktreePath").cloned().unwrap_or(Value::Null));
-        fields.insert("worktreeBranch".into(), fields.get("worktreeBranch").cloned().unwrap_or(Value::Null));
-        fields.insert("worktreeBase".into(), fields.get("worktreeBase").cloned().unwrap_or(Value::Null));
+        fields.insert(
+            "worktreePath".into(),
+            fields.get("worktreePath").cloned().unwrap_or(Value::Null),
+        );
+        fields.insert(
+            "worktreeBranch".into(),
+            fields.get("worktreeBranch").cloned().unwrap_or(Value::Null),
+        );
+        fields.insert(
+            "worktreeBase".into(),
+            fields.get("worktreeBase").cloned().unwrap_or(Value::Null),
+        );
         let record: TaskRecord =
             serde_json::from_value(Value::Object(fields)).map_err(|error| error.to_string())?;
         {
@@ -279,25 +348,40 @@ impl TaskRegistry {
 
     /// 更新字段并写盘；不改 updatedAt（要改就在 patch 里显式给）。sessionFile 已挂在别的任务上时报错。
     pub fn update_task(&self, id: &str, patch: Value) -> Result<TaskRecord, String> {
+        self.update_task_typed(id, patch).map_err(String::from)
+    }
+
+    /// 同 `update_task`，但把“会话文件属于别的任务”保留成类型，任务运行时据此保留旧记录、不再重试。
+    pub fn update_task_typed(
+        &self,
+        id: &str,
+        patch: Value,
+    ) -> Result<TaskRecord, TaskPersistError> {
         let patch = patch.as_object().cloned().unwrap_or_default();
-        let session_file = patch.get("sessionFile").and_then(Value::as_str).map(str::to_owned);
+        let session_file = patch
+            .get("sessionFile")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         self.assert_session_file_free(session_file.as_deref(), Some(id))
-            .map_err(|error| format!("session file {} already belongs to task {}", error.session_file, error.owner))?;
+            .map_err(TaskPersistError::Taken)?;
         let mut data = self.data.lock();
         let Some(index) = data.tasks.iter().position(|task| task.id == id) else {
-            return Err(format!("unknown task {id}"));
+            return Err(TaskPersistError::Message(format!("unknown task {id}")));
         };
         let mut current = data.tasks[index].to_value();
         let Some(record) = current.as_object_mut() else {
-            return Err("task record is not an object".into());
+            return Err(TaskPersistError::Message(
+                "task record is not an object".into(),
+            ));
         };
         for (key, value) in patch {
             record.insert(key, value);
         }
-        let next: TaskRecord = serde_json::from_value(current).map_err(|error| error.to_string())?;
+        let next: TaskRecord = serde_json::from_value(current)
+            .map_err(|error| TaskPersistError::Message(error.to_string()))?;
         data.tasks[index] = next.clone();
         drop(data);
-        self.save()?;
+        self.save().map_err(TaskPersistError::Message)?;
         Ok(next)
     }
 
@@ -335,15 +419,9 @@ fn sanitize_task(value: &Value) -> Option<TaskRecord> {
     let mut record = value.as_object()?.clone();
     record.remove("engine");
     record.remove("keepAlive");
-    record
-        .entry("worktreePath")
-        .or_insert(Value::Null);
-    record
-        .entry("worktreeBranch")
-        .or_insert(Value::Null);
-    record
-        .entry("worktreeBase")
-        .or_insert(Value::Null);
+    record.entry("worktreePath").or_insert(Value::Null);
+    record.entry("worktreeBranch").or_insert(Value::Null);
+    record.entry("worktreeBase").or_insert(Value::Null);
     if let Some(left) = record.get("leftSessionFiles") {
         let files: Vec<String> = left
             .as_array()
@@ -369,7 +447,8 @@ mod tests {
     use super::*;
 
     fn temp_registry() -> (TaskRegistry, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("omp-studio-registry-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("omp-studio-registry-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("tasks.json");
         (TaskRegistry::load(file.clone()).unwrap(), dir)
@@ -383,6 +462,15 @@ mod tests {
         assert_eq!(registry.list_projects().len(), 1);
         let reloaded = TaskRegistry::load(dir.join("tasks.json")).unwrap();
         assert_eq!(reloaded.list_projects()[0].path, project.path);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn project_paths_stay_lexical_on_windows() {
+        let (registry, dir) = temp_registry();
+        let project = registry.add_project(&dir.to_string_lossy()).unwrap();
+        assert!(!project.path.starts_with(r"\\?\"));
+        assert!(std::path::Path::new(&project.path).is_absolute());
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -401,14 +489,17 @@ mod tests {
         let mut second = fields;
         second.insert("title".into(), json!("u"));
         assert!(registry.add_task(second).is_err());
-        registry.update_task(&task.id, json!({ "title": "renamed" })).unwrap();
+        registry
+            .update_task(&task.id, json!({ "title": "renamed" }))
+            .unwrap();
         assert_eq!(registry.find_task(&task.id).unwrap().title, "renamed");
         std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn corrupted_version_is_an_error() {
-        let dir = std::env::temp_dir().join(format!("omp-studio-registry-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("omp-studio-registry-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("tasks.json"), "{\"version\":9}").unwrap();
         assert!(TaskRegistry::load(dir.join("tasks.json")).is_err());

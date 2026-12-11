@@ -144,7 +144,11 @@ pub fn disabled_skill_names(entries: &[String]) -> Vec<String> {
 pub fn with_skill_enabled(entries: &[String], name: &str, enabled: bool) -> Vec<String> {
     let id = format!("{DISABLED_PREFIX}{name}");
     if enabled {
-        entries.iter().filter(|entry| **entry != id).cloned().collect()
+        entries
+            .iter()
+            .filter(|entry| **entry != id)
+            .cloned()
+            .collect()
     } else if entries.iter().any(|entry| *entry == id) {
         entries.to_vec()
     } else {
@@ -420,9 +424,7 @@ pub fn read_skill_folder(folder: &Path) -> Result<(String, String), String> {
         || name.ends_with(' ')
         || name.len() > 100;
     if invalid {
-        return Err(format!(
-            "skill name \"{name}\" is not a valid folder name"
-        ));
+        return Err(format!("skill name \"{name}\" is not a valid folder name"));
     }
     Ok((name.to_string(), description.to_string()))
 }
@@ -443,7 +445,13 @@ pub fn skills_root(target: &str, places: &SkillPlaces) -> PathBuf {
                 places.agent_dir.join("skills")
             }
         }
-        Some(project) => project.join(if target == "shared" { ".agents" } else { ".omp" }).join("skills"),
+        Some(project) => project
+            .join(if target == "shared" {
+                ".agents"
+            } else {
+                ".omp"
+            })
+            .join("skills"),
     }
 }
 
@@ -515,7 +523,9 @@ pub fn pick_folder(folder: &Path) -> Result<SkillCandidate, String> {
 
 pub fn add_pending(token: &str, target: &str, places: &SkillPlaces) -> Result<String, String> {
     let mut guard = pending().lock();
-    let pending = guard.as_ref().ok_or_else(|| "no folder is selected".to_string())?;
+    let pending = guard
+        .as_ref()
+        .ok_or_else(|| "no folder is selected".to_string())?;
     if pending.token != token {
         return Err("no folder is selected".into());
     }
@@ -622,7 +632,10 @@ mod tests {
 
     #[test]
     fn parses_sources_and_plugin_providers() {
-        assert_eq!(parse_source("native:user"), ("native".into(), "user".into()));
+        assert_eq!(
+            parse_source("native:user"),
+            ("native".into(), "user".into())
+        );
         assert_eq!(
             parse_source("agents:project"),
             ("agents".into(), "project".into())
@@ -665,7 +678,10 @@ mod tests {
     #[test]
     fn displays_home_paths() {
         let home = Path::new("/home/me");
-        assert_eq!(display_path(Path::new("/home/me/.agents/skills/x"), home), "~/.agents/skills/x");
+        assert_eq!(
+            display_path(Path::new("/home/me/.agents/skills/x"), home),
+            "~/.agents/skills/x"
+        );
         assert_eq!(display_path(Path::new("/home/me"), home), "~");
         assert_eq!(display_path(Path::new("/tmp/x"), home), "/tmp/x");
     }
@@ -693,7 +709,11 @@ mod tests {
         let base = std::env::temp_dir().join(format!("omp-skill-test-{}", uuid::Uuid::new_v4()));
         let source = base.join("src");
         std::fs::create_dir_all(&source).unwrap();
-        std::fs::write(source.join("SKILL.md"), "---\nname: demo\ndescription: d\n---\n").unwrap();
+        std::fs::write(
+            source.join("SKILL.md"),
+            "---\nname: demo\ndescription: d\n---\n",
+        )
+        .unwrap();
         let root = base.join("target");
         let dest = copy_skill_folder(&source, &root, "demo").expect("copy");
         assert!(dest.join("SKILL.md").is_file());

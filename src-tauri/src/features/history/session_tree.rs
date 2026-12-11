@@ -203,7 +203,10 @@ fn strip_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 /// 摘要预览：去掉 omp 固定的开头、Markdown 标题和列表符号，取第一句有内容的话。
 fn summary_preview(summary: &str) -> String {
     let mut body = summary;
-    if let Some(rest) = strip_prefix(body, "User explored another conversation branch, then returned here.") {
+    if let Some(rest) = strip_prefix(
+        body,
+        "User explored another conversation branch, then returned here.",
+    ) {
         body = rest.trim_start();
     }
     if let Some(rest) = strip_prefix(body, "Exploration summary:") {
@@ -307,7 +310,10 @@ impl EntriesAccumulator {
         let Some(id) = raw.get("id").and_then(Value::as_str) else {
             return;
         };
-        let parent_id = raw.get("parentId").and_then(Value::as_str).map(str::to_owned);
+        let parent_id = raw
+            .get("parentId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let kept = if matches!(kind, Some("compaction" | "branch_summary" | "label"))
             || user_entry_text(raw).is_some()
         {
@@ -406,7 +412,10 @@ pub fn read_session_entries(file: &Path) -> Result<Vec<SessionEntry>, String> {
 }
 
 /// 文件的叶子：最后一个消息 / compaction / 标签 / 分支摘要（有 override 且文件还没往下长时用它）。
-pub fn file_leaf_id(entries: &[SessionEntry], override_value: Option<&LeafOverride>) -> Option<String> {
+pub fn file_leaf_id(
+    entries: &[SessionEntry],
+    override_value: Option<&LeafOverride>,
+) -> Option<String> {
     let last = entries.last()?;
     if let Some(override_value) = override_value {
         if override_value.after_entry_id == last.id {
@@ -494,14 +503,15 @@ pub fn build_session_tree(entries: &[SessionEntry], leaf_id: Option<&str>) -> Ve
     let mut assistant_by_user: HashMap<String, Vec<(String, String)>> = HashMap::new();
     let mut user_listed_index: HashMap<String, usize> = HashMap::new();
 
-    let mut stack: Vec<(usize, i32, Option<String>)> = roots
-        .iter()
-        .rev()
-        .map(|root| (*root, -1, None))
-        .collect();
+    let mut stack: Vec<(usize, i32, Option<String>)> =
+        roots.iter().rev().map(|root| (*root, -1, None)).collect();
     while let Some((node_index, listed_parent, owner_user)) = stack.pop() {
         let node = &nodes[node_index];
-        let id = node.entry.get("id").and_then(Value::as_str).map(str::to_owned);
+        let id = node
+            .entry
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         if let Some(id) = &id {
             parent_of.insert(
                 id.clone(),
@@ -613,7 +623,10 @@ pub fn build_session_tree(entries: &[SessionEntry], leaf_id: Option<&str>) -> Ve
             ..old.clone()
         });
         if old.kind == "user" && ai_old_index.contains(&old_index) {
-            let bucket = assistant_by_user.get(&old.entry_id).cloned().unwrap_or_default();
+            let bucket = assistant_by_user
+                .get(&old.entry_id)
+                .cloned()
+                .unwrap_or_default();
             let full_text = bucket
                 .iter()
                 .map(|(text, _)| text.as_str())
@@ -677,9 +690,7 @@ pub fn build_session_tree(entries: &[SessionEntry], leaf_id: Option<&str>) -> Ve
         };
         let indent = match parent {
             None => 0,
-            Some(parent) => {
-                indents[item.parent as usize] + usize::from(parent.children.len() > 1)
-            }
+            Some(parent) => indents[item.parent as usize] + usize::from(parent.children.len() > 1),
         };
         indents[index] = indent;
         let here = on_branch.contains(&item.entry_id);
@@ -720,7 +731,10 @@ pub fn build_tree_from_entries(
 }
 
 /// 从 `leaf_id` 沿 parentId 走到根的条目（叶子在前）；`leaf_id` 为 None 或不在文件里时为空。
-fn branch_from<'a>(by_id: &HashMap<&str, &'a SessionEntry>, leaf_id: Option<&str>) -> Vec<&'a SessionEntry> {
+fn branch_from<'a>(
+    by_id: &HashMap<&str, &'a SessionEntry>,
+    leaf_id: Option<&str>,
+) -> Vec<&'a SessionEntry> {
     let mut branch = Vec::new();
     let mut seen = HashSet::new();
     let mut current = leaf_id.and_then(|id| by_id.get(id).copied());
@@ -738,7 +752,9 @@ fn branch_from<'a>(by_id: &HashMap<&str, &'a SessionEntry>, leaf_id: Option<&str
 }
 
 fn entry_timestamp(raw: &Map<String, Value>) -> Option<i64> {
-    raw.get("timestamp").and_then(Value::as_str).and_then(timestamp_millis)
+    raw.get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(timestamp_millis)
 }
 
 /// 压缩前历史里的一条：用户消息、正常 AI 文本回复、压缩点或分支摘要。
@@ -884,7 +900,13 @@ mod tests {
         assert_eq!(
             nodes
                 .iter()
-                .map(|node| (node.entry_id.as_str(), node.kind.as_str(), node.indent, node.on_current_branch, node.current))
+                .map(|node| (
+                    node.entry_id.as_str(),
+                    node.kind.as_str(),
+                    node.indent,
+                    node.on_current_branch,
+                    node.current
+                ))
                 .collect::<Vec<_>>(),
             vec![
                 ("beac8e08", "user", 0, true, false),
@@ -905,7 +927,12 @@ mod tests {
         assert_eq!(
             nodes
                 .iter()
-                .map(|node| (node.entry_id.as_str(), node.indent, node.on_current_branch, node.current))
+                .map(|node| (
+                    node.entry_id.as_str(),
+                    node.indent,
+                    node.on_current_branch,
+                    node.current
+                ))
                 .collect::<Vec<_>>(),
             vec![
                 ("beac8e08", 0, true, false),
@@ -976,14 +1003,25 @@ mod tests {
             leaf_id: Some("b772c2f5".into()),
         };
         let nodes = build_tree_from_entries(&entries, Some(&override_value));
-        assert!(nodes.iter().find(|node| node.entry_id == "b772c2f5").unwrap().current);
+        assert!(
+            nodes
+                .iter()
+                .find(|node| node.entry_id == "b772c2f5")
+                .unwrap()
+                .current
+        );
         assert!(!nodes.last().unwrap().current);
 
         let stale = LeafOverride {
             after_entry_id: "gone".into(),
             leaf_id: Some("b772c2f5".into()),
         };
-        assert!(build_tree_from_entries(&entries, Some(&stale)).last().unwrap().current);
+        assert!(
+            build_tree_from_entries(&entries, Some(&stale))
+                .last()
+                .unwrap()
+                .current
+        );
     }
 
     #[test]
@@ -1010,7 +1048,10 @@ mod tests {
             summary_preview("User explored another conversation branch, then returned here.\n\n## Goal\n- do it"),
             "do it"
         );
-        assert_eq!(summary_preview("Exploration summary:\n# Heading\n- [x] done thing"), "done thing");
+        assert_eq!(
+            summary_preview("Exploration summary:\n# Heading\n- [x] done thing"),
+            "done thing"
+        );
         assert_eq!(summary_preview("- plain item"), "plain item");
         assert_eq!(summary_preview("## Only heading"), "Only heading");
     }
@@ -1026,14 +1067,9 @@ pub fn message_role(entry: &SessionEntry) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-/// omp 注入的用户消息（attribution: "agent"）不算用户消息。
+/// omp 注入的用户消息（message.attribution: "agent"）不算用户消息。
 pub fn is_user_entry(entry: &SessionEntry) -> bool {
-    message_role(entry) == Some("user")
-        && entry
-            .raw
-            .get("attribution")
-            .and_then(Value::as_str)
-            != Some("agent")
+    user_entry_full_text(&entry.raw).is_some()
 }
 
 pub fn is_assistant_entry(entry: &SessionEntry) -> bool {
@@ -1045,52 +1081,56 @@ pub fn entry_text(entry: &SessionEntry) -> String {
 }
 
 fn path_to<'a>(entries: &'a [SessionEntry], leaf: &str) -> Vec<&'a SessionEntry> {
-    let by_id: HashMap<&str, &SessionEntry> = entries.iter().map(|entry| (entry.id.as_str(), entry)).collect();
+    let by_id: HashMap<&str, &SessionEntry> = entries
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry))
+        .collect();
     let mut path = Vec::new();
     let mut current = by_id.get(leaf).copied();
     while let Some(entry) = current {
         path.push(entry);
-        current = entry.parent_id.as_deref().and_then(|parent| by_id.get(parent).copied());
+        current = entry
+            .parent_id
+            .as_deref()
+            .and_then(|parent| by_id.get(parent).copied());
     }
     path.reverse();
     path
 }
 
 /// 当前分支上最后一条用户消息。
-pub fn last_user_on_branch<'a>(entries: &'a [SessionEntry], leaf: &str) -> Option<&'a SessionEntry> {
-    path_to(entries, leaf).into_iter().rev().find(|entry| is_user_entry(entry))
+pub fn last_user_on_branch<'a>(
+    entries: &'a [SessionEntry],
+    leaf: &str,
+) -> Option<&'a SessionEntry> {
+    path_to(entries, leaf)
+        .into_iter()
+        .rev()
+        .find(|entry| is_user_entry(entry))
 }
 
-/// 一条用户消息在当前分支上的回答：到下一条用户消息之前最后一条助手消息。
-pub fn find_answer_entry<'a>(entries: &'a [SessionEntry], user_id: &str, leaf: &str) -> Option<&'a SessionEntry> {
-    let path = path_to(entries, leaf);
-    let start = path.iter().position(|entry| entry.id == user_id)?;
-    let mut answer = None;
-    for entry in &path[start + 1..] {
-        if is_user_entry(entry) {
-            break;
-        }
-        if is_assistant_entry(entry) {
-            answer = Some(*entry);
-        }
-    }
-    answer
-}
-
-pub struct ForkPoint {
-    pub target: String,
+/// 任意树节点的回溯落点：停在 entryId 本身（include）或它之前。
+pub struct EntryTargetInfo {
+    pub entry_id: String,
+    /// 落点已经是文件最后一个条目：`--fork` 起的新进程不用再移叶子。
+    pub at_file_leaf: bool,
+    pub last_entry_id: Option<String>,
+    /// 用户消息“不包含”时回填 studio 输入框的完整文字。
     pub text: String,
 }
 
-/// 校验分叉点：entryId 为 null 时取当前分支最后一条用户消息。
-/// 任意树节点的回溯落点：include 为真时包含节点本身，否则停在它之前。
-pub fn entry_target(entries: &[SessionEntry], entry_id: &str, include: bool) -> Result<(String, String), String> {
+/// 用户消息“包含”没有原生 leaf=user 入口，落到它的第一条消息子条目；没有子条目时报参考版的原话。
+pub fn entry_target_info(
+    entries: &[SessionEntry],
+    entry_id: &str,
+    include: bool,
+) -> Result<EntryTargetInfo, String> {
     let entry = entries
         .iter()
         .find(|entry| entry.id == entry_id)
         .ok_or_else(|| "that entry is not in this session".to_string())?;
     let user = is_user_entry(entry);
-    let target = if include {
+    let leaf_id = if include {
         if user {
             entries
                 .iter()
@@ -1099,21 +1139,122 @@ pub fn entry_target(entries: &[SessionEntry], entry_id: &str, include: bool) -> 
                         && candidate.raw.get("type").and_then(Value::as_str) == Some("message")
                 })
                 .map(|candidate| candidate.id.clone())
+                .ok_or_else(|| "that user message has no following entry to include".to_string())?
         } else {
-            Some(entry.id.clone())
+            entry.id.clone()
         }
     } else {
-        entry.parent_id.clone()
+        entry
+            .parent_id
+            .clone()
+            .ok_or_else(|| "that point is before the first session entry".to_string())?
     };
-    let target = target.ok_or_else(|| "that point is before the first session entry".to_string())?;
-    let text = if user && !include {
-        entry_text(entry)
-    } else {
-        String::new()
-    };
-    Ok((target, text))
+    let last_entry_id = entries.last().map(|entry| entry.id.clone());
+    Ok(EntryTargetInfo {
+        at_file_leaf: last_entry_id.as_deref() == Some(leaf_id.as_str()),
+        entry_id: leaf_id,
+        last_entry_id,
+        text: if user && !include {
+            entry_text(entry)
+        } else {
+            String::new()
+        },
+    })
 }
 
+pub fn entry_target(
+    entries: &[SessionEntry],
+    entry_id: &str,
+    include: bool,
+) -> Result<(String, String), String> {
+    let target = entry_target_info(entries, entry_id, include)?;
+    Ok((target.entry_id, target.text))
+}
+
+/// 回答的分叉点（`after-answer`）：这一轮到下一条用户消息之前最后一条助手消息。
+pub struct AnswerTarget {
+    pub entry_id: String,
+    /// 回答已经在文件最后一个条目（之间只有 session_exit 之类的标记）：不用再移叶子。
+    pub at_file_leaf: bool,
+    pub last_entry_id: Option<String>,
+}
+
+fn find_answer_target_from_leaf(
+    entries: &[SessionEntry],
+    user_id: &str,
+    leaf: &str,
+) -> Option<AnswerTarget> {
+    let path = path_to(entries, leaf);
+    let start = path.iter().position(|entry| entry.id == user_id)?;
+    if !is_user_entry(path[start]) {
+        return None;
+    }
+    let mut answer = None;
+    for entry in &path[start + 1..] {
+        if is_user_entry(entry) {
+            break;
+        }
+        if is_assistant_entry(entry) {
+            answer = Some(entry.id.clone());
+        }
+    }
+    let last_entry_id = entries.last().map(|entry| entry.id.clone());
+    let by_id: HashMap<&str, &SessionEntry> = entries
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry))
+        .collect();
+    let mut at_file_leaf = false;
+    let mut current = last_entry_id
+        .as_deref()
+        .and_then(|id| by_id.get(id).copied());
+    while let Some(entry) = current {
+        if Some(&entry.id) == answer.as_ref() {
+            at_file_leaf = true;
+            break;
+        }
+        if entry.raw.get("type").and_then(Value::as_str) == Some("message") {
+            break;
+        }
+        current = entry
+            .parent_id
+            .as_deref()
+            .and_then(|parent| by_id.get(parent).copied());
+    }
+    Some(AnswerTarget {
+        entry_id: answer?,
+        at_file_leaf,
+        last_entry_id,
+    })
+}
+
+pub fn find_answer_target(
+    entries: &[SessionEntry],
+    user_id: &str,
+    override_value: Option<&LeafOverride>,
+) -> Option<AnswerTarget> {
+    let leaf = file_leaf_id(entries, override_value)?;
+    find_answer_target_from_leaf(entries, user_id, &leaf)
+}
+
+/// 当前分支上一条用户消息的回答条目（叶子由调用方给出）。
+pub fn find_answer_entry<'a>(
+    entries: &'a [SessionEntry],
+    user_id: &str,
+    leaf: &str,
+) -> Option<&'a SessionEntry> {
+    let target = find_answer_target_from_leaf(entries, user_id, leaf)?;
+    entries.iter().find(|entry| entry.id == target.entry_id)
+}
+
+pub struct ForkPoint {
+    pub target: String,
+    pub text: String,
+    /// `after-answer` / `at-entry` 已经停在文件叶子上：新进程不用再发 `/tree`。
+    pub at_file_leaf: bool,
+    pub last_entry_id: Option<String>,
+}
+
+/// 校验分叉点：entryId 为 null 时取当前分支最后一条用户消息。
 pub fn prepare_fork(
     entries: &[SessionEntry],
     entry_id: Option<&str>,
@@ -1125,26 +1266,43 @@ pub fn prepare_fork(
             .iter()
             .find(|entry| entry.id == id)
             .ok_or_else(|| "that message is not in the session file".to_string())?,
-        None => last_user_on_branch(entries, leaf).ok_or_else(|| "this session has no user message".to_string())?,
+        None => last_user_on_branch(entries, leaf)
+            .ok_or_else(|| "this session has no user message".to_string())?,
     };
+    let last_entry_id = entries.last().map(|entry| entry.id.clone());
     match mode {
         "after-answer" => {
             if !is_user_entry(entry) {
                 return Err("after-answer needs a user message".into());
             }
-            let answer = find_answer_entry(entries, &entry.id, leaf)
+            let answer = find_answer_target_from_leaf(entries, &entry.id, leaf)
                 .ok_or_else(|| "that message has no answer on the current branch".to_string())?;
-            Ok(ForkPoint { target: answer.id.clone(), text: String::new() })
+            Ok(ForkPoint {
+                target: answer.entry_id,
+                text: String::new(),
+                at_file_leaf: answer.at_file_leaf,
+                last_entry_id: answer.last_entry_id,
+            })
         }
         "before-user" => {
             if !is_user_entry(entry) {
                 return Err("before-user needs a user message".into());
             }
-            Ok(ForkPoint { target: entry.id.clone(), text: entry_text(entry) })
+            Ok(ForkPoint {
+                target: entry.id.clone(),
+                text: entry_text(entry),
+                at_file_leaf: false,
+                last_entry_id,
+            })
         }
         "before-entry" | "at-entry" => {
-            let (target, text) = entry_target(entries, &entry.id, mode == "at-entry")?;
-            Ok(ForkPoint { target, text })
+            let target = entry_target_info(entries, &entry.id, mode == "at-entry")?;
+            Ok(ForkPoint {
+                target: target.entry_id,
+                text: target.text,
+                at_file_leaf: target.at_file_leaf,
+                last_entry_id: target.last_entry_id,
+            })
         }
         other => Err(format!("unknown fork mode {other}")),
     }

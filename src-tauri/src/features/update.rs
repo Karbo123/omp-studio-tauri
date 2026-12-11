@@ -69,12 +69,16 @@ pub fn check(app: &AppHandle, state: &AppState) -> Result<(), String> {
         return Ok(());
     }
     log::info!("update check starting");
-    set(app, state, json!({
-        "phase": "checking",
-        "percent": 0,
-        "error": null,
-        "latestVersion": null,
-    }));
+    set(
+        app,
+        state,
+        json!({
+            "phase": "checking",
+            "percent": 0,
+            "error": null,
+            "latestVersion": null,
+        }),
+    );
     *state.pending_update.lock() = None;
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -82,32 +86,45 @@ pub fn check(app: &AppHandle, state: &AppState) -> Result<(), String> {
             return;
         };
         let result = async {
-            let updater = handle.updater()?;
-            updater.check().await
+            let mut builder = handle.updater_builder();
+            if let Some(proxy) = state.settings.proxy() {
+                if let Ok(url) = url::Url::parse(&proxy) {
+                    builder = builder.proxy(url);
+                }
+            }
+            builder.build()?.check().await
         }
         .await;
         match &result {
             Ok(None) | Err(UpdaterError::ReleaseNotFound) => {
                 log::info!("update check: up to date");
-                set(&handle, &state, json!({
-                    "phase": "up-to-date",
-                    "latestVersion": null,
-                    "percent": 0,
-                    "lastCheckedAt": now_ms(),
-                    "error": null,
-                }));
+                set(
+                    &handle,
+                    &state,
+                    json!({
+                        "phase": "up-to-date",
+                        "latestVersion": null,
+                        "percent": 0,
+                        "lastCheckedAt": now_ms(),
+                        "error": null,
+                    }),
+                );
                 finish(&state);
             }
             Ok(Some(update)) => {
                 let version = update.version.clone();
                 log::info!("update available: {version}");
-                set(&handle, &state, json!({
-                    "phase": "downloading",
-                    "latestVersion": version,
-                    "percent": 0,
-                    "lastCheckedAt": now_ms(),
-                    "error": null,
-                }));
+                set(
+                    &handle,
+                    &state,
+                    json!({
+                        "phase": "downloading",
+                        "latestVersion": version,
+                        "percent": 0,
+                        "lastCheckedAt": now_ms(),
+                        "error": null,
+                    }),
+                );
                 let handle_for_chunk = handle.clone();
                 let mut received = 0u64;
                 let mut last_percent = u64::MAX;
@@ -120,7 +137,11 @@ pub fn check(app: &AppHandle, state: &AppState) -> Result<(), String> {
                                 if percent != last_percent {
                                     last_percent = percent;
                                     if let Some(state) = handle_for_chunk.try_state::<AppState>() {
-                                        set(&handle_for_chunk, &state, json!({ "phase": "downloading", "percent": percent }));
+                                        set(
+                                            &handle_for_chunk,
+                                            &state,
+                                            json!({ "phase": "downloading", "percent": percent }),
+                                        );
                                     }
                                 }
                             }
@@ -132,32 +153,44 @@ pub fn check(app: &AppHandle, state: &AppState) -> Result<(), String> {
                     Ok(bytes) => {
                         log::info!("update downloaded: {version} ({} bytes)", bytes.len());
                         *state.pending_update.lock() = Some(bytes);
-                        set(&handle, &state, json!({
-                            "phase": "downloaded",
-                            "percent": 100,
-                            "lastCheckedAt": now_ms(),
-                            "error": null,
-                        }));
+                        set(
+                            &handle,
+                            &state,
+                            json!({
+                                "phase": "downloaded",
+                                "percent": 100,
+                                "lastCheckedAt": now_ms(),
+                                "error": null,
+                            }),
+                        );
                     }
                     Err(error) => {
-                        set(&handle, &state, json!({
-                            "phase": "error",
-                            "percent": 0,
-                            "lastCheckedAt": now_ms(),
-                            "error": error.to_string(),
-                        }));
+                        set(
+                            &handle,
+                            &state,
+                            json!({
+                                "phase": "error",
+                                "percent": 0,
+                                "lastCheckedAt": now_ms(),
+                                "error": error.to_string(),
+                            }),
+                        );
                     }
                 }
                 finish(&state);
             }
             Err(error) => {
                 log::warn!("update check failed: {error}");
-                set(&handle, &state, json!({
-                    "phase": "error",
-                    "percent": 0,
-                    "lastCheckedAt": now_ms(),
-                    "error": error.to_string(),
-                }));
+                set(
+                    &handle,
+                    &state,
+                    json!({
+                        "phase": "error",
+                        "percent": 0,
+                        "lastCheckedAt": now_ms(),
+                        "error": error.to_string(),
+                    }),
+                );
                 finish(&state);
             }
         }
@@ -185,32 +218,50 @@ pub fn install(app: &AppHandle, state: &AppState) -> Result<(), String> {
             return;
         };
         let checked = async {
-            let updater = handle.updater().map_err(|error| error.to_string())?;
+            let mut builder = handle.updater_builder();
+            if let Some(proxy) = state.settings.proxy() {
+                if let Ok(url) = url::Url::parse(&proxy) {
+                    builder = builder.proxy(url);
+                }
+            }
+            let updater = builder.build().map_err(|error| error.to_string())?;
             updater.check().await.map_err(|error| error.to_string())
         }
         .await;
         let update = match checked {
             Ok(Some(update)) if update.version == expected => update,
             Ok(Some(update)) => {
-                set(&handle, &state, json!({
-                    "phase": "error",
-                    "percent": 0,
-                    "error": format!("the update feed now offers {}, not {}", update.version, expected),
-                }));
+                set(
+                    &handle,
+                    &state,
+                    json!({
+                        "phase": "error",
+                        "percent": 0,
+                        "error": format!("the update feed now offers {}, not {}", update.version, expected),
+                    }),
+                );
                 finish(&state);
                 return;
             }
             Ok(None) => {
-                set(&handle, &state, json!({
-                    "phase": "error",
-                    "percent": 0,
-                    "error": "the update feed no longer offers this version",
-                }));
+                set(
+                    &handle,
+                    &state,
+                    json!({
+                        "phase": "error",
+                        "percent": 0,
+                        "error": "the update feed no longer offers this version",
+                    }),
+                );
                 finish(&state);
                 return;
             }
             Err(error) => {
-                set(&handle, &state, json!({ "phase": "error", "percent": 0, "error": error }));
+                set(
+                    &handle,
+                    &state,
+                    json!({ "phase": "error", "percent": 0, "error": error }),
+                );
                 finish(&state);
                 return;
             }
@@ -223,7 +274,11 @@ pub fn install(app: &AppHandle, state: &AppState) -> Result<(), String> {
         state.service.close();
         if let Err(error) = update.install(bytes) {
             state.shutting_down.store(false, Ordering::SeqCst);
-            set(&handle, &state, json!({ "phase": "error", "percent": 0, "error": error.to_string() }));
+            set(
+                &handle,
+                &state,
+                json!({ "phase": "error", "percent": 0, "error": error.to_string() }),
+            );
             finish(&state);
         }
     });

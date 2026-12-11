@@ -94,7 +94,10 @@ mod tests {
         assert_eq!(header.id, "01a15fac-0518-70e8-83a4-c77fcf32657b");
         assert_eq!(header.cwd, "C:/work/project");
         assert_eq!(header.version, Some(3.0));
-        assert_eq!(header.timestamp.as_deref(), Some("2026-10-21T18:14:31.448Z"));
+        assert_eq!(
+            header.timestamp.as_deref(),
+            Some("2026-10-21T18:14:31.448Z")
+        );
         assert_eq!(header.title, None);
         assert_eq!(header.parent_session, None);
         assert!(header.additional_directories.is_empty());

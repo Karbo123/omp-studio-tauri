@@ -11,6 +11,8 @@ pub const MIN_OMP_VERSION: &str = "18.14.1";
 pub struct OmpInstall {
     pub path: String,
     pub version: String,
+    /// manager.json 的 `manager` 字段（如 `omp-studio`、`tern`）；用户自装为 None。
+    pub manager_id: Option<String>,
     pub manager_name: Option<String>,
 }
 
@@ -50,9 +52,9 @@ pub fn find_omp_on_path() -> Result<Option<String>, UnsupportedLauncher> {
                 continue;
             }
             let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
-            let resolved_text = resolved.to_string_lossy().into_owned();
+            let resolved_text = strip_verbatim(&resolved.to_string_lossy());
             if is_windows {
-                let extension = resolved
+                let extension = Path::new(&resolved_text)
                     .extension()
                     .and_then(|ext| ext.to_str())
                     .unwrap_or_default()
@@ -83,7 +85,9 @@ fn run_capture(program: &str, args: &[&str], timeout: Duration) -> Result<String
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let child = command.spawn().map_err(|error| format!("spawn {program} failed: {error}"))?;
+    let child = command
+        .spawn()
+        .map_err(|error| format!("spawn {program} failed: {error}"))?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let output = child.wait_with_output();
@@ -93,7 +97,11 @@ fn run_capture(program: &str, args: &[&str], timeout: Duration) -> Result<String
         Ok(Ok(output)) => {
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(format!("`{program} {}` exited with {}: {stderr}", args.join(" "), output.status));
+                return Err(format!(
+                    "`{program} {}` exited with {}: {stderr}",
+                    args.join(" "),
+                    output.status
+                ));
             }
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         }
@@ -124,15 +132,23 @@ pub fn parse_version_output(output: &str) -> Option<String> {
     })
 }
 
+/// Windows 的 canonicalize 返回 `\\?\C:\...`；显示、比较、写进状态都用普通路径。
+pub fn strip_verbatim(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
+}
+
 /// 与 omp 自己的判断一致：exe 上两级目录的 manager.json 里 `manager` 是字符串就算受管，显示名取 `name`。
-fn read_manager(exe_path: &str) -> Option<String> {
+fn read_manager(exe_path: &str) -> Option<(String, String)> {
     let exe = Path::new(exe_path);
     let file = exe.parent()?.parent()?.join("manager.json");
     let text = std::fs::read_to_string(file).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     let manager = value.get("manager")?.as_str()?;
     let name = value.get("name").and_then(Value::as_str).unwrap_or(manager);
-    Some(name.to_string())
+    Some((manager.to_string(), name.to_string()))
 }
 
 #[cfg(unix)]
@@ -150,10 +166,12 @@ fn is_executable(_path: &Path) -> bool {
 
 pub fn inspect_omp(exe_path: &str) -> Result<OmpInstall, String> {
     let version = run_version(exe_path)?;
+    let manager = read_manager(exe_path);
     Ok(OmpInstall {
         path: exe_path.to_string(),
         version,
-        manager_name: read_manager(exe_path),
+        manager_id: manager.as_ref().map(|(id, _)| id.clone()),
+        manager_name: manager.map(|(_, name)| name),
     })
 }
 
@@ -253,8 +271,14 @@ mod tests {
 
     #[test]
     fn version_output() {
-        assert_eq!(parse_version_output("omp/18.19.0\n"), Some("18.19.0".into()));
-        assert_eq!(parse_version_output("omp/18.19.0-canary.1 extra\n"), Some("18.19.0-canary.1".into()));
+        assert_eq!(
+            parse_version_output("omp/18.19.0\n"),
+            Some("18.19.0".into())
+        );
+        assert_eq!(
+            parse_version_output("omp/18.19.0-canary.1 extra\n"),
+            Some("18.19.0-canary.1".into())
+        );
         assert_eq!(parse_version_output("18.19.0\n"), None);
     }
 

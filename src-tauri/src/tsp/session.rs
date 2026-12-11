@@ -34,14 +34,65 @@ const TSP_DEFAULT_APC_LIMIT: u64 = 65_536;
 const TSP_DEFAULT_CREDITS: u64 = 2;
 
 const TSP_DECLARED_KINDS: [&str; 49] = [
-    "col", "row", "card", "section", "rule", "spacer", "text", "md", "code", "diff", "ansi", "math",
-    "image", "media", "web", "kv", "table", "tree", "badge", "kbd", "icon", "spinner", "shimmer",
-    "elapsed", "progress", "rate", "list", "item", "tabs", "editor", "input", "button", "buttons",
-    "menu", "doc", "status", "seg", "overlay", "toast", "rows", "picker", "prefs", "tool", "checklist",
-    "agent", "chart", "meter", "effort", "shell",
+    "col",
+    "row",
+    "card",
+    "section",
+    "rule",
+    "spacer",
+    "text",
+    "md",
+    "code",
+    "diff",
+    "ansi",
+    "math",
+    "image",
+    "media",
+    "web",
+    "kv",
+    "table",
+    "tree",
+    "badge",
+    "kbd",
+    "icon",
+    "spinner",
+    "shimmer",
+    "elapsed",
+    "progress",
+    "rate",
+    "list",
+    "item",
+    "tabs",
+    "editor",
+    "input",
+    "button",
+    "buttons",
+    "menu",
+    "doc",
+    "status",
+    "seg",
+    "overlay",
+    "toast",
+    "rows",
+    "picker",
+    "prefs",
+    "tool",
+    "checklist",
+    "agent",
+    "chart",
+    "meter",
+    "effort",
+    "shell",
 ];
 
-const TSP_TERMINAL_FEATURES: [&str; 6] = ["blobs", "settle", "adopt", "dock", "reduce-motion", "scroll"];
+const TSP_TERMINAL_FEATURES: [&str; 6] = [
+    "blobs",
+    "settle",
+    "adopt",
+    "dock",
+    "reduce-motion",
+    "scroll",
+];
 
 #[derive(Clone, Debug)]
 pub struct LaunchSpec {
@@ -118,7 +169,11 @@ pub struct TspSession {
 
 impl TspSession {
     pub fn start(options: TspSessionOptions) -> Result<Arc<Self>, String> {
-        let rows = if options.rows == 0 { DEFAULT_ROWS } else { options.rows };
+        let rows = if options.rows == 0 {
+            DEFAULT_ROWS
+        } else {
+            options.rows
+        };
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -166,7 +221,10 @@ impl TspSession {
                 match reader.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(length) => {
-                        if reader_tx.send(Command::Data(buffer[..length].to_vec())).is_err() {
+                        if reader_tx
+                            .send(Command::Data(buffer[..length].to_vec()))
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -188,7 +246,9 @@ impl TspSession {
         std::thread::spawn(move || {
             let code = loop {
                 std::thread::sleep(Duration::from_millis(50));
-                let mut guard = monitor_child.lock().unwrap_or_else(|poison| poison.into_inner());
+                let mut guard = monitor_child
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
                 match guard.try_wait() {
                     Ok(Some(status)) => break Some(status.exit_code() as i32),
                     Ok(None) => continue,
@@ -244,7 +304,9 @@ impl TspSession {
         match receiver {
             Some(receiver) => receiver
                 .recv_timeout(Duration::from_millis(HELLO_TIMEOUT_MS + 1_000))
-                .map_err(|_| "omp did not start the TSP handshake (no hello query was received)".to_string())?,
+                .map_err(|_| {
+                    "omp did not start the TSP handshake (no hello query was received)".to_string()
+                })?,
             None => Ok(()),
         }
     }
@@ -281,7 +343,10 @@ impl TspSession {
     ) -> Result<T, String> {
         let (tx, rx) = bounded(1);
         self.tx
-            .send(Command::Probe(Box::new(move |doc| Box::new(check(doc))), tx))
+            .send(Command::Probe(
+                Box::new(move |doc| Box::new(check(doc))),
+                tx,
+            ))
             .map_err(|_| "the omp process has exited".to_string())?;
         let value = rx
             .recv_timeout(Duration::from_secs(5))
@@ -443,11 +508,17 @@ impl SessionInner {
                     return;
                 }
             }
-            if !self.pending.is_empty() && self.lastFlush.elapsed().as_millis() as u64 >= BATCH_INTERVAL_MS {
+            if !self.pending.is_empty()
+                && self.lastFlush.elapsed().as_millis() as u64 >= BATCH_INTERVAL_MS
+            {
                 self.flush();
             }
-            if !self.helloSeen && self.helloTimer.elapsed() > Duration::from_millis(HELLO_TIMEOUT_MS) {
-                self.ready_error("omp did not start the TSP handshake (no hello query was received)");
+            if !self.helloSeen
+                && self.helloTimer.elapsed() > Duration::from_millis(HELLO_TIMEOUT_MS)
+            {
+                self.ready_error(
+                    "omp did not start the TSP handshake (no hello query was received)",
+                );
             }
             if self.hasExited {
                 self.finish_exit();
@@ -562,7 +633,11 @@ impl SessionInner {
     fn on_stream(&mut self, event: TspStreamEvent) {
         match event {
             TspStreamEvent::Tsp { verb, params, body } => self.on_tsp(&verb, params, &body),
-            TspStreamEvent::ChunkDropped { verb, chunk, reason } => {
+            TspStreamEvent::ChunkDropped {
+                verb,
+                chunk,
+                reason,
+            } => {
                 self.safe_event(&json!({
                     "ev": "error",
                     "msg": format!(
@@ -574,7 +649,11 @@ impl SessionInner {
             TspStreamEvent::Da1 => self.safe_send(DA1_REPLY),
             TspStreamEvent::UserVar { name, value } => {
                 if name == "omp_session_file" {
-                    (self.options.callbacks.on_session_file)(if value.is_empty() { None } else { Some(value) });
+                    (self.options.callbacks.on_session_file)(if value.is_empty() {
+                        None
+                    } else {
+                        Some(value)
+                    });
                 }
             }
             TspStreamEvent::Title { title } => (self.options.callbacks.on_title)(title),
@@ -612,19 +691,26 @@ impl SessionInner {
         let json: Value = match serde_json::from_str(body) {
             Ok(value) => value,
             Err(error) => {
-                self.safe_event(&json!({ "ev": "error", "msg": format!("malformed {verb} body: {error}") }));
+                self.safe_event(
+                    &json!({ "ev": "error", "msg": format!("malformed {verb} body: {error}") }),
+                );
                 return;
             }
         };
         let Some(object) = json.as_object() else {
-            self.safe_event(&json!({ "ev": "error", "msg": format!("malformed {verb} body: not an object") }));
+            self.safe_event(
+                &json!({ "ev": "error", "msg": format!("malformed {verb} body: not an object") }),
+            );
             return;
         };
         match verb {
             "q" => self.query(object),
             "o" => {
                 let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
-                let mode = object.get("mode").and_then(Value::as_str).unwrap_or_default();
+                let mode = object
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 if id.is_empty() {
                     return self.reject("o", "an o message needs an id");
                 }
@@ -635,7 +721,12 @@ impl SessionInner {
             }
             "f" => self.apply(DocMessage::Frame(json)),
             "x" => {
-                if object.get("id").and_then(Value::as_str).unwrap_or_default().is_empty() {
+                if object
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .is_empty()
+                {
                     return self.reject("x", "an x message needs an id");
                 }
                 self.apply(DocMessage::Close(json));
@@ -650,9 +741,9 @@ impl SessionInner {
             return self.reject("b", "a blob needs a sha256 hex id");
         }
         if body.len() % 4 != 0
-            || !body
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/' || byte == b'=')
+            || !body.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/' || byte == b'='
+            })
         {
             return self.reject("b", "blob is not valid base64");
         }
@@ -751,7 +842,11 @@ impl SessionInner {
                 }
             }
             Some("blobs") => {
-                let ids = query.get("ids").and_then(Value::as_array).cloned().unwrap_or_default();
+                let ids = query
+                    .get("ids")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 let have: Vec<String> = ids
                     .iter()
                     .filter_map(Value::as_str)
@@ -808,7 +903,10 @@ impl SessionInner {
             std::thread::sleep(Duration::from_millis(20));
         }
         if !self.session.has_exited() {
-            let mut child = self.child.lock().unwrap_or_else(|poison| poison.into_inner());
+            let mut child = self
+                .child
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             let _ = child.kill();
             let grace = Instant::now() + Duration::from_millis(KILL_GRACE_MS);
             while Instant::now() < grace && !self.session.has_exited() {
@@ -816,7 +914,10 @@ impl SessionInner {
             }
         }
         if !self.session.has_exited() {
-            log::warn!("tsp session: omp did not report exit after being killed: pid {}", self.session.pid);
+            log::warn!(
+                "tsp session: omp did not report exit after being killed: pid {}",
+                self.session.pid
+            );
         }
         self.finish_exit();
     }
@@ -828,22 +929,21 @@ impl SessionInner {
         self.exitReported = true;
         self.hasExited = true;
         self.flush();
-        let mut exit = self
-            .session
-            .exit_info()
-            .unwrap_or(TspSessionExit {
-                exit_code: None,
-                signal: None,
-                closing: self.closing,
-                text_tail: String::new(),
-            });
+        let mut exit = self.session.exit_info().unwrap_or(TspSessionExit {
+            exit_code: None,
+            signal: None,
+            closing: self.closing,
+            text_tail: String::new(),
+        });
         exit.closing = self.closing;
         exit.text_tail = self.textTail.clone();
         if !self.helloSeen {
             if let Some(tx) = self.ready_tx.take() {
                 let _ = tx.send(Err(format!(
                     "omp exited with {} before the TSP handshake",
-                    exit.exit_code.map(|code| code.to_string()).unwrap_or_else(|| "unknown status".into())
+                    exit.exit_code
+                        .map(|code| code.to_string())
+                        .unwrap_or_else(|| "unknown status".into())
                 )));
             }
         }
@@ -873,7 +973,9 @@ fn escape_c1(json: &str) -> String {
 
 fn hour12() -> bool {
     // en-US 等使用 12 小时制的系统；omp 只用它决定状态行时间怎么写。
-    let locale = std::env::var("LANG").unwrap_or_default().to_ascii_lowercase();
+    let locale = std::env::var("LANG")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     if locale.starts_with("zh") || locale.starts_with("ja") || locale.starts_with("de") {
         return false;
     }
@@ -905,8 +1007,9 @@ pub fn kill_tree(pid: u32) {
 pub fn assign_to_own_job(pid: u32) -> Option<JobHandle> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject, JobObjectExtendedLimitInformation,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 

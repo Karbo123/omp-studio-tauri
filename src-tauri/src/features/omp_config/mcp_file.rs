@@ -182,7 +182,10 @@ fn object_contains(entries: &[(String, J)], key: &str) -> bool {
 }
 
 fn object_insert(entries: &mut Vec<(String, J)>, key: String, value: J) {
-    if let Some((_, current)) = entries.iter_mut().find(|(name, _)| name.as_str() == key.as_str()) {
+    if let Some((_, current)) = entries
+        .iter_mut()
+        .find(|(name, _)| name.as_str() == key.as_str())
+    {
         *current = value;
     } else {
         entries.push((key, value));
@@ -451,7 +454,9 @@ fn apply_stdio(entry: &mut Vec<(String, J)>, input: &McpEditInput) {
 
 fn apply_remote(entry: &mut Vec<(String, J)>, input: &McpEditInput) {
     object_insert(entry, "url".into(), J::String(input.url.clone()));
-    let current_type = object_get(entry, "type").and_then(J::as_str).map(str::to_string);
+    let current_type = object_get(entry, "type")
+        .and_then(J::as_str)
+        .map(str::to_string);
     if current_type.as_deref() != Some(input.transport.as_str())
         && !(current_type.is_none() && input.transport == "http")
     {
@@ -547,11 +552,16 @@ pub fn save_mcp_server(file: &Path, input: &McpEditInput) -> Result<Value, Strin
     Ok(json!({ "ok": true, "value": Value::Null }))
 }
 
-pub fn mcp_file_path(scope: &str, agent: &Path, project_dir: Option<&str>) -> Result<PathBuf, String> {
+pub fn mcp_file_path(
+    scope: &str,
+    agent: &Path,
+    project_dir: Option<&str>,
+) -> Result<PathBuf, String> {
     if scope == "user" {
         return Ok(agent.join("mcp.json"));
     }
-    let project_dir = project_dir.ok_or_else(|| "project scope needs a project directory".to_string())?;
+    let project_dir =
+        project_dir.ok_or_else(|| "project scope needs a project directory".to_string())?;
     Ok(Path::new(project_dir).join(".omp").join("mcp.json"))
 }
 
@@ -765,10 +775,19 @@ mod tests {
 
     #[test]
     fn rejects_integer_like_keys_and_bad_json() {
-        let file = temp_file("mcp.json", "{\"mcpServers\":{\"a\":{\"command\":\"x\"}},\"1\":{}}");
-        assert_eq!(read_mcp_server(&file, "a", "user")["code"], json!("key-order"));
+        let file = temp_file(
+            "mcp.json",
+            "{\"mcpServers\":{\"a\":{\"command\":\"x\"}},\"1\":{}}",
+        );
+        assert_eq!(
+            read_mcp_server(&file, "a", "user")["code"],
+            json!("key-order")
+        );
         let file = temp_file("bad.json", "not json");
-        assert_eq!(read_mcp_server(&file, "a", "user")["code"], json!("bad-json"));
+        assert_eq!(
+            read_mcp_server(&file, "a", "user")["code"],
+            json!("bad-json")
+        );
     }
 
     #[test]
@@ -791,7 +810,8 @@ mod tests {
 
     #[test]
     fn preserves_crlf_and_bom() {
-        let text = "\u{feff}{\r\n  \"mcpServers\": {\r\n    \"a\": {\"command\": \"x\"}\r\n  }\r\n}\r\n";
+        let text =
+            "\u{feff}{\r\n  \"mcpServers\": {\r\n    \"a\": {\"command\": \"x\"}\r\n  }\r\n}\r\n";
         let file = temp_file("mcp.json", text);
         let input = McpEditInput {
             name: "a".into(),

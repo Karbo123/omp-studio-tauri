@@ -5,8 +5,8 @@ use serde_json::{json, Map, Value};
 use crate::state::AppState;
 
 use super::config_service::{config_list, reset_config, set_config_value};
-use super::{arg_array, arg_string, project_path};
 use super::model_perf;
+use super::{arg_array, arg_string, project_path};
 
 /// `omp config list --json` 结果里某个键的 value；键不存在或形状不对是 None。
 pub fn value_of<'a>(listed: &'a Value, key: &str) -> Option<&'a Value> {
@@ -121,11 +121,9 @@ fn project_sets(cwd: &str) -> Result<bool, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.to_string()),
     };
-    let doc: serde_yaml::Value = serde_yaml::from_str(&text)
-        .map_err(|error| format!("{}: {error}", file.display()))?;
-    let value = doc
-        .get("tools")
-        .and_then(|tools| tools.get("approvalMode"));
+    let doc: serde_yaml::Value =
+        serde_yaml::from_str(&text).map_err(|error| format!("{}: {error}", file.display()))?;
+    let value = doc.get("tools").and_then(|tools| tools.get("approvalMode"));
     Ok(matches!(value, Some(serde_yaml::Value::String(_))))
 }
 
@@ -140,7 +138,9 @@ pub fn read_approval_mode(state: &AppState, project: Option<&str>) -> Result<Val
 }
 
 fn finite_number(value: Option<&Value>) -> Option<f64> {
-    value.and_then(Value::as_f64).filter(|number| number.is_finite())
+    value
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
 }
 
 /// `listed` 是在项目目录里读的；`global` 是中性目录里读的，没有项目时为 None。
@@ -282,7 +282,10 @@ mod tests {
         assert_eq!(settings["thresholdTokens"], json!(-1.0));
         assert_eq!(settings["thresholdPercent"], json!(80.0));
         assert_eq!(settings["reserveTokens"], Value::Null);
-        assert_eq!(settings["modelThresholds"], json!({"a/b": 100, "c/*": "50%"}));
+        assert_eq!(
+            settings["modelThresholds"],
+            json!({"a/b": 100, "c/*": "50%"})
+        );
         assert_eq!(settings["modelThresholdsEnabled"], json!(false));
         assert_eq!(settings["source"], json!("global"));
     }
@@ -291,8 +294,14 @@ mod tests {
     fn compaction_source_is_project_when_values_differ() {
         let listed = json!({"compaction.thresholdTokens": {"value": 10}});
         let global = json!({"compaction.thresholdTokens": {"value": 20}});
-        assert_eq!(compaction_settings(&listed, Some(&global))["source"], json!("project"));
+        assert_eq!(
+            compaction_settings(&listed, Some(&global))["source"],
+            json!("project")
+        );
         let same = json!({"compaction.thresholdTokens": {"value": 10}});
-        assert_eq!(compaction_settings(&listed, Some(&same))["source"], json!("global"));
+        assert_eq!(
+            compaction_settings(&listed, Some(&same))["source"],
+            json!("global")
+        );
     }
 }

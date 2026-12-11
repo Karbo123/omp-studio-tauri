@@ -6,12 +6,19 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::run_status::RunStatusMessage;
-
 pub const STATUS_TOAST_ROLE: &str = "omp.toast.status";
-pub const TEXT_KINDS: [&str; 9] = ["text", "md", "code", "ansi", "math", "editor", "input", "shimmer", "doc"];
+pub const TEXT_KINDS: [&str; 9] = [
+    "text", "md", "code", "ansi", "math", "editor", "input", "shimmer", "doc",
+];
 const SCROLL_KEEP: usize = 32;
-const SCROLL_BY: [&str; 6] = ["line-up", "line-down", "page-up", "page-down", "start", "end"];
+const SCROLL_BY: [&str; 6] = [
+    "line-up",
+    "line-down",
+    "page-up",
+    "page-down",
+    "start",
+    "end",
+];
 
 #[derive(Clone, Debug, Serialize)]
 pub struct DocNode {
@@ -89,7 +96,11 @@ pub enum DocMessage {
     Open(Value),
     Frame(Value),
     Close(Value),
-    Blob { id: String, mime: Option<String>, data: String },
+    Blob {
+        id: String,
+        mime: Option<String>,
+        data: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -209,7 +220,10 @@ impl TspDocument {
         let Some(sf) = frame.get("sf").and_then(Value::as_str) else {
             result.errors.push(OpError {
                 op: -1,
-                msg: format!("frame for unknown or closed surface {}", display(frame.get("sf"))),
+                msg: format!(
+                    "frame for unknown or closed surface {}",
+                    display(frame.get("sf"))
+                ),
             });
             return;
         };
@@ -267,7 +281,12 @@ fn display(value: Option<&Value>) -> String {
     }
 }
 
-fn apply_op(reveal_seq: &mut u64, surface: &mut DocSurface, op: &Value, changed: &mut HashSet<String>) -> Option<String> {
+fn apply_op(
+    reveal_seq: &mut u64,
+    surface: &mut DocSurface,
+    op: &Value,
+    changed: &mut HashSet<String>,
+) -> Option<String> {
     let list = op.as_array()?;
     let verb = list.first()?.as_str()?;
     match verb {
@@ -319,7 +338,11 @@ fn apply_op(reveal_seq: &mut u64, surface: &mut DocSurface, op: &Value, changed:
             }
             *reveal_seq += 1;
             let where_ = list.get(2).and_then(Value::as_str).unwrap_or("nearest");
-            let where_ = if where_ == "start" || where_ == "end" { where_ } else { "nearest" };
+            let where_ = if where_ == "start" || where_ == "end" {
+                where_
+            } else {
+                "nearest"
+            };
             surface.reveal = Some(Reveal {
                 id: id.to_string(),
                 where_: where_.to_string(),
@@ -491,7 +514,11 @@ fn set_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<String>)
     None
 }
 
-fn text_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<String>) -> Option<String> {
+fn text_op(
+    surface: &mut DocSurface,
+    op: &[Value],
+    changed: &mut HashSet<String>,
+) -> Option<String> {
     let id = op.get(1)?.as_str()?;
     let mode = op.get(2).and_then(Value::as_str).unwrap_or("replace");
     let text = op.get(3).and_then(Value::as_str)?;
@@ -518,7 +545,11 @@ fn text_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<String>
     None
 }
 
-fn splice_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<String>) -> Option<String> {
+fn splice_op(
+    surface: &mut DocSurface,
+    op: &[Value],
+    changed: &mut HashSet<String>,
+) -> Option<String> {
     let id = op.get(1)?.as_str()?;
     let at = op.get(2).and_then(Value::as_i64)?;
     let del = op.get(3).and_then(Value::as_i64)?;
@@ -550,7 +581,11 @@ fn splice_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<Strin
     None
 }
 
-fn move_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<String>) -> Option<String> {
+fn move_op(
+    surface: &mut DocSurface,
+    op: &[Value],
+    changed: &mut HashSet<String>,
+) -> Option<String> {
     let id = op.get(1)?.as_str()?;
     let parent_id = op.get(2)?.as_str()?;
     let before = match op.get(3)? {
@@ -580,12 +615,20 @@ fn move_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<String>
         if current == id {
             return Some("move: into its own subtree".into());
         }
-        cursor = surface.nodes.get(&current).and_then(|node| node.parent.clone());
+        cursor = surface
+            .nodes
+            .get(&current)
+            .and_then(|node| node.parent.clone());
     }
     if let Some(old_parent_id) = node.parent.clone() {
         if let Some(old_parent) = surface.nodes.get(&old_parent_id).cloned() {
             let updated = DocNode {
-                c: old_parent.c.iter().filter(|child| *child != id).cloned().collect(),
+                c: old_parent
+                    .c
+                    .iter()
+                    .filter(|child| *child != id)
+                    .cloned()
+                    .collect(),
                 ..old_parent
             };
             changed.insert(updated.id.clone());
@@ -593,7 +636,12 @@ fn move_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<String>
         }
     }
     let target = surface.nodes.get(parent_id)?.clone();
-    let mut children: Vec<String> = target.c.iter().filter(|child| *child != id).cloned().collect();
+    let mut children: Vec<String> = target
+        .c
+        .iter()
+        .filter(|child| *child != id)
+        .cloned()
+        .collect();
     let at = before.and_then(|before| children.iter().position(|child| child == before));
     match at {
         Some(index) => children.insert(index, id.to_string()),
@@ -604,7 +652,9 @@ fn move_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<String>
         ..target
     };
     changed.insert(updated_target.id.clone());
-    surface.nodes.insert(updated_target.id.clone(), updated_target);
+    surface
+        .nodes
+        .insert(updated_target.id.clone(), updated_target);
     let updated_node = DocNode {
         parent: Some(parent_id.to_string()),
         ..node
@@ -633,7 +683,12 @@ fn remove_subtree(surface: &mut DocSurface, id: &str, changed: &mut HashSet<Stri
     if let Some(parent_id) = node.parent {
         if let Some(parent) = surface.nodes.get(&parent_id).cloned() {
             let updated = DocNode {
-                c: parent.c.iter().filter(|child| *child != id).cloned().collect(),
+                c: parent
+                    .c
+                    .iter()
+                    .filter(|child| *child != id)
+                    .cloned()
+                    .collect(),
                 ..parent
             };
             changed.insert(updated.id.clone());
@@ -711,7 +766,9 @@ fn status_notes_in(surface: &DocSurface, ops: &[Value]) -> Vec<StatusNote> {
             continue;
         }
         let text = node.p.get("text").and_then(Value::as_str).unwrap_or("");
-        if node.p.get("role").and_then(Value::as_str) != Some(STATUS_TOAST_ROLE) || text.trim().is_empty() {
+        if node.p.get("role").and_then(Value::as_str) != Some(STATUS_TOAST_ROLE)
+            || text.trim().is_empty()
+        {
             continue;
         }
         let action = note_action(&node.p);
@@ -722,7 +779,8 @@ fn status_notes_in(surface: &DocSurface, ops: &[Value]) -> Vec<StatusNote> {
         };
         if let Some(known) = known {
             let same = known.text == text
-                && known.action.as_ref().map(|action| &action.act) == action.as_ref().map(|action| &action.act)
+                && known.action.as_ref().map(|action| &action.act)
+                    == action.as_ref().map(|action| &action.act)
                 && known.action.as_ref().map(|action| &action.label)
                     == action.as_ref().map(|action| &action.label);
             if same {
@@ -845,7 +903,9 @@ impl TspDocument {
 
     /// 第一个活着的 surface（任务状态推导用）。
     pub fn live_surface(&self) -> Option<&DocSurface> {
-        self.surfaces.values().find(|surface| self.live.contains(&surface.id))
+        self.surfaces
+            .values()
+            .find(|surface| self.live.contains(&surface.id))
     }
 }
 
@@ -861,7 +921,9 @@ mod tests {
     fn open(doc: &mut TspDocument) {
         apply(
             doc,
-            DocMessage::Open(json!({"id":"s:1","mode":"inline","title":"omp","role":"omp.session"})),
+            DocMessage::Open(
+                json!({"id":"s:1","mode":"inline","title":"omp","role":"omp.session"}),
+            ),
         );
     }
 
@@ -896,12 +958,29 @@ mod tests {
         );
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         let surface = doc.surfaces.get("s:1").unwrap();
-        assert_eq!(surface.nodes.get("t").unwrap().p.get("text"), Some(&json!("HI world")));
-        assert_eq!(surface.nodes.get("t").unwrap().p.get("wrap"), Some(&json!("none")));
+        assert_eq!(
+            surface.nodes.get("t").unwrap().p.get("text"),
+            Some(&json!("HI world"))
+        );
+        assert_eq!(
+            surface.nodes.get("t").unwrap().p.get("wrap"),
+            Some(&json!("none"))
+        );
         assert_eq!(surface.nodes.get("main").unwrap().c, vec!["t".to_string()]);
-        apply(&mut doc, DocMessage::Frame(json!({"sf":"s:1","s":2,"ops":[["del","t"]]})));
+        apply(
+            &mut doc,
+            DocMessage::Frame(json!({"sf":"s:1","s":2,"ops":[["del","t"]]})),
+        );
         assert!(!doc.surfaces.get("s:1").unwrap().nodes.contains_key("t"));
-        assert!(doc.surfaces.get("s:1").unwrap().nodes.get("main").unwrap().c.is_empty());
+        assert!(doc
+            .surfaces
+            .get("s:1")
+            .unwrap()
+            .nodes
+            .get("main")
+            .unwrap()
+            .c
+            .is_empty());
     }
 
     #[test]
@@ -919,7 +998,14 @@ mod tests {
             })),
         );
         assert_eq!(
-            doc.surfaces.get("s:1").unwrap().nodes.get("t").unwrap().p.get("text"),
+            doc.surfaces
+                .get("s:1")
+                .unwrap()
+                .nodes
+                .get("t")
+                .unwrap()
+                .p
+                .get("text"),
             Some(&json!("aXb"))
         );
     }
@@ -1052,7 +1138,9 @@ pub fn find_node<'a>(
     from: &str,
     predicate: impl Fn(&DocNode) -> bool,
 ) -> Option<&'a DocNode> {
-    tree_nodes(surface, from).into_iter().find(|node| predicate(node))
+    tree_nodes(surface, from)
+        .into_iter()
+        .find(|node| predicate(node))
 }
 
 /// omp 的标题里会带私用区图标字形，去掉并收掉首尾空白。

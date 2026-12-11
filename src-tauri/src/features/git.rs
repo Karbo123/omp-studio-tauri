@@ -79,11 +79,7 @@ fn get_status(state: &AppState, task: &Value) -> Result<Value, String> {
 fn get_file_diff(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let task_id = validate::task_id(&at(args, 0))?;
     let path = task_path_arg(args, 1)?;
-    let area = validate::one_of(
-        &at(args, 2),
-        "area",
-        &["staged", "unstaged", "untracked"],
-    )?;
+    let area = validate::one_of(&at(args, 2), "area", &["staged", "unstaged", "untracked"])?;
     let context = validate::one_of(&at(args, 3), "context", &["hunks", "file"])?;
     let ignore_whitespace = validate::boolean(&at(args, 4), "ignoreWhitespace")?;
     let cwd = task_cwd(pool(state)?, &task_id)?;
@@ -231,11 +227,17 @@ fn create_pull_request(state: &AppState, args: &[Value]) -> Result<Value, String
     )?)
 }
 
-fn open_task_pull_request(app: &AppHandle, state: &AppState, task: &Value) -> Result<Value, String> {
+fn open_task_pull_request(
+    app: &AppHandle,
+    state: &AppState,
+    task: &Value,
+) -> Result<Value, String> {
     let task_id = validate::task_id(task)?;
     let pool = pool(state)?;
     let runner = pool.runner(&task_id)?;
-    let number = runner.pr_number().ok_or_else(|| "this task has no pull request".to_string())?;
+    let number = runner
+        .pr_number()
+        .ok_or_else(|| "this task has no pull request".to_string())?;
     let url = pull_request_url::task_pull_request_url(&runner.cwd(), number)?;
     open::that(&url).map_err(|error| error.to_string())?;
     let _ = app;
@@ -274,9 +276,7 @@ fn generate_commit_message(state: &AppState, task: &Value) -> Result<Value, Stri
     }
     .ok_or_else(|| "omp is not ready".to_string())?;
     json_value(commit_message::generate_commit_message(
-        &cwd,
-        &omp_path,
-        &task_id,
+        &cwd, &omp_path, &task_id,
     )?)
 }
 

@@ -24,7 +24,10 @@ impl InputHistoryStore {
     }
 
     fn load(&self) -> Result<BTreeMap<String, Vec<String>>, String> {
-        let mut guard = self.cache.lock().map_err(|_| "history lock poisoned".to_string())?;
+        let mut guard = self
+            .cache
+            .lock()
+            .map_err(|_| "history lock poisoned".to_string())?;
         if let Some(cache) = guard.as_ref() {
             return Ok(cache.clone());
         }
@@ -82,7 +85,8 @@ impl InputHistoryStore {
             }
         }
         let value: Value = serde_json::to_value(&projects).map_err(|error| error.to_string())?;
-        crate::settings::write_json_atomic(&self.file, &value).map_err(|error| error.to_string())?;
+        crate::settings::write_json_atomic(&self.file, &value)
+            .map_err(|error| error.to_string())?;
         if let Ok(mut guard) = self.cache.lock() {
             *guard = Some(projects);
         }

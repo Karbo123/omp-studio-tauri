@@ -23,7 +23,9 @@ fn parse_digits(line: &[u8], at: &mut usize) -> Option<u64> {
     let start = *at;
     let mut value: u64 = 0;
     while *at < line.len() && line[*at].is_ascii_digit() {
-        value = value.checked_mul(10)?.checked_add(u64::from(line[*at] - b'0'))?;
+        value = value
+            .checked_mul(10)?
+            .checked_add(u64::from(line[*at] - b'0'))?;
         *at += 1;
     }
     if *at == start {
@@ -54,7 +56,10 @@ fn parse_hunk_header(line: &[u8]) -> Option<HunkHeader> {
         at += 1;
         new_lines = parse_digits(line, &mut at)?;
     }
-    if line.get(at) != Some(&b' ') || line.get(at + 1) != Some(&b'@') || line.get(at + 2) != Some(&b'@') {
+    if line.get(at) != Some(&b' ')
+        || line.get(at + 1) != Some(&b'@')
+        || line.get(at + 2) != Some(&b'@')
+    {
         return None;
     }
     at += 3;
@@ -252,7 +257,11 @@ pub fn build_line_patch(
                 Some(b'-') => b'-',
                 _ => b' ',
             };
-            let body = if row.is_empty() { Vec::new() } else { row[1..].to_vec() };
+            let body = if row.is_empty() {
+                Vec::new()
+            } else {
+                row[1..].to_vec()
+            };
             entries.push(PatchRow {
                 mark,
                 body,
@@ -388,10 +397,7 @@ pub fn build_line_patch(
 
 /// 文件头部 8000 字节里有 NUL 就当二进制（git 自己用的判据）。
 pub fn looks_binary(content: &[u8]) -> bool {
-    content
-        .iter()
-        .take(8000)
-        .any(|byte| *byte == 0)
+    content.iter().take(8000).any(|byte| *byte == 0)
 }
 
 /// 未跟踪文件：整个文件是一个全新增的 hunk。调用方先排除二进制和过大文件。
@@ -450,7 +456,8 @@ pub fn diff_of_new_file(content: &[u8]) -> GitFileDiff {
 mod tests {
     use super::*;
 
-    const HEADER: &[u8] = b"diff --git a/f.txt b/f.txt\nindex 1111111..2222222 100644\n--- a/f.txt\n+++ b/f.txt\n";
+    const HEADER: &[u8] =
+        b"diff --git a/f.txt b/f.txt\nindex 1111111..2222222 100644\n--- a/f.txt\n+++ b/f.txt\n";
 
     fn raw_of(hunk: &str) -> RawDiff {
         let mut bytes = HEADER.to_vec();
@@ -506,7 +513,11 @@ mod tests {
     #[test]
     fn pure_add_starts_at_previous_line() {
         assert_eq!(
-            patch_text("@@ -0,0 +1,2 @@\n+x\n+y\n", &[1], LinePatchDirection::Forward),
+            patch_text(
+                "@@ -0,0 +1,2 @@\n+x\n+y\n",
+                &[1],
+                LinePatchDirection::Forward
+            ),
             "@@ -0,0 +1,1 @@\n+y\n"
         );
     }
@@ -518,10 +529,7 @@ mod tests {
             patch_text(hunk, &[1], LinePatchDirection::Forward),
             "@@ -1,2 +1,1 @@\n one\n-two\n\\ No newline at end of file\n"
         );
-        assert_eq!(
-            patch_text(hunk, &[1, 2], LinePatchDirection::Forward),
-            hunk
-        );
+        assert_eq!(patch_text(hunk, &[1, 2], LinePatchDirection::Forward), hunk);
         let raw = raw_of(hunk);
         let set: BTreeSet<usize> = [2].into_iter().collect();
         let error = build_line_patch(&raw, 0, &set, LinePatchDirection::Forward).unwrap_err();
@@ -553,10 +561,9 @@ mod tests {
 
     #[test]
     fn parses_hunks_with_line_numbers() {
-        let raw = split_raw_diff(
-            b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n",
-        )
-        .expect("text");
+        let raw =
+            split_raw_diff(b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n")
+                .expect("text");
         let diff = to_file_diff(Some(&raw)).expect("parse");
         let GitFileDiff::Text {
             hunks,

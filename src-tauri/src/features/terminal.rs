@@ -304,6 +304,7 @@ fn spawn_session(
     shell: &ShellChoice,
     cols: u16,
     rows: u16,
+    managed_bin: Option<&std::path::Path>,
 ) -> Result<(Arc<Session>, Box<dyn Read + Send>), String> {
     let pair = native_pty_system()
         .openpty(PtySize {
@@ -318,6 +319,18 @@ fn spawn_session(
     command.cwd(cwd);
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
+    // 自管 omp 的 bin 前置：终端里敲 `omp` 和 omp-studio 用的是同一个。
+    if let Some(bin) = managed_bin {
+        let current = std::env::var_os("PATH")
+            .or_else(|| std::env::var_os("Path"))
+            .unwrap_or_default();
+        let joined = std::env::join_paths(
+            std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&current)),
+        );
+        if let Ok(value) = joined {
+            command.env("PATH", value);
+        }
+    }
     let mut child = pair
         .slave
         .spawn_command(command)
@@ -397,6 +410,22 @@ fn resolve_cwd(state: &AppState, key: &str) -> Result<String, String> {
         .task_cwd(key)
 }
 
+/// 自管 omp 的 bin 目录：只有 omp 来自 studio 自管时才前置（用户自己 PATH 上的 omp 不碰）。
+fn terminal_managed_bin(state: &AppState) -> Option<std::path::PathBuf> {
+    let status = state.omp.read();
+    if status.get("state").and_then(Value::as_str) != Some("ready") {
+        return None;
+    }
+    let kind = status
+        .get("source")
+        .and_then(|source| source.get("kind"))
+        .and_then(Value::as_str);
+    if kind != Some("studio_managed") {
+        return None;
+    }
+    Some(crate::features::omp_manager::managed_root(state).join("bin"))
+}
+
 fn open_terminal(app: &AppHandle, state: &AppState, args: &[Value]) -> Result<Value, String> {
     let key = input::terminal_key(args.first().unwrap_or(&Value::Null))?;
     let (cols, rows) = input::size(
@@ -423,6 +452,7 @@ fn open_terminal(app: &AppHandle, state: &AppState, args: &[Value]) -> Result<Va
     // 每次开终端时读设置：改了 shell 只影响之后新开的终端。
     let probe = shell::host_probe();
     let shell = shell::resolve_shell(&probe, state.settings.get().terminal_shell.as_deref())?;
+    let managed_bin = terminal_managed_bin(state);
     // 持锁起 shell：同一个键并发的 open 共用一次 spawn。
     let mut guard = manager.lock();
     if guard.closed || state.shutting_down.load(Ordering::SeqCst) {
@@ -432,7 +462,8 @@ fn open_terminal(app: &AppHandle, state: &AppState, args: &[Value]) -> Result<Va
         drop(guard);
         return Ok(session.reopen(cols, rows));
     }
-    let (session, reader) = spawn_session(app, &key, &cwd, &shell, cols, rows)?;
+    let (session, reader) =
+        spawn_session(app, &key, &cwd, &shell, cols, rows, managed_bin.as_deref())?;
     guard.entries.insert(key, Arc::clone(&session));
     session.start_io(reader, Arc::downgrade(&manager));
     drop(guard);

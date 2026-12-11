@@ -13,10 +13,10 @@ pub mod skills;
 pub mod ssh;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::process::{self, CommandOutput, CommandSpec};
 use crate::state::AppState;
@@ -25,6 +25,124 @@ use crate::state::AppState;
 pub struct OmpReady {
     pub path: String,
     pub version: String,
+}
+
+/// 等 omp 就绪：发现、问接管、下载安装期间一直等（和 Electron 版 ensureReady 一样）。
+/// error / unusable 立即报错；missing 也等用户点安装（调用方在后台线程里等）。
+pub fn wait_omp_ready(state: &AppState) -> Result<OmpReady, String> {
+    loop {
+        let status = state.omp.read().clone();
+        match status.get("state").and_then(Value::as_str) {
+            Some("ready") => return omp_ready(state),
+            Some("error") => {
+                return Err(status
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("omp is not ready")
+                    .to_string())
+            }
+            Some("unusable") => {
+                return Err("omp on PATH is a script launcher that omp-studio cannot start".into())
+            }
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
+// ---------- 启动默认的等待闸门 ----------
+
+struct StartupDefaultsGate {
+    pending: bool,
+    done: bool,
+}
+
+static STARTUP_DEFAULTS_GATE: std::sync::LazyLock<(
+    parking_lot::Mutex<StartupDefaultsGate>,
+    parking_lot::Condvar,
+)> = std::sync::LazyLock::new(|| {
+    (
+        parking_lot::Mutex::new(StartupDefaultsGate {
+            pending: false,
+            done: false,
+        }),
+        parking_lot::Condvar::new(),
+    )
+});
+static STARTUP_DEFAULTS_STARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn startup_gate() -> &'static (
+    parking_lot::Mutex<StartupDefaultsGate>,
+    parking_lot::Condvar,
+) {
+    &STARTUP_DEFAULTS_GATE
+}
+
+/// 登记启动默认还没做完：TSP 任务启动前等它（最多 15 秒）。
+pub fn register_startup_defaults() {
+    let (state, _) = startup_gate();
+    let mut gate = state.lock();
+    if !gate.done {
+        gate.pending = true;
+    }
+}
+
+/// 启动默认做完了（成功或放弃）：放行等在闸门上的任务。
+pub fn complete_startup_defaults() {
+    let (state, cvar) = startup_gate();
+    let mut gate = state.lock();
+    gate.pending = false;
+    gate.done = true;
+    cvar.notify_all();
+}
+
+/// 等启动默认做完，最多 `timeout`；没登记就立即返回（和 Electron 版 awaitStartupDefaults 一样）。
+pub fn await_startup_defaults(timeout: Duration) {
+    let (state, cvar) = startup_gate();
+    let mut gate = state.lock();
+    if !gate.pending {
+        return;
+    }
+    let deadline = Instant::now() + timeout;
+    while gate.pending {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        cvar.wait_for(&mut gate, remaining);
+    }
+}
+
+/// 应用启动时调用：等 omp 就绪后写启动默认（goal 自动推进、关首次引导），写完放行 TSP 任务。
+/// omp 没就绪（missing / error）时一直等，安装或重试就绪后自然接上。
+pub fn start_startup_defaults(app: &AppHandle) {
+    use std::sync::atomic::Ordering;
+    if STARTUP_DEFAULTS_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    register_startup_defaults();
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let Some(state) = handle.try_state::<AppState>() else {
+            complete_startup_defaults();
+            return;
+        };
+        while wait_omp_ready(&state).is_err() {
+            if state.shutting_down.load(Ordering::SeqCst) {
+                complete_startup_defaults();
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        for key in apply_startup_defaults(&state) {
+            crate::events::emit(
+                &handle,
+                "ompConfigChanged",
+                serde_json::json!({ "key": key }),
+            );
+        }
+        complete_startup_defaults();
+    });
 }
 
 /// omp 就绪时返回可执行文件；否则和 Electron 版一样报 "omp is not ready"。
@@ -55,7 +173,9 @@ pub fn agent_dir(state: &AppState) -> PathBuf {
             return if path.is_absolute() {
                 path
             } else {
-                std::env::current_dir().map(|cwd| cwd.join(&path)).unwrap_or(path)
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&path))
+                    .unwrap_or(path)
             };
         }
     }
@@ -84,7 +204,11 @@ pub fn project_path(state: &AppState, value: &Value) -> Result<Option<String>, S
         .pool
         .get()
         .ok_or_else(|| "task pool is not ready".to_string())?;
-    match pool.list_projects().into_iter().find(|project| project.id == id) {
+    match pool
+        .list_projects()
+        .into_iter()
+        .find(|project| project.id == id)
+    {
         Some(project) => Ok(Some(project.path)),
         None => Err(format!("unknown project {id}")),
     }
@@ -237,9 +361,7 @@ pub fn arg_record<'a>(
 }
 
 pub fn arg_array<'a>(value: &'a Value, name: &str) -> Result<&'a Vec<Value>, String> {
-    value
-        .as_array()
-        .ok_or_else(|| format!("{name} 必须是数组"))
+    value.as_array().ok_or_else(|| format!("{name} 必须是数组"))
 }
 
 pub fn arg_one_of(value: &Value, name: &str, allowed: &[&str]) -> Result<String, String> {
@@ -261,7 +383,10 @@ pub fn dispatch(
 ) -> Option<Result<Value, String>> {
     let result = match name {
         // omp 设置
-        "listModels" => fetch_models::handle_list(state, args.first().and_then(Value::as_bool).unwrap_or(false)),
+        "listModels" => fetch_models::handle_list(
+            state,
+            args.first().and_then(Value::as_bool).unwrap_or(false),
+        ),
         "listRunnerModels" => fetch_models::handle_runner_models(state),
         "getOmpConfig" => config_service::handle_get(state),
         "setOmpConfig" => {
@@ -298,7 +423,7 @@ pub fn dispatch(
         "deleteCustomProvider" => models_file::handle_delete(state, args),
         "saveProviderOverride" => models_file::handle_save_override(state, args),
         "fetchProviderModels" => fetch_models::handle_fetch(state, args),
-        "lookupModelCapabilities" => fetch_models::handle_lookup(args),
+        "lookupModelCapabilities" => fetch_models::handle_lookup(state, args),
         "openModelsFile" => models_file::handle_open_models(state),
         "openEnvFile" => models_file::handle_open_env(state),
         "envKeySource" => models_file::handle_env_key_source(state, args),
@@ -325,40 +450,85 @@ pub fn dispatch(
     Some(result)
 }
 
-/// 启动默认（owner 2026-10-21 批准）：用户没在 config.yml 明确设过时，打开 goal 的 rpc 自动推进、关掉 omp 首次引导。
-/// 只经 `omp config set` 写，读 config.yml 只读；失败只记 WARN，不挡启动。
-pub fn apply_startup_defaults(state: &AppState) {
-    let dir = agent_dir(state);
-    let yaml = std::fs::read_to_string(dir.join("config.yml")).ok();
-    let explicit = |key: &str| -> bool {
-        let Some(text) = yaml.as_deref() else {
-            return false;
-        };
-        let Ok(root) = serde_yaml::from_str::<serde_yaml::Value>(text) else {
-            return true;
-        };
-        let Some(mapping) = root.as_mapping() else {
-            return true;
-        };
-        let Some((section, name)) = key.split_once('.') else {
-            return mapping.contains_key(key);
-        };
-        if mapping.contains_key(key) {
-            return true;
-        }
-        mapping
-            .get(section)
-            .and_then(serde_yaml::Value::as_mapping)
-            .is_some_and(|nested| nested.contains_key(name))
+/// config.yml 里是否有 `section.name` 这个键（嵌套或平铺都算）。读不了（ENOENT 除外）、解析不了按“设过”；
+/// 空文件 / 只有注释（YAML 解析为 null）按“没设过”（和 Electron 的 isConfigKeyExplicit 一致）。
+fn is_config_key_explicit(agent_dir: &Path, key: &str) -> bool {
+    let text = match std::fs::read_to_string(agent_dir.join("config.yml")) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
     };
-    if !explicit("goal.continuationModes") {
-        if let Err(error) = config_service::set_config_value(state, "goal.continuationModes", &serde_json::json!(["interactive", "rpc"])) {
-            log::warn!("goal.continuationModes startup default failed: {error}");
+    let root: serde_yaml::Value = match serde_yaml::from_str(&text) {
+        Ok(root) => root,
+        Err(_) => return true,
+    };
+    if root.is_null() {
+        return false;
+    }
+    let Some(mapping) = root.as_mapping() else {
+        return true;
+    };
+    let Some((section, name)) = key.split_once('.') else {
+        return mapping.contains_key(key);
+    };
+    if mapping.contains_key(key) {
+        return true;
+    }
+    mapping
+        .get(section)
+        .and_then(serde_yaml::Value::as_mapping)
+        .is_some_and(|nested| nested.contains_key(name))
+}
+
+/// 启动默认要写的 goal.continuationModes：已经有 "rpc" 时返回 None（什么都不写），否则原值加上 "rpc"。
+fn goal_default_write(current: &Value) -> Option<Value> {
+    let mut modes: Vec<Value> = current
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| item.is_string())
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if modes.iter().any(|mode| mode.as_str() == Some("rpc")) {
+        return None;
+    }
+    modes.push(Value::String("rpc".into()));
+    Some(Value::Array(modes))
+}
+
+/// 启动默认（owner 2026-10-21 批准）：用户没在 config.yml 明确设过时，打开 goal 的 rpc 自动推进、关掉 omp 首次引导。
+/// 只经 `omp config set` 写，读 config.yml 只读；失败只记 WARN，不挡启动。返回写过的键（写事件用）。
+pub fn apply_startup_defaults(state: &AppState) -> Vec<String> {
+    let dir = agent_dir(state);
+    let mut written = Vec::new();
+    if !is_config_key_explicit(&dir, "goal.continuationModes") {
+        let current = config_service::config_list(state, None)
+            .ok()
+            .and_then(|list| {
+                list.get("goal.continuationModes")
+                    .and_then(|entry| entry.get("value"))
+                    .cloned()
+            })
+            .unwrap_or(Value::Null);
+        if let Some(modes) = goal_default_write(&current) {
+            match config_service::set_config_value(state, "goal.continuationModes", &modes) {
+                Ok(_) => written.push("goal.continuationModes".to_string()),
+                Err(error) => log::warn!("goal.continuationModes startup default failed: {error}"),
+            }
         }
     }
-    if !explicit("startup.setupWizard") {
-        if let Err(error) = config_service::set_config_value(state, "startup.setupWizard", &serde_json::Value::Bool(false)) {
-            log::warn!("startup.setupWizard startup default failed: {error}");
+    if !is_config_key_explicit(&dir, "startup.setupWizard") {
+        match config_service::set_config_value(
+            state,
+            "startup.setupWizard",
+            &serde_json::Value::Bool(false),
+        ) {
+            Ok(_) => written.push("startup.setupWizard".to_string()),
+            Err(error) => log::warn!("startup.setupWizard startup default failed: {error}"),
         }
     }
+    written
 }

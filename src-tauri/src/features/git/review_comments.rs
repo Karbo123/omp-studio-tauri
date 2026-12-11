@@ -50,15 +50,11 @@ pub fn format_review_comments(comments: &[ReviewComment], locale: &str) -> Resul
             ""
         };
         let body = comment.body.trim();
-        let mut body_lines = body.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line));
+        let mut body_lines = body
+            .split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line));
         let first = body_lines.next().unwrap_or("");
-        lines.push(format!(
-            "{}. {}:{}{}",
-            index + 1,
-            comment.file,
-            range,
-            side
-        ));
+        lines.push(format!("{}. {}:{}{}", index + 1, comment.file, range, side));
         lines.push(format!("   {first}"));
         for line in body_lines {
             lines.push(if line.is_empty() {
@@ -133,8 +129,9 @@ mod tests {
 
     #[test]
     fn crlf_bodies_and_blank_continuation_lines() {
-        let text = format_review_comments(&[comment("a.ts", 1, 2, "一\r\n\r\n二\r\n", "new")], "en")
-            .unwrap();
+        let text =
+            format_review_comments(&[comment("a.ts", 1, 2, "一\r\n\r\n二\r\n", "new")], "en")
+                .unwrap();
         assert_eq!(
             text,
             "Please address these review comments:\n\n1. a.ts:1-2\n   一\n\n   二"

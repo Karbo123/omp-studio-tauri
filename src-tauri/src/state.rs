@@ -38,7 +38,8 @@ pub struct AppState {
     pub terminal_login: Mutex<Option<std::sync::Arc<crate::terminal_login::TerminalLogin>>>,
     pub mcp_reauth: Mutex<Option<std::sync::Arc<crate::mcp_reauth::McpReauth>>>,
     /// 提示词优化的取消标志，按输入框目标键。
-    pub enhance_cancels: Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    pub enhance_cancels:
+        Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     /// 取消正在下载的自管 omp。
     pub omp_install_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 应用自身的更新状态和已下载的安装包。
@@ -89,11 +90,8 @@ impl AppState {
         if settings.locale != "system" {
             return settings.locale;
         }
-        // 和 Electron 版 resolveLocale 一致：系统语言以 zh 开头就是中文。
-        let system = std::env::var("LANG")
-            .or_else(|_| std::env::var("LC_ALL"))
-            .unwrap_or_default();
-        if system.to_ascii_lowercase().starts_with("zh") {
+        // 和 Electron 版 resolveLocale 一致：系统语言以 zh 开头就是中文（Electron 的 app.getLocale 是 Windows 用户区域设置）。
+        if system_locale().to_ascii_lowercase().starts_with("zh") {
             "zh-CN".into()
         } else {
             "en".into()
@@ -112,16 +110,36 @@ impl AppState {
     }
 }
 
+/// 系统界面语言：Windows 读用户区域设置（GET_USER_DEFAULT_LOCALE_NAME），其他系统用 LANG / LC_ALL。
+fn system_locale() -> String {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::GetUserDefaultLocaleName;
+        // LOCALE_NAME_MAX_LENGTH（含结尾的 NUL）。
+        let mut buffer = [0u16; 85];
+        let length = unsafe { GetUserDefaultLocaleName(&mut buffer) };
+        if length > 1 {
+            let text = String::from_utf16_lossy(&buffer[..length as usize - 1]);
+            if !text.is_empty() {
+                return text;
+            }
+        }
+    }
+    std::env::var("LANG")
+        .or_else(|_| std::env::var("LC_ALL"))
+        .unwrap_or_default()
+}
+
 #[cfg(windows)]
 fn windows_build() -> Option<u32> {
-    let output = std::process::Command::new("cmd")
-        .args(["/c", "ver"])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    // "Microsoft Windows [Version 10.0.22631.5189]"
-    let start = text.find("10.0.")? + 5;
-    let rest = &text[start..];
-    let build: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    build.parse().ok()
+    // 注册表里的 CurrentBuildNumber 就是 os.release() 的第三段；读一次记住（glass_supported 每次命令都会问）。
+    static BUILD: std::sync::LazyLock<Option<u32>> = std::sync::LazyLock::new(|| {
+        use winreg::enums::HKEY_LOCAL_MACHINE;
+        let key = winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion")
+            .ok()?;
+        let text: String = key.get_value("CurrentBuildNumber").ok()?;
+        text.trim().parse().ok()
+    });
+    *BUILD
 }

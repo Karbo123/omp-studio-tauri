@@ -45,7 +45,11 @@ pub fn run(spec: CommandSpec<'_>) -> Result<CommandOutput, String> {
     let mut command = Command::new(spec.program);
     command
         .args(&spec.args)
-        .stdin(if spec.input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if spec.input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if let Some(cwd) = spec.cwd {
@@ -94,7 +98,10 @@ pub fn run(spec: CommandSpec<'_>) -> Result<CommandOutput, String> {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("{} timed out after {:?}", spec.program, spec.timeout));
+                    return Err(format!(
+                        "{} timed out after {:?}",
+                        spec.program, spec.timeout
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }

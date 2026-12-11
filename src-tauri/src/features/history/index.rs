@@ -72,7 +72,8 @@ pub fn resolve_agent_dir_from(env: impl Fn(&str) -> Option<String>, home: &Path)
         }
     }
     let config = env("PI_CONFIG_DIR").filter(|value| !value.is_empty());
-    home.join(config.unwrap_or_else(|| ".omp".into())).join("agent")
+    home.join(config.unwrap_or_else(|| ".omp".into()))
+        .join("agent")
 }
 
 /// 标题和提示文本：只留第一个非空行，去掉控制字符，限长。
@@ -109,7 +110,9 @@ fn user_message_text(entry: &Map<String, Value>) -> Option<String> {
         Some(Value::String(text)) => sanitize_text(text),
         Some(Value::Array(parts)) => {
             for part in parts {
-                let Some(part) = part.as_object() else { continue };
+                let Some(part) = part.as_object() else {
+                    continue;
+                };
                 if part.get("type").and_then(Value::as_str) != Some("text") {
                     continue;
                 }
@@ -160,7 +163,9 @@ pub fn parse_session_prefix(text: &str, truncated: bool) -> Option<ParsedHead> {
                 continue;
             }
         };
-        let Some(entry) = entry.as_object() else { continue };
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
         if header.is_none() {
             match entry.get("type").and_then(Value::as_str) {
                 Some("title") => {
@@ -185,8 +190,14 @@ pub fn parse_session_prefix(text: &str, truncated: bool) -> Option<ParsedHead> {
     }
 
     let header = header?;
-    let id = header.get("id").and_then(Value::as_str).filter(|id| !id.is_empty())?;
-    let cwd = header.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty())?;
+    let id = header
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())?;
+    let cwd = header
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty())?;
     let header_title = header
         .get("title")
         .and_then(Value::as_str)
@@ -208,7 +219,8 @@ pub fn parse_session_prefix(text: &str, truncated: bool) -> Option<ParsedHead> {
 /// 读文件前 max_bytes 字节；返回文本和"文件是否比读到的更长"。
 pub fn read_prefix(file: &Path, size: u64, max_bytes: usize) -> Result<(String, bool), String> {
     let length = size.min(max_bytes as u64) as usize;
-    let mut handle = File::open(file).map_err(|error| format!("reading {} failed: {error}", file.display()))?;
+    let mut handle =
+        File::open(file).map_err(|error| format!("reading {} failed: {error}", file.display()))?;
     let mut buffer = vec![0u8; length];
     let mut read = 0usize;
     while read < length {
@@ -283,7 +295,9 @@ pub fn parse_session_tail(text: &str, truncated: bool) -> Option<Option<LastTurn
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let Some(entry) = entry.as_object() else { continue };
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
         if entry.get("type").and_then(Value::as_str) != Some("message") {
             continue;
         }
@@ -298,7 +312,8 @@ pub fn parse_session_tail(text: &str, truncated: bool) -> Option<Option<LastTurn
 /// 读文件末尾 max_bytes 字节；返回文本和"前面是否还有没读到的"。
 fn read_suffix(file: &Path, size: u64, max_bytes: usize) -> Result<(String, bool), String> {
     let length = size.min(max_bytes as u64) as usize;
-    let mut handle = File::open(file).map_err(|error| format!("reading {} failed: {error}", file.display()))?;
+    let mut handle =
+        File::open(file).map_err(|error| format!("reading {} failed: {error}", file.display()))?;
     if size > length as u64 {
         handle
             .seek(SeekFrom::Start(size - length as u64))
@@ -362,7 +377,10 @@ fn list_files(sessions_dir: &Path) -> Vec<PathBuf> {
         }
     };
     for bucket in buckets.flatten() {
-        let is_dir = bucket.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+        let is_dir = bucket
+            .file_type()
+            .map(|kind| kind.is_dir())
+            .unwrap_or(false);
         if !is_dir {
             continue;
         }
@@ -376,7 +394,10 @@ fn list_files(sessions_dir: &Path) -> Vec<PathBuf> {
             }
         };
         for child in children.flatten() {
-            let is_file = child.file_type().map(|kind| kind.is_file()).unwrap_or(false);
+            let is_file = child
+                .file_type()
+                .map(|kind| kind.is_file())
+                .unwrap_or(false);
             if !is_file {
                 continue;
             }
@@ -553,8 +574,11 @@ mod tests {
         assert_eq!(head.title.as_deref(), Some("槽里的标题"));
         assert_eq!(head.first_prompt.as_deref(), Some("第一行"));
 
-        let text = header("s2", "C:/x", ",\"title\":\"旧标题\",\"parentSession\":\"C:\\\\会话 目录\\\\父.jsonl\"")
-            + &user_message("\"hello\\r\\nworld\"");
+        let text = header(
+            "s2",
+            "C:/x",
+            ",\"title\":\"旧标题\",\"parentSession\":\"C:\\\\会话 目录\\\\父.jsonl\"",
+        ) + &user_message("\"hello\\r\\nworld\"");
         let head = parse_session_prefix(&text, false).unwrap();
         assert_eq!(head.title.as_deref(), Some("旧标题"));
         assert_eq!(head.parent.as_deref(), Some("C:\\会话 目录\\父.jsonl"));
@@ -563,9 +587,14 @@ mod tests {
 
     #[test]
     fn truncated_prefix_drops_last_line() {
-        let text = header("s3", "C:/x", "") + &user_message("\"完整\"") + "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"被截";
+        let text = header("s3", "C:/x", "")
+            + &user_message("\"完整\"")
+            + "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"被截";
         assert_eq!(
-            parse_session_prefix(&text, true).unwrap().first_prompt.as_deref(),
+            parse_session_prefix(&text, true)
+                .unwrap()
+                .first_prompt
+                .as_deref(),
             Some("完整")
         );
     }
@@ -583,7 +612,10 @@ mod tests {
         }
         let text = header("s4", "C:/x", "") + "{坏了\n" + &user_message("\"还能找到\"");
         assert_eq!(
-            parse_session_prefix(&text, false).unwrap().first_prompt.as_deref(),
+            parse_session_prefix(&text, false)
+                .unwrap()
+                .first_prompt
+                .as_deref(),
             Some("还能找到")
         );
     }
@@ -607,10 +639,7 @@ mod tests {
             tail(user_message("\"hi\"") + &assistant_message("length", "")),
             Some(Some(LastTurn::Interrupted))
         );
-        assert_eq!(
-            tail(user_message("\"hi\"")),
-            Some(Some(LastTurn::Pending))
-        );
+        assert_eq!(tail(user_message("\"hi\"")), Some(Some(LastTurn::Pending)));
         let tool_call = ",\"content\":[{\"type\":\"text\",\"text\":\"x\"},{\"type\":\"toolCall\",\"id\":\"c1\"}]";
         assert_eq!(
             tail(user_message("\"hi\"") + &assistant_message("stop", tool_call)),
@@ -627,10 +656,7 @@ mod tests {
             Some(Some(LastTurn::Completed))
         );
         let developer = "{\"type\":\"message\",\"id\":\"d1\",\"message\":{\"role\":\"developer\",\"content\":\"x\"}}\n";
-        assert_eq!(
-            tail(user_message("\"hi\"") + developer),
-            Some(None)
-        );
+        assert_eq!(tail(user_message("\"hi\"") + developer), Some(None));
         assert_eq!(tail(custom.to_string()), None);
         let cut = assistant_message("stop", "");
         let cut = &cut[20..];
@@ -664,12 +690,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("omp-studio-index-{}", uuid::Uuid::new_v4()));
         let bucket = dir.join("sessions").join("bucket");
         std::fs::create_dir_all(&bucket).unwrap();
-        std::fs::write(bucket.join("good.jsonl"), header("good", "C:/x", "") + &user_message("\"ok\"")).unwrap();
+        std::fs::write(
+            bucket.join("good.jsonl"),
+            header("good", "C:/x", "") + &user_message("\"ok\""),
+        )
+        .unwrap();
         std::fs::write(bucket.join("garbage.jsonl"), "\u{0}\u{1} 不是 json\n").unwrap();
         std::fs::write(bucket.join("empty.jsonl"), "").unwrap();
         std::fs::write(bucket.join("note.txt"), "not jsonl").unwrap();
         std::fs::create_dir_all(bucket.join("nested")).unwrap();
-        std::fs::write(bucket.join("nested").join("artifact.jsonl"), header("nested", "C:/x", "")).unwrap();
+        std::fs::write(
+            bucket.join("nested").join("artifact.jsonl"),
+            header("nested", "C:/x", ""),
+        )
+        .unwrap();
 
         let scan = scan_sessions(&dir.join("sessions"));
         assert_eq!(scan.sessions.len(), 1);

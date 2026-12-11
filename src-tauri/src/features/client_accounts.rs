@@ -35,13 +35,15 @@ pub fn deploy(agent_dir: &Path) -> Result<PathBuf, String> {
         let target = dir.join(&relative);
         let content = String::from_utf8_lossy(file.contents());
         if std::fs::read_to_string(&target).ok().as_deref() != Some(content.as_ref()) {
-            crate::settings::write_text_atomic(&target, &content).map_err(|error| error.to_string())?;
+            crate::settings::write_text_atomic(&target, &content)
+                .map_err(|error| error.to_string())?;
         }
         wanted.insert(relative);
     }
     let index = dir.join(INDEX_FILE);
     if std::fs::read_to_string(&index).ok().as_deref() != Some(INDEX_SOURCE) {
-        crate::settings::write_text_atomic(&index, INDEX_SOURCE).map_err(|error| error.to_string())?;
+        crate::settings::write_text_atomic(&index, INDEX_SOURCE)
+            .map_err(|error| error.to_string())?;
     }
     wanted.insert(INDEX_FILE.into());
 
@@ -49,7 +51,11 @@ pub fn deploy(agent_dir: &Path) -> Result<PathBuf, String> {
     let previous = std::fs::read_to_string(&manifest_file).unwrap_or_default();
     let previous: Vec<String> = serde_json::from_str(&previous).unwrap_or_default();
     for name in previous {
-        if name.is_empty() || name.contains("..") || Path::new(&name).is_absolute() || wanted.contains(&name) {
+        if name.is_empty()
+            || name.contains("..")
+            || Path::new(&name).is_absolute()
+            || wanted.contains(&name)
+        {
             continue;
         }
         let target = dir.join(&name);
@@ -57,9 +63,11 @@ pub fn deploy(agent_dir: &Path) -> Result<PathBuf, String> {
             let _ = std::fs::remove_file(target);
         }
     }
-    let manifest = serde_json::to_string(&wanted.iter().collect::<Vec<_>>()).map_err(|error| error.to_string())?;
+    let manifest = serde_json::to_string(&wanted.iter().collect::<Vec<_>>())
+        .map_err(|error| error.to_string())?;
     if std::fs::read_to_string(&manifest_file).ok().as_deref() != Some(manifest.as_str()) {
-        crate::settings::write_text_atomic(&manifest_file, &manifest).map_err(|error| error.to_string())?;
+        crate::settings::write_text_atomic(&manifest_file, &manifest)
+            .map_err(|error| error.to_string())?;
     }
     Ok(dir)
 }
@@ -70,7 +78,8 @@ mod tests {
 
     #[test]
     fn deploys_the_extension_and_removes_stale_files() {
-        let dir = std::env::temp_dir().join(format!("studio-accounts-test-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("studio-accounts-test-{}", uuid::Uuid::new_v4()));
         let agent = dir.join("agent");
         let target = deploy(&agent).expect("deploy");
         assert!(target.join("index.js").is_file());

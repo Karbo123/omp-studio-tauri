@@ -23,10 +23,67 @@ fn paths(session_file: &str, name: &str) -> Option<(PathBuf, PathBuf)> {
     if !valid_name(name) {
         return None;
     }
-    let dir = Path::new(session_file).with_extension("");
+    let path = Path::new(session_file);
+    let file_name = path.file_name()?.to_str()?;
+    let lower = file_name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".jsonl")?;
+    let stem = &file_name[..stem.len()];
+    let dir = path.parent()?.join(stem);
     let jsonl = dir.join(format!("{name}.jsonl"));
     let md = dir.join(format!("{name}.md"));
-    (jsonl.parent() == Some(dir.as_path()) && md.parent() == Some(dir.as_path())).then_some((jsonl, md))
+    (jsonl.parent() == Some(dir.as_path()) && md.parent() == Some(dir.as_path()))
+        .then_some((jsonl, md))
+}
+
+/// omp 的 retry fallback：出错换模型时追加 `model_change`；之后有非错误助手回复来自别的模型就算换回去了。
+#[derive(Default)]
+struct FallbackTracker {
+    model: Option<String>,
+}
+
+impl FallbackTracker {
+    fn entry(&mut self, entry: &serde_json::Map<String, Value>) {
+        if entry.get("type").and_then(Value::as_str) == Some("model_change") {
+            let fallback = entry.get("role").and_then(Value::as_str) == Some("fallback")
+                || entry
+                    .get("resolvedModelIsFallback")
+                    .and_then(Value::as_bool)
+                    == Some(true);
+            self.model = if fallback {
+                entry
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            return;
+        }
+        if self.model.is_none() || entry.get("type").and_then(Value::as_str) != Some("message") {
+            return;
+        }
+        let Some(message) = entry.get("message").and_then(Value::as_object) else {
+            return;
+        };
+        if message.get("role").and_then(Value::as_str) != Some("assistant")
+            || message.get("stopReason").and_then(Value::as_str) == Some("error")
+        {
+            return;
+        }
+        let (Some(provider), Some(model)) = (
+            message.get("provider").and_then(Value::as_str),
+            message.get("model").and_then(Value::as_str),
+        ) else {
+            return;
+        };
+        if format!("{provider}/{model}") != self.model.as_deref().unwrap_or_default() {
+            self.model = None;
+        }
+    }
+
+    fn current(&self) -> Option<String> {
+        self.model.clone()
+    }
 }
 
 fn read_tail(file: &Path, max: u64) -> std::io::Result<(String, bool)> {
@@ -41,7 +98,10 @@ fn read_tail(file: &Path, max: u64) -> std::io::Result<(String, bool)> {
     let mut bytes = vec![0; max as usize];
     handle.read_exact(&mut bytes)?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    let text = text.split_once('\n').map(|(_, rest)| rest.to_string()).unwrap_or(text);
+    let text = text
+        .split_once('\n')
+        .map(|(_, rest)| rest.to_string())
+        .unwrap_or(text);
     Ok((text, true))
 }
 
@@ -69,10 +129,15 @@ pub fn record(session_file: Option<&str>, name: &str) -> Value {
     match read_tail(&jsonl, DETAIL_BYTES as u64) {
         Ok((text, file_truncated)) => {
             let mut messages = Vec::new();
+            let mut fallback = FallbackTracker::default();
             for line in text.lines() {
                 let Ok(entry) = serde_json::from_str::<Value>(line) else {
                     continue;
                 };
+                let Some(entry) = entry.as_object() else {
+                    continue;
+                };
+                fallback.entry(entry);
                 if entry.get("type").and_then(Value::as_str) == Some("message") {
                     if let Some(message) = entry.get("message") {
                         messages.push(message.clone());
@@ -82,7 +147,9 @@ pub fn record(session_file: Option<&str>, name: &str) -> Value {
             let mut start = messages.len().saturating_sub(DETAIL_MESSAGES);
             let mut bytes = 0usize;
             for index in (start..messages.len()).rev() {
-                bytes += serde_json::to_string(&messages[index]).map(|text| text.len()).unwrap_or(0);
+                bytes += serde_json::to_string(&messages[index])
+                    .map(|text| text.len())
+                    .unwrap_or(0);
                 if bytes > DETAIL_BYTES {
                     start = index + 1;
                     break;
@@ -91,6 +158,7 @@ pub fn record(session_file: Option<&str>, name: &str) -> Value {
             let truncated = file_truncated || start > 0;
             record["messages"] = Value::Array(messages.split_off(start));
             record["truncated"] = json!(truncated);
+            record["fallbackModel"] = json!(fallback.current());
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             record["unavailable"] = json!("no_file");
@@ -132,7 +200,11 @@ mod tests {
         let sub = dir.join("session");
         std::fs::create_dir_all(&sub).unwrap();
         std::fs::write(&session, "").unwrap();
-        std::fs::write(sub.join("Agent.jsonl"), "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n").unwrap();
+        std::fs::write(
+            sub.join("Agent.jsonl"),
+            "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        )
+        .unwrap();
         std::fs::write(sub.join("Agent.md"), "done").unwrap();
         let value = record(Some(session.to_str().unwrap()), "Agent");
         assert_eq!(value["output"], "done");

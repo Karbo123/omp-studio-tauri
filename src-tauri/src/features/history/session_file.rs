@@ -20,7 +20,8 @@ pub fn read_session_text(file: &Path) -> Result<Option<String>, String> {
             metadata.len()
         ));
     }
-    let bytes = std::fs::read(file).map_err(|error| format!("reading {} failed: {error}", file.display()))?;
+    let bytes = std::fs::read(file)
+        .map_err(|error| format!("reading {} failed: {error}", file.display()))?;
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 

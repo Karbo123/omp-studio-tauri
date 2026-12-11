@@ -1,6 +1,6 @@
 // 主 WebView 的原生输入补充：Ctrl+滚轮在 iframe 里缩放时页面收不到，Esc 在跨进程子框架里也到不了应用页面。
 // WebView2 的 ZoomFactorChanged / AcceleratorKeyPressed 事件在 Windows 上把这两类信号转给渲染进程。
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 pub fn install(app: &AppHandle) {
     #[cfg(windows)]
@@ -15,6 +15,26 @@ mod windows_impl {
     use tauri::{AppHandle, Manager};
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::{AcceleratorKeyPressedEventHandler, ZoomFactorChangedEventHandler};
+
+    const VK_SHIFT: i32 = 0x10;
+    const VK_CONTROL: i32 = 0x11;
+    const VK_MENU: i32 = 0x12;
+    const VK_ESCAPE: u32 = 0x1B;
+    const VK_LWIN: i32 = 0x5B;
+    const VK_RWIN: i32 = 0x5C;
+    const VK_0: u32 = 0x30;
+    const VK_OEM_PLUS: u32 = 0xBB;
+    const VK_OEM_MINUS: u32 = 0xBD;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+
+    /// 修饰键现在按着没有（高字节的最高位）：AcceleratorKeyPressed 只在按键本身给信息。
+    fn key_down(key: i32) -> bool {
+        unsafe { GetAsyncKeyState(key) as u16 & 0x8000 != 0 }
+    }
 
     pub fn install(app: &AppHandle) {
         let Some(window) = app.get_webview_window("main") else {
@@ -40,7 +60,10 @@ mod windows_impl {
                 }
                 let expected = zoom_handle
                     .try_state::<crate::state::AppState>()
-                    .map(|state| state.settings.get().font_size as f64 / crate::settings::DEFAULT_FONT_SIZE as f64)
+                    .map(|state| {
+                        state.settings.get().font_size as f64
+                            / crate::settings::DEFAULT_FONT_SIZE as f64
+                    })
                     .unwrap_or(1.0);
                 let mut old = zoom_previous.lock().unwrap();
                 if old.is_some_and(|value| (value - factor).abs() < 0.0001) {
@@ -64,7 +87,11 @@ mod windows_impl {
                         ),
                         _ => (0.0, 0.0),
                     };
-                    crate::events::emit(&zoom_handle, "zoomGesture", serde_json::json!({ "direction": direction, "x": x, "y": y }));
+                    crate::events::emit(
+                        &zoom_handle,
+                        "zoomGesture",
+                        serde_json::json!({ "direction": direction, "x": x, "y": y }),
+                    );
                     let _ = window.set_zoom(expected);
                 }
                 Ok(())
@@ -75,27 +102,44 @@ mod windows_impl {
             }
 
             let escape_handle = handle.clone();
-            let escape = AcceleratorKeyPressedEventHandler::create(Box::new(move |_controller, args| {
-                let Some(args) = args else {
-                    return Ok(());
-                };
-                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
-                let mut key = 0u32;
-                unsafe {
-                    if args.KeyEventKind(&mut kind).is_err() || args.VirtualKey(&mut key).is_err() {
+            let escape =
+                AcceleratorKeyPressedEventHandler::create(Box::new(move |_controller, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+                    let mut key = 0u32;
+                    unsafe {
+                        if args.KeyEventKind(&mut kind).is_err()
+                            || args.VirtualKey(&mut key).is_err()
+                        {
+                            return Ok(());
+                        }
+                    }
+                    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
                         return Ok(());
                     }
-                }
-                if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && key == 0x1B {
-                    crate::events::emit(&escape_handle, "frameEscape", serde_json::Value::Null);
-                }
-                Ok(())
-            }));
+                    let ctrl = key_down(VK_CONTROL);
+                    let alt = key_down(VK_MENU);
+                    let shift = key_down(VK_SHIFT);
+                    let win = key_down(VK_LWIN) || key_down(VK_RWIN);
+                    // 页面缩放只由设置里的字号决定：拦下 Chromium 的 Ctrl +/-/0，别让它再发一个假的 zoomGesture。
+                    if ctrl && !alt && matches!(key, VK_OEM_PLUS | VK_OEM_MINUS | VK_0) {
+                        unsafe {
+                            let _ = args.SetHandled(true);
+                        }
+                        return Ok(());
+                    }
+                    // 焦点在跨进程子框架里时按键到不了应用页面：不带修饰键的 Esc 转给渲染进程。
+                    if key == VK_ESCAPE && !ctrl && !alt && !shift && !win {
+                        crate::events::emit(&escape_handle, "frameEscape", serde_json::Value::Null);
+                    }
+                    Ok(())
+                }));
             let mut token = 0i64;
             unsafe {
                 let _ = controller.add_AcceleratorKeyPressed(&escape, &mut token);
             }
         });
     }
-
 }

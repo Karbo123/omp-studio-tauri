@@ -155,7 +155,10 @@ pub fn normalize_base_url(raw: &str) -> Option<String> {
     if url.scheme() != "http" && url.scheme() != "https" {
         return None;
     }
-    if !url.username().is_empty() || url.password().is_some() || url.host_str().unwrap_or("").is_empty() {
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.host_str().unwrap_or("").is_empty()
+    {
         return None;
     }
     Some(text.trim_end_matches('/').to_string())
@@ -181,7 +184,10 @@ pub fn is_valid_literal_key(value: &str) -> bool {
 }
 
 pub fn is_valid_model_id(id: &str) -> bool {
-    id.trim() == id && !id.is_empty() && id.len() <= LIMIT_MODEL_ID && !id.chars().any(|ch| ch.is_control())
+    id.trim() == id
+        && !id.is_empty()
+        && id.len() <= LIMIT_MODEL_ID
+        && !id.chars().any(|ch| ch.is_control())
 }
 
 pub fn is_valid_model_name(name: &str) -> bool {
@@ -309,7 +315,11 @@ fn token_count_of(value: Option<&Yaml>) -> Option<i64> {
         return (number <= LIMIT_TOKENS as u64).then_some(number as i64);
     }
     if let Some(number) = value.as_f64() {
-        if number.is_finite() && number.fract() == 0.0 && number >= 1.0 && number <= LIMIT_TOKENS as f64 {
+        if number.is_finite()
+            && number.fract() == 0.0
+            && number >= 1.0
+            && number <= LIMIT_TOKENS as f64
+        {
             return Some(number as i64);
         }
     }
@@ -319,11 +329,9 @@ fn token_count_of(value: Option<&Yaml>) -> Option<i64> {
 fn meta_of(map: &Mapping) -> Meta {
     let reasoning = map.get("reasoning").and_then(Yaml::as_bool);
     let images = map.get("input").and_then(|value| {
-        value.as_sequence().map(|items| {
-            items
-                .iter()
-                .any(|item| item.as_str() == Some("image"))
-        })
+        value
+            .as_sequence()
+            .map(|items| items.iter().any(|item| item.as_str() == Some("image")))
     });
     Meta {
         reasoning,
@@ -458,7 +466,10 @@ fn key_state_of(map: &Mapping, env: &EnvValues) -> KeyState {
 }
 
 /// 从 models.yml 文本里读出 providers。文本为 null/空 = 没有任何 provider。
-pub fn parse_providers(text: Option<&str>, env: &EnvValues) -> Result<Vec<ProviderInfo>, &'static str> {
+pub fn parse_providers(
+    text: Option<&str>,
+    env: &EnvValues,
+) -> Result<Vec<ProviderInfo>, &'static str> {
     let Some(text) = text else {
         return Ok(Vec::new());
     };
@@ -519,7 +530,10 @@ pub fn provider_key_value(text: Option<&str>, provider_id: &str) -> Option<Strin
         .get(provider_id)?
         .as_mapping()?
         .get("apiKey")?;
-    value.as_str().filter(|text| !text.is_empty()).map(str::to_string)
+    value
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 fn validate_key(key: &KeyInput) -> Option<&'static str> {
@@ -586,7 +600,10 @@ fn override_map(
     }
     let mut wanted = IndexMap::new();
     for model in models {
-        if !is_valid_model_id(&model.id) || wanted.contains_key(&model.id) || taken.contains(&model.id) {
+        if !is_valid_model_id(&model.id)
+            || wanted.contains_key(&model.id)
+            || taken.contains(&model.id)
+        {
             return None;
         }
         wanted.insert(model.id.clone(), model.meta.clone());
@@ -829,7 +846,9 @@ fn render(doc: &Yaml, original: &str) -> String {
 }
 
 fn parse_document(text: Option<&str>) -> Result<Yaml, &'static str> {
-    let source = text.map(|text| text.strip_prefix('\u{feff}').unwrap_or(text)).unwrap_or("");
+    let source = text
+        .map(|text| text.strip_prefix('\u{feff}').unwrap_or(text))
+        .unwrap_or("");
     if source.trim().is_empty() {
         return Ok(Yaml::Null);
     }
@@ -837,7 +856,11 @@ fn parse_document(text: Option<&str>) -> Result<Yaml, &'static str> {
 }
 
 /// 新增（add）或修改（edit）一个 provider。
-pub fn apply_provider(text: Option<&str>, input: &ProviderInput, mode: &str) -> Result<String, &'static str> {
+pub fn apply_provider(
+    text: Option<&str>,
+    input: &ProviderInput,
+    mode: &str,
+) -> Result<String, &'static str> {
     if let Some(code) = validate_input(input, mode) {
         return Err(code);
     }
@@ -944,7 +967,10 @@ pub fn apply_provider(text: Option<&str>, input: &ProviderInput, mode: &str) -> 
     if !apply_model_overrides(provider, &overrides, false) {
         return Err("unreadable-file");
     }
-    let auth = provider.get("auth").and_then(Yaml::as_str).map(str::to_string);
+    let auth = provider
+        .get("auth")
+        .and_then(Yaml::as_str)
+        .map(str::to_string);
     if sends_anthropic(provider) {
         if auth.as_deref() != Some("none") && auth.as_deref() != Some("oauth") {
             set_auth(provider, "apiKey");
@@ -993,7 +1019,8 @@ pub fn apply_override(
             return Err(code);
         }
     }
-    let wanted = override_map(&input.models, LIMIT_MODELS, &HashSet::new()).ok_or("invalid-models")?;
+    let wanted =
+        override_map(&input.models, LIMIT_MODELS, &HashSet::new()).ok_or("invalid-models")?;
     let source = text
         .map(|text| text.strip_prefix('\u{feff}').unwrap_or(text))
         .unwrap_or("");
@@ -1158,10 +1185,9 @@ where
     );
     let after = parse_providers(Some(&result), &EnvValues::parse(next_env.as_deref()));
     let unused = match (&before, &after) {
-        (Ok(before), Ok(after)) => unused_env_name(
-            before.iter().find(|provider| provider.id == id),
-            after,
-        ),
+        (Ok(before), Ok(after)) => {
+            unused_env_name(before.iter().find(|provider| provider.id == id), after)
+        }
         _ => None,
     };
     if let (Some(name), Some(text)) = (unused.as_deref(), next_env.as_deref()) {
@@ -1195,7 +1221,10 @@ where
 }
 
 fn backup_path(file: &Path) -> PathBuf {
-    let mut name = file.file_name().map(|name| name.to_os_string()).unwrap_or_default();
+    let mut name = file
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
     name.push(".bak");
     file.with_file_name(name)
 }
@@ -1203,17 +1232,16 @@ fn backup_path(file: &Path) -> PathBuf {
 pub fn read_models_file(agent_dir: &Path) -> Result<Value, String> {
     let located = locate(agent_dir)?;
     let env = EnvValues::parse(read_env_text(agent_dir)?.as_deref());
-    let providers = parse_providers(located.text.as_deref(), &env)
-        .map_err(|_| {
-            format!(
-                "models file is not readable YAML: {}",
-                located
-                    .file
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            )
-        })?;
+    let providers = parse_providers(located.text.as_deref(), &env).map_err(|_| {
+        format!(
+            "models file is not readable YAML: {}",
+            located
+                .file
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        )
+    })?;
     Ok(json!({
         "path": located.file.to_string_lossy(),
         "exists": located.text.is_some(),
@@ -1228,7 +1256,12 @@ pub fn save_custom_provider(
 ) -> Result<Value, String> {
     let env_write = env_write_of(Some(&input.key));
     let id = input.id.clone();
-    mutate(agent_dir, &id, |text| apply_provider(text, &input, mode), env_write)
+    mutate(
+        agent_dir,
+        &id,
+        |text| apply_provider(text, &input, mode),
+        env_write,
+    )
 }
 
 pub fn delete_custom_provider(agent_dir: &Path, id: &str) -> Result<Value, String> {
@@ -1241,7 +1274,12 @@ pub fn save_provider_override(
     input: &OverrideProviderInput,
 ) -> Result<Value, String> {
     let env_write = input.key.as_ref().and_then(|key| env_write_of(Some(key)));
-    mutate(agent_dir, id, |text| apply_override(text, id, input), env_write)
+    mutate(
+        agent_dir,
+        id,
+        |text| apply_override(text, id, input),
+        env_write,
+    )
 }
 
 fn env_write_of(key: Option<&KeyInput>) -> Option<(String, String)> {
@@ -1275,7 +1313,11 @@ pub fn handle_list(state: &AppState) -> Result<Value, String> {
 }
 
 pub fn handle_save(state: &AppState, args: &[Value]) -> Result<Value, String> {
-    let mode = arg_one_of(args.first().unwrap_or(&Value::Null), "mode", &["add", "edit"])?;
+    let mode = arg_one_of(
+        args.first().unwrap_or(&Value::Null),
+        "mode",
+        &["add", "edit"],
+    )?;
     let input = parse_provider_input(args.get(1).unwrap_or(&Value::Null))?;
     let outcome = save_custom_provider(&agent_dir(state), input, &mode)?;
     log::info!("custom provider {mode}: {}", outcome_status(&outcome));
@@ -1303,10 +1345,7 @@ pub fn handle_save_override(state: &AppState, args: &[Value]) -> Result<Value, S
     )?;
     let input = parse_override_input(args.get(1).unwrap_or(&Value::Null))?;
     let outcome = save_provider_override(&agent_dir(state), &provider_id, &input)?;
-    log::info!(
-        "custom provider override: {}",
-        outcome_status(&outcome)
-    );
+    log::info!("custom provider override: {}", outcome_status(&outcome));
     Ok(outcome)
 }
 
@@ -1395,10 +1434,7 @@ fn parse_models(value: &Value, max: usize) -> Result<Vec<&serde_json::Map<String
     if items.len() > max {
         return Err("models 必须是数组".into());
     }
-    items
-        .iter()
-        .map(|item| arg_record(item, "model"))
-        .collect()
+    items.iter().map(|item| arg_record(item, "model")).collect()
 }
 
 fn parse_overrides(value: &Value, max: usize) -> Result<Vec<OverrideInput>, String> {
@@ -1624,7 +1660,9 @@ providers:
     fn env_keys_and_command_keys() {
         let text = "providers:\n  a:\n    apiKey: MY_KEY\n  b:\n    apiKey: \"!cmd\"\n  c:\n    apiKey: MixedKey\n";
         let providers = parse_providers(Some(text), &env("MY_KEY=1")).expect("providers");
-        assert!(matches!(&providers[0].key, KeyState::Env { name, source } if name == "MY_KEY" && source == "env-file"));
+        assert!(
+            matches!(&providers[0].key, KeyState::Env { name, source } if name == "MY_KEY" && source == "env-file")
+        );
         assert!(matches!(&providers[1].key, KeyState::Command));
         assert!(matches!(&providers[2].key, KeyState::Literal));
     }
@@ -1636,7 +1674,10 @@ providers:
         let text = apply_provider(Some(original), &input, "add").expect("apply");
         assert!(text.contains("other:"));
         let providers = parse_providers(Some(&text), &env("")).expect("parse");
-        let mine = providers.iter().find(|provider| provider.id == "mine").unwrap();
+        let mine = providers
+            .iter()
+            .find(|provider| provider.id == "mine")
+            .unwrap();
         assert_eq!(mine.base_url.as_deref(), Some("https://api.example.com/v1"));
         assert_eq!(mine.models[0].id, "gpt-x");
         assert_eq!(mine.models[0].name.as_deref(), Some("GPT X"));

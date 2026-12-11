@@ -1,9 +1,12 @@
 // `/btw` 旁路提问的 TSP 文档读取：omp 弹窗（18.x）和便签（19.x）。role 和动作名是 omp 自己的。
 use std::collections::HashMap;
+use std::time::Duration;
 
 use serde_json::Value;
 
-use super::document::{live_surfaces, plain_text, spans_text, tree_nodes, DocNode, DocSurface, TspDocument};
+use super::document::{
+    live_surfaces, plain_text, spans_text, tree_nodes, DocNode, DocSurface, TspDocument,
+};
 
 pub const BTW_OVERLAY_ROLE: &str = "omp.overlay.btwHistory";
 pub const BTW_NOTE_ROLES: [&str; 2] = ["omp.btw.note", "omp.btw.note.active"];
@@ -116,7 +119,11 @@ fn read_turn(surface: &DocSurface, turn: &DocNode) -> Option<BtwTurnView> {
         match child.role() {
             Some(QUESTION_ROLE) | Some(FOLLOW_UP_ROLE) => {
                 question = Some(node_text(child));
-                kind = if child.role() == Some(FOLLOW_UP_ROLE) { "followUp" } else { "question" };
+                kind = if child.role() == Some(FOLLOW_UP_ROLE) {
+                    "followUp"
+                } else {
+                    "question"
+                };
             }
             Some(META_ROLE) => meta = node_text(child),
             Some(ERROR_ROLE) => error = Some(node_text(child)),
@@ -233,7 +240,115 @@ pub fn btw_view_running(view: &BtwView) -> bool {
     view.turns.iter().any(|turn| turn.status == "running")
 }
 
-fn read_note_turn(surface: &DocSurface, turn: &DocNode, mut question: String, status: String) -> BtwTurnView {
+/// 一次旁路提问的最大字符数（渲染进程传来的，主进程校验）；JS 的 `.length` 是 UTF-16 单位。
+pub const BTW_QUESTION_CHARS: usize = 8_192;
+
+pub fn btw_question_ok(question: &str) -> bool {
+    question.encode_utf16().count() <= BTW_QUESTION_CHARS
+}
+
+/// `action` 事件：弹窗/便签上的按钮（act 是按钮的动作名，节点 id 在 view.buttons 里）。
+pub fn btw_button_event(view: &BtwView, act: &str) -> Option<Value> {
+    let node = view.buttons.get(act)?;
+    Some(serde_json::json!({
+        "ev": "action", "sf": view.sf, "id": node, "act": act,
+    }))
+}
+
+/// 追问输入框的 `edit` 事件：整段填成 `text`，光标停在末尾（UTF-16 单位，和 omp 的 JS 端一致）。
+pub fn btw_fill_event(view: &BtwView, text: &str) -> Option<Value> {
+    let (input, _) = view.composer.as_ref()?;
+    Some(serde_json::json!({
+        "ev": "edit", "sf": view.sf, "id": input,
+        "from": 0, "to": 0, "text": text,
+        "cursor": text.encode_utf16().count(), "len": 0,
+    }))
+}
+
+/// 停止主轮之前让开 omp 的旁路提问弹窗：弹窗开着时 Esc 会落在它上面（取消旁路提问），不会停主轮。
+/// 回答中先 stop，再 close，等弹窗撤掉。让不开时记日志、照常往下走（调用方接着发 Esc）。
+pub trait BtwYieldHost {
+    fn document(&self) -> Option<TspDocument>;
+    fn send_event(&self, event: Value);
+    /// 等到旁路提问进入 `wait` 描述的状态；超时返回 message。宿主用会话自己的 `wait_for` 实现。
+    fn await_btw(&self, wait: BtwWait, timeout: Duration, message: &str) -> Result<(), String>;
+    /// 已经发过 close 的弹窗（同一个弹窗不重复发）。
+    fn closed_overlay(&self) -> Option<String>;
+    fn set_closed_overlay(&self, overlay: Option<String>);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BtwWait {
+    /// 追问输入框关掉了。
+    FollowUpClosed,
+    /// 不再有在回答的一问（弹窗可能已经撤掉）。
+    NotRunning,
+    /// 弹窗整个撤掉了。
+    Closed,
+}
+
+const BTW_STEP_TIMEOUT: Duration = Duration::from_secs(6);
+
+pub fn yield_to_main(host: &dyn BtwYieldHost) {
+    if let Err(error) = yield_to_main_steps(host) {
+        log::warn!("clearing the side-question window before stop failed: {error}");
+    }
+}
+
+fn current_btw(host: &dyn BtwYieldHost) -> Option<BtwView> {
+    host.document().and_then(|doc| find_btw_view(&doc))
+}
+
+fn yield_to_main_steps(host: &dyn BtwYieldHost) -> Result<(), String> {
+    let Some(view) = current_btw(host) else {
+        return Ok(());
+    };
+    if view.composer.is_some() {
+        let event = btw_button_event(&view, "discard")
+            .ok_or_else(|| "omp's side-question window has no discard button".to_string())?;
+        host.send_event(event);
+        host.await_btw(
+            BtwWait::FollowUpClosed,
+            BTW_STEP_TIMEOUT,
+            "omp did not close the follow-up box",
+        )?;
+    }
+    let Some(view) = current_btw(host) else {
+        return Ok(());
+    };
+    if btw_view_running(&view) {
+        let event = btw_button_event(&view, "stop")
+            .ok_or_else(|| "omp's side-question window has no stop button".to_string())?;
+        host.send_event(event);
+        host.await_btw(
+            BtwWait::NotRunning,
+            BTW_STEP_TIMEOUT,
+            "omp did not stop the side question",
+        )?;
+    }
+    let Some(view) = current_btw(host) else {
+        return Ok(());
+    };
+    // 收尾后 sync 可能已经自动发了 close；没发过才发。
+    if host.closed_overlay().as_deref() != Some(view.overlay_id.as_str()) {
+        host.set_closed_overlay(Some(view.overlay_id.clone()));
+        let event = btw_button_event(&view, "close")
+            .ok_or_else(|| "omp's side-question window has no close button".to_string())?;
+        host.send_event(event);
+    }
+    host.await_btw(
+        BtwWait::Closed,
+        BTW_STEP_TIMEOUT,
+        "omp did not close the side-question window",
+    )
+}
+
+fn read_note_turn(
+    surface: &DocSurface,
+    turn: &DocNode,
+    mut question: String,
+    status: String,
+) -> BtwTurnView {
     let mut kind = "question";
     let mut error = None;
     let mut answers = Vec::new();
@@ -299,7 +414,11 @@ pub fn find_btw_notes(doc: &TspDocument) -> Vec<BtwNote> {
                         surface,
                         turn,
                         topic.clone(),
-                        if last { latest.clone() } else { "complete".into() },
+                        if last {
+                            latest.clone()
+                        } else {
+                            "complete".into()
+                        },
                     );
                     if !last && read.error.is_some() {
                         read.status = "error".into();
@@ -348,12 +467,19 @@ mod tests {
 
     #[test]
     fn reads_the_overlay_and_note() {
-        let view = find_btw_view(&replay(include_str!("../../../fixtures/tsp/btw.jsonl"), 51)).expect("view");
+        let view = find_btw_view(&replay(include_str!("../../../fixtures/tsp/btw.jsonl"), 51))
+            .expect("view");
         assert_eq!(view.turns[0].question, "Reply with exactly the word: pong");
         assert!(view.turns[0].status == "running" || view.turns[0].status == "complete");
-        let note = find_btw_notes(&replay(include_str!("../../../fixtures/tsp/btw-19.jsonl"), 24));
+        let note = find_btw_notes(&replay(
+            include_str!("../../../fixtures/tsp/btw-19.jsonl"),
+            24,
+        ));
         assert_eq!(note.len(), 1);
-        assert_eq!(note[0].turns[0].question, "Reply with exactly the word: pong");
+        assert_eq!(
+            note[0].turns[0].question,
+            "Reply with exactly the word: pong"
+        );
     }
 
     #[test]
@@ -362,5 +488,25 @@ mod tests {
         assert_eq!(btw_status_from_meta("Cancelled"), "cancelled");
         assert_eq!(btw_status_from_meta("Failed"), "error");
         assert_eq!(btw_status_from_meta("17:39"), "complete");
+    }
+
+    #[test]
+    fn fills_followups_with_utf16_offsets() {
+        let mut buttons = HashMap::new();
+        buttons.insert("send".to_string(), "b1".to_string());
+        let view = BtwView {
+            sf: "s:1".into(),
+            overlay_id: "o".into(),
+            list: None,
+            turns: Vec::new(),
+            composer: Some(("i1".into(), String::new())),
+            buttons,
+        };
+        let fill = btw_fill_event(&view, "hi 😀").expect("fill");
+        assert_eq!(fill["cursor"], 5);
+        assert_eq!(btw_button_event(&view, "send").unwrap()["id"], "b1");
+        assert!(btw_button_event(&view, "close").is_none());
+        assert!(btw_question_ok("😀"));
+        assert!(!btw_question_ok(&"a".repeat(BTW_QUESTION_CHARS + 1)));
     }
 }

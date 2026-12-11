@@ -295,7 +295,10 @@ mod tests {
             split_commit_message("标题\n\n第一段\n\n第二段\n"),
             ("标题".into(), "第一段\n\n第二段".into())
         );
-        assert_eq!(split_commit_message("只有标题"), ("只有标题".into(), String::new()));
+        assert_eq!(
+            split_commit_message("只有标题"),
+            ("只有标题".into(), String::new())
+        );
         assert_eq!(
             split_commit_message("标题\r\n\r\n正文\r\n"),
             ("标题".into(), "正文".into())

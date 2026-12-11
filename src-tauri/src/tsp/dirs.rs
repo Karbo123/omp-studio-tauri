@@ -52,7 +52,9 @@ pub fn parse_dirs_output(raw: &str) -> DirsOutput {
     }
     let lines: Vec<&str> = text.split('\n').collect();
     let Some(header_at) = lines.iter().position(|line| *line == HEADER) else {
-        return DirsOutput::Unparsed { text: raw.to_string() };
+        return DirsOutput::Unparsed {
+            text: raw.to_string(),
+        };
     };
     let entries = &lines[header_at + 1..];
     if entries.is_empty()
@@ -60,26 +62,40 @@ pub fn parse_dirs_output(raw: &str) -> DirsOutput {
             .iter()
             .all(|entry| entry.starts_with("  ") && !entry.trim().is_empty())
     {
-        return DirsOutput::Unparsed { text: raw.to_string() };
+        return DirsOutput::Unparsed {
+            text: raw.to_string(),
+        };
     }
     let entries: Vec<&str> = entries.iter().map(|entry| &entry[2..]).collect();
     let Some((first, rest)) = entries.split_first() else {
-        return DirsOutput::Unparsed { text: raw.to_string() };
+        return DirsOutput::Unparsed {
+            text: raw.to_string(),
+        };
     };
     let Some(cwd) = first.strip_suffix(CWD_SUFFIX) else {
-        return DirsOutput::Unparsed { text: raw.to_string() };
+        return DirsOutput::Unparsed {
+            text: raw.to_string(),
+        };
     };
     let before = lines[..header_at].join("\n");
     let notice = if before.is_empty() {
         None
-    } else if let Some(path) = before.strip_prefix("Added ").and_then(|text| text.strip_suffix('.')) {
+    } else if let Some(path) = before
+        .strip_prefix("Added ")
+        .and_then(|text| text.strip_suffix('.'))
+    {
         Some(DirsNotice::Added(path.to_string()))
-    } else if let Some(path) = before.strip_prefix("Removed ").and_then(|text| text.strip_suffix('.')) {
+    } else if let Some(path) = before
+        .strip_prefix("Removed ")
+        .and_then(|text| text.strip_suffix('.'))
+    {
         Some(DirsNotice::Removed(path.to_string()))
     } else if before.starts_with("Usage: ") {
         Some(DirsNotice::Usage(before))
     } else {
-        return DirsOutput::Unparsed { text: raw.to_string() };
+        return DirsOutput::Unparsed {
+            text: raw.to_string(),
+        };
     };
     DirsOutput::Dirs {
         cwd: cwd.to_string(),
@@ -113,7 +129,8 @@ mod tests {
             DirsOutput::Dirs { dirs, notice: Some(DirsNotice::Added(path)), .. }
                 if dirs == vec!["C:\\shared"] && path == "C:\\shared"
         ));
-        let removed = "Removed C:\\shared.\nWorkspace directories:\n  C:\\work\\app (working directory)";
+        let removed =
+            "Removed C:\\shared.\nWorkspace directories:\n  C:\\work\\app (working directory)";
         assert!(matches!(
             parse_dirs_output(removed),
             DirsOutput::Dirs { dirs, notice: Some(DirsNotice::Removed(_)), .. } if dirs.is_empty()
@@ -124,21 +141,36 @@ mod tests {
     fn rejects_and_unparsed() {
         assert!(matches!(
             parse_dirs_output("Directory does not exist: C:\\nope"),
-            DirsOutput::Rejected { reason: DirsRejection::Missing, .. }
+            DirsOutput::Rejected {
+                reason: DirsRejection::Missing,
+                ..
+            }
         ));
         assert!(matches!(
             parse_dirs_output("Already in the workspace: C:\\work"),
-            DirsOutput::Rejected { reason: DirsRejection::Already, .. }
+            DirsOutput::Rejected {
+                reason: DirsRejection::Already,
+                ..
+            }
         ));
         assert!(matches!(
             parse_dirs_output("Not a workspace directory: C:\\x"),
-            DirsOutput::Rejected { reason: DirsRejection::NotMember, .. }
+            DirsOutput::Rejected {
+                reason: DirsRejection::NotMember,
+                ..
+            }
         ));
         assert!(matches!(
             parse_dirs_output("Usage: /add-dir <path>"),
-            DirsOutput::Rejected { reason: DirsRejection::Usage, .. }
+            DirsOutput::Rejected {
+                reason: DirsRejection::Usage,
+                ..
+            }
         ));
-        assert!(matches!(parse_dirs_output("something else"), DirsOutput::Unparsed { .. }));
+        assert!(matches!(
+            parse_dirs_output("something else"),
+            DirsOutput::Unparsed { .. }
+        ));
     }
 
     #[test]

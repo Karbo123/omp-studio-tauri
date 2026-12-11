@@ -8,7 +8,9 @@ use serde_json::{json, Value};
 use crate::process::CommandOutput;
 use crate::state::AppState;
 
-use super::{arg_bool, arg_integer, arg_one_of, arg_record, arg_string, project_path, service_cwd, OmpRunner};
+use super::{
+    arg_bool, arg_integer, arg_one_of, arg_record, arg_string, project_path, service_cwd, OmpRunner,
+};
 
 const SSH_TIMEOUT_MS: u64 = 30_000;
 
@@ -100,7 +102,11 @@ pub fn ssh_add_args(input: &SshHostInput) -> Result<Vec<String>, String> {
     if let Some(key_path) = input.key_path.as_deref().filter(|value| !value.is_empty()) {
         args.push(format!("--key={}", single_line(key_path, "key", 1024)?));
     }
-    if let Some(description) = input.description.as_deref().filter(|value| !value.is_empty()) {
+    if let Some(description) = input
+        .description
+        .as_deref()
+        .filter(|value| !value.is_empty())
+    {
         args.push(format!(
             "--desc={}",
             single_line(description, "description", 500)?
@@ -163,7 +169,10 @@ pub fn parse_ssh_list(stdout: &str) -> Result<Vec<SshHost>, String> {
                     .get("description")
                     .and_then(Value::as_str)
                     .map(str::to_string),
-                compat: fields.get("compat").and_then(Value::as_bool).unwrap_or(false),
+                compat: fields
+                    .get("compat")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             });
         }
     }
@@ -245,10 +254,7 @@ pub fn parse_ssh_host_input(value: &Value) -> Result<SshHostInput, String> {
         port,
         key_path: optional_string(record, "keyPath", 1024)?,
         description: optional_string(record, "description", 500)?,
-        compat: arg_bool(
-            record.get("compat").unwrap_or(&Value::Null),
-            "compat",
-        )?,
+        compat: arg_bool(record.get("compat").unwrap_or(&Value::Null), "compat")?,
         scope: arg_one_of(
             record.get("scope").unwrap_or(&Value::Null),
             "scope",
@@ -278,7 +284,14 @@ pub fn handle_add(state: &AppState, args: &[Value]) -> Result<Value, String> {
     if input.scope == "project" && project.is_none() {
         return Err("项目范围的主机需要 projectId".into());
     }
-    let runner = runner_for(state, if input.scope == "project" { project } else { None })?;
+    let runner = runner_for(
+        state,
+        if input.scope == "project" {
+            project
+        } else {
+            None
+        },
+    )?;
     let text = run_ssh_write(&runner, ssh_add_args(&input)?)?;
     Ok(json!({ "text": text }))
 }

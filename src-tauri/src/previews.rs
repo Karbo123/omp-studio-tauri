@@ -104,20 +104,25 @@ fn text_response(body: &str, content_type: &str, csp: Option<&str>) -> Response<
 }
 
 /// 从 URI 取 token：Windows 的 http://<scheme>.localhost/<token>/、其它平台的 <scheme>://localhost/<token>/，
-/// 以及 Electron 版的 <scheme>://<token>/。
+/// 以及 Electron 版的 <scheme>://<token>/。和 Electron 版一样只认 `<token>/` 这一层：子路径一律不认。
 fn token_from(uri: &tauri::http::Uri, scheme: &str) -> Option<String> {
     let host = uri.host()?;
     let windows_host = format!("{scheme}.localhost");
+    let path = uri.path();
     if host == windows_host || host == "localhost" {
-        let path = uri.path().trim_matches('/');
-        let token = path.split('/').next().unwrap_or_default();
-        if token.is_empty() {
-            None
+        let segments: Vec<&str> = path
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        if segments.len() == 1 {
+            Some(segments[0].to_string())
         } else {
-            Some(token.to_string())
+            None
         }
-    } else {
+    } else if path == "/" || path.is_empty() {
         Some(host.to_string())
+    } else {
+        None
     }
 }
 
@@ -143,7 +148,7 @@ fn preview_csp() -> String {
         "connect-src 'none'",
         "form-action 'none'",
         "base-uri 'none'",
-        "frame-ancestors http://localhost:1420 http://tauri.localhost",
+        "frame-ancestors http://localhost:1420 http://tauri.localhost tauri://localhost",
     ]
     .join("; ")
 }
@@ -190,7 +195,11 @@ pub fn app_response(state: &AppState, request: &Request<Vec<u8>>) -> Response<Ve
     let file = state.paths.user_data.join("backdrops").join(name);
     match std::fs::read(&file) {
         Ok(bytes) => {
-            let mime = match file.extension().and_then(|ext| ext.to_str()).unwrap_or_default() {
+            let mime = match file
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or_default()
+            {
                 "png" => "image/png",
                 "jpg" | "jpeg" => "image/jpeg",
                 "webp" => "image/webp",
@@ -211,12 +220,18 @@ pub fn app_response(state: &AppState, request: &Request<Vec<u8>>) -> Response<Ve
 }
 
 /// 协议注册用：把请求转给注册表（AppState 由 Tauri 管理）。
-pub fn handle_preview(ctx: tauri::UriSchemeContext<'_, tauri::Wry>, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+pub fn handle_preview(
+    ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
+    request: Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
     let state = ctx.app_handle().state::<AppState>();
     preview_response(&state, &request)
 }
 
-pub fn handle_app(ctx: tauri::UriSchemeContext<'_, tauri::Wry>, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+pub fn handle_app(
+    ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
+    request: Request<Vec<u8>>,
+) -> Response<Vec<u8>> {
     let state = ctx.app_handle().state::<AppState>();
     app_response(&state, &request)
 }

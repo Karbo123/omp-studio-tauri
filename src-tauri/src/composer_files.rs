@@ -25,12 +25,17 @@ impl ComposerFileRegistry {
     pub fn register(&self, candidates: &[String]) -> (Vec<Value>, Vec<String>) {
         let mut files = Vec::new();
         let mut rest = Vec::new();
-        let mut registry = self.paths.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut registry = self
+            .paths
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         for candidate in candidates.iter().take(PROMPT_MAX_FILES) {
             let path = Path::new(candidate);
             let valid = path.is_absolute()
                 && !candidate.contains('"')
-                && std::fs::metadata(path).map(|meta| meta.is_file()).unwrap_or(false);
+                && std::fs::metadata(path)
+                    .map(|meta| meta.is_file())
+                    .unwrap_or(false);
             if !valid {
                 rest.push(candidate.clone());
                 continue;
@@ -53,13 +58,19 @@ impl ComposerFileRegistry {
 
     /// id → 路径；没登记过的 id、已经不存在的文件报错（发送失败，草稿会放回去）。
     pub fn resolve(&self, ids: &[String]) -> Result<Vec<String>, String> {
-        let registry = self.paths.lock().unwrap_or_else(|poison| poison.into_inner());
+        let registry = self
+            .paths
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let mut paths = Vec::new();
         for id in ids {
             let file = registry
                 .get(id)
                 .ok_or_else(|| "the attached file is no longer available".to_string())?;
-            if !std::fs::metadata(file).map(|meta| meta.is_file()).unwrap_or(false) {
+            if !std::fs::metadata(file)
+                .map(|meta| meta.is_file())
+                .unwrap_or(false)
+            {
                 let name = Path::new(file)
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -86,7 +97,11 @@ pub fn fill_file_slots(text: &str, paths: &[String]) -> String {
             return out;
         };
         let number = after[..end].parse::<usize>().ok();
-        if let Some(file) = number.and_then(|n| paths.get(n.saturating_sub(1))) {
+        // N 从 1 起；`file:0` 不能映射到 paths[0]。
+        if let Some(file) = number
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| paths.get(n))
+        {
             out.push_str("@\"");
             out.push_str(&file.replace('\\', "/"));
             out.push('"');
@@ -117,6 +132,11 @@ mod tests {
                 &paths
             ),
             "see @\"C:/work/a.ts\" and @\"D:/x y/b.ts\", \u{E000}file:9\u{E001}"
+        );
+        // N 从 1 起：0 不是第一项，占位符原样留着。
+        assert_eq!(
+            fill_file_slots("\u{E000}file:0\u{E001}", &paths),
+            "\u{E000}file:0\u{E001}"
         );
     }
 }

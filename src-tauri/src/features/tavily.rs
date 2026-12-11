@@ -14,14 +14,16 @@ fn keys_file(state: &AppState) -> std::path::PathBuf {
         .join("tavily-keys.json")
 }
 
-pub fn read_backup_keys(state: &AppState) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(keys_file(state)) else {
-        return Vec::new();
+pub fn read_backup_keys(state: &AppState) -> Result<Vec<String>, String> {
+    let text = match std::fs::read_to_string(keys_file(state)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
     };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return Vec::new();
-    };
-    value
+    // 文件坏了要报出来：界面让用户重新填，而不是悄悄当成没有备用 key。
+    let value = serde_json::from_str::<Value>(&text)
+        .map_err(|error| format!("tavily-keys.json is not valid JSON: {error}"))?;
+    Ok(value
         .as_array()
         .map(|keys| {
             keys.iter()
@@ -30,7 +32,7 @@ pub fn read_backup_keys(state: &AppState) -> Vec<String> {
                 .map(str::to_string)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 pub fn write_backup_keys(state: &AppState, keys: &[String]) -> Result<(), String> {
@@ -61,7 +63,9 @@ pub fn set_backup_keys(state: &AppState, text: &str) -> Result<usize, String> {
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
-    value.and_then(Value::as_f64).filter(|number| number.is_finite())
+    value
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
 }
 
 pub fn usage_from_reply(reply: &Value) -> Value {
@@ -79,8 +83,10 @@ pub fn usage_from_reply(reply: &Value) -> Value {
         return json!({ "state": "ok", "used": number(account.and_then(|account| account.get("plan_usage"))), "limit": null });
     };
     let used = number(account.and_then(|account| account.get("plan_usage"))).unwrap_or(0.0);
-    let paygo_left = number(account.and_then(|account| account.get("paygo_limit")))
-        .is_some_and(|limit| number(account.and_then(|account| account.get("paygo_usage"))).unwrap_or(0.0) < limit);
+    let paygo_left =
+        number(account.and_then(|account| account.get("paygo_limit"))).is_some_and(|limit| {
+            number(account.and_then(|account| account.get("paygo_usage"))).unwrap_or(0.0) < limit
+        });
     json!({
         "state": if used >= plan_limit && !paygo_left { "exhausted" } else { "ok" },
         "used": used,
@@ -90,7 +96,9 @@ pub fn usage_from_reply(reply: &Value) -> Value {
 
 fn fetch_usage(key: &str) -> Value {
     let unknown = json!({ "state": "unknown", "used": null, "limit": null });
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(15))
+        .build();
     let response = match agent
         .get("https://api.tavily.com/usage")
         .set("Authorization", &format!("Bearer {key}"))
@@ -108,30 +116,28 @@ fn fetch_usage(key: &str) -> Value {
     usage_from_reply(&reply)
 }
 
-pub fn key_usage(state: &AppState) -> Vec<Value> {
-    let current = state
-        .omp
-        .read()
-        .get("path")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .and_then(|path| {
-            let output = crate::features::git::exec::run(crate::features::git::exec::RunOptions {
-                program: &path,
-                args: vec!["token".into(), "tavily".into()],
-                cwd: Some(&state.paths.chats_dir.to_string_lossy()),
-                env: Vec::new(),
-                input: None,
-                timeout: Duration::from_secs(30),
-                stdout_cap: 1024 * 1024,
-                cancel: None,
-            })
-            .ok()?;
-            (output.code == 0).then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        })
-        .filter(|token| !token.is_empty());
-    let backups = read_backup_keys(state);
-    let mut keys = Vec::new();
+pub fn key_usage(state: &AppState) -> Result<Vec<Value>, String> {
+    let ready = crate::features::omp_config::omp_ready(state)?;
+    let cwd = crate::features::omp_config::service_cwd(state)?;
+    let current = crate::features::git::exec::run(crate::features::git::exec::RunOptions {
+        program: &ready.path,
+        args: vec!["token".into(), "tavily".into()],
+        cwd: Some(&cwd.to_string_lossy()),
+        env: vec![
+            ("NO_COLOR".into(), "1".into()),
+            ("FORCE_COLOR".into(), "0".into()),
+        ],
+        input: None,
+        timeout: Duration::from_secs(30),
+        stdout_cap: 1024 * 1024,
+        cancel: None,
+    })
+    .ok()
+    .filter(|output| output.code == 0)
+    .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    .filter(|token| !token.is_empty());
+    let backups = read_backup_keys(state)?;
+    let mut keys: Vec<(&str, String)> = Vec::new();
     if let Some(current) = &current {
         keys.push(("current", current.clone()));
     }
@@ -140,13 +146,28 @@ pub fn key_usage(state: &AppState) -> Vec<Value> {
             keys.push(("backup", key));
         }
     }
-    keys.into_iter()
-        .map(|(role, key)| {
-            let mut usage = fetch_usage(&key);
-            usage["role"] = Value::String(role.into());
-            usage
-        })
-        .collect()
+    // 每个 key 的用量并发请求（Electron 版是 Promise.all），结果顺序和 key 的列表一致。
+    let usages = std::thread::scope(|scope| {
+        let handles: Vec<_> = keys
+            .iter()
+            .map(|(role, key)| {
+                scope.spawn(move || {
+                    let mut usage = fetch_usage(key);
+                    usage["role"] = Value::String((*role).into());
+                    usage
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| json!({ "state": "unknown", "used": null, "limit": null }))
+            })
+            .collect::<Vec<Value>>()
+    });
+    Ok(usages)
 }
 
 #[cfg(test)]

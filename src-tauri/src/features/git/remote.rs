@@ -2,8 +2,9 @@
 use std::time::Duration;
 
 use super::exec::{
-    self, current_branch, failure_message, git, git_raw, git_text, has_commits, head_commit, push_remote,
-    require_repo_root, Output, RunError, RunOptions, DEFAULT_STDOUT_CAP, DEFAULT_TIMEOUT,
+    self, current_branch, failure_message, git, git_raw, git_text, has_commits, head_commit,
+    push_remote, require_repo_root, Output, RunError, RunOptions, DEFAULT_STDOUT_CAP,
+    DEFAULT_TIMEOUT,
 };
 use super::status::status_at;
 use super::types::{GitCommitResult, GitLastCommit, GitPullRequestResult, GitPushResult};
@@ -11,7 +12,9 @@ use super::types::{GitCommitResult, GitLastCommit, GitPullRequestResult, GitPush
 const PUSH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 fn is_rejected(message: &str) -> bool {
-    message.contains("[rejected]") || message.contains("non-fast-forward") || message.contains("fetch first")
+    message.contains("[rejected]")
+        || message.contains("non-fast-forward")
+        || message.contains("fetch first")
 }
 
 fn is_unauthenticated(message: &str) -> bool {
@@ -21,7 +24,12 @@ fn is_unauthenticated(message: &str) -> bool {
 
 /// 提交。stageAll 为 true 时先 `git add -A`；否则只提交已暂存的内容。
 /// amend 为 true 时改写 HEAD：不要求有暂存内容（只改信息也行），暂存的改动并入上一次提交。
-pub fn commit(cwd: &str, message: &str, stage_all: bool, amend: bool) -> Result<GitCommitResult, String> {
+pub fn commit(
+    cwd: &str,
+    message: &str,
+    stage_all: bool,
+    amend: bool,
+) -> Result<GitCommitResult, String> {
     let root = require_repo_root(cwd)?;
     if message.trim().is_empty() {
         return Err("commit message is empty".into());
@@ -77,9 +85,10 @@ pub fn last_commit(cwd: &str) -> Result<Option<GitLastCommit>, String> {
     if !has_commits(&root)? {
         return Ok(None);
     }
-    let message = git_text(&root, &["log", "-1", "--format=%B"]).map_err(|error| error.message())?;
-    let not_on_remote =
-        git_text(&root, &["rev-list", "-n1", "HEAD", "--not", "--remotes"]).map_err(|error| error.message())?;
+    let message =
+        git_text(&root, &["log", "-1", "--format=%B"]).map_err(|error| error.message())?;
+    let not_on_remote = git_text(&root, &["rev-list", "-n1", "HEAD", "--not", "--remotes"])
+        .map_err(|error| error.message())?;
     Ok(Some(GitLastCommit {
         commit: head_commit(&root)?,
         message: message.trim_end().to_string(),
@@ -101,8 +110,14 @@ pub fn push(cwd: &str) -> Result<GitPushResult, String> {
     // （上游分支名可能不同），没有就用同名；没有任何 force 参数。--end-of-options 防止 remote 名被当成选项。
     let merge = if has_upstream {
         let key = format!("branch.{branch}.merge");
-        let output = git_raw(&root, &["config", "--get", &key], None, DEFAULT_TIMEOUT, DEFAULT_STDOUT_CAP)
-            .map_err(|error| error.message())?;
+        let output = git_raw(
+            &root,
+            &["config", "--get", &key],
+            None,
+            DEFAULT_TIMEOUT,
+            DEFAULT_STDOUT_CAP,
+        )
+        .map_err(|error| error.message())?;
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     } else {
         String::new()
@@ -210,7 +225,9 @@ mod tests {
 
     #[test]
     fn classifies_gh_auth_failures() {
-        assert!(is_unauthenticated("To get started with GitHub CLI, run gh auth login"));
+        assert!(is_unauthenticated(
+            "To get started with GitHub CLI, run gh auth login"
+        ));
         assert!(is_unauthenticated("HTTP 401: Not logged in"));
         assert!(is_unauthenticated("set GH_TOKEN"));
         assert!(!is_unauthenticated("no git remotes found"));

@@ -35,6 +35,24 @@ pub const THEME_NAMES: [&str; 18] = [
 pub const PROMPT_ENHANCE_STYLES: [&str; 5] = ["polish", "spec", "debug", "concise", "custom"];
 pub const PROMPT_ENHANCE_CUSTOM_MAX_CHARS: usize = 1_000;
 
+/// 命名主题是不是深色（`system` 交给窗口/系统判断，调用方处理）。和渲染进程的主题定义一致：
+/// light、whale-light、sakura、catppuccin-latte、celadon、ink 是浅色，其余命名主题都是深色。
+pub fn theme_is_dark(theme: &str) -> bool {
+    !matches!(
+        theme,
+        "light" | "whale-light" | "sakura" | "catppuccin-latte" | "celadon" | "ink"
+    )
+}
+
+/// 设置里的主题 + 系统当前是否深色 → 实际深色。主题变化时把它推给正在跑的 TSP 会话（theme 事件）。
+pub fn resolved_dark(theme: &str, system_dark: bool) -> bool {
+    if theme == "system" {
+        system_dark
+    } else {
+        theme_is_dark(theme)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PromptEnhanceSettings {
@@ -146,6 +164,11 @@ impl SettingsStore {
         self.value.read().clone()
     }
 
+    /// 设置里的代理（已经过 normalize）；空 = 跟随系统代理。
+    pub fn proxy(&self) -> Option<String> {
+        self.value.read().proxy.clone()
+    }
+
     /// 以内存为准立即生效，然后异步写盘；写盘排队期间再改，只写最后一次的值。
     pub fn update(&self, next: StudioSettings) {
         *self.value.write() = next.clone();
@@ -164,7 +187,10 @@ impl SettingsStore {
 
     fn save_async(&self) {
         // 一次只排一个写盘任务；任务每次开始写时读最新值，写完发现又改了就再写一次。
-        let mut state = self.saving.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut state = self
+            .saving
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         if state.running {
             state.dirty = true;
             return;
@@ -217,7 +243,9 @@ pub fn write_text_atomic(file: &Path, text: &str) -> std::io::Result<()> {
     }
     let temp = file.with_extension(format!(
         "{}.tmp",
-        file.extension().and_then(|ext| ext.to_str()).unwrap_or("json")
+        file.extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("json")
     ));
     fs::write(&temp, text)?;
     let mut last_error = None;
@@ -303,7 +331,9 @@ pub fn is_backdrop_file(name: &str) -> bool {
         return false;
     };
     hash.len() == 64
-        && hash.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        && hash
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
         && matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "gif" | "avif")
 }
 
@@ -361,7 +391,12 @@ fn sanitize_prompt_enhance(raw: Option<&Value>) -> PromptEnhanceSettings {
     let custom_instruction = record
         .get("customInstruction")
         .and_then(Value::as_str)
-        .map(|value| value.chars().take(PROMPT_ENHANCE_CUSTOM_MAX_CHARS).collect())
+        .map(|value| {
+            value
+                .chars()
+                .take(PROMPT_ENHANCE_CUSTOM_MAX_CHARS)
+                .collect()
+        })
         .unwrap_or(defaults.custom_instruction);
     PromptEnhanceSettings {
         style,
@@ -378,9 +413,17 @@ pub fn sanitize(raw: &Value) -> StudioSettings {
     };
     let defaults = StudioSettings::default();
     StudioSettings {
-        locale: field_one_of(record.get("locale"), &["system", "zh-CN", "en"], &defaults.locale),
+        locale: field_one_of(
+            record.get("locale"),
+            &["system", "zh-CN", "en"],
+            &defaults.locale,
+        ),
         theme: field_theme(record.get("theme")),
-        backdrop: field_one_of(record.get("backdrop"), &["theme", "custom", "none"], &defaults.backdrop),
+        backdrop: field_one_of(
+            record.get("backdrop"),
+            &["theme", "custom", "none"],
+            &defaults.backdrop,
+        ),
         backdrop_strength: field_one_of(
             record.get("backdropStrength"),
             &["low", "medium", "high"],
@@ -440,13 +483,22 @@ mod tests {
         assert_eq!(settings.terminal_shell, None);
         assert_eq!(settings.proxy, None);
         assert_eq!(settings.prompt_enhance.style, "polish");
-        assert_eq!(settings.prompt_enhance.custom_instruction.chars().count(), 1000);
+        assert_eq!(
+            settings.prompt_enhance.custom_instruction.chars().count(),
+            1000
+        );
     }
 
     #[test]
     fn proxy_normalization() {
-        assert_eq!(normalize_proxy_url(" http://127.0.0.1:7890 "), Some("http://127.0.0.1:7890".into()));
-        assert_eq!(normalize_proxy_url("socks5://localhost"), Some("socks5://localhost".into()));
+        assert_eq!(
+            normalize_proxy_url(" http://127.0.0.1:7890 "),
+            Some("http://127.0.0.1:7890".into())
+        );
+        assert_eq!(
+            normalize_proxy_url("socks5://localhost"),
+            Some("socks5://localhost".into())
+        );
         assert_eq!(normalize_proxy_url("http://host/path"), None);
         assert_eq!(normalize_proxy_url("ftp://host"), None);
     }

@@ -1,7 +1,8 @@
 // 从 TSP 文档和 omp 的 OSC 7501 推任务状态（侧栏的点、托盘、系统通知）。
 // 和 Electron 版 src/shared/tsp/task-status.ts 逐条对齐。
 use crate::tsp::document::{
-    find_node, live_surfaces, plain_text, strip_icon_glyphs, tree_nodes, DocNode, DocSurface, TspDocument,
+    find_node, live_surfaces, plain_text, strip_icon_glyphs, tree_nodes, DocNode, DocSurface,
+    TspDocument,
 };
 use crate::tsp::run_status::{blocked_open, RunSignal};
 
@@ -71,14 +72,16 @@ fn first_line(text: &str) -> String {
 
 fn ask_title(surface: &DocSurface, ask: &DocNode) -> String {
     let titled = find_node(surface, &ask.id, |node| {
-        node.role().is_some_and(|role| ASK_TITLE_ROLES.contains(&role))
+        node.role()
+            .is_some_and(|role| ASK_TITLE_ROLES.contains(&role))
     });
     let node = titled.or_else(|| {
         find_node(surface, &ask.id, |candidate| {
             !plain_text(candidate).trim().is_empty()
         })
     });
-    node.map(|node| first_line(&plain_text(node))).unwrap_or_default()
+    node.map(|node| first_line(&plain_text(node)))
+        .unwrap_or_default()
 }
 
 fn modal_title(surface: &DocSurface, modal: &DocNode) -> String {
@@ -96,7 +99,9 @@ fn modal_title(surface: &DocSurface, modal: &DocNode) -> String {
 
 fn loader_text(surface: &DocSurface) -> Option<String> {
     let activity = find_node(surface, "dock", |node| node.role() == Some(ACTIVITY_ROLE))?;
-    let loader = find_node(surface, &activity.id, |node| node.role() == Some(LOADER_ROLE))?;
+    let loader = find_node(surface, &activity.id, |node| {
+        node.role() == Some(LOADER_ROLE)
+    })?;
     let inner = find_node(surface, &loader.id, |node| {
         node.k == "text" && !plain_text(node).trim().is_empty()
     });
@@ -154,7 +159,9 @@ pub fn derive_task_status(doc: &TspDocument) -> TspStatusInfo {
         }
         if info.ask.is_none() {
             let node = find_node(surface, "dock", |candidate| {
-                candidate.role().is_some_and(|role| role.starts_with(ASK_ROLE_PREFIX))
+                candidate
+                    .role()
+                    .is_some_and(|role| role.starts_with(ASK_ROLE_PREFIX))
             });
             if let Some(node) = node {
                 info.ask = Some(AskInfo {
@@ -168,7 +175,9 @@ pub fn derive_task_status(doc: &TspDocument) -> TspStatusInfo {
         }
         if !info.working {
             info.working = find_node(surface, "dock", |candidate| {
-                candidate.role().is_some_and(|role| WORKING_ROLES.contains(&role))
+                candidate
+                    .role()
+                    .is_some_and(|role| WORKING_ROLES.contains(&role))
             })
             .is_some();
         }
@@ -184,7 +193,11 @@ pub fn resolve_task_status(nodes: &TspStatusInfo, signal: &RunSignal) -> Resolve
         || (signal.seen && matches!(signal.state.as_deref(), Some("working") | Some("blocked")));
     let waiting = if let Some(ask) = &nodes.ask {
         Some(Waiting {
-            kind: if ask.approval { WaitKind::Approval } else { WaitKind::Question },
+            kind: if ask.approval {
+                WaitKind::Approval
+            } else {
+                WaitKind::Question
+            },
             title: ask.title.clone(),
         })
     } else if blocked {
@@ -221,7 +234,11 @@ pub fn has_running_work(doc: &TspDocument) -> bool {
                 continue;
             }
             if node.k == "agent" {
-                if let Some(card) = node.parent.as_ref().and_then(|parent| surface.nodes.get(parent)) {
+                if let Some(card) = node
+                    .parent
+                    .as_ref()
+                    .and_then(|parent| surface.nodes.get(parent))
+                {
                     if card
                         .p
                         .get("status")

@@ -20,7 +20,9 @@
         "minHeight": 640,
         "center": true,
         "visible": false,
-        "decorations": false
+        "decorations": false,
+        "transparent": true,
+        "create": false
       }
     ],
     "security": {

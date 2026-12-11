@@ -6,15 +6,16 @@ use std::sync::OnceLock;
 
 use parking_lot::Mutex;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha1::{Digest, Sha1};
+use sha2::Sha256;
 
 use crate::settings::{read_json_file, write_json_atomic};
 use crate::state::AppState;
 use crate::tasks::registry::path_key;
 
 use super::exec::{
-    self, current_branch, find_repo, git_raw, git_text, head_commit, RepoLookup, DEFAULT_STDOUT_CAP,
-    DEFAULT_TIMEOUT,
+    self, current_branch, find_repo, git_raw, git_text, head_commit, RepoLookup,
+    DEFAULT_STDOUT_CAP, DEFAULT_TIMEOUT,
 };
 use super::status::status_at;
 use super::types::{GitMergeResult, MergeBlockedReason, TaskWorktreeInfo, WorktreeSetupInfo};
@@ -26,7 +27,9 @@ fn require_repo_root_project(project_path: &str) -> Result<String, String> {
         RepoLookup::NotGit => Err("worktrees need a git repository".into()),
         RepoLookup::Ok { root } => {
             if path_key(project_path) != path_key(&root) {
-                return Err("the project folder must be the repository root to use a worktree".into());
+                return Err(
+                    "the project folder must be the repository root to use a worktree".into(),
+                );
             }
             Ok(root)
         }
@@ -71,7 +74,11 @@ pub fn find_setup_script(repo_root: &str) -> Option<SetupScript> {
 
 // ───────── 信息 ─────────
 
-pub fn worktree_info(repo_root: &str, branch: &str, base_branch: &str) -> Result<TaskWorktreeInfo, String> {
+pub fn worktree_info(
+    repo_root: &str,
+    branch: &str,
+    base_branch: &str,
+) -> Result<TaskWorktreeInfo, String> {
     let range = format!("{base_branch}..{branch}");
     let output = git_raw(
         repo_root,
@@ -82,7 +89,10 @@ pub fn worktree_info(repo_root: &str, branch: &str, base_branch: &str) -> Result
     )
     .map_err(|error| error.message())?;
     let commits_ahead = if output.code == 0 {
-        String::from_utf8_lossy(&output.stdout).trim().parse().unwrap_or(0)
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0)
     } else {
         0
     };
@@ -144,15 +154,13 @@ pub fn merge_worktree(
         });
     }
 
-    let conflicts: Vec<String> = git_text(
-        repo_root,
-        &["diff", "--name-only", "--diff-filter=U", "-z"],
-    )
-    .map_err(|error| error.message())?
-    .split('\0')
-    .filter(|path| !path.is_empty())
-    .map(str::to_string)
-    .collect();
+    let conflicts: Vec<String> =
+        git_text(repo_root, &["diff", "--name-only", "--diff-filter=U", "-z"])
+            .map_err(|error| error.message())?
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_string)
+            .collect();
     // 无论什么原因失败，都不能把主仓库留在合并中途。
     let merge_head = git_raw(
         repo_root,
@@ -238,18 +246,29 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn repo_hash_uses_sha1_of_the_resolved_lowercase_path() {
+        let hash = repo_hash("C:/work/My Project");
+        assert_eq!(hash.len(), 7);
+        assert!(hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        #[cfg(windows)]
+        assert_eq!(hash, repo_hash(r"c:\WORK\my project\..\My Project"));
+    }
+
+    #[test]
     fn finds_setup_script_and_hashes_content() {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "omp-studio-setup-{}-{stamp}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("omp-studio-setup-{}-{stamp}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(".omp-studio")).unwrap();
-        let name = if cfg!(windows) { "setup.ps1" } else { "setup.sh" };
+        let name = if cfg!(windows) {
+            "setup.ps1"
+        } else {
+            "setup.sh"
+        };
         std::fs::write(dir.join(".omp-studio").join(name), "echo hello\n").unwrap();
         let script = find_setup_script(dir.to_str().unwrap()).unwrap();
         assert_eq!(script.name, format!(".omp-studio/{name}"));
@@ -275,7 +294,11 @@ const SETUP_TAIL: usize = 2000;
 
 fn expand_home(state: &AppState, value: &str) -> Option<std::path::PathBuf> {
     let expanded = if value == "~" || value.starts_with("~/") || value.starts_with("~\\") {
-        state.paths.home.join(value.trim_start_matches('~').trim_start_matches(['/', '\\']))
+        state.paths.home.join(
+            value
+                .trim_start_matches('~')
+                .trim_start_matches(['/', '\\']),
+        )
     } else {
         std::path::PathBuf::from(value)
     };
@@ -291,7 +314,12 @@ fn worktrees_dir(state: &AppState, repo_root: &str) -> std::path::PathBuf {
     if let Some(path) = state.omp.read().get("path").and_then(Value::as_str) {
         if let Ok(output) = exec::run(exec::RunOptions {
             program: path,
-            args: vec!["config".into(), "get".into(), "worktree.base".into(), "--json".into()],
+            args: vec![
+                "config".into(),
+                "get".into(),
+                "worktree.base".into(),
+                "--json".into(),
+            ],
             cwd: Some(repo_root),
             env: vec![("NO_COLOR".into(), "1".into())],
             input: None,
@@ -301,7 +329,10 @@ fn worktrees_dir(state: &AppState, repo_root: &str) -> std::path::PathBuf {
         }) {
             if output.code == 0 {
                 if let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) {
-                    let value = value.get("value").and_then(Value::as_str).unwrap_or_default();
+                    let value = value
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
                     if let Some(dir) = expand_home(state, value) {
                         return dir;
                     }
@@ -312,19 +343,59 @@ fn worktrees_dir(state: &AppState, repo_root: &str) -> std::path::PathBuf {
     state.paths.home.join(".omp").join("wt")
 }
 
+/// 词法解析路径（对齐 Node 的 `path.resolve`）：不碰磁盘、不产生 Windows `\\?\` 前缀。
+fn lexical_resolve(path: &str) -> std::path::PathBuf {
+    let path = Path::new(path);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut out = std::path::PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// 目录名里的仓库哈希：和 Electron 版 repo.ts 一样取 `sha1(pathKey(repoRoot))` 的前 7 位。
 fn repo_hash(repo_root: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(path_key(repo_root).as_bytes());
+    let key = lexical_resolve(repo_root).to_string_lossy().into_owned();
+    let key = if cfg!(windows) {
+        key.to_lowercase()
+    } else {
+        key
+    };
+    let mut hasher = Sha1::new();
+    hasher.update(key.as_bytes());
     format!("{:x}", hasher.finalize())[..7].to_string()
 }
 
-fn run_omp_worktree_add(omp_path: &str, repo_root: &str, branch: &str, path: &str) -> Result<(), String> {
+fn tail_chars(text: &str, limit: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    chars[chars.len().saturating_sub(limit)..].iter().collect()
+}
+
+fn run_omp_worktree_add(
+    omp_path: &str,
+    repo_root: &str,
+    branch: &str,
+    path: &str,
+) -> Result<(), String> {
     if let Some(parent) = Path::new(path).parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let output = exec::run(exec::RunOptions {
-        program: omp_path,
-        args: vec![
+    let output = exec::run_tail(
+        omp_path,
+        vec![
             "worktree".into(),
             "add".into(),
             "-C".into(),
@@ -335,13 +406,14 @@ fn run_omp_worktree_add(omp_path: &str, repo_root: &str, branch: &str, path: &st
             path.into(),
             "HEAD".into(),
         ],
-        cwd: Some(repo_root),
-        env: vec![("NO_COLOR".into(), "1".into()), ("FORCE_COLOR".into(), "0".into())],
-        input: None,
-        timeout: std::time::Duration::from_secs(120),
-        stdout_cap: 16 * 1024,
-        cancel: None,
-    })
+        Some(repo_root),
+        vec![
+            ("NO_COLOR".into(), "1".into()),
+            ("FORCE_COLOR".into(), "0".into()),
+        ],
+        std::time::Duration::from_secs(120),
+        16 * 1024,
+    )
     .map_err(|error| error.message())?;
     if output.code != 0 {
         let message = format!(
@@ -349,12 +421,19 @@ fn run_omp_worktree_add(omp_path: &str, repo_root: &str, branch: &str, path: &st
             output.stderr.trim(),
             String::from_utf8_lossy(&output.stdout).trim()
         );
-        return Err(format!("omp worktree add failed: {}", message.trim()));
+        return Err(format!(
+            "omp worktree add failed: {}",
+            tail_chars(message.trim(), SETUP_TAIL)
+        ));
     }
     Ok(())
 }
 
-fn run_setup_script(script: &SetupScript, repo_root: &str, worktree_path: &str) -> Result<(), String> {
+fn run_setup_script(
+    script: &SetupScript,
+    repo_root: &str,
+    worktree_path: &str,
+) -> Result<(), String> {
     let file = Path::new(repo_root).join(&script.name);
     let file = file.to_string_lossy().into_owned();
     let (program, args): (&str, Vec<String>) = if file.ends_with(".ps1") {
@@ -371,23 +450,25 @@ fn run_setup_script(script: &SetupScript, repo_root: &str, worktree_path: &str) 
             ],
         )
     } else if file.ends_with(".cmd") {
-        ("cmd.exe", vec!["/d".into(), "/s".into(), "/c".into(), file.clone()])
+        // exec::run 会在 Windows 上给 cmd.exe /d /s /c 的脚本参数套两层引号。
+        (
+            "cmd.exe",
+            vec!["/d".into(), "/s".into(), "/c".into(), file.clone()],
+        )
     } else {
         ("sh", vec![file.clone()])
     };
-    let output = exec::run(exec::RunOptions {
+    let output = exec::run_tail(
         program,
         args,
-        cwd: Some(worktree_path),
-        env: vec![
+        Some(worktree_path),
+        vec![
             ("OMP_STUDIO_PROJECT_DIR".into(), repo_root.into()),
             ("OMP_STUDIO_WORKTREE_DIR".into(), worktree_path.into()),
         ],
-        input: None,
-        timeout: SETUP_TIMEOUT,
-        stdout_cap: 16 * 1024 * 1024,
-        cancel: None,
-    })
+        SETUP_TIMEOUT,
+        SETUP_TAIL * 4,
+    )
     .map_err(|error| error.message())?;
     if output.code != 0 {
         let text = format!(
@@ -395,8 +476,12 @@ fn run_setup_script(script: &SetupScript, repo_root: &str, worktree_path: &str) 
             output.stderr,
             String::from_utf8_lossy(&output.stdout)
         );
-        let tail: String = text.chars().rev().take(SETUP_TAIL).collect::<String>().chars().rev().collect();
-        return Err(format!("{} failed (exit {}): {}", script.name, output.code, tail.trim()));
+        return Err(format!(
+            "{} failed (exit {}): {}",
+            script.name,
+            output.code,
+            tail_chars(text.trim(), SETUP_TAIL)
+        ));
     }
     Ok(())
 }
@@ -406,10 +491,14 @@ fn run_setup_script(script: &SetupScript, repo_root: &str, worktree_path: &str) 
 pub fn create_worktree(state: &AppState, project_path: &str) -> Result<CreatedWorktree, String> {
     let repo_root = require_repo_root_project(project_path)?;
     if !exec::has_commits(&repo_root)? {
-        return Err("the repository has no commits yet; commit once before using a worktree".into());
+        return Err(
+            "the repository has no commits yet; commit once before using a worktree".into(),
+        );
     }
-    let base_branch = exec::current_branch(&repo_root)?
-        .ok_or_else(|| "the repository is on a detached HEAD; check out a branch before using a worktree".to_string())?;
+    let base_branch = exec::current_branch(&repo_root)?.ok_or_else(|| {
+        "the repository is on a detached HEAD; check out a branch before using a worktree"
+            .to_string()
+    })?;
     let approved = find_setup_script(&repo_root);
     if let Some(script) = &approved {
         if !setup_approved(state, project_path, &script.sha256) {
@@ -452,7 +541,8 @@ struct RegisteredWorktree {
 }
 
 fn list_worktrees(repo_root: &str) -> Result<Vec<RegisteredWorktree>, String> {
-    let text = exec::git_text(repo_root, &["worktree", "list", "--porcelain", "-z"]).map_err(|error| error.message())?;
+    let text = exec::git_text(repo_root, &["worktree", "list", "--porcelain", "-z"])
+        .map_err(|error| error.message())?;
     let mut out = Vec::new();
     let mut current: Option<RegisteredWorktree> = None;
     for field in text.split('\0') {
@@ -506,7 +596,9 @@ fn remove_dir_retry(path: &str) -> Result<(), String> {
         match std::fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(_error) if attempt < 7 => std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1))),
+            Err(_error) if attempt < 7 => {
+                std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)))
+            }
             Err(error) => return Err(error.to_string()),
         }
     }
@@ -541,7 +633,12 @@ pub fn remove_worktree(repo_root: &str, worktree_path: &str, branch: &str) -> Re
     );
     let exists = exec::git_raw(
         repo_root,
-        &["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")],
+        &[
+            "rev-parse",
+            "-q",
+            "--verify",
+            &format!("refs/heads/{branch}"),
+        ],
         None,
         exec::DEFAULT_TIMEOUT,
         exec::DEFAULT_STDOUT_CAP,
@@ -562,7 +659,10 @@ pub fn remove_worktree(repo_root: &str, worktree_path: &str, branch: &str) -> Re
 }
 
 /// 清理没有任务记录引用的 `studio/` worktree；只删干净且已合入 HEAD 的。
-pub fn cleanup_orphan_worktrees(repo_root: &str, referenced: &[String]) -> Result<crate::features::git::types::WorktreeCleanupResult, String> {
+pub fn cleanup_orphan_worktrees(
+    repo_root: &str,
+    referenced: &[String],
+) -> Result<crate::features::git::types::WorktreeCleanupResult, String> {
     let _ = exec::git_raw(
         repo_root,
         &["worktree", "prune"],
@@ -570,11 +670,14 @@ pub fn cleanup_orphan_worktrees(repo_root: &str, referenced: &[String]) -> Resul
         exec::DEFAULT_TIMEOUT,
         exec::DEFAULT_STDOUT_CAP,
     );
-    let used: std::collections::HashSet<String> = referenced.iter().map(|path| path_identity(path)).collect();
+    let used: std::collections::HashSet<String> =
+        referenced.iter().map(|path| path_identity(path)).collect();
     let mut result = crate::features::git::types::WorktreeCleanupResult::default();
     for entry in list_worktrees(repo_root)? {
         let Some(branch) = entry.branch else { continue };
-        if path_identity(&entry.path) == path_identity(repo_root) || !branch.starts_with(BRANCH_PREFIX) {
+        if path_identity(&entry.path) == path_identity(repo_root)
+            || !branch.starts_with(BRANCH_PREFIX)
+        {
             continue;
         }
         if used.contains(&path_identity(&entry.path)) {
@@ -675,23 +778,60 @@ mod lifecycle_tests {
         let root = repo();
         let root_text = root.to_string_lossy().into_owned();
         let wt = root.join("..").join(format!("wt-{}", uuid::Uuid::new_v4()));
-        assert!(git(&root, &["worktree", "add", "-q", "-b", "studio/clean", wt.to_str().unwrap(), "HEAD"]));
+        assert!(git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "studio/clean",
+                wt.to_str().unwrap(),
+                "HEAD"
+            ]
+        ));
         let result = cleanup_orphan_worktrees(&root_text, &[]).unwrap();
         assert_eq!(result.removed.len(), 1);
         assert!(!wt.exists());
 
         let wt2 = root.join("..").join(format!("wt-{}", uuid::Uuid::new_v4()));
-        assert!(git(&root, &["worktree", "add", "-q", "-b", "studio/dirty", wt2.to_str().unwrap(), "HEAD"]));
+        assert!(git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "studio/dirty",
+                wt2.to_str().unwrap(),
+                "HEAD"
+            ]
+        ));
         std::fs::write(wt2.join("b.txt"), "b").unwrap();
         let result = cleanup_orphan_worktrees(&root_text, &[]).unwrap();
         assert!(result.removed.is_empty());
         assert_eq!(result.kept.len(), 1);
-        assert!(matches!(result.kept[0].reason, crate::features::git::types::WorktreeKeptReason::Dirty));
+        assert!(matches!(
+            result.kept[0].reason,
+            crate::features::git::types::WorktreeKeptReason::Dirty
+        ));
         remove_worktree(&root_text, wt2.to_str().unwrap(), "studio/dirty").unwrap();
 
         let wt3 = root.join("..").join(format!("wt-{}", uuid::Uuid::new_v4()));
-        assert!(git(&root, &["worktree", "add", "-q", "-b", "studio/used", wt3.to_str().unwrap(), "HEAD"]));
-        let result = cleanup_orphan_worktrees(&root_text, &[wt3.to_string_lossy().into_owned()]).unwrap();
+        assert!(git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "studio/used",
+                wt3.to_str().unwrap(),
+                "HEAD"
+            ]
+        ));
+        let result =
+            cleanup_orphan_worktrees(&root_text, &[wt3.to_string_lossy().into_owned()]).unwrap();
         assert!(result.removed.is_empty());
         assert!(result.kept.is_empty());
         assert!(wt3.exists());

@@ -83,6 +83,7 @@ fn untracked_cache() -> &'static Mutex<HashMap<PathBuf, CachedCount>> {
 
 fn remember_count(file: &Path, entry: CachedCount) {
     let mut cache = untracked_cache().lock();
+    cache.remove(file);
     cache.insert(file.to_path_buf(), entry);
     if cache.len() > 4096 {
         if let Some(oldest) = cache.keys().next().cloned() {
@@ -112,10 +113,12 @@ fn read_capped(file: &Path, cap: u64) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 fn untracked_stat(root: &str, rel: &str) -> Result<Option<GitChangeStat>, String> {
-    let file = Path::new(root).join(rel);
+    // status 里的路径同样不可信：先做词法校验，落在仓库内才碰磁盘。
+    let rel = super::review::check_repo_path(root, rel)?;
+    let file = Path::new(root).join(&rel);
     let stat = |added: u64| GitChangeStat {
         area: "untracked".into(),
-        path: rel.to_string(),
+        path: rel.clone(),
         added,
         removed: 0,
     };
@@ -218,7 +221,10 @@ pub fn get_change_stats(cwd: &str) -> Result<Vec<GitChangeStat>, String> {
     let unstaged = unstaged.map_err(|error| error.message())?;
     let status = status?;
     let mut stats = parse_numstat(&String::from_utf8_lossy(&staged), "staged");
-    stats.extend(parse_numstat(&String::from_utf8_lossy(&unstaged), "unstaged"));
+    stats.extend(parse_numstat(
+        &String::from_utf8_lossy(&unstaged),
+        "unstaged",
+    ));
     for file in status
         .files
         .iter()
@@ -246,7 +252,12 @@ mod tests {
 
     #[test]
     fn skips_binary_and_takes_rename_new_path() {
-        let text = ["-\t-\tbin.dat\0", "2\t0\t\0旧 名.txt\0新 名.txt\0", "1\t1\tb.txt\0"].join("");
+        let text = [
+            "-\t-\tbin.dat\0",
+            "2\t0\t\0旧 名.txt\0新 名.txt\0",
+            "1\t1\tb.txt\0",
+        ]
+        .join("");
         let stats = parse_numstat(&text, "staged");
         assert_eq!(stats.len(), 2);
         assert_eq!(stats[0].path, "新 名.txt");

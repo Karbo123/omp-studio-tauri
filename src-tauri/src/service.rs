@@ -1,17 +1,23 @@
 // omp 服务进程（`omp --mode rpc-ui --no-session`）：登录 provider、账号、斜杠命令这类不属于任何任务的请求。
-// 一个连接按需启动，请求串行；进程退出后下次请求重开。扩展 UI 请求统一回 cancelled（登录 UI 还没接）。
+// 两份按需启动、空闲后关闭的 rpc-ui：中性目录 userData/service 的服务进程（空闲 5 分钟关），
+// 项目目录里的短命进程（每个目录一个，同时最多 2 个，空闲 60 秒关；项目范围的内置命令和斜杠菜单按任务目录取）。
+// 连接层做协议 v2 协商（`negotiate_protocol`）与 `rpc_chunk` 重组；命令应答 `success: false` 只是命令失败，进程留着。
+// 扩展 UI 请求里只有 select / confirm / input / editor / ask / form 需要答复（回 cancelled），呈现类只写日志。
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use parking_lot::Mutex;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
-use crate::features::omp_config::omp_ready;
+use crate::features::omp_config::{agent_dir, service_cwd};
 use crate::state::AppState;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -19,28 +25,147 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(180);
 const STDERR_TAIL: usize = 16 * 1024;
 const PLACEHOLDER_MODEL: &str = "anthropic/claude-sonnet-4-5";
+/// 服务进程空闲多久关掉。
+const SERVICE_IDLE: Duration = Duration::from_secs(5 * 60);
+/// 项目目录进程空闲多久关掉。
+const PROJECT_IDLE: Duration = Duration::from_secs(60);
+/// 同时最多留几个项目目录进程。
+const MAX_PROJECTS: usize = 2;
+/// 协议 v2 重组上限的默认值（`ready.maxReassembledFrameBytes` 没声明时）。
+const DEFAULT_MAX_REASSEMBLED: usize = 64 * 1024 * 1024;
+/// 斜杠命令列表最多记多少个目录。
+const MAX_SLASH_DIRS: usize = 16;
 
 pub type CommandsListener = Arc<dyn Fn(PathBuf, Value) + Send + Sync>;
 
 pub struct ServiceClient {
-    connection: Mutex<Option<ServiceConnection>>,
+    inner: Arc<ServiceInner>,
+}
+
+struct ServiceInner {
+    /// 中性目录的服务进程（不算进项目进程上限）。
+    service: Mutex<Option<Arc<PoolEntry>>>,
+    /// 项目目录进程，按最近使用的顺序（末尾最新）。
+    projects: Mutex<Vec<Arc<PoolEntry>>>,
     commands_listener: Mutex<Option<CommandsListener>>,
+    slash: Arc<Mutex<SlashCache>>,
+}
+
+/// 一个按目录的 rpc-ui 连接；连接懒启动，请求串行，空闲回收时整个条目从池里移除。
+struct PoolEntry {
+    cwd: PathBuf,
+    key: String,
+    service: bool,
+    last_used: Mutex<Instant>,
+    busy: AtomicUsize,
+    connection: Mutex<Option<ServiceConnection>>,
+}
+
+impl PoolEntry {
+    fn new(cwd: PathBuf, service: bool) -> Self {
+        Self {
+            key: crate::tasks::pool::path_key_of(&cwd.to_string_lossy()),
+            cwd,
+            service,
+            last_used: Mutex::new(Instant::now()),
+            busy: AtomicUsize::new(0),
+            connection: Mutex::new(None),
+        }
+    }
+
+    fn idle_for(&self) -> Duration {
+        self.last_used.lock().elapsed()
+    }
+
+    fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst) > 0
+    }
+
+    fn take_connection(&self) {
+        *self.connection.lock() = None;
+    }
+
+    fn use_connection(
+        &self,
+        state: &AppState,
+        listener: Option<CommandsListener>,
+        command: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<(Value, Vec<Value>), String> {
+        self.busy.fetch_add(1, Ordering::SeqCst);
+        let result = (|| {
+            let mut guard = self.connection.lock();
+            if guard.is_none() {
+                *guard = Some(
+                    ServiceConnection::spawn_at(state, &self.cwd, listener, self.service)
+                        .map_err(RequestFailure::Fatal)?,
+                );
+            }
+            guard
+                .as_mut()
+                .expect("service connection")
+                .request(command, params, timeout)
+        })();
+        self.busy.fetch_sub(1, Ordering::SeqCst);
+        *self.last_used.lock() = Instant::now();
+        match result {
+            Ok(frames) => Ok(frames),
+            Err(RequestFailure::Command(message)) => Err(message),
+            Err(RequestFailure::Fatal(message)) => {
+                // 连接坏了（超时 / 进程退出 / 协议错误）：丢掉，下次请求重开；命令本身失败不丢。
+                self.take_connection();
+                Err(message)
+            }
+        }
+    }
 }
 
 impl ServiceClient {
     pub fn new() -> Self {
-        Self {
-            connection: Mutex::new(None),
+        let inner = Arc::new(ServiceInner {
+            service: Mutex::new(None),
+            projects: Mutex::new(Vec::new()),
             commands_listener: Mutex::new(None),
-        }
+            slash: Arc::new(Mutex::new(SlashCache::default())),
+        });
+        // 空闲回收：每秒看一眼，两种连接按各自的空闲时长关掉；正在做事的跳过。
+        let weak: Weak<ServiceInner> = Arc::downgrade(&inner);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(1));
+            let Some(inner) = weak.upgrade() else { return };
+            if let Some(entry) = inner.service.lock().as_ref().cloned() {
+                if !entry.is_busy() && entry.idle_for() >= SERVICE_IDLE {
+                    entry.take_connection();
+                    let mut service = inner.service.lock();
+                    if service
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &entry))
+                    {
+                        *service = None;
+                    }
+                }
+            }
+            let mut projects = inner.projects.lock();
+            let expired: Vec<String> = projects
+                .iter()
+                .filter(|entry| !entry.is_busy() && entry.idle_for() >= PROJECT_IDLE)
+                .map(|entry| entry.key.clone())
+                .collect();
+            if expired.is_empty() {
+                continue;
+            }
+            projects.retain(|entry| !expired.contains(&entry.key));
+        });
+        Self { inner }
     }
 
     /// 项目 rpc-ui 主动推来 `available_commands_update` 时调用；cwd 是这条连接的项目目录。
     pub fn set_commands_listener(&self, listener: CommandsListener) {
-        *self.commands_listener.lock() = Some(listener);
+        *self.inner.commands_listener.lock() = Some(listener);
     }
 
-    pub fn request_at(&self, state: &AppState, cwd: &std::path::Path, command: &str) -> Result<Value, String> {
+    pub fn request_at(&self, state: &AppState, cwd: &Path, command: &str) -> Result<Value, String> {
         self.request_in_dir(state, cwd, command, Value::Null, REQUEST_TIMEOUT)
             .map(|(data, _)| data)
     }
@@ -58,51 +183,158 @@ impl ServiceClient {
         params: Value,
         timeout: Duration,
     ) -> Result<(Value, Vec<Value>), String> {
-        let cwd = service_dir(state)?;
+        let cwd = service_cwd(state)?;
         self.request_in_dir(state, &cwd, command, params, timeout)
     }
 
-    /// 在指定目录的服务进程里发请求（项目斜杠命令按任务目录收集）。目录不同就重开连接。
+    /// 在指定目录的服务进程里发请求（项目斜杠命令按任务目录收集）。
     pub fn request_in_dir(
         &self,
         state: &AppState,
-        cwd: &std::path::Path,
+        cwd: &Path,
         command: &str,
         params: Value,
         timeout: Duration,
     ) -> Result<(Value, Vec<Value>), String> {
-        let mut guard = self.connection.lock();
-        let wrong_dir = guard.as_ref().is_some_and(|connection| connection.cwd != cwd);
-        if wrong_dir {
-            *guard = None;
+        let entry = self.entry_for(state, cwd)?;
+        let listener = self.command_listener(state, cwd);
+        entry.use_connection(state, listener, command, params, timeout)
+    }
+
+    /// 斜杠菜单的命令列表：按目录缓存，输入指纹没变时不起 omp。`cwd` 为 None = 草稿页（服务进程）。
+    pub fn list_slash_commands(
+        &self,
+        state: &AppState,
+        cwd: Option<&Path>,
+    ) -> Result<Value, String> {
+        let dir = match cwd {
+            Some(dir) => dir.to_path_buf(),
+            None => service_cwd(state)?,
+        };
+        let context = cache_context(state);
+        let key = crate::tasks::pool::path_key_of(&dir.to_string_lossy());
+        let stamp = slash_command_stamp(&context, &dir);
+        if let Some(cached) = self.inner.slash.lock().get(&key, &stamp) {
+            return Ok(cached);
         }
-        if guard.is_none() {
-            let listener = self.commands_listener.lock().clone();
-            *guard = Some(ServiceConnection::spawn_at(state, cwd, listener)?);
+        let (data, _) = self.request_in_dir(
+            state,
+            &dir,
+            "get_available_commands",
+            Value::Null,
+            REQUEST_TIMEOUT,
+        )?;
+        let commands = data.get("commands").cloned().unwrap_or_else(|| json!([]));
+        self.remember_slash_commands(&context, &dir, &commands);
+        Ok(commands)
+    }
+
+    /// 项目进程主动推来的列表记进缓存（和推给界面的是同一份）。
+    fn remember_slash_commands(&self, context: &CacheContext, dir: &Path, commands: &Value) {
+        if commands.as_array().is_none_or(|items| items.is_empty()) {
+            return;
         }
-        let result = guard
-            .as_mut()
-            .expect("service connection")
-            .request(command, params, timeout);
-        if result.is_err() {
-            // 连接坏了（超时 / 进程退出）：丢掉，下次请求重开。
-            *guard = None;
+        let stamp = slash_command_stamp(context, dir);
+        let key = crate::tasks::pool::path_key_of(&dir.to_string_lossy());
+        self.inner.slash.lock().set(key, stamp, commands.clone());
+    }
+
+    fn entry_for(&self, state: &AppState, cwd: &Path) -> Result<Arc<PoolEntry>, String> {
+        let dir = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let service_dir = service_cwd(state)?;
+        let service_key = crate::tasks::pool::path_key_of(&service_dir.to_string_lossy());
+        let key = crate::tasks::pool::path_key_of(&dir.to_string_lossy());
+        if key == service_key {
+            let mut service = self.inner.service.lock();
+            if let Some(entry) = service.as_ref().cloned() {
+                return Ok(entry);
+            }
+            let entry = Arc::new(PoolEntry::new(service_dir, true));
+            *service = Some(Arc::clone(&entry));
+            return Ok(entry);
         }
-        result
+        let mut projects = self.inner.projects.lock();
+        if let Some(index) = projects.iter().position(|entry| entry.key == key) {
+            let entry = projects.remove(index);
+            projects.push(Arc::clone(&entry));
+            return Ok(entry);
+        }
+        let entry = Arc::new(PoolEntry::new(dir, false));
+        projects.push(Arc::clone(&entry));
+        // 超出上限：从最久没用的关起，正在做事的跳过（做完会按空闲计时自己关）。
+        while projects.len() > MAX_PROJECTS {
+            let Some(index) = projects.iter().position(|entry| !entry.is_busy()) else {
+                break;
+            };
+            drop(projects.remove(index));
+        }
+        Ok(entry)
+    }
+
+    fn command_listener(&self, state: &AppState, _cwd: &Path) -> Option<CommandsListener> {
+        let user = self.inner.commands_listener.lock().clone()?;
+        let context = cache_context(state);
+        let omp_status = std::sync::Arc::clone(&state.omp);
+        let slash = Arc::clone(&self.inner.slash);
+        let listener: CommandsListener = Arc::new(move |pushed: PathBuf, commands: Value| {
+            if commands.as_array().is_some_and(|items| !items.is_empty()) {
+                // 握手期间推来的列表要按就绪后的 omp 版本记账；spawn 时状态可能还在 discovering。
+                let mut context = context.clone();
+                if let Some(version) = omp_status
+                    .read()
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .filter(|version| !version.is_empty())
+                {
+                    context.omp_version = version.to_string();
+                }
+                let stamp = slash_command_stamp(&context, &pushed);
+                let key = crate::tasks::pool::path_key_of(&pushed.to_string_lossy());
+                slash.lock().set(key, stamp, commands.clone());
+            }
+            user(pushed, commands);
+        });
+        Some(listener)
+    }
+
+    /// 关掉中性目录的服务进程（登录、改 key 后 omp 的注册表要重读）；项目目录进程留着。
+    pub fn close_service(&self) {
+        *self.inner.service.lock() = None;
     }
 
     pub fn close(&self) {
-        *self.connection.lock() = None;
+        *self.inner.service.lock() = None;
+        self.inner.projects.lock().clear();
+    }
+
+    /// 关掉 `root` 及其子目录里的项目进程：删 worktree 之前调用（Windows 上进程的 cwd 占着目录删不掉）。
+    pub fn close_under(&self, root: &Path) {
+        let root_key = crate::tasks::pool::path_key_of(&root.to_string_lossy());
+        let mut projects = self.inner.projects.lock();
+        projects.retain(|entry| {
+            let under = entry.key == root_key
+                || entry
+                    .key
+                    .starts_with(&format!("{root_key}{}", std::path::MAIN_SEPARATOR));
+            !under
+        });
+    }
+}
+
+impl Drop for ServiceClient {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
 struct ServiceConnection {
-    cwd: PathBuf,
     child: Child,
-    stdin: ChildStdin,
-    lines: Receiver<Result<String, String>>,
+    stdin: Arc<Mutex<ChildStdin>>,
+    lines: Receiver<Result<Value, String>>,
     stderr: Arc<Mutex<String>>,
     next_id: u64,
+    max_frame_bytes: Option<usize>,
+    decoder_limit: Arc<AtomicUsize>,
 }
 
 impl Drop for ServiceConnection {
@@ -111,36 +343,42 @@ impl Drop for ServiceConnection {
     }
 }
 
-fn service_dir(state: &AppState) -> Result<PathBuf, String> {
-    let dir = state.paths.user_data.join("service");
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    Ok(dir)
-}
-
 impl ServiceConnection {
-    fn spawn(state: &AppState) -> Result<Self, String> {
-        let cwd = service_dir(state)?;
-        Self::spawn_at(state, &cwd, None)
-    }
-
-    fn spawn_at(state: &AppState, cwd: &std::path::Path, listener: Option<CommandsListener>) -> Result<Self, String> {
-        let ready = omp_ready(state)?;
-        std::fs::create_dir_all(cwd).map_err(|error| error.to_string())?;
-        match Self::try_spawn(&ready.path, cwd, None, listener.clone()) {
+    fn spawn_at(
+        state: &AppState,
+        cwd: &Path,
+        listener: Option<CommandsListener>,
+        service: bool,
+    ) -> Result<Self, String> {
+        let ready = crate::features::omp_config::wait_omp_ready(state)?;
+        if !service {
+            return Self::try_spawn(state, &ready.path, cwd, None, listener)
+                .map_err(|(error, _)| error);
+        }
+        SERVICE_HAS_NO_MODEL.store(false, Ordering::SeqCst);
+        match Self::try_spawn(state, &ready.path, cwd, None, listener.clone()) {
             Ok(connection) => Ok(connection),
             Err((error, stderr)) => {
-                let no_model = stderr.contains("No default model selected") || stderr.contains("No models available");
-                if no_model {
-                    Self::try_spawn(&ready.path, cwd, Some(PLACEHOLDER_MODEL), listener)
-                        .map_err(|(error, _)| error)
-                } else {
-                    Err(error)
+                if !no_model_exit(&stderr) {
+                    return Err(error);
                 }
+                // 一个可用模型都没有时 rpc-ui 握手前就退出；带占位模型再起一次。
+                let connection =
+                    Self::try_spawn(state, &ready.path, cwd, Some(PLACEHOLDER_MODEL), listener)
+                        .map_err(|(error, _)| error)?;
+                SERVICE_HAS_NO_MODEL.store(true, Ordering::SeqCst);
+                Ok(connection)
             }
         }
     }
 
-    fn try_spawn(path: &str, cwd: &std::path::Path, model: Option<&str>, listener: Option<CommandsListener>) -> Result<Self, (String, String)> {
+    fn try_spawn(
+        _state: &AppState,
+        path: &str,
+        cwd: &Path,
+        model: Option<&str>,
+        listener: Option<CommandsListener>,
+    ) -> Result<Self, (String, String)> {
         let mut command = Command::new(path);
         command
             .args(["--mode", "rpc-ui", "--no-session"])
@@ -153,10 +391,27 @@ impl ServiceConnection {
         if let Some(model) = model {
             command.args(["--model", model]);
         }
-        let mut child = command.spawn().map_err(|error| (error.to_string(), String::new()))?;
-        let stdin = child.stdin.take().ok_or_else(|| ("omp has no stdin".to_string(), String::new()))?;
-        let stdout = child.stdout.take().ok_or_else(|| ("omp has no stdout".to_string(), String::new()))?;
-        let stderr_pipe = child.stderr.take().ok_or_else(|| ("omp has no stderr".to_string(), String::new()))?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| (error.to_string(), String::new()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ("omp has no stdin".to_string(), String::new()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| ("omp has no stdout".to_string(), String::new()))?;
+        let stderr_pipe = child
+            .stderr
+            .take()
+            .ok_or_else(|| ("omp has no stderr".to_string(), String::new()))?;
         let stderr = Arc::new(Mutex::new(String::new()));
         {
             let stderr = Arc::clone(&stderr);
@@ -168,65 +423,88 @@ impl ServiceConnection {
                     tail.push_str(&line);
                     if tail.len() > STDERR_TAIL {
                         let cut = tail.len() - STDERR_TAIL;
-                        let boundary = tail[cut..].char_indices().next().map(|(index, _)| cut + index).unwrap_or(cut);
+                        let boundary = tail[cut..]
+                            .char_indices()
+                            .next()
+                            .map(|(index, _)| cut + index)
+                            .unwrap_or(cut);
                         tail.drain(..boundary);
                     }
                     line.clear();
                 }
             });
         }
+        let stdin = Arc::new(Mutex::new(stdin));
         let (tx, lines) = mpsc::channel();
-        let listener_cwd = cwd.to_path_buf();
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) => {
-                        let _ = tx.send(Err("omp exited".into()));
-                        break;
-                    }
-                    Ok(_) => {
-                        let text = line.trim_end().to_string();
-                        if let Some(listener) = listener.as_ref() {
-                            if let Ok(frame) = serde_json::from_str::<Value>(&text) {
-                                match frame.get("type").and_then(Value::as_str) {
-                                    Some("available_commands_update") => {
-                                        if let Some(commands) = frame.get("commands").cloned() {
-                                            listener(listener_cwd.clone(), commands);
-                                        }
+        let limit = Arc::new(AtomicUsize::new(DEFAULT_MAX_REASSEMBLED));
+        {
+            let stdin = Arc::clone(&stdin);
+            let limit = Arc::clone(&limit);
+            let listener_cwd = cwd.to_path_buf();
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut decoder = FrameDecoder::with_limit(limit);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => {
+                            let _ = tx.send(Err(if decoder.unfinished_chunk() {
+                                "omp stdout ended inside an rpc_chunk sequence".into()
+                            } else {
+                                "omp exited".into()
+                            }));
+                            break;
+                        }
+                        Ok(_) => {
+                            let text = line.trim_end_matches(['\r', '\n']);
+                            match decoder.push_line(text) {
+                                Err(error) => {
+                                    let _ = tx.send(Err(error));
+                                    break;
+                                }
+                                Ok(None) => continue,
+                                Ok(Some(frame)) => {
+                                    handle_connection_frame(
+                                        &stdin,
+                                        listener.as_ref(),
+                                        &listener_cwd,
+                                        &frame,
+                                    );
+                                    if tx.send(Ok(frame)).is_err() {
+                                        break;
                                     }
-                                    Some("extension_ui_request") => {
-                                        let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
-                                        if matches!(method, "notify" | "setStatus" | "setWidget") {
-                                            log::info!("omp extension {method}: {}", frame.get("message").or_else(|| frame.get("statusText")).or_else(|| frame.get("widgetKey")).and_then(Value::as_str).unwrap_or(""));
-                                        }
-                                    }
-                                    _ => {}
                                 }
                             }
                         }
-                        if tx.send(Ok(text)).is_err() {
+                        Err(error) => {
+                            let _ = tx.send(Err(error.to_string()));
                             break;
                         }
                     }
-                    Err(error) => {
-                        let _ = tx.send(Err(error.to_string()));
-                        break;
-                    }
                 }
-            }
-        });
+            });
+        }
         let mut connection = Self {
-            cwd: cwd.to_path_buf(),
             child,
             stdin,
             lines,
             stderr,
             next_id: 1,
+            max_frame_bytes: None,
+            decoder_limit: Arc::clone(&limit),
         };
-        connection.wait_ready().map_err(|error| (error, connection.stderr_text()))?;
+        if let Err(error) = connection.wait_ready() {
+            // omp 因一个可用模型都没有退出时，错误文字在 stderr 里；等一小会儿让 stderr 线程读完再判断。
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                let text = connection.stderr_text();
+                if no_model_exit(&text) || Instant::now() >= deadline {
+                    return Err((error, text));
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
         Ok(connection)
     }
 
@@ -234,97 +512,260 @@ impl ServiceConnection {
         self.stderr.lock().clone()
     }
 
+    fn handshake_deadline(&self) -> Instant {
+        Instant::now() + READY_TIMEOUT
+    }
+
     fn wait_ready(&mut self) -> Result<(), String> {
-        let deadline = Instant::now() + READY_TIMEOUT;
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err("omp did not become ready".into());
+        let deadline = self.handshake_deadline();
+        let ready = loop {
+            let value = self.next_frame(&deadline)?;
+            if value.get("type").and_then(Value::as_str) == Some("ready") {
+                break value;
             }
-            match self.lines.recv_timeout(remaining) {
-                Ok(Ok(line)) => {
-                    let Ok(value) = serde_json::from_str::<Value>(&line) else {
-                        continue;
-                    };
-                    if value.get("type").and_then(Value::as_str) == Some("ready") {
-                        return Ok(());
-                    }
-                }
-                Ok(Err(error)) => return Err(error),
-                Err(RecvTimeoutError::Timeout) => return Err("omp did not become ready".into()),
-                Err(RecvTimeoutError::Disconnected) => return Err("omp exited before it was ready".into()),
-            }
+        };
+        if let Some(limit) = ready.get("maxFrameBytes").and_then(Value::as_u64) {
+            self.max_frame_bytes = Some(limit as usize);
+        }
+        if let Some(limit) = ready
+            .get("maxReassembledFrameBytes")
+            .and_then(Value::as_u64)
+        {
+            self.decoder_limit.store(limit as usize, Ordering::SeqCst);
+        }
+        let supports_v2 = ready
+            .get("supportedProtocolVersions")
+            .and_then(Value::as_array)
+            .is_some_and(|versions| versions.iter().any(|version| version.as_u64() == Some(2)));
+        if !supports_v2 {
+            return Ok(());
+        }
+        self.request(
+            "negotiate_protocol",
+            json!({ "protocolVersion": 2 }),
+            READY_TIMEOUT,
+        )
+        .map(|_| ())
+        .map_err(|error| error.into_message())
+    }
+
+    fn next_frame(&mut self, deadline: &Instant) -> Result<Value, String> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("omp did not become ready".into());
+        }
+        match self.lines.recv_timeout(remaining) {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => Err(error),
+            Err(RecvTimeoutError::Timeout) => Err("omp did not become ready".into()),
+            Err(RecvTimeoutError::Disconnected) => Err("omp exited before it was ready".into()),
         }
     }
 
-    fn request(&mut self, command: &str, params: Value, timeout: Duration) -> Result<(Value, Vec<Value>), String> {
+    fn request(
+        &mut self,
+        command: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<(Value, Vec<Value>), RequestFailure> {
         let id = format!("req-{}", self.next_id);
         self.next_id += 1;
         let mut frame = match params {
             Value::Null => Map::new(),
             Value::Object(map) => map,
-            _ => return Err("RPC params must be an object".into()),
+            _ => {
+                return Err(RequestFailure::Command(
+                    "RPC params must be an object".into(),
+                ))
+            }
         };
         frame.insert("id".into(), Value::String(id.clone()));
         frame.insert("type".into(), Value::String(command.to_string()));
-        let line = serde_json::to_string(&Value::Object(frame)).map_err(|error| error.to_string())?;
-        self.stdin
-            .write_all(line.as_bytes())
-            .and_then(|_| self.stdin.write_all(b"\n"))
-            .and_then(|_| self.stdin.flush())
-            .map_err(|error| error.to_string())?;
+        let line = serde_json::to_string(&Value::Object(frame))
+            .map_err(|error| RequestFailure::Command(error.to_string()))?;
+        if let Some(limit) = self.max_frame_bytes {
+            if line.len() + 1 > limit {
+                return Err(RequestFailure::Command(format!(
+                    "frame is {} bytes, larger than the {limit}-byte frame limit",
+                    line.len() + 1
+                )));
+            }
+        }
+        {
+            let mut stdin = self.stdin.lock();
+            stdin
+                .write_all(line.as_bytes())
+                .and_then(|_| stdin.write_all(b"\n"))
+                .and_then(|_| stdin.flush())
+                .map_err(|error| RequestFailure::Fatal(error.to_string()))?;
+        }
         let deadline = Instant::now() + timeout;
         let mut frames = Vec::new();
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(format!("omp did not answer {command} in time"));
+                return Err(RequestFailure::Fatal(format!(
+                    "omp did not answer {command} in time"
+                )));
             }
-            let line = match self.lines.recv_timeout(remaining) {
-                Ok(Ok(line)) => line,
-                Ok(Err(error)) => return Err(format!("{error}: {}", self.stderr_text())),
-                Err(RecvTimeoutError::Timeout) => return Err(format!("omp did not answer {command} in time")),
-                Err(RecvTimeoutError::Disconnected) => return Err("omp exited".into()),
+            let value = match self.lines.recv_timeout(remaining) {
+                Ok(Ok(value)) => value,
+                Ok(Err(error)) => {
+                    return Err(RequestFailure::Fatal(format!(
+                        "{error}: {}",
+                        self.stderr_text()
+                    )))
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(RequestFailure::Fatal(format!(
+                        "omp did not answer {command} in time"
+                    )))
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(RequestFailure::Fatal("omp exited".into()))
+                }
             };
-            let Ok(value) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            match value.get("type").and_then(Value::as_str).unwrap_or_default() {
+            match value
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+            {
                 "response" => {
                     let response_id = value.get("id").and_then(Value::as_str).unwrap_or_default();
                     if response_id != id {
                         frames.push(value);
                         continue;
                     }
-                    if value.get("success").and_then(Value::as_bool).unwrap_or(false) {
+                    if value
+                        .get("success")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
                         return Ok((value.get("data").cloned().unwrap_or(Value::Null), frames));
                     }
-                    return Err(value
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("omp command failed")
-                        .to_string());
-                }
-                "extension_ui_request" => {
-                    let input_id = value.get("id").and_then(Value::as_str).unwrap_or_default();
-                    if !input_id.is_empty() {
-                        let reply = serde_json::json!({
-                            "type": "extension_ui_response",
-                            "id": input_id,
-                            "cancelled": true,
-                        });
-                        let _ = self
-                            .stdin
-                            .write_all(serde_json::to_string(&reply).unwrap_or_default().as_bytes())
-                            .and_then(|_| self.stdin.write_all(b"\n"))
-                            .and_then(|_| self.stdin.flush());
-                    }
-                    frames.push(value);
+                    return Err(RequestFailure::Command(
+                        value
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("omp command failed")
+                            .to_string(),
+                    ));
                 }
                 _ => frames.push(value),
             }
         }
     }
+}
+
+enum RequestFailure {
+    /// 命令失败（`success: false`）：连接还能用。
+    Command(String),
+    /// 连接坏了：丢掉重开。
+    Fatal(String),
+}
+
+impl RequestFailure {
+    fn into_message(self) -> String {
+        match self {
+            RequestFailure::Command(message) | RequestFailure::Fatal(message) => message,
+        }
+    }
+}
+
+/// 连接层对不需要应答的扩展 UI 请求的处理：交互类回 cancelled，呈现类写日志。
+fn handle_connection_frame(
+    stdin: &Arc<Mutex<ChildStdin>>,
+    listener: Option<&CommandsListener>,
+    listener_cwd: &Path,
+    frame: &Value,
+) {
+    match frame.get("type").and_then(Value::as_str) {
+        Some("available_commands_update") => {
+            if let (Some(listener), Some(commands)) = (listener, frame.get("commands").cloned()) {
+                listener(listener_cwd.to_path_buf(), commands);
+            }
+        }
+        Some("extension_ui_request") => {
+            let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
+            if matches!(
+                method,
+                "select" | "confirm" | "input" | "editor" | "ask" | "form"
+            ) {
+                if let Some(id) = frame.get("id").and_then(Value::as_str) {
+                    let reply =
+                        json!({ "type": "extension_ui_response", "id": id, "cancelled": true });
+                    if let Ok(line) = serde_json::to_string(&reply) {
+                        let mut stdin = stdin.lock();
+                        let _ = stdin
+                            .write_all(line.as_bytes())
+                            .and_then(|_| stdin.write_all(b"\n"))
+                            .and_then(|_| stdin.flush());
+                    }
+                }
+            } else {
+                log_presentation(frame);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn log_presentation(frame: &Value) {
+    let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
+    match method {
+        "notify" => {
+            let level = frame
+                .get("notifyType")
+                .and_then(Value::as_str)
+                .unwrap_or("info");
+            let message = frame.get("message").and_then(Value::as_str).unwrap_or("");
+            log::info!("omp extension notify ({level}): {}", clip(message));
+        }
+        "setStatus" => {
+            let key = frame.get("statusKey").and_then(Value::as_str).unwrap_or("");
+            let text = frame
+                .get("statusText")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            log::info!("omp extension setStatus {key}: {}", clip(text));
+        }
+        "setWidget" => {
+            let key = frame.get("widgetKey").and_then(Value::as_str).unwrap_or("");
+            let lines = frame
+                .get("widgetLines")
+                .and_then(Value::as_array)
+                .map(|lines| {
+                    lines
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                })
+                .unwrap_or_default();
+            log::info!("omp extension setWidget {key}: {}", clip(&lines));
+        }
+        _ => {}
+    }
+}
+
+fn clip(text: &str) -> String {
+    const MAX: usize = 200;
+    if text.chars().count() > MAX {
+        format!("{}…", text.chars().take(MAX).collect::<String>())
+    } else {
+        text.to_string()
+    }
+}
+
+fn no_model_exit(stderr: &str) -> bool {
+    stderr.contains("No default model selected") || stderr.contains("No models available")
+}
+
+static SERVICE_HAS_NO_MODEL: AtomicBool = AtomicBool::new(false);
+
+/// 当前服务进程是不是用占位模型起的：是的话 `get_state` 的模型不是用户的默认模型。
+pub fn service_has_no_model() -> bool {
+    SERVICE_HAS_NO_MODEL.load(Ordering::SeqCst)
 }
 
 pub(crate) fn kill_tree_handle(child: &Arc<Mutex<Child>>) {
@@ -347,4 +788,347 @@ pub(crate) fn kill_tree(child: &mut Child) {
 
 pub fn prompt_timeout() -> Duration {
     PROMPT_TIMEOUT
+}
+
+// ---------- 帧解码：协议 v2 的 rpc_chunk 重组 ----------
+
+struct PendingChunk {
+    chunk_id: String,
+    count: usize,
+    byte_length: usize,
+    parts: Vec<Vec<u8>>,
+    received: usize,
+}
+
+/// 一行一个逻辑帧；`rpc_chunk` 序列在收齐前返回 None。
+pub(crate) struct FrameDecoder {
+    chunk: Option<PendingChunk>,
+    limit: Arc<AtomicUsize>,
+    fixed_limit: Option<usize>,
+}
+
+impl FrameDecoder {
+    pub fn new(max_reassembled: usize) -> Self {
+        Self {
+            chunk: None,
+            limit: Arc::new(AtomicUsize::new(max_reassembled)),
+            fixed_limit: Some(max_reassembled),
+        }
+    }
+
+    pub fn with_limit(limit: Arc<AtomicUsize>) -> Self {
+        Self {
+            chunk: None,
+            limit,
+            fixed_limit: None,
+        }
+    }
+
+    fn limit(&self) -> usize {
+        match self.fixed_limit {
+            Some(limit) => limit,
+            None => self.limit.load(Ordering::SeqCst),
+        }
+    }
+
+    pub fn unfinished_chunk(&self) -> bool {
+        self.chunk.is_some()
+    }
+
+    pub fn push_line(&mut self, line: &str) -> Result<Option<Value>, String> {
+        if line.trim().is_empty() {
+            return Ok(None);
+        }
+        if line.len() > self.limit() {
+            return Err(format!(
+                "frame line exceeds the {}-byte limit",
+                self.limit()
+            ));
+        }
+        let value: Value = serde_json::from_str(line)
+            .map_err(|_| format!("frame is not valid JSON: {}", clip(line)))?;
+        if value.get("type").and_then(Value::as_str) == Some("rpc_chunk") {
+            return self.accept_chunk(&value);
+        }
+        if self.chunk.is_some() {
+            return Err("an rpc_chunk sequence was interrupted by another frame".into());
+        }
+        Ok(Some(value))
+    }
+
+    fn accept_chunk(&mut self, frame: &Value) -> Result<Option<Value>, String> {
+        let chunk_id = frame
+            .get("chunkId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "malformed rpc_chunk frame".to_string())?
+            .to_string();
+        let index = frame
+            .get("index")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "malformed rpc_chunk frame".to_string())? as usize;
+        let count = frame
+            .get("count")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "malformed rpc_chunk frame".to_string())? as usize;
+        let byte_length = frame
+            .get("byteLength")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "malformed rpc_chunk frame".to_string())?
+            as usize;
+        let data = frame
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "malformed rpc_chunk frame".to_string())?;
+        if count == 0 {
+            return Err("malformed rpc_chunk frame".into());
+        }
+        if index == 0 {
+            if self.chunk.is_some() {
+                return Err(format!(
+                    "rpc_chunk sequence {chunk_id} is interleaved with another"
+                ));
+            }
+            if byte_length > self.limit() {
+                return Err(format!(
+                    "rpc_chunk {chunk_id} declares {byte_length} bytes, above the {}-byte limit",
+                    self.limit()
+                ));
+            }
+            self.chunk = Some(PendingChunk {
+                chunk_id: chunk_id.clone(),
+                count,
+                byte_length,
+                parts: Vec::new(),
+                received: 0,
+            });
+        }
+        {
+            let pending = self
+                .chunk
+                .as_mut()
+                .ok_or_else(|| format!("rpc_chunk {chunk_id} index {index} is out of sequence"))?;
+            if pending.chunk_id != chunk_id
+                || pending.count != count
+                || pending.byte_length != byte_length
+                || pending.parts.len() != index
+            {
+                return Err(format!(
+                    "rpc_chunk {chunk_id} index {index} is out of sequence"
+                ));
+            }
+            if data.len() % 4 != 0
+                || !data.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/' || byte == b'='
+                })
+            {
+                return Err(format!(
+                    "rpc_chunk {chunk_id} index {index} data is not base64"
+                ));
+            }
+            let part = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .map_err(|_| format!("rpc_chunk {chunk_id} index {index} data is not base64"))?;
+            pending.received += part.len();
+            if pending.received > pending.byte_length {
+                return Err(format!(
+                    "rpc_chunk {chunk_id} exceeds its declared byteLength"
+                ));
+            }
+            pending.parts.push(part);
+            if pending.parts.len() < pending.count {
+                return Ok(None);
+            }
+        }
+        let pending = self.chunk.take().expect("chunk");
+        if pending.received != pending.byte_length {
+            return Err(format!(
+                "rpc_chunk {chunk_id} is shorter than its declared byteLength"
+            ));
+        }
+        let bytes: Vec<u8> = pending.parts.concat();
+        let text = String::from_utf8(bytes)
+            .map_err(|_| format!("rpc_chunk {chunk_id} is not valid UTF-8"))?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|_| format!("rpc_chunk {chunk_id} is not valid JSON"))?;
+        if value.get("type").and_then(Value::as_str) == Some("rpc_chunk") {
+            return Err(format!("rpc_chunk {chunk_id} contains another rpc_chunk"));
+        }
+        Ok(Some(value))
+    }
+}
+
+// ---------- 斜杠命令缓存 ----------
+
+#[derive(Clone)]
+struct CacheContext {
+    app_version: String,
+    omp_version: String,
+    home: PathBuf,
+    agent_dir: PathBuf,
+    config_root: PathBuf,
+}
+
+fn cache_context(state: &AppState) -> CacheContext {
+    let status = state.omp.read().clone();
+    let config_dir = std::env::var("PI_CONFIG_DIR")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| ".omp".into());
+    CacheContext {
+        app_version: state.app_version.clone(),
+        omp_version: status
+            .get("version")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        home: state.paths.home.clone(),
+        agent_dir: agent_dir(state),
+        config_root: state.paths.home.join(config_dir),
+    }
+}
+
+fn path_entry(root: &Path, entry: &str) -> PathBuf {
+    root.join(entry)
+}
+
+fn file_stamp(path: &Path) -> String {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis())
+                .unwrap_or(0);
+            format!("{modified}:{}", meta.len())
+        }
+        Err(_) => "-".into(),
+    }
+}
+
+/// omp 为 `dir` 收集命令时读的位置（同 Electron 的 slashCommandInputs）。
+fn slash_command_inputs(context: &CacheContext, dir: &Path) -> Vec<PathBuf> {
+    let project = [
+        ".omp",
+        ".omp/config.yml",
+        ".omp/settings.json",
+        ".omp/commands",
+        ".omp/skills",
+        ".omp/extensions",
+        ".omp/plugins/installed_plugins.json",
+        ".omp/plugins/omp-plugins.lock.json",
+        ".claude/commands",
+        ".claude/skills",
+        ".codex/commands",
+        ".codex/skills",
+        ".opencode/commands",
+        ".agent/commands",
+        ".agent/skills",
+        ".agents/commands",
+        ".agents/skills",
+        ".github/skills",
+        ".omp/mcp.json",
+        ".omp/.mcp.json",
+        "mcp.json",
+        ".mcp.json",
+        ".claude/mcp.json",
+        ".claude/.mcp.json",
+        ".cursor/mcp.json",
+        ".vscode/mcp.json",
+        ".gemini/settings.json",
+    ]
+    .iter()
+    .map(|entry| path_entry(dir, entry))
+    .collect::<Vec<_>>();
+    let agent = [
+        "config.yml",
+        "config.yaml",
+        "settings.json",
+        "commands",
+        "skills",
+        "managed-skills",
+        "extensions",
+        "mcp.json",
+        ".mcp.json",
+    ]
+    .iter()
+    .map(|entry| path_entry(&context.agent_dir, entry))
+    .collect::<Vec<_>>();
+    let plugins = ["installed_plugins.json", "omp-plugins.lock.json"]
+        .iter()
+        .map(|entry| context.config_root.join("plugins").join(entry))
+        .collect::<Vec<_>>();
+    let user = [
+        ".claude/commands",
+        ".claude/skills",
+        ".agent/commands",
+        ".agent/skills",
+        ".agents/commands",
+        ".agents/skills",
+        ".claude/mcp.json",
+        ".cursor/mcp.json",
+        ".gemini/settings.json",
+    ]
+    .iter()
+    .map(|entry| path_entry(&context.home, entry))
+    .collect::<Vec<_>>();
+    let mut all = project;
+    all.extend(agent);
+    all.extend(plugins);
+    all.extend(user);
+    for root in [dir, context.home.as_path()] {
+        if let Ok(entries) = std::fs::read_dir(root.join(".claude").join("commands")) {
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+                .map(|entry| entry.path())
+                .take(32)
+                .collect();
+            dirs.sort();
+            all.extend(dirs);
+        }
+    }
+    all
+}
+
+fn slash_command_stamp(context: &CacheContext, dir: &Path) -> String {
+    let mut stamp = format!("{}+{}", context.app_version, context.omp_version);
+    for path in slash_command_inputs(context, dir) {
+        stamp.push('|');
+        stamp.push_str(&file_stamp(&path));
+    }
+    stamp
+}
+
+#[derive(Default)]
+struct SlashCache {
+    entries: HashMap<String, (String, Value)>,
+    order: VecDeque<String>,
+}
+
+impl SlashCache {
+    fn get(&self, key: &str, stamp: &str) -> Option<Value> {
+        self.entries
+            .get(key)
+            .filter(|(cached, _)| cached == stamp)
+            .map(|(_, commands)| commands.clone())
+    }
+
+    fn set(&mut self, key: String, stamp: String, commands: Value) {
+        if self
+            .entries
+            .get(&key)
+            .is_some_and(|(cached_stamp, cached)| cached_stamp == &stamp && cached == &commands)
+        {
+            return;
+        }
+        self.entries.insert(key.clone(), (stamp, commands));
+        self.order.retain(|entry| entry != &key);
+        self.order.push_back(key);
+        while self.order.len() > MAX_SLASH_DIRS {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            }
+        }
+    }
 }

@@ -63,7 +63,41 @@ fn terminate(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+/// 脚本路径交给 cmd.exe 时的参数：/s 让 cmd 只剥最外层引号，所以路径要套两层引号，
+/// 空格、括号、& 才不会被 cmd 拆开（和 Electron 版的 `windowsVerbatimArguments` 一致）。
+fn cmd_script_arg(script: &str) -> String {
+    format!("\"\"{script}\"\"")
+}
+
 pub fn run(options: RunOptions<'_>) -> Result<Output, RunError> {
+    run_with(options, None)
+}
+
+/// 只保留 stdout/stderr 末尾 `tail` 字节：输出再多也不失败（setup 脚本的错误信息只要结尾）。
+pub fn run_tail(
+    program: &str,
+    args: Vec<String>,
+    cwd: Option<&str>,
+    env: Vec<(String, String)>,
+    timeout: Duration,
+    tail: usize,
+) -> Result<Output, RunError> {
+    run_with(
+        RunOptions {
+            program,
+            args,
+            cwd,
+            env,
+            input: None,
+            timeout,
+            stdout_cap: 0,
+            cancel: None,
+        },
+        Some(tail),
+    )
+}
+
+fn run_with(options: RunOptions<'_>, keep_tail: Option<usize>) -> Result<Output, RunError> {
     let mut command = Command::new(options.program);
     #[cfg(windows)]
     {
@@ -76,7 +110,10 @@ pub fn run(options: RunOptions<'_>) -> Result<Output, RunError> {
             && options.args[2] == "/c"
         {
             command.args(&options.args[..3]);
-            command.raw_arg(format!("\"{}\"", options.args[3]));
+            command.raw_arg(cmd_script_arg(&options.args[3]));
+            if options.args.len() > 4 {
+                command.args(&options.args[4..]);
+            }
         } else {
             command.args(&options.args);
         }
@@ -124,19 +161,23 @@ pub fn run(options: RunOptions<'_>) -> Result<Output, RunError> {
                 match stream.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(read) => {
-                        if bytes.len().saturating_add(read) > cap {
+                        if let Some(limit) = keep_tail {
+                            push_tail(&mut bytes, &chunk[..read], limit);
+                        } else if bytes.len().saturating_add(read) > cap {
                             let room = cap.saturating_sub(bytes.len());
                             bytes.extend_from_slice(&chunk[..room]);
                             overflow_flag.store(true, Ordering::SeqCst);
                             break;
+                        } else {
+                            bytes.extend_from_slice(&chunk[..read]);
                         }
-                        bytes.extend_from_slice(&chunk[..read]);
                     }
                 }
             }
             bytes
         })
     });
+    let stderr_tail = keep_tail.unwrap_or(STDERR_TAIL);
     let stderr_reader = stderr.map(|mut stream| {
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -144,7 +185,7 @@ pub fn run(options: RunOptions<'_>) -> Result<Output, RunError> {
             loop {
                 match stream.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
-                    Ok(read) => push_tail(&mut bytes, &chunk[..read], STDERR_TAIL),
+                    Ok(read) => push_tail(&mut bytes, &chunk[..read], stderr_tail),
                 }
             }
             bytes
@@ -163,7 +204,10 @@ pub fn run(options: RunOptions<'_>) -> Result<Output, RunError> {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                if options.cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                if options
+                    .cancel
+                    .is_some_and(|flag| flag.load(Ordering::SeqCst))
+                {
                     terminate(&mut child);
                     return Err(RunError::Cancelled);
                 }
@@ -177,7 +221,12 @@ pub fn run(options: RunOptions<'_>) -> Result<Output, RunError> {
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
-            Err(error) => return Err(RunError::Failed(format!("waiting for {} failed: {error}", options.program))),
+            Err(error) => {
+                return Err(RunError::Failed(format!(
+                    "waiting for {} failed: {error}",
+                    options.program
+                )))
+            }
         }
     };
 
@@ -346,7 +395,9 @@ pub fn current_branch(root: &str) -> Result<Option<String>, String> {
     )
     .map_err(|error| error.message())?;
     if output.code == 0 {
-        Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string()))
+        Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        ))
     } else {
         Ok(None)
     }
@@ -365,7 +416,11 @@ pub fn push_remote(root: &str, branch: &str) -> Result<(Option<String>, bool), S
     .map_err(|error| error.message())?;
     if configured.code == 0 {
         return Ok((
-            Some(String::from_utf8_lossy(&configured.stdout).trim().to_string()),
+            Some(
+                String::from_utf8_lossy(&configured.stdout)
+                    .trim()
+                    .to_string(),
+            ),
             true,
         ));
     }
@@ -401,6 +456,14 @@ pub fn head_commit(root: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wraps_cmd_scripts_in_two_quote_layers() {
+        assert_eq!(
+            cmd_script_arg(r"C:\repo with space (1)\setup.cmd"),
+            "\"\"C:\\repo with space (1)\\setup.cmd\"\""
+        );
+    }
 
     #[test]
     fn strips_one_trailing_newline() {

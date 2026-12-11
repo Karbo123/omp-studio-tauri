@@ -15,27 +15,24 @@ pub fn boolean(value: &Value, name: &str) -> Result<bool, String> {
 }
 
 pub fn integer(value: &Value, name: &str) -> Result<i64, String> {
-    value
-        .as_i64()
-        .ok_or_else(|| format!("{name} 必须是整数"))
+    value.as_i64().ok_or_else(|| format!("{name} 必须是整数"))
 }
 
 pub fn number(value: &Value, name: &str) -> Result<f64, String> {
-    value
-        .as_f64()
-        .ok_or_else(|| format!("{name} 必须是数字"))
+    value.as_f64().ok_or_else(|| format!("{name} 必须是数字"))
 }
 
-pub fn record<'a>(value: &'a Value, name: &str) -> Result<&'a serde_json::Map<String, Value>, String> {
+pub fn record<'a>(
+    value: &'a Value,
+    name: &str,
+) -> Result<&'a serde_json::Map<String, Value>, String> {
     value
         .as_object()
         .ok_or_else(|| format!("{name} 必须是对象"))
 }
 
 pub fn array<'a>(value: &'a Value, name: &str) -> Result<&'a Vec<Value>, String> {
-    value
-        .as_array()
-        .ok_or_else(|| format!("{name} 必须是数组"))
+    value.as_array().ok_or_else(|| format!("{name} 必须是数组"))
 }
 
 pub fn task_id(value: &Value) -> Result<String, String> {

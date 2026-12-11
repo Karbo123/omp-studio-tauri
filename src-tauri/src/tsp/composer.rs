@@ -1,9 +1,13 @@
 // 从 TSP 文档读 omp 输入框卡片（dock 里 role `omp.editor`）上的状态：模型名、思考强度、上下文用量、费用。
 // 纯函数，任务运行时每次文档变化时调用。规则来自 Electron 版 src/shared/tsp/composer-state.ts（omp 18.12.3 录制）。
-use regex::Regex;
-use serde_json::Value;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use super::document::{find_node, live_surfaces, plain_text, tree_nodes, DocNode, DocSurface, TspDocument};
+use regex::Regex;
+use serde_json::{json, Value};
+
+use super::document::{
+    find_node, live_surfaces, plain_text, tree_nodes, DocNode, DocSurface, TspDocument,
+};
 
 pub const COMPOSER_ROLE: &str = "omp.editor";
 const MODEL_ROLE: &str = "omp.composer.model";
@@ -13,7 +17,7 @@ const USAGE_ROLE: &str = "omp.composer.usage";
 const FAST_ICON: char = '\u{F0E7}';
 const WORKING_ROLE: &str = "omp.working";
 const QUEUE_ITEM_ROLE: &str = "omp.queue.item";
-const CHIP_ROLE: &str = "omp.composer.chip";
+pub const CHIP_ROLE: &str = "omp.composer.chip";
 const FOCUS_ROLE: &str = "omp.composer.focus";
 
 /// 提问/审批把输入框换掉时，切模型、切思考强度、发命令都没有可操作的节点：主进程立刻用这条消息报错，
@@ -99,7 +103,11 @@ pub fn parse_token_count(text: &str) -> Option<u64> {
     if !value.is_finite() {
         return None;
     }
-    let scale = match caps.get(2).map(|m| m.as_str().to_ascii_lowercase()).as_deref() {
+    let scale = match caps
+        .get(2)
+        .map(|m| m.as_str().to_ascii_lowercase())
+        .as_deref()
+    {
         Some("k") => 1e3,
         Some("m") => 1e6,
         Some("b") => 1e9,
@@ -113,7 +121,10 @@ fn parse_context(props: &serde_json::Map<String, Value>) -> Option<ContextInfo> 
     if !value.is_finite() {
         return None;
     }
-    let title = props.get("title").and_then(Value::as_str).unwrap_or_default();
+    let title = props
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let re = Regex::new(r"(?i)([\d.,]+\s*[kmb]?)\s+of\s+([\d.,]+\s*[kmb]?)\s+tokens").ok()?;
     let (tokens, context_window) = match re.captures(title) {
         Some(caps) => (
@@ -136,7 +147,9 @@ fn parse_context(props: &serde_json::Map<String, Value>) -> Option<ContextInfo> 
 fn strip_cost_noise(text: &str) -> String {
     let brackets = Regex::new(r"\[[^\]]*\]").expect("static regex");
     let credits = Regex::new(r"(?i)[\d,]*\d\.\d+\+?\s*cr\b").expect("static regex");
-    credits.replace_all(&brackets.replace_all(text, ""), "").to_string()
+    credits
+        .replace_all(&brackets.replace_all(text, ""), "")
+        .to_string()
 }
 
 fn parse_cost(text: &str) -> Option<f64> {
@@ -163,7 +176,9 @@ fn parse_subagent_cost(text: &str) -> f64 {
 }
 
 /// 文档里的 omp 输入框卡片：dock 里 role `omp.editor` 的节点。composer 被提问/审批替换时没有。
-pub(crate) fn find_composer_card<'a>(doc: &'a TspDocument) -> Option<(&'a DocSurface, &'a DocNode)> {
+pub(crate) fn find_composer_card<'a>(
+    doc: &'a TspDocument,
+) -> Option<(&'a DocSurface, &'a DocNode)> {
     for surface in live_surfaces(doc) {
         if !surface.nodes.contains_key("dock") {
             continue;
@@ -180,7 +195,9 @@ pub fn derive_composer_info(doc: &TspDocument) -> Option<ComposerInfo> {
     let (surface, card) = find_composer_card(doc)?;
     let model_node = find_node(surface, &card.id, |node| node.role() == Some(MODEL_ROLE));
     let name_node = model_node.and_then(|model| {
-        find_node(surface, &model.id, |node| node.k == "text" && node.id != model.id)
+        find_node(surface, &model.id, |node| {
+            node.k == "text" && node.id != model.id
+        })
     });
     let effort = find_node(surface, &card.id, |node| node.role() == Some(EFFORT_ROLE))
         .and_then(|node| node.p.get("level"))
@@ -188,19 +205,18 @@ pub fn derive_composer_info(doc: &TspDocument) -> Option<ComposerInfo> {
         .map(ToString::to_string);
     let context = find_node(surface, &card.id, |node| node.role() == Some(CONTEXT_ROLE))
         .and_then(|node| parse_context(&node.p));
-    let usage = find_node(surface, &card.id, |node| node.role() == Some(USAGE_ROLE))
-        .map(|node| {
-            let text = plain_text(node);
-            if !text.is_empty() {
-                text
-            } else {
-                node.p
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            }
-        });
+    let usage = find_node(surface, &card.id, |node| node.role() == Some(USAGE_ROLE)).map(|node| {
+        let text = plain_text(node);
+        if !text.is_empty() {
+            text
+        } else {
+            node.p
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        }
+    });
     let (name, fast) = name_node
         .map(model_name_parts)
         .unwrap_or((String::new(), false));
@@ -215,9 +231,72 @@ pub fn derive_composer_info(doc: &TspDocument) -> Option<ComposerInfo> {
     })
 }
 
+/// 输入框卡片被提问 / 审批暂时换掉的那几帧：沿用上一次的值、只合并这一帧读到的字段（`fast` 除外，它是布尔）。
+/// 对应 Electron 版 tsp-composer-observer.ts 的 `syncComposer`。
+pub fn merge_composer_info(
+    previous: Option<&ComposerInfo>,
+    next: Option<ComposerInfo>,
+) -> Option<ComposerInfo> {
+    let Some(next) = next else {
+        return previous.cloned();
+    };
+    let Some(previous) = previous else {
+        return Some(next);
+    };
+    Some(ComposerInfo {
+        model_name: next.model_name.or_else(|| previous.model_name.clone()),
+        effort: next.effort.or_else(|| previous.effort.clone()),
+        context: next.context.or_else(|| previous.context.clone()),
+        cost: next.cost.or(previous.cost),
+        subagent_cost: next.subagent_cost.or(previous.subagent_cost),
+        fast: next.fast,
+    })
+}
+
+/// TaskState.contextUsage：窗口取卡片标题里的（没有时取模型目录的），token 缺失时按百分比推算。
+pub fn context_usage(context: Option<&ContextInfo>, model_window: Option<u64>) -> Option<Value> {
+    let context = context?;
+    let window = context.context_window.or(model_window)?;
+    let tokens = context
+        .tokens
+        .unwrap_or_else(|| (context.percent / 100.0 * window as f64).round() as u64);
+    Some(json!({
+        "tokens": tokens,
+        "contextWindow": window,
+        "percent": context.percent,
+    }))
+}
+
+/// 界面上的思考档位顺序：auto（omp 每轮自选）在前，然后 off，再从弱到强。
+pub const TASK_THINKING_LEVELS: [&str; 8] = [
+    "auto", "off", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+/// omp 显示的档位原文 → TaskState 的档位；认不出（含 `inherit`）为 None。
+pub fn to_task_thinking_level(value: Option<&str>) -> Option<&'static str> {
+    let value = value?;
+    TASK_THINKING_LEVELS
+        .iter()
+        .copied()
+        .find(|level| *level == value)
+}
+
+/// 模型目录里这一档模型能选的思考档位：没有 `thinkingEfforts` 为 `[]`，否则 `auto` + `off` + 目录里的档位。
+pub fn catalog_thinking_levels(model: &Value) -> Value {
+    let Some(efforts) = model.get("thinkingEfforts").and_then(Value::as_array) else {
+        return Value::Array(Vec::new());
+    };
+    let mut levels = vec![json!("auto"), json!("off")];
+    levels.extend(efforts.iter().cloned());
+    Value::Array(levels)
+}
+
 /// omp 的状态栏去掉了 "Claude " 前缀；目录里是 "Claude Opus 5.5"，卡片上是 "Opus 5.5"。
 pub fn shown_name_matches(catalog: &str, shown: &str) -> bool {
-    catalog == shown || catalog.strip_prefix("Claude ").is_some_and(|rest| rest == shown)
+    catalog == shown
+        || catalog
+            .strip_prefix("Claude ")
+            .is_some_and(|rest| rest == shown)
 }
 
 /// 模型胶囊和思考强度节点（给 `action` 事件用）；composer 不在文档里为 None。
@@ -283,7 +362,11 @@ pub fn status_toast_texts(doc: &TspDocument) -> Vec<String> {
     let mut texts = Vec::new();
     for surface in live_surfaces(doc) {
         for node in tree_nodes(surface, &surface.id) {
-            if node.k == "toast" && node.role().is_some_and(|role| role.starts_with("omp.toast")) {
+            if node.k == "toast"
+                && node
+                    .role()
+                    .is_some_and(|role| role.starts_with("omp.toast"))
+            {
                 texts.push(plain_text(node));
             }
         }
@@ -302,7 +385,10 @@ pub fn compaction_in_progress(doc: &TspDocument) -> bool {
             if node.role() != Some(WORKING_ROLE) {
                 continue;
             }
-            if tree_nodes(surface, &node.id).iter().any(|child| child.k == "progress") {
+            if tree_nodes(surface, &node.id)
+                .iter()
+                .any(|child| child.k == "progress")
+            {
                 return true;
             }
         }
@@ -312,7 +398,9 @@ pub fn compaction_in_progress(doc: &TspDocument) -> bool {
 
 /// 有没有还活着的全屏 surface（`mode: "screen"`，如 `/settings`）。
 pub fn live_screen_open(doc: &TspDocument) -> bool {
-    live_surfaces(doc).iter().any(|surface| surface.mode == "screen")
+    live_surfaces(doc)
+        .iter()
+        .any(|surface| surface.mode == "screen")
 }
 
 /// Agent Hub 的列表（layer 里带 `agents` 页的 picker）：开着时输入框不是发送目标。
@@ -339,6 +427,98 @@ pub fn agent_hub_open(doc: &TspDocument) -> bool {
     false
 }
 
+/// 扩展的自绘界面（`ctx.ui.custom` 返回 `{ render, handleInput }` 的那种）：omp 画成一个 `rows` 节点，键盘归它。
+/// - `{ overlay: true }`：layer 里一个 modal 的 `overlay`（`layer/extension`），`rows` 是它的子节点；
+/// - 不带 overlay：`rows` 换掉 dock 里 omp 输入框卡片所在的那一列（`dock/composer`）里的卡片。
+const EXTENSION_COMPOSER_COLUMN: &str = "dock/composer";
+
+fn is_extension_view(node: &DocNode, parent: &DocNode) -> bool {
+    if node.k != "rows" {
+        return false;
+    }
+    (parent.k == "overlay" && parent.p.get("modal").and_then(Value::as_bool) == Some(true))
+        || parent.id == EXTENSION_COMPOSER_COLUMN
+}
+
+/// 只看可能的两处父节点（layer 下的弹窗、dock 的输入框列），不扫整棵对话树。
+pub fn has_extension_view(doc: &TspDocument) -> bool {
+    for surface in live_surfaces(doc) {
+        let mut parents: Vec<&DocNode> = Vec::new();
+        if let Some(column) = surface.nodes.get(EXTENSION_COMPOSER_COLUMN) {
+            parents.push(column);
+        }
+        if let Some(layer) = surface.nodes.get("layer") {
+            for id in &layer.c {
+                if let Some(child) = surface.nodes.get(id) {
+                    parents.push(child);
+                }
+            }
+        }
+        for parent in parents {
+            for id in &parent.c {
+                if let Some(child) = surface.nodes.get(id) {
+                    if is_extension_view(child, parent) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 有 omp 的面板盖在会话上（全屏 surface、Agent Hub、扩展的自绘界面）：这时往主会话的输入框发话会变成插话。
+pub fn has_blocking_panel(doc: &TspDocument) -> bool {
+    live_screen_open(doc) || agent_hub_open(doc) || has_extension_view(doc)
+}
+
+/// 发一句话该往哪发；对应 Electron 版 shared/tsp/gate.ts 的 `findMessageTarget`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageTarget {
+    /// 可以发：`send` 事件的目标；`approval` = 有审批在等，这条消息会拒绝它。
+    Ready {
+        sf: String,
+        id: String,
+        approval: bool,
+    },
+    /// 提问把输入框换掉了。
+    Ask,
+    /// 有全屏面板、Agent Hub 或扩展的自绘界面开着。
+    Panel,
+    /// 输入框还没出现（启动中）。
+    Pending,
+}
+
+pub fn find_message_target(doc: &TspDocument) -> MessageTarget {
+    if has_blocking_panel(doc) {
+        return MessageTarget::Panel;
+    }
+    let ask = crate::tsp::task_status::derive_task_status(doc).ask;
+    if ask.as_ref().is_some_and(|ask| !ask.approval) {
+        return MessageTarget::Ask;
+    }
+    for surface in live_surfaces(doc) {
+        if !surface.nodes.contains_key("dock") {
+            continue;
+        }
+        let Some(card) = find_node(surface, "dock", |node| node.role() == Some(COMPOSER_ROLE))
+        else {
+            continue;
+        };
+        let editor = find_node(surface, &card.id, |node| {
+            node.k == "editor" && node.p.get("sendable").and_then(Value::as_bool) == Some(true)
+        });
+        if let Some(editor) = editor {
+            return MessageTarget::Ready {
+                sf: surface.id.clone(),
+                id: editor.id.clone(),
+                approval: ask.is_some(),
+            };
+        }
+    }
+    MessageTarget::Pending
+}
+
 /// 输入框的编辑器节点：dock 下 role `omp.editor` 的卡片里可发送（`sendable`）的 `editor`。
 pub fn find_composer_editor(doc: &TspDocument) -> Option<ComposerEditor> {
     let (surface, card) = find_composer_card(doc)?;
@@ -355,6 +535,91 @@ pub fn find_composer_editor(doc: &TspDocument) -> Option<ComposerEditor> {
             .unwrap_or_default()
             .to_string(),
     })
+}
+
+/// 输入框的编辑器节点，不要求 `sendable`：审批卡插在输入框前面时照样能读、能清（回溯、Esc 取回排队消息）。
+pub fn find_composer_editor_any(doc: &TspDocument) -> Option<ComposerEditor> {
+    let (surface, card) = find_composer_card(doc)?;
+    let editor = find_node(surface, &card.id, |node| node.k == "editor")?;
+    Some(ComposerEditor {
+        sf: surface.id.clone(),
+        id: editor.id.clone(),
+        text: editor
+            .p
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
+/// omp 输入框里现在的文字（非空才算）；输入框没有、或是空的为 None。
+pub fn foreign_editor_text(doc: &TspDocument) -> Option<ComposerEditor> {
+    find_composer_editor_any(doc).filter(|editor| !editor.text.is_empty())
+}
+
+/// 清空 omp 输入框的 `edit` 事件（整段替换成空）；长度用 UTF-16 单位，和 omp 的 JS 端一致。
+pub fn clear_editor_event(editor: &ComposerEditor) -> Value {
+    let len = editor.text.encode_utf16().count();
+    json!({
+        "ev": "edit",
+        "sf": editor.sf,
+        "id": editor.id,
+        "from": 0,
+        "to": len,
+        "text": "",
+        "cursor": 0,
+        "len": len,
+    })
+}
+
+/// 界面操作对 omp 输入框的占用：studio 自己在读 / 写输入框时，通用回填（`sync_editor_prefill`）让开。
+/// 对应 Electron 版 tsp-runner.ts 的 `#editorClaims` / `#takingEditor`。
+#[derive(Default)]
+pub struct EditorClaims {
+    claims: AtomicUsize,
+    taking: AtomicBool,
+}
+
+pub struct EditorClaim<'a>(&'a EditorClaims);
+
+impl Drop for EditorClaim<'_> {
+    fn drop(&mut self) {
+        self.0.claims.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub struct TakingEditor<'a>(&'a EditorClaims);
+
+impl Drop for TakingEditor<'_> {
+    fn drop(&mut self) {
+        self.0.taking.store(false, Ordering::SeqCst);
+    }
+}
+
+impl EditorClaims {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 一个自己要读 / 写输入框的界面操作开始：期间通用回填不动输入框。
+    pub fn claim(&self) -> EditorClaim<'_> {
+        self.claims.fetch_add(1, Ordering::SeqCst);
+        EditorClaim(self)
+    }
+
+    /// 通用回填正在取走 omp 输入框里的文字（取走 → 清空确认之间不重复触发）；已经有别处在取时为 None。
+    pub fn take(&self) -> Option<TakingEditor<'_>> {
+        self.taking
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| TakingEditor(self))
+    }
+
+    /// 有界面操作占着输入框，或通用回填正在取走文字。
+    pub fn busy(&self) -> bool {
+        self.claims.load(Ordering::SeqCst) > 0 || self.taking.load(Ordering::SeqCst)
+    }
 }
 
 /// omp 的排队区里现在有没有等着发的消息（dock 下 role `omp.queue.item`）。
@@ -455,7 +720,10 @@ mod tests {
     fn parses_context_title() {
         let mut props = serde_json::Map::new();
         props.insert("value".into(), serde_json::json!(0.01));
-        props.insert("title".into(), serde_json::json!("Context 1% used\n8.7K of 1M tokens\nAuto-compact at 90%"));
+        props.insert(
+            "title".into(),
+            serde_json::json!("Context 1% used\n8.7K of 1M tokens\nAuto-compact at 90%"),
+        );
         let context = parse_context(&props).expect("context");
         assert_eq!(context.percent, 1.0);
         assert_eq!(context.tokens, Some(8700));
@@ -464,7 +732,10 @@ mod tests {
 
     #[test]
     fn matches_claude_display_names() {
-        assert!(shown_name_matches("DeepSeek V4.1 Flash", "DeepSeek V4.1 Flash"));
+        assert!(shown_name_matches(
+            "DeepSeek V4.1 Flash",
+            "DeepSeek V4.1 Flash"
+        ));
         assert!(shown_name_matches("Claude Opus 5.5", "Opus 5.5"));
         assert!(!shown_name_matches("Claude Opus 5.5", "Opus"));
     }
@@ -492,7 +763,10 @@ mod tests {
             .items
             .iter()
             .any(|item| item == "deepseek/deepseek-v4-flash"));
-        assert_eq!(picker.current, vec!["deepseek/deepseek-v4-flash".to_string()]);
+        assert_eq!(
+            picker.current,
+            vec!["deepseek/deepseek-v4-flash".to_string()]
+        );
 
         let closed = replay(PICKER);
         assert!(find_picker(&closed).is_none());
@@ -517,5 +791,79 @@ mod tests {
         let editor = find_composer_editor(&ready).expect("sendable editor");
         assert_eq!(editor.sf, "s:1");
         assert!(editor.text.is_empty());
+    }
+
+    #[test]
+    fn merges_composer_fields_when_a_gate_hides_the_card() {
+        let previous = ComposerInfo {
+            model_name: Some("M".into()),
+            effort: Some("high".into()),
+            context: Some(ContextInfo {
+                percent: 10.0,
+                tokens: Some(1),
+                context_window: Some(2),
+            }),
+            cost: Some(0.5),
+            subagent_cost: Some(0.1),
+            fast: true,
+        };
+        assert_eq!(
+            merge_composer_info(Some(&previous), None),
+            Some(previous.clone())
+        );
+        let next = ComposerInfo {
+            model_name: None,
+            effort: None,
+            context: None,
+            cost: None,
+            subagent_cost: None,
+            fast: false,
+        };
+        let merged = merge_composer_info(Some(&previous), Some(next)).expect("merged");
+        assert_eq!(merged.model_name.as_deref(), Some("M"));
+        assert_eq!(merged.effort.as_deref(), Some("high"));
+        assert_eq!(merged.cost, Some(0.5));
+        assert!(!merged.fast);
+        assert!(merge_composer_info(None, None).is_none());
+    }
+
+    #[test]
+    fn derives_context_usage_from_percent_and_window() {
+        let context = ContextInfo {
+            percent: 12.5,
+            tokens: None,
+            context_window: None,
+        };
+        let usage = context_usage(Some(&context), Some(200_000)).expect("usage");
+        assert_eq!(usage["tokens"], 25_000);
+        assert_eq!(usage["contextWindow"], 200_000);
+        assert_eq!(usage["percent"], 12.5);
+        assert!(context_usage(Some(&context), None).is_none());
+    }
+
+    #[test]
+    fn normalises_thinking_levels() {
+        assert_eq!(to_task_thinking_level(Some("xhigh")), Some("xhigh"));
+        assert_eq!(to_task_thinking_level(Some("inherit")), None);
+        assert_eq!(catalog_thinking_levels(&json!({})), json!([]));
+        assert_eq!(
+            catalog_thinking_levels(&json!({ "thinkingEfforts": ["low", "high"] })),
+            json!(["auto", "off", "low", "high"])
+        );
+    }
+
+    #[test]
+    fn editor_claims_block_generic_prefill() {
+        let claims = EditorClaims::new();
+        assert!(!claims.busy());
+        let claim = claims.claim();
+        assert!(claims.busy());
+        drop(claim);
+        assert!(!claims.busy());
+        let taking = claims.take().expect("take");
+        assert!(claims.busy());
+        assert!(claims.take().is_none());
+        drop(taking);
+        assert!(!claims.busy());
     }
 }

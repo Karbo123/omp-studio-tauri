@@ -10,7 +10,9 @@ use indexmap::IndexMap;
 use parking_lot::Mutex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 use crate::process::CommandOutput;
 use crate::state::AppState;
@@ -181,7 +183,10 @@ pub fn parse_config_text(text: &str) -> ParsedConfigText {
     for raw in strip_ansi(text).split('\n') {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
         if let Some(caps) = tab_re().captures(line) {
-            tab = caps.get(1).map(|m| m.as_str().to_string()).unwrap_or_default();
+            tab = caps
+                .get(1)
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default();
             if !tab.is_empty() && !parsed.tabs.contains(&tab) {
                 parsed.tabs.push(tab.clone());
             }
@@ -266,7 +271,11 @@ fn ordered_object(text: &str) -> Result<IndexMap<String, Value>, String> {
 }
 
 /// 在空的 agent 目录里读出来的 JSON + 文本，得到 schema 和 omp 自己的默认值。
-pub fn build_schema(omp_version: &str, json_text: &str, text: &str) -> Result<ConfigSchema, String> {
+pub fn build_schema(
+    omp_version: &str,
+    json_text: &str,
+    text: &str,
+) -> Result<ConfigSchema, String> {
     let ordered = ordered_object(json_text)?;
     let parsed = parse_config_text(text);
     let mut entries = Vec::new();
@@ -520,12 +529,7 @@ pub fn config_list(state: &AppState, cwd: Option<&str>) -> Result<Value, String>
             }
         }
     }
-    let output = run_config(
-        &ready,
-        &dir,
-        &["list", "--json"],
-        super::standard_env(),
-    )?;
+    let output = run_config(&ready, &dir, &["list", "--json"], super::standard_env())?;
     if output.code != 0 {
         return Err(failure_message(&output));
     }
@@ -571,15 +575,13 @@ fn value_argument(entry: &SchemaEntry, value: &Value) -> Result<String, String> 
             None => Err("Invalid value: expected text".into()),
         },
         "array" => match value {
-            Value::Array(_) => {
-                serde_json::to_string(value).map_err(|_| "Invalid value: expected a JSON array".to_string())
-            }
+            Value::Array(_) => serde_json::to_string(value)
+                .map_err(|_| "Invalid value: expected a JSON array".to_string()),
             _ => Err("Invalid value: expected a JSON array".into()),
         },
         "record" => match value {
-            Value::Object(_) => {
-                serde_json::to_string(value).map_err(|_| "Invalid value: expected a JSON object".to_string())
-            }
+            Value::Object(_) => serde_json::to_string(value)
+                .map_err(|_| "Invalid value: expected a JSON object".to_string()),
             _ => Err("Invalid value: expected a JSON object".into()),
         },
         _ => Err("Invalid setting type".into()),
@@ -794,7 +796,13 @@ mod tests {
             "",
         )
         .unwrap();
-        let entry = |key: &str| schema.entries.iter().find(|entry| entry.key == key).unwrap();
+        let entry = |key: &str| {
+            schema
+                .entries
+                .iter()
+                .find(|entry| entry.key == key)
+                .unwrap()
+        };
         assert_eq!(value_argument(entry("a"), &json!(true)).unwrap(), "true");
         assert!(value_argument(entry("a"), &json!("true")).is_err());
         assert_eq!(value_argument(entry("b"), &json!(-1)).unwrap(), "-1");
