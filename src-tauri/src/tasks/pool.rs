@@ -1430,7 +1430,8 @@ impl TaskPool {
         Ok(record.session_file)
     }
 
-    /// 给会话树里的条目打标签：必须由 omp 的 `/tree` 完成（studio 不直接改会话文件）；没有活进程时拒绝。
+    /// 给会话树里的条目打标签：必须由 omp 的 `/tree` 完成（studio 不直接改会话文件）；
+    /// 进程没起时由 `label_entry` 自己 start（和回溯 / fork 一致）。
     pub fn label_tree_entry(
         &self,
         task_id: &str,
@@ -1448,9 +1449,6 @@ impl TaskPool {
             .get(task_id)
             .cloned()
             .ok_or_else(|| "这个任务已经归档，先重新打开它再改标签".to_string())?;
-        if !runner.has_process_or_starting() {
-            return Err("这个任务没有在跑的 omp 会话，先打开它再改标签".to_string());
-        }
         runner.label_entry(entry_id, label)
     }
 }

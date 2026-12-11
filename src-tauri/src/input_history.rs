@@ -69,8 +69,15 @@ impl InputHistoryStore {
     }
 
     pub fn record(&self, project_id: &str, text: &str) -> Result<(), String> {
+        // 参考版 IPC 的 parseString：空串和超长是错误（渲染层要能提示），不是静默丢弃。
+        if text.is_empty() {
+            return Err("text 不能为空".into());
+        }
+        if text.encode_utf16().count() > MAX_HISTORY_CHARS {
+            return Err(format!("text 超过 {MAX_HISTORY_CHARS} 个字符"));
+        }
         let trimmed = text.trim();
-        if trimmed.is_empty() || trimmed.chars().count() > MAX_HISTORY_CHARS {
+        if trimmed.is_empty() || trimmed.encode_utf16().count() > MAX_HISTORY_CHARS {
             return Ok(());
         }
         let _writing = self.writing.lock();
@@ -121,6 +128,16 @@ mod tests {
         store.record("p", "two").unwrap();
         store.record("p", "one").unwrap();
         assert_eq!(store.get("p").unwrap(), vec!["one", "two", "one"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn rejects_empty_and_over_long_text() {
+        let (store, dir) = temp_store();
+        assert!(store.record("p", "").is_err());
+        assert!(store.record("p", &"字".repeat(MAX_HISTORY_CHARS + 1)).is_err());
+        store.record("p", &"字".repeat(MAX_HISTORY_CHARS)).unwrap();
+        assert_eq!(store.get("p").unwrap().len(), 1);
         std::fs::remove_dir_all(dir).ok();
     }
 

@@ -82,6 +82,11 @@
 | workflow | macOS 上 `/proc` 判活恒假，Web 控制台永远不出现 | Unix 改用 `kill(pid, 0)`，EPERM 算活 |
 | workflow | 通用分发器里 `workflowsAvailable` / `getWorkflowWebConsole` 两条不可达兜底 | 删除 |
 | workflow | `restartable` 缺参考版的 `session !== null` 合取 | 补 `has_process()` |
+| history | 读失败（忙 / 权限 / 占用）被缓存成“不是会话”，会话可能永久从侧栏消失 | `load` 读错直接跳过、不写缓存；Windows 共享锁单测覆盖 |
+| history | `session-pins.json` 非 UTF-8 让 `listSessions` 整个失败 | 按字节读 + 有损解码（同参考版）；补单测 |
+| history | 给树条目打标签要求任务有活进程，参考版由 omp `start()` | 去掉预检查，交给 `label_entry` 自己 start（与回溯 / fork 一致） |
+| history | 输入历史不校验项目、空串 / 超长静默丢弃、按 `chars` 计长 | `arg::project_id` + `project_path` 校验；空串 / 超长按参考文案报错；长度按 UTF-16 |
+| history | 扫描全程持有全局索引锁；聊天图每次调用编译正则 | 扫描期间把表 take 出来，读完再放回；正则提升为 `OnceLock` |
 
 仍未对齐（P1，后续按此清单做）：
 
@@ -91,6 +96,9 @@
 - `resolve_model`：没有 `shown_name_matches` 校验、目录缺模型时没有占位显示、`/model` 切换后不持久化。
 - 少数校验器用 `str::len()` / `chars()` 代替 UTF-16 计数；`sendTspKeys` 上限是 1e6 字符。错误边界与 Electron 差少量字符。
 - 工作流 watch 的跨任务缓存 `RUN_FILES` / `SESSIONS` 到上限时整体 clear（参考版是每个 runner 自己的 Map）：只多读几次文件，不影响正确性，后续改 LRU；Web 控制台 pid 只认整数（参考版 `Number.isInteger` 同样拒绝浮点）。
+- 历史索引只在内存（参考版持久化 `userData\session-index.json`，带 store 版本 + app 版本戳）：每次冷启动仍要全量列目录、stat、读文件。P1。
+- `getSessionTree` / `getPreCompactionHistory` / `getTaskSessionInfo` / `getSessionModelUsage` / fork 仍每次调用重读整个 JSONL；参考版用 append-only reader cache（`SessionReaderCache` / 增量 usage 累计）。P1。
+- 聊天图逐会话串行读文件（参考版 8 路并发）；删除会话额外 `remove_dir_all(<id> 目录)` 与参考版不同，尚未用真实 omp `/delete` 核对产物目录归属；`getSessionTree` / `getPreCompactionHistory` 允许归档任务（参考版只对已打开任务，属有意的超集）。
 - 夹具回放缺口：Rust 只回放 14 个 `fixtures/tsp/*.jsonl`（btw、compact、context-report、goal、picker、switch-compact 等）；参考版 document / parser / composer / facts 还回放 task、approval、ask、queue、image-attach、composer-modes 等 19 个。逐帧行为已核对但没有对应回归测试，后续按审计输出补。
 
 已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。

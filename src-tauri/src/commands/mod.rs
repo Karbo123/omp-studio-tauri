@@ -236,11 +236,13 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "getInputHistory" => {
-            let project_id = arg::string(&at(args, 0), "projectId")?;
+            let project_id = arg::project_id(&at(args, 0))?;
+            pool(state)?.project_path(&project_id)?;
             Ok(serde_json::json!(state.input_history.get(&project_id)?))
         }
         "recordInputHistory" => {
-            let project_id = arg::string(&at(args, 0), "projectId")?;
+            let project_id = arg::project_id(&at(args, 0))?;
+            pool(state)?.project_path(&project_id)?;
             let text = arg::string(&at(args, 1), "text")?;
             state.input_history.record(&project_id, &text)?;
             Ok(Value::Null)

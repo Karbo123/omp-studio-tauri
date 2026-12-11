@@ -429,11 +429,13 @@ fn load(file: &Path, cache: &mut HashMap<PathBuf, CacheEntry>) -> Option<CacheEn
         }
     }
 
+    // 读失败（忙、权限、被占用）不是"这个文件不是会话"：不写缓存，下一次扫描重试。
+    // 参考版对 EBUSY / EPERM / EACCES 也是这样处理的（这一次跳过，不缓存）。
     let head = match read_session_head(file, size) {
         Ok(head) => head,
         Err(error) => {
             log::warn!("{error}");
-            None
+            return None;
         }
     };
     let last_turn = match &head {
@@ -441,7 +443,7 @@ fn load(file: &Path, cache: &mut HashMap<PathBuf, CacheEntry>) -> Option<CacheEn
             Ok(turn) => turn,
             Err(error) => {
                 log::warn!("{error}");
-                None
+                return None;
             }
         },
         None => None,
@@ -469,15 +471,17 @@ fn load(file: &Path, cache: &mut HashMap<PathBuf, CacheEntry>) -> Option<CacheEn
 /// 扫描所有桶目录的顶层 *.jsonl。按 (路径, mtime, 大小) 缓存，没变的文件不重读。目录不存在时返回空列表。
 pub fn scan_sessions(sessions_dir: &Path) -> SessionScan {
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut cache = cache.lock();
+    // 扫描期间不持锁：把表取出来，读完再整体放回。并发的扫描会各自读一遍文件，
+    // 但不会互相阻塞（参考版也不在 I/O 期间占着索引锁）。
+    let mut entries = std::mem::take(&mut *cache.lock());
     let files = list_files(sessions_dir);
     let seen: HashSet<PathBuf> = files.iter().cloned().collect();
-    cache.retain(|path, _| !path.starts_with(sessions_dir) || seen.contains(path));
+    entries.retain(|path, _| !path.starts_with(sessions_dir) || seen.contains(path));
 
     let mut sessions = Vec::new();
     let mut skipped = 0usize;
     for file in &files {
-        match load(file, &mut cache) {
+        match load(file, &mut entries) {
             Some(entry) => match entry.session {
                 Some(session) => sessions.push(session),
                 None => skipped += 1,
@@ -486,6 +490,7 @@ pub fn scan_sessions(sessions_dir: &Path) -> SessionScan {
         }
     }
     sessions.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+    *cache.lock() = entries;
     SessionScan { sessions, skipped }
 }
 
@@ -531,6 +536,42 @@ mod tests {
             "{{\"type\":\"title\",\"v\":1,\"title\":\"{title}\",\"updatedAt\":\"2026-10-18T00:00:00.000Z\",\"pad\":\"\"}}"
         );
         format!("{line}\n")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn transient_read_errors_are_not_cached() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("omp-studio-index-lock-{}", uuid::Uuid::new_v4()));
+        let bucket = dir.join("-test-project");
+        std::fs::create_dir_all(&bucket).unwrap();
+        let file = bucket.join("2026-10-18T00-00-00-000Z_01lock.jsonl");
+        let mut body = String::new();
+        body.push_str(&title_slot("Locked"));
+        body.push_str(&header("lock-session", "C:/work/app", ""));
+        body.push_str(&user_message("\"hello\""));
+        std::fs::write(&file, body).unwrap();
+
+        let locked = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        let first = scan_sessions(&dir);
+        assert_eq!(first.sessions.len(), 0);
+        assert_eq!(first.skipped, 1);
+        drop(locked);
+
+        let second = scan_sessions(&dir);
+        assert_eq!(
+            second.sessions.len(),
+            1,
+            "session must reappear after the lock is released"
+        );
+        assert_eq!(second.sessions[0].id, "lock-session");
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

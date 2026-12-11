@@ -26,11 +26,15 @@ pub fn parse_session_pins(text: &str) -> Option<HashSet<String>> {
 
 pub fn read_session_pins(agent_dir: &Path) -> Result<HashSet<String>, String> {
     let file = session_pins_path(agent_dir);
-    let text = match std::fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+    // 参考版按 UTF-8 有损解码：编码坏了只是拿不到正确的置顶 id，不能让历史列表整个失败。
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(HashSet::new())
+        }
         Err(error) => return Err(format!("reading {} failed: {error}", file.display())),
     };
+    let text = String::from_utf8_lossy(&bytes);
     match parse_session_pins(&text) {
         Some(pins) => Ok(pins),
         None => {
@@ -56,6 +60,15 @@ mod tests {
         assert!(parse_session_pins("{}").is_none());
         assert!(parse_session_pins("not json").is_none());
         assert_eq!(parse_session_pins("[]").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn invalid_utf8_degrades_to_no_error() {
+        let dir = std::env::temp_dir().join(format!("omp-studio-pins-utf8-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(session_pins_path(&dir), b"[\"caf\xe9\"]").unwrap();
+        assert!(read_session_pins(&dir).is_ok());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

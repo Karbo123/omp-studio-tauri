@@ -20,11 +20,17 @@ use super::session_tree::{
 };
 use super::summaries::SessionLink;
 
+fn session_started_pattern() -> &'static regex::Regex {
+    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PATTERN.get_or_init(|| {
+        regex::Regex::new(r"(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z")
+            .expect("session start timestamp pattern")
+    })
+}
+
 fn session_started_at(file: &str) -> Option<i64> {
     let name = Path::new(file).file_name()?.to_str()?;
-    let pattern =
-        regex::Regex::new(r"(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z").ok()?;
-    let captures = pattern.captures(name)?;
+    let captures = session_started_pattern().captures(name)?;
     let text = format!(
         "{}T{}:{}:{}.{}Z",
         captures.get(1)?.as_str(),
