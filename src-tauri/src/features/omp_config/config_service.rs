@@ -617,14 +617,12 @@ fn parse_write_result(output: &CommandOutput, verb: &str) -> Result<Value, Strin
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let redacted = parsed_redacted || is_credential_key(&key, false);
-    let has_value = if redacted {
-        parsed_redacted
-    } else {
-        parsed
+    // 参考版 config-service 的 #write：hasValue = "value" in json && !redacted。
+    let has_value = !redacted
+        && parsed
             .as_object()
             .map(|map| map.contains_key("value"))
-            .unwrap_or(false)
-    };
+            .unwrap_or(false);
     let result = OmpConfigWriteResult {
         key,
         value: if has_value {

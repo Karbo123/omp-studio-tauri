@@ -17,9 +17,9 @@
 | `/tree` 回溯、`forkTask` / `forkSession` / `branchTask`、leafOverride | `src-tauri/src/tsp/commands.rs`、`tasks/{runner,pool}.rs`、`history/session_tree.rs` | 分叉点单测；真实 omp 回溯到首条消息后继续对话 |
 | 工作流面板：可用性、Web 控制台、触发设置、运行视图 | `src-tauri/src/features/workflows.rs` | 单测（lexical project key、run 去重 / 排序、设置合并、id 形态 parentSession、终态 5 分钟退避）；2026-12-12 审计后补：构造时立即首查、start / exit 保留快照、终止状态不计忙、minActionSignals / 非字符串 model / UTF-16 长度、Unix `kill(0)` 判活 |
 | 终端（pwsh / powershell / ComSpec / Git Bash / WSL / POSIX） | `src-tauri/src/features/terminal*` | 22 个纯逻辑单测；真实 pwsh 冒烟（echo 回显）；PATH 前置自管 omp |
-| omp 设置、模型角色、自定义模型、MCP、Skills、SSH、插件 | `src-tauri/src/features/omp_config*` | 69 个单测；真实 omp 配置 / agent.db 探针 |
+| omp 设置、模型角色、自定义模型、MCP、Skills、SSH、插件 | `src-tauri/src/features/omp_config*` | 69 个单测；真实 omp 配置 / agent.db 探针；2026-12-12 审计后补：模型目录 / 默认模型输入指纹、watched key 防抖刷新并 emit、自定义模型重载、`.env` 写队列、insights 降级、`hasValue` 对齐 |
 | 启动默认值门（startup defaults gate） | `src-tauri/src/features/omp_config.rs` | 单测；TSP 起进程前最多等 15s |
-| 启动快照缓存（模型 / 默认模型 / 项目默认值 / 订阅 / 审批 / omp 版本 / 斜杠命令） | `src-tauri/src/startup_cache.rs` | 单测（持久化、斜杠 LRU、版本指纹、版本不符忽略）；`getStartupSnapshot` 返回磁盘快照 |
+| 启动快照缓存（模型 / 默认模型 / 项目默认值 / 订阅 / 审批 / omp 版本 / 斜杠命令） | `src-tauri/src/startup_cache.rs` | 单测（持久化、斜杠 LRU、版本指纹、版本不符忽略、模型指纹与 generation）；模型 / 默认模型命中指纹时不起服务或 `omp models` |
 | 文件树、`@` 补全、预览、路径链接、右键菜单 | `src-tauri/src/features/files.rs`、`src-tauri/src/previews.rs` | 单测；界面里读过目录和 AGENTS.md；预览按 `/token` 严格匹配并随导航释放 |
 | 无边框窗口、三键、拖拽区、窗口位置记忆、托盘、任务栏进度 | `src-tauri/src/window_state.rs`、`src-tauri/src/lib.rs`、`src/renderer/src/app/WindowControls.tsx` | 界面里最大化和还原过；关闭隐藏到托盘；退出链统一 |
 | 主窗口导航 / 新窗拦截、Acrylic、具名主题同步到任务 | `src-tauri/src/lib.rs`、`commands/app.rs`、`settings.rs` | 代码路径 + 开发窗口检查；`glassSupported` 为真 |

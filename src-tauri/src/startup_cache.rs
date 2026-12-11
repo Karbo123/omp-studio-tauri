@@ -24,6 +24,10 @@ struct Inner {
     omp_versions: Map<String, Value>,
     /// 目录键 → { stamp, commands }；Vec 的顺序就是最近使用的顺序（最旧在前）。
     slash: Vec<(String, Value)>,
+    /// "models" / "defaultModel" → 读到时的输入指纹。
+    catalog_stamps: Map<String, Value>,
+    /// forget_catalog 每次加一：作废之前开始、之后才返回的现读结果不落盘。
+    generation: u64,
     loaded: bool,
 }
 
@@ -54,7 +58,10 @@ impl StartupCache {
             return;
         };
         object.remove("version");
-        object.remove("catalogStamps");
+        inner.catalog_stamps = object
+            .remove("catalogStamps")
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default();
         inner.omp_versions = object
             .remove("ompVersions")
             .and_then(|value| value.as_object().cloned())
@@ -75,7 +82,10 @@ impl StartupCache {
             "slashCommands".into(),
             Value::Object(inner.slash.iter().cloned().collect()),
         );
-        object.insert("catalogStamps".into(), json!({}));
+        object.insert(
+            "catalogStamps".into(),
+            Value::Object(inner.catalog_stamps.clone()),
+        );
         Value::Object(object)
     }
 
@@ -102,6 +112,87 @@ impl StartupCache {
         let mut inner = self.inner.lock();
         self.ensure_loaded(&mut inner);
         Value::Object(inner.data.clone())
+    }
+
+    fn fresh_models(&self, stamp: &str) -> Option<Value> {
+        let mut inner = self.inner.lock();
+        self.ensure_loaded(&mut inner);
+        if inner.catalog_stamps.get("models").and_then(Value::as_str) != Some(stamp) {
+            return None;
+        }
+        inner
+            .data
+            .get("models")
+            .and_then(Value::as_array)
+            .filter(|models| !models.is_empty())
+            .map(|_| inner.data["models"].clone())
+    }
+
+    /// 外层 None = 指纹不匹配要现读；Some(None) = 当时 omp 没有可用模型；Some(Some(v)) = 有值。
+    fn fresh_default_model(&self, stamp: &str) -> Option<Option<Value>> {
+        let mut inner = self.inner.lock();
+        self.ensure_loaded(&mut inner);
+        if inner
+            .catalog_stamps
+            .get("defaultModel")
+            .and_then(Value::as_str)
+            != Some(stamp)
+        {
+            return None;
+        }
+        Some(
+            inner
+                .data
+                .get("defaultModel")
+                .filter(|value| !value.is_null())
+                .cloned(),
+        )
+    }
+
+    fn catalog_generation(&self) -> u64 {
+        let mut inner = self.inner.lock();
+        self.ensure_loaded(&mut inner);
+        inner.generation
+    }
+
+    fn set_catalog(&self, key: &str, value: Value, stamp: &str, generation: u64) {
+        let mut inner = self.inner.lock();
+        self.ensure_loaded(&mut inner);
+        if generation != inner.generation {
+            return;
+        }
+        if key == "models" {
+            let same = inner.data.get("models") == Some(&value);
+            if !same {
+                // 目录变了：默认模型也可能变，作废它的指纹（值留着给首屏显示）。
+                inner.catalog_stamps.remove("defaultModel");
+            }
+        }
+        if inner.data.get(key) == Some(&value)
+            && inner.catalog_stamps.get(key).and_then(Value::as_str) == Some(stamp)
+        {
+            return;
+        }
+        inner.data.insert(key.to_string(), value);
+        inner
+            .catalog_stamps
+            .insert(key.to_string(), json!(stamp));
+        let payload = Self::payload(&inner);
+        drop(inner);
+        self.save(payload);
+    }
+
+    fn forget_catalog(&self) {
+        let mut inner = self.inner.lock();
+        self.ensure_loaded(&mut inner);
+        inner.generation += 1;
+        if inner.catalog_stamps.is_empty() {
+            return;
+        }
+        inner.catalog_stamps.clear();
+        let payload = Self::payload(&inner);
+        drop(inner);
+        self.save(payload);
     }
 
     fn set_model_defaults(&self, project: Option<&str>, value: &Value) {
@@ -240,16 +331,33 @@ pub fn set_approval_mode(value: &Value) {
     }
 }
 
-pub fn set_models(value: &Value) {
+pub fn set_models(value: &Value, stamp: &str, generation: u64) {
     if let Some(cache) = CACHE.get() {
-        cache.update("models", value.clone());
+        cache.set_catalog("models", value.clone(), stamp, generation);
     }
 }
 
-pub fn set_default_model(value: &Value) {
+pub fn set_default_model(value: &Value, stamp: &str, generation: u64) {
     if let Some(cache) = CACHE.get() {
-        cache.update("defaultModel", value.clone());
+        cache.set_catalog("defaultModel", value.clone(), stamp, generation);
     }
+}
+
+pub fn fresh_models(stamp: &str) -> Option<Value> {
+    CACHE.get().and_then(|cache| cache.fresh_models(stamp))
+}
+
+pub fn fresh_default_model(stamp: &str) -> Option<Option<Value>> {
+    CACHE
+        .get()
+        .and_then(|cache| cache.fresh_default_model(stamp))
+}
+
+pub fn catalog_generation() -> u64 {
+    CACHE
+        .get()
+        .map(|cache| cache.catalog_generation())
+        .unwrap_or_default()
 }
 
 pub fn slash_commands(key: &str, stamp: &str) -> Option<Value> {
@@ -274,12 +382,11 @@ pub fn set_omp_version(path: &str, size: u64, mtime_ms: i64, version: &str) {
     }
 }
 
-/// 模型目录 / 默认模型的缓存作废（登录、退出、改 key、改模型配置后）。
+/// 模型目录 / 默认模型的缓存作废（登录、退出、改 key、改模型配置后）：
+/// 值留着给首屏显示，指纹清掉，下一次读一定现读；作废前开始的读结果不落盘。
 pub fn forget_catalog() {
     if let Some(cache) = CACHE.get() {
-        let mut inner = cache.inner.lock();
-        cache.ensure_loaded(&mut inner);
-        inner.data.remove("catalogStamps");
+        cache.forget_catalog();
     }
 }
 
@@ -326,6 +433,32 @@ mod tests {
         assert!(snapshot.get("slashCommands").is_none());
         assert!(reopened.slash_commands("k", "s1").is_none());
         assert!(reopened.slash_commands(&format!("d{}", MAX_SLASH_DIRS + 3), "s").is_some());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn catalog_stamps_gate_fresh_reads_and_invalidate() {
+        let (cache, dir) = temp_cache();
+        assert!(cache.fresh_models("s1").is_none());
+        assert!(cache.fresh_default_model("s1").is_none());
+        let generation = cache.catalog_generation();
+        cache.set_catalog("models", json!([{ "id": "m" }]), "s1", generation);
+        cache.set_catalog("defaultModel", json!({ "key": "m" }), "s1", generation);
+        assert!(cache.fresh_models("s1").is_some());
+        assert!(cache.fresh_models("s2").is_none());
+        assert_eq!(
+            cache.fresh_default_model("s1").flatten(),
+            Some(json!({ "key": "m" }))
+        );
+        cache.forget_catalog();
+        assert!(cache.fresh_models("s1").is_none());
+        assert!(cache.fresh_default_model("s1").is_none());
+        // 作废前开始的读（旧 generation）不再写
+        let stale = cache.catalog_generation().wrapping_sub(1);
+        cache.set_catalog("models", json!([{ "id": "late" }]), "s1", stale);
+        assert!(cache.fresh_models("s1").is_none());
+        let reopened = StartupCache::new(dir.join("startup-cache.json"));
+        assert!(reopened.fresh_models("s1").is_none());
         std::fs::remove_dir_all(dir).ok();
     }
 

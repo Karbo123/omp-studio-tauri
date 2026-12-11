@@ -375,6 +375,92 @@ pub fn arg_one_of(value: &Value, name: &str, allowed: &[&str]) -> Result<String,
     }
 }
 
+/// 模型目录 / 默认模型的输入指纹（同 Electron 的 catalogStamp）：studio 版本 + omp 版本 +
+/// 内置 provider key 变量的摘要 + agent 目录 config.yml / config.yaml / models.yml / .env 的修改时间。
+pub(crate) fn catalog_stamp(state: &AppState) -> String {
+    let agent_dir = agent_dir(state);
+    let mut keys: Vec<String> = std::env::vars()
+        .filter(|(name, _)| models_file::is_provider_key_env(name))
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    keys.sort();
+    let hash = {
+        use sha2::Digest;
+        let mut digest = sha2::Sha256::new();
+        digest.update(keys.join("\n"));
+        let hex = format!("{:x}", digest.finalize());
+        hex[..16].to_string()
+    };
+    let omp_version = state
+        .omp
+        .read()
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut stamp = format!("{}+{}+{}", state.app_version, omp_version, hash);
+    for name in ["config.yml", "config.yaml", "models.yml", ".env"] {
+        stamp.push('|');
+        let path = agent_dir.join(name);
+        match std::fs::metadata(&path) {
+            Ok(meta) => {
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_millis())
+                    .unwrap_or(0);
+                stamp.push_str(&format!("{modified}:{}", meta.len()));
+            }
+            Err(_) => stamp.push('-'),
+        }
+    }
+    stamp
+}
+
+fn model_config_key(key: &str) -> bool {
+    const WATCHED: &[&str] = &[
+        "modelRoles",
+        "modelRoleStorage",
+        "defaultThinkingLevel",
+        "enabledModels",
+        "enabledProviders",
+        "disabledProviders",
+        "modelProviderOrder",
+        "modelPresets",
+    ];
+    WATCHED.contains(&key.split('.').next().unwrap_or(key))
+}
+
+/// 模型配置变了：目录 / 默认模型作废；700ms 内没有新的写入就现读默认模型推给界面（参考版 ~1s 内刷胶囊）。
+fn schedule_model_refresh(app: &AppHandle) {
+    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        if GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
+            return;
+        }
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let value = crate::commands::app::get_default_model(&state);
+        crate::events::emit(&app, "defaultModel", value);
+    });
+}
+
+fn invalidate_models(app: &AppHandle) {
+    crate::startup_cache::forget_catalog();
+    fetch_models::clear_cache();
+    schedule_model_refresh(app);
+}
+
+fn reload_models(app: &AppHandle, state: &AppState) {
+    state.service.close_service();
+    invalidate_models(app);
+}
+
 pub fn dispatch(
     app: &AppHandle,
     state: &AppState,
@@ -394,11 +480,10 @@ pub fn dispatch(
             if result.is_ok() {
                 if let Some(key) = args.first().and_then(Value::as_str) {
                     crate::events::emit(app, "ompConfigChanged", serde_json::json!({ "key": key }));
+                    if model_config_key(key) {
+                        invalidate_models(app);
+                    }
                 }
-                // 模型相关配置变了：目录 / 默认模型作废，服务进程下次现读（参考版 onOmpConfigChanged）。
-                crate::startup_cache::forget_catalog();
-                fetch_models::clear_cache();
-                state.service.close();
             }
             result
         }
@@ -407,10 +492,10 @@ pub fn dispatch(
             if result.is_ok() {
                 if let Some(key) = args.first().and_then(Value::as_str) {
                     crate::events::emit(app, "ompConfigChanged", serde_json::json!({ "key": key }));
+                    if model_config_key(key) {
+                        invalidate_models(app);
+                    }
                 }
-                crate::startup_cache::forget_catalog();
-                fetch_models::clear_cache();
-                state.service.close();
             }
             result
         }
@@ -421,8 +506,7 @@ pub fn dispatch(
         "setModelRole" => {
             let result = model_roles::handle_set_model_role(state, args);
             if result.is_ok() {
-                crate::startup_cache::forget_catalog();
-                fetch_models::clear_cache();
+                invalidate_models(app);
             }
             result
         }
@@ -433,9 +517,27 @@ pub fn dispatch(
 
         // 自定义模型
         "listCustomProviders" => models_file::handle_list(state),
-        "saveCustomProvider" => models_file::handle_save(state, args),
-        "deleteCustomProvider" => models_file::handle_delete(state, args),
-        "saveProviderOverride" => models_file::handle_save_override(state, args),
+        "saveCustomProvider" => {
+            let result = models_file::handle_save(state, args);
+            if result.is_ok() {
+                reload_models(app, state);
+            }
+            result
+        }
+        "deleteCustomProvider" => {
+            let result = models_file::handle_delete(state, args);
+            if result.is_ok() {
+                reload_models(app, state);
+            }
+            result
+        }
+        "saveProviderOverride" => {
+            let result = models_file::handle_save_override(state, args);
+            if result.is_ok() {
+                reload_models(app, state);
+            }
+            result
+        }
         "fetchProviderModels" => fetch_models::handle_fetch(state, args),
         "lookupModelCapabilities" => fetch_models::handle_lookup(state, args),
         "openModelsFile" => models_file::handle_open_models(state),

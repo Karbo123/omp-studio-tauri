@@ -483,29 +483,36 @@ pub fn get_default_model(state: &AppState) -> Value {
 }
 
 fn read_default_model(state: &AppState) -> Result<Value, String> {
+    let stamp = crate::features::omp_config::catalog_stamp(state);
+    let generation = crate::startup_cache::catalog_generation();
+    if let Some(cached) = crate::startup_cache::fresh_default_model(&stamp) {
+        return Ok(cached.unwrap_or(Value::Null));
+    }
     let data = state.service.request(state, "get_state", Value::Null)?;
-    let Some(model) = data.get("model").filter(|model| !model.is_null()) else {
-        return Ok(Value::Null);
-    };
-    let (Some(provider), Some(model_id)) = (
-        model.get("provider").and_then(Value::as_str),
-        model.get("id").and_then(Value::as_str),
-    ) else {
-        return Ok(Value::Null);
-    };
-    // 自动模式下 thinkingLevel 是 omp 这轮挑的档位，configuredThinkingLevel 才是用户的选择（`auto`）；旧 omp 没有这个字段。
-    let thinking = data
-        .get("configuredThinkingLevel")
-        .filter(|value| !value.is_null())
-        .or_else(|| data.get("thinkingLevel"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    let value = json!({
-        "key": { "provider": provider, "modelId": model_id },
-        "name": model.get("name").cloned().unwrap_or(Value::Null),
-        "thinkingLevel": thinking,
-    });
-    crate::startup_cache::set_default_model(&value);
+    let value = (|| -> Value {
+        let Some(model) = data.get("model").filter(|model| !model.is_null()) else {
+            return Value::Null;
+        };
+        let (Some(provider), Some(model_id)) = (
+            model.get("provider").and_then(Value::as_str),
+            model.get("id").and_then(Value::as_str),
+        ) else {
+            return Value::Null;
+        };
+        // 自动模式下 thinkingLevel 是 omp 这轮挑的档位，configuredThinkingLevel 才是用户的选择（`auto`）；旧 omp 没有这个字段。
+        let thinking = data
+            .get("configuredThinkingLevel")
+            .filter(|value| !value.is_null())
+            .or_else(|| data.get("thinkingLevel"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        json!({
+            "key": { "provider": provider, "modelId": model_id },
+            "name": model.get("name").cloned().unwrap_or(Value::Null),
+            "thinkingLevel": thinking,
+        })
+    })();
+    crate::startup_cache::set_default_model(&value, &stamp, generation);
     Ok(value)
 }
 

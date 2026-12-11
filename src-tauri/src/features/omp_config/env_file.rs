@@ -598,6 +598,8 @@ pub fn save_api_key(state: &AppState, provider_id: &str, key: &str) -> Result<()
     if !accepts_api_key(provider_id) {
         return Err(format!("provider {provider_id} does not take an API key"));
     }
+    // 和自定义 provider 的 models.yml / .env 写入串行，避免读-改-写交错丢掉一行。
+    let _guard = super::models_file::write_queue().lock();
     let value = clean_api_key(key)?;
     let agent_dir = super::agent_dir(state);
     let text = read_env_text(&agent_dir)?;

@@ -11,6 +11,7 @@ fn refresh_after_credentials(app: &AppHandle, state: &AppState) {
     // 服务进程里 omp 缓存的认证状态 / 模型目录是旧的：关掉它并清目录缓存，重新读默认模型推给界面（可能为 null）。
     state.service.close_service();
     crate::features::omp_config::fetch_models::clear_cache();
+    crate::startup_cache::forget_catalog();
     events::emit(app, "defaultModel", app::get_default_model(state));
 }
 

@@ -184,12 +184,24 @@ pub fn read_model_insights(
     project: Option<&str>,
     keys: &[Value],
 ) -> Result<Value, String> {
-    let listed = config_list(state, project)?;
-    let global = match project {
-        Some(_) => Some(config_list(state, None)?),
-        None => None,
+    // 参考版：compaction 读失败给 null，perf 读失败给 {}，整个请求不失败。
+    let compaction = match config_list(state, project) {
+        Ok(listed) => {
+            let global = match project {
+                Some(_) => config_list(state, None).ok(),
+                None => None,
+            };
+            if project.is_some() && global.is_none() {
+                Value::Null
+            } else {
+                compaction_settings(&listed, global.as_ref())
+            }
+        }
+        Err(error) => {
+            log::warn!("model insights: cannot read the config list: {error}");
+            Value::Null
+        }
     };
-    let compaction = compaction_settings(&listed, global.as_ref());
     let perf = match model_perf::read_model_perf(&super::agent_dir(state), keys) {
         Ok(perf) => perf,
         Err(error) => {
@@ -220,7 +232,12 @@ pub fn handle_model_roles(state: &AppState, args: &[Value]) -> Result<Value, Str
 pub fn handle_approval_mode(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let project = project_path(state, args.first().unwrap_or(&Value::Null))?;
     let value = read_approval_mode(state, project.as_deref())?;
-    crate::startup_cache::set_approval_mode(&value);
+    // 启动缓存只存全局模式字符串；项目覆盖的值不记（别的项目首屏会读错）。
+    if value.get("source").and_then(Value::as_str) != Some("project") {
+        if let Some(mode) = value.get("mode") {
+            crate::startup_cache::set_approval_mode(mode);
+        }
+    }
     Ok(value)
 }
 

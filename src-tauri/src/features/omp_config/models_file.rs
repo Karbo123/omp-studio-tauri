@@ -1148,7 +1148,7 @@ fn unused_env_name(before: Option<&ProviderInfo>, after: &[ProviderInfo]) -> Opt
     }
 }
 
-fn write_queue() -> &'static Mutex<()> {
+pub(super) fn write_queue() -> &'static Mutex<()> {
     static QUEUE: OnceLock<Mutex<()>> = OnceLock::new();
     QUEUE.get_or_init(|| Mutex::new(()))
 }

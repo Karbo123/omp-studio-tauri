@@ -955,7 +955,13 @@ pub fn handle_list(state: &AppState, refresh: bool) -> Result<Value, String> {
                 return Ok(Value::Array(models.clone()));
             }
         }
+        let stamp = super::catalog_stamp(state);
+        if let Some(models) = crate::startup_cache::fresh_models(&stamp) {
+            return Ok(models);
+        }
     }
+    let stamp = super::catalog_stamp(state);
+    let generation = crate::startup_cache::catalog_generation();
     let value = run_models_json(
         state,
         vec!["models".into(), "--json".into()],
@@ -969,7 +975,7 @@ pub fn handle_list(state: &AppState, refresh: bool) -> Result<Value, String> {
         .unwrap_or_default();
     *models_cache().lock() = Some((std::time::Instant::now(), models.clone()));
     let value = Value::Array(models);
-    crate::startup_cache::set_models(&value);
+    crate::startup_cache::set_models(&value, &stamp, generation);
     Ok(value)
 }
 
