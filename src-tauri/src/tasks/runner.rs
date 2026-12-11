@@ -35,6 +35,7 @@ pub trait RunnerHost: Send + Sync {
     fn on_state(&self, state: Value);
     fn on_batch(&self, batch: Value);
     fn on_btw(&self, payload: Value);
+    fn on_notice(&self, notice: Value);
     fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String>;
     /// 模型目录（omp models --json），任务状态里的模型名按它换成完整 ModelOption。
     fn model_catalog(&self) -> Vec<Value>;

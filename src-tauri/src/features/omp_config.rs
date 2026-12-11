@@ -264,8 +264,24 @@ pub fn dispatch(
         "listModels" => fetch_models::handle_list(state, args.first().and_then(Value::as_bool).unwrap_or(false)),
         "listRunnerModels" => fetch_models::handle_runner_models(state),
         "getOmpConfig" => config_service::handle_get(state),
-        "setOmpConfig" => config_service::handle_set(state, args),
-        "resetOmpConfig" => config_service::handle_reset(state, args),
+        "setOmpConfig" => {
+            let result = config_service::handle_set(state, args);
+            if result.is_ok() {
+                if let Some(key) = args.first().and_then(Value::as_str) {
+                    crate::events::emit(app, "ompConfigChanged", serde_json::json!({ "key": key }));
+                }
+            }
+            result
+        }
+        "resetOmpConfig" => {
+            let result = config_service::handle_reset(state, args);
+            if result.is_ok() {
+                if let Some(key) = args.first().and_then(Value::as_str) {
+                    crate::events::emit(app, "ompConfigChanged", serde_json::json!({ "key": key }));
+                }
+            }
+            result
+        }
 
         // 模型角色 / 默认值 / 审批模式 / 实测速度 / 键位
         "getModelDefaults" => model_roles::handle_model_defaults(state, args),

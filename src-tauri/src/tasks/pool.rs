@@ -53,6 +53,10 @@ impl RunnerHost for PoolHost {
         events::emit(&self.app, "btw", payload);
     }
 
+    fn on_notice(&self, notice: Value) {
+        events::emit(&self.app, "taskNotice", notice);
+    }
+
     fn model_catalog(&self) -> Vec<Value> {
         let Some(state) = self.app.try_state::<AppState>() else {
             return Vec::new();
