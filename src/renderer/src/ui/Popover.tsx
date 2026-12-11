@@ -22,9 +22,12 @@ interface PopoverProps {
 /** 浮层离可见区域（最近的裁剪祖先，一般是主区面板）边缘至少留这么多。 */
 const edge = 8;
 
-/** 最近的会裁剪内容的祖先（overflow 不是 visible）；没有就是窗口。 */
+/** 最近的会裁剪内容的祖先（overflow 不是 visible）；没有就是窗口。
+ * `data-transient-clip` 的祖先（Reveal 动画期间的 .reveal-inner）只在动画进行时裁剪，动画结束后照常显示，
+ * 不算可见边界：按它算高度会在动画中打开浮层时得到 0，动画结束后也没人重新量。 */
 function clipRect(el: HTMLElement): DOMRect {
   for (let node = el.parentElement; node; node = node.parentElement) {
+    if (node.hasAttribute("data-transient-clip")) continue;
     const style = getComputedStyle(node);
     if (style.overflowX !== "visible" || style.overflowY !== "visible") return node.getBoundingClientRect();
   }
@@ -67,11 +70,22 @@ export function useFitInside(ref: RefObject<HTMLElement | null>, open: boolean):
       floatingChanged();
     };
     fit();
+    // 祖先（Reveal、抽屉、面板）的动画结束后可见区域或位置会变；浮层开着时重新量一次，
+    // 否则动画中算出的高度会一直留着（例如 --fit-room: 0 把浮层压成一条）。
+    const onSettled = (event: AnimationEvent | TransitionEvent) => {
+      const target = event.target;
+      if (target instanceof Element && !target.contains(el)) return;
+      fit();
+    };
+    window.addEventListener("animationend", onSettled, true);
+    window.addEventListener("transitionend", onSettled, true);
     const observer = new ResizeObserver(fit);
     observer.observe(el);
     if (el.parentElement) observer.observe(el.parentElement);
     window.addEventListener("resize", fit);
     return () => {
+      window.removeEventListener("animationend", onSettled, true);
+      window.removeEventListener("transitionend", onSettled, true);
       observer.disconnect();
       window.removeEventListener("resize", fit);
       delete el.dataset["floating"];
