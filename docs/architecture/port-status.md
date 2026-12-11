@@ -17,6 +17,7 @@
 | 模型目录和默认模型 | `src-tauri/src/features/omp_config/fetch_models.rs` | `omp models --json` 36 个模型；默认选 DeepSeek V4.1 Flash |
 | 任务级命令（切模型、思考强度、快慢模式、压缩、排队、斜杠命令、/context） | `src-tauri/src/tsp/commands.rs`、`src-tauri/src/tasks/runner.rs` | 33 个新单测；真实 omp 命令路径已接 |
 | omp 服务进程：provider 列表、账号、退出、斜杠命令、API key | `src-tauri/src/service.rs`、`src-tauri/src/commands/mod.rs` | 真实 `omp --mode rpc-ui` 握手、`get_login_providers`、无效 provider 的登录失败路径验证过 |
+| 终端登录（TERMINAL_LOGIN_ID 的 TSP 通道） | `src-tauri/src/terminal_login.rs`、`src-tauri/src/tsp/login_flow.rs` | 2 个流程夹具单测；真实 omp 登录窗出现、取消返回 cancelled |
 | 会话树分叉与回溯（forkTask / forkSession / branchTask） | `src-tauri/src/tasks/pool.rs`、`src-tauri/src/tsp/commands.rs` | 2 个分叉点单测；真实 omp `--fork` + `/tree` 分叉、就地回溯成功 |
 | 分享会话（omp share） | `src-tauri/src/features/history.rs` | 1 个输出解析单测；真实上传没跑（会外发会话） |
 | 目标模式（/goal 创建、暂停、恢复、放弃、状态） | `src-tauri/src/tsp/goal.rs`、`src-tauri/src/tsp/commands.rs` | 5 个单测（含 goal 夹具回放）；真实 omp 没发目标请求 |
@@ -30,7 +31,7 @@
 
 按用户可见程度排：
 
-1. **登录和客户端账号**：provider 列表、OAuth 登录（`open_url` / `input` / 取消）、账号列表、退出、API key 已接；终端登录 / MCP reauth / Tavily 备用 key 还没接。
+1. **登录和客户端账号**：provider 列表、OAuth 登录（`open_url` / `input` / 取消）、终端登录、账号列表、退出、API key 已接；MCP reauth / Tavily 备用 key 还没接。
 2. **内置浏览器面板**：CDP、browser manager、页面预览（`src/main/browser`）。
 3. **自动更新**：`getUpdateState` / `checkForUpdate` / `installUpdate`。
 4. **会话请求记录**：`getTaskSessionTrace` 的 `stats.db` 读取（没有 SQLite 依赖），现在返回空请求表。
@@ -41,5 +42,5 @@
 ## 测试和成本
 
 - 默认模型选 `local/deepseek-v4.1-flash`，任何真实 omp 冒烟都只发 DeepSeek 的小请求；不要用别的模型跑长文本。
-- `cargo test --lib`：267 个测试；`npm run typecheck`、`npm run build` 通过。
+- `cargo test --lib`：269 个测试；`npm run typecheck`、`npm run build` 通过。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。

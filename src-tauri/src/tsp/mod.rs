@@ -3,6 +3,7 @@ pub mod commands;
 pub mod composer;
 pub mod dirs;
 pub mod goal;
+pub mod login_flow;
 pub mod toggles;
 pub mod document;
 pub mod osc7;

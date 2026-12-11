@@ -35,6 +35,7 @@ pub struct AppState {
     /// omp 服务进程（按需启动，请求串行）。
     pub service: crate::service::ServiceClient,
     pub login: Mutex<Option<crate::login::LoginSession>>,
+    pub terminal_login: Mutex<Option<std::sync::Arc<crate::terminal_login::TerminalLogin>>>,
 }
 
 impl AppState {
@@ -63,6 +64,7 @@ impl AppState {
             pool: OnceLock::new(),
             service: crate::service::ServiceClient::new(),
             login: Mutex::new(None),
+            terminal_login: Mutex::new(None),
         }
     }
 

@@ -174,16 +174,36 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "releaseTspDocument" => Ok(Value::Null),
         "getTspSnapshot" => {
             let task_id = arg::task_id(&at(args, 0))?;
-            pool(state)?.get_tsp_snapshot(&task_id)
+            if task_id == crate::terminal_login::LOGIN_TASK_ID {
+                match state.terminal_login.lock().clone() {
+                    Some(login) => Ok(login.snapshot()),
+                    None => Ok(json!({ "taskId": task_id, "seq": 0, "document": { "surfaces": [], "blobIds": [], "revealSeq": 0 } })),
+                }
+            } else {
+                pool(state)?.get_tsp_snapshot(&task_id)
+            }
         }
         "getTspSeq" => {
             let task_id = arg::task_id(&at(args, 0))?;
-            pool(state)?.get_tsp_seq(&task_id)
+            if task_id == crate::terminal_login::LOGIN_TASK_ID {
+                Ok(json!(state.terminal_login.lock().as_ref().map(|login| login.seq()).unwrap_or(0)))
+            } else {
+                pool(state)?.get_tsp_seq(&task_id)
+            }
         }
         "getTspBlob" => {
             let task_id = arg::task_id(&at(args, 0))?;
             let blob_id = arg::string(&at(args, 1), "blobId")?;
-            pool(state)?.get_tsp_blob(&task_id, &blob_id)
+            if task_id == crate::terminal_login::LOGIN_TASK_ID {
+                Ok(state
+                    .terminal_login
+                    .lock()
+                    .as_ref()
+                    .and_then(|login| login.blob(&blob_id))
+                    .unwrap_or(Value::Null))
+            } else {
+                pool(state)?.get_tsp_blob(&task_id, &blob_id)
+            }
         }
         "sendTspEvent" => {
             let task_id = arg::task_id(&at(args, 0))?;
@@ -191,13 +211,25 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             if !event.is_object() {
                 return Err("event 必须是对象".into());
             }
-            pool(state)?.send_tsp_event(&task_id, event)?;
+            if task_id == crate::terminal_login::LOGIN_TASK_ID {
+                if let Some(login) = state.terminal_login.lock().clone() {
+                    login.send_event(event)?;
+                }
+            } else {
+                pool(state)?.send_tsp_event(&task_id, event)?;
+            }
             Ok(Value::Null)
         }
         "sendTspKeys" => {
             let task_id = arg::task_id(&at(args, 0))?;
             let data = arg::string(&at(args, 1), "data")?;
-            pool(state)?.send_tsp_keys(&task_id, &data)?;
+            if task_id == crate::terminal_login::LOGIN_TASK_ID {
+                if let Some(login) = state.terminal_login.lock().clone() {
+                    login.send_keys(data)?;
+                }
+            } else {
+                pool(state)?.send_tsp_keys(&task_id, &data)?;
+            }
             Ok(Value::Null)
         }
         "resizeTsp" => {
@@ -269,6 +301,19 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             pool(state)?.read_tsp_context_detail(&task_id)
         }
         "runBuiltin" => run_builtin(state, &at(args, 0), &at(args, 1)),
+        "startTerminalLogin" => {
+            let provider = arg::string(&at(args, 0), "providerId")?;
+            let outcome = crate::terminal_login::start_terminal_login(app, state, provider.clone())?;
+            if outcome.ok {
+                Ok(json!({ "ok": true, "providerId": provider }))
+            } else {
+                Ok(json!({ "ok": false, "message": outcome.message }))
+            }
+        }
+        "cancelTerminalLogin" => {
+            crate::terminal_login::cancel_terminal_login(state);
+            Ok(Value::Null)
+        }
         "startLogin" => {
             let provider = arg::string(&at(args, 0), "providerId")?;
             let outcome = crate::login::start_login(app, state, provider.clone())?;
