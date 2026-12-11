@@ -33,10 +33,10 @@ GitHub Releases 可以同时充当 1 和 3，但 `latest.json` 和签名不会�
 
 ## 发版顺序
 
-1. 改版本号、CHANGELOG，提交并打 tag。
-2. CI 构建安装包，签名，生成 `latest.json`，上传到 GitHub Release。
-3. 先传安装包，最后传 `latest.json`，避免应用读到 feed 时安装包还没上传完。
-4. 已装旧版本的应用下一次检查看到新版本；下载完成后退出或点“重启并安装”。
+1. 改版本号：`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`（`Cargo.lock` 跟着 `cargo check` 更新）。
+2. 提交，打 tag `vX.Y.Z`，推送 tag：`git tag vX.Y.Z && git push origin vX.Y.Z`。
+3. GitHub Actions 的 `Release` 工作流构建 NSIS、签名、生成 `latest.json`，创建/更新 Release；最后上传 feed。
+4. 已装旧版本的应用启动 8 秒后检查，之后手动检查也可以；下载完成显示“重启并安装”。
 
 ## 本地验证
 

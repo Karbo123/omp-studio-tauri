@@ -68,6 +68,7 @@ pub fn check(app: &AppHandle, state: &AppState) -> Result<(), String> {
     if state.update_busy.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
+    log::info!("update check starting");
     set(app, state, json!({
         "phase": "checking",
         "percent": 0,
