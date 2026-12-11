@@ -1046,6 +1046,26 @@ impl TspRunner {
         self.commands().set_slow_mode(enabled)
     }
 
+    pub fn focus_subagent(self: &Arc<Self>, name: &str) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().focus_subagent(name)
+    }
+
+    pub fn steer_subagent(self: &Arc<Self>, name: &str, text: &str) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().steer_subagent(name, text)
+    }
+
+    pub fn kill_subagent(self: &Arc<Self>, name: &str) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().kill_subagent(name)
+    }
+
+    pub fn revive_subagent(self: &Arc<Self>, name: &str) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().revive_subagent(name)
+    }
+
     pub fn rewind_to(self: &Arc<Self>, entry_id: &str, summarize: bool) -> Result<(), String> {
         let _guard = self.ui_lock.lock();
         self.commands().rewind_to(entry_id, summarize)

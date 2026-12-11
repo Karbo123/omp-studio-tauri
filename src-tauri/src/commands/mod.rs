@@ -285,6 +285,34 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.run_task_command(&task_id, &at(args, 1))
         }
+        "focusTspSubagent" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let name = arg::string(&at(args, 1), "name")?;
+            pool(state)?.focus_subagent(&task_id, &name)?;
+            Ok(Value::Null)
+        }
+        "steerTspSubagent" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let name = arg::string(&at(args, 1), "name")?;
+            let text = arg::string(&at(args, 2), "text")?;
+            if text.chars().count() > 20_000 {
+                return Err("text is too long".into());
+            }
+            pool(state)?.steer_subagent(&task_id, &name, &text)?;
+            Ok(Value::Null)
+        }
+        "killTspSubagent" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let name = arg::string(&at(args, 1), "name")?;
+            pool(state)?.kill_subagent(&task_id, &name)?;
+            Ok(Value::Null)
+        }
+        "reviveTspSubagent" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let name = arg::string(&at(args, 1), "name")?;
+            pool(state)?.revive_subagent(&task_id, &name)?;
+            Ok(Value::Null)
+        }
         "listTaskModels" => {
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.list_task_models(&task_id)

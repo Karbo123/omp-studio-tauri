@@ -1957,3 +1957,114 @@ fn clear_editor(session: &Arc<TspSession>, editor: &super::composer::ComposerEdi
         "len": len,
     }));
 }
+
+impl TspCommands {
+    fn open_hub(&self, session: &Arc<TspSession>, sf: &str, composer_id: &str) -> Result<crate::tsp::agent_hub::HubPicker, String> {
+        if let Ok(Some(picker)) = session.probe(crate::tsp::agent_hub::find_hub_picker) {
+            return Ok(picker);
+        }
+        if let Ok(Some(opener)) = session.probe(crate::tsp::agent_hub::find_hub_opener) {
+            session.send_event(json!({ "ev": "action", "sf": opener.sf, "id": opener.id, "act": opener.act }));
+        } else {
+            session.send_event(json!({ "ev": "send", "sf": sf, "id": composer_id, "text": crate::tsp::agent_hub::HUB_SLASH }));
+        }
+        let mut picker = session.wait_for(
+            crate::tsp::agent_hub::find_hub_picker,
+            Duration::from_millis(PICKER_TIMEOUT_MS),
+            "omp did not open the Agent Hub",
+        )?;
+        if picker.items.is_empty() {
+            let target = crate::tsp::agent_hub::hub_tab_target(&picker);
+            session.send_event(json!({ "ev": "action", "sf": target.sf, "id": target.id, "act": target.act, "value": crate::tsp::agent_hub::HUB_TAB_AGENTS }));
+            picker = session.wait_for(
+                crate::tsp::agent_hub::find_hub_picker,
+                Duration::from_millis(PICKER_TIMEOUT_MS),
+                "omp did not show the agents tab",
+            )?;
+        }
+        Ok(picker)
+    }
+
+    fn exit_focus(&self, session: &Arc<TspSession>) -> Result<(), String> {
+        if let Ok(Some(focus)) = session.probe(crate::tsp::agent_hub::find_focus) {
+            if let Some(exit) = focus.exit {
+                session.send_event(json!({ "ev": "action", "sf": exit.sf, "id": exit.id, "act": exit.act }));
+                let _ = session.wait_for(
+                    |doc| crate::tsp::agent_hub::find_focus(doc).is_none().then_some(()),
+                    Duration::from_millis(CONFIRM_TIMEOUT_MS),
+                    "omp did not leave the subagent focus",
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn focus_subagent(&self, name: &str) -> Result<(), String> {
+        self.host.start()?;
+        let (sf, composer_id) = self.host.await_composer()?;
+        let session = self.host.session().ok_or_else(|| "the omp process exited".to_string())?;
+        if session.probe(crate::tsp::agent_hub::find_focus)?.is_some_and(|focus| crate::tsp::agent_hub::focus_is(&focus, name)) {
+            return Ok(());
+        }
+        self.exit_focus(&session)?;
+        let picker = self.open_hub(&session, &sf, &composer_id)?;
+        if !picker.items.iter().any(|item| item == name) {
+            return Err(format!("subagent {name} is not in the Agent Hub"));
+        }
+        session.send_event(json!({ "ev": "activate", "sf": picker.sf, "id": picker.id, "item": name }));
+        let wanted = name.to_string();
+        session.wait_for(
+            move |doc| crate::tsp::agent_hub::find_focus(doc).filter(|focus| crate::tsp::agent_hub::focus_is(focus, &wanted)),
+            Duration::from_millis(PICKER_TIMEOUT_MS),
+            "omp did not focus that subagent",
+        )?;
+        Ok(())
+    }
+
+    pub fn steer_subagent(&self, name: &str, text: &str) -> Result<(), String> {
+        self.focus_subagent(name)?;
+        let (sf, composer_id) = self.host.await_composer()?;
+        let session = self.host.session().ok_or_else(|| "the omp process exited".to_string())?;
+        session.send_event(json!({ "ev": "send", "sf": sf, "id": composer_id, "text": text }));
+        let _ = session.wait_for(
+            |_| Some(()),
+            Duration::from_millis(300),
+            "echo wait",
+        );
+        self.exit_focus(&session)?;
+        Ok(())
+    }
+
+    fn hub_action(&self, name: &str, action: &str, done: fn(&str) -> bool) -> Result<(), String> {
+        self.host.start()?;
+        let (sf, composer_id) = self.host.await_composer()?;
+        let session = self.host.session().ok_or_else(|| "the omp process exited".to_string())?;
+        let picker = self.open_hub(&session, &sf, &composer_id)?;
+        if !picker.items.iter().any(|item| item == name) {
+            return Err(format!("subagent {name} is not in the Agent Hub"));
+        }
+        session.send_event(json!({ "ev": "select", "sf": picker.sf, "id": picker.id, "item": name }));
+        session.send_event(json!({ "ev": "action", "sf": picker.sf, "id": picker.id, "act": action }));
+        let wanted = name.to_string();
+        session.wait_for(
+            move |doc| crate::tsp::agent_hub::hub_item_dot(doc, &wanted).filter(|dot| done(dot)),
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            "omp did not apply the Agent Hub action",
+        )?;
+        session.send_keys(ESC_KEY.to_string());
+        let _ = session.wait_for(
+            |doc| crate::tsp::agent_hub::find_hub_picker(doc).is_none().then_some(()),
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            "omp did not close the Agent Hub",
+        );
+        Ok(())
+    }
+
+    pub fn kill_subagent(&self, name: &str) -> Result<(), String> {
+        self.hub_action(name, crate::tsp::agent_hub::HUB_ACTION_KILL, |dot| dot == "error")
+    }
+
+    pub fn revive_subagent(&self, name: &str) -> Result<(), String> {
+        self.hub_action(name, crate::tsp::agent_hub::HUB_ACTION_REVIVE, |dot| dot != "error")
+    }
+}

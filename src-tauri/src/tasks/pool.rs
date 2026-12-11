@@ -661,3 +661,21 @@ impl TaskPool {
         Ok((text, summarize))
     }
 }
+
+impl TaskPool {
+    pub fn focus_subagent(&self, id: &str, name: &str) -> Result<(), String> {
+        self.runner(id)?.focus_subagent(name)
+    }
+
+    pub fn steer_subagent(&self, id: &str, name: &str, text: &str) -> Result<(), String> {
+        self.runner(id)?.steer_subagent(name, text)
+    }
+
+    pub fn kill_subagent(&self, id: &str, name: &str) -> Result<(), String> {
+        self.runner(id)?.kill_subagent(name)
+    }
+
+    pub fn revive_subagent(&self, id: &str, name: &str) -> Result<(), String> {
+        self.runner(id)?.revive_subagent(name)
+    }
+}
