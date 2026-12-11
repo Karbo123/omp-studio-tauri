@@ -34,6 +34,7 @@ pub struct AppState {
     pub pool: OnceLock<Arc<crate::tasks::pool::TaskPool>>,
     /// omp 服务进程（按需启动，请求串行）。
     pub service: crate::service::ServiceClient,
+    pub login: Mutex<Option<crate::login::LoginSession>>,
 }
 
 impl AppState {
@@ -61,6 +62,7 @@ impl AppState {
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pool: OnceLock::new(),
             service: crate::service::ServiceClient::new(),
+            login: Mutex::new(None),
         }
     }
 

@@ -269,6 +269,29 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             pool(state)?.read_tsp_context_detail(&task_id)
         }
         "runBuiltin" => Err("runBuiltin is not implemented yet".into()),
+        "startLogin" => {
+            let provider = arg::string(&at(args, 0), "providerId")?;
+            let outcome = crate::login::start_login(app, state, provider.clone())?;
+            if outcome.ok {
+                Ok(json!({ "ok": true, "providerId": provider }))
+            } else {
+                Ok(json!({ "ok": false, "message": outcome.message }))
+            }
+        }
+        "answerLoginInput" => {
+            let input_id = arg::string(&at(args, 0), "inputId")?;
+            let value = match at(args, 1) {
+                Value::Null => None,
+                Value::String(value) if value.len() <= 8192 => Some(value),
+                _ => return Err("value must be a string or null".into()),
+            };
+            crate::login::answer(state, input_id, value)?;
+            Ok(Value::Null)
+        }
+        "cancelLogin" => {
+            crate::login::cancel(state);
+            Ok(Value::Null)
+        }
         "listLoginProviders" => {
             let data = state.service.request(state, "get_login_providers", Value::Null)?;
             Ok(data.get("providers").cloned().unwrap_or_else(|| json!([])))
@@ -294,7 +317,11 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "saveApiKey" => save_api_key(state, &at(args, 0), &at(args, 1)),
         "tavilyBackupKeyCount" => Ok(json!(0)),
         "listSlashCommands" => {
-            let data = state.service.request(state, "get_available_commands", Value::Null)?;
+            let cwd = match at(args, 0) {
+                Value::Null => state.paths.user_data.join("service"),
+                value => std::path::PathBuf::from(pool(state)?.task_cwd(&arg::task_id(&value)?)?),
+            };
+            let data = state.service.request_at(state, &cwd, "get_available_commands")?;
             Ok(data.get("commands").cloned().unwrap_or_else(|| json!([])))
         }
 

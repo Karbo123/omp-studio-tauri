@@ -31,6 +31,11 @@ impl ServiceClient {
         }
     }
 
+    pub fn request_at(&self, state: &AppState, cwd: &std::path::Path, command: &str) -> Result<Value, String> {
+        self.request_in_dir(state, cwd, command, Value::Null, REQUEST_TIMEOUT)
+            .map(|(data, _)| data)
+    }
+
     pub fn request(&self, state: &AppState, command: &str, params: Value) -> Result<Value, String> {
         self.request_with_frames(state, command, params, REQUEST_TIMEOUT)
             .map(|(data, _)| data)
@@ -44,9 +49,26 @@ impl ServiceClient {
         params: Value,
         timeout: Duration,
     ) -> Result<(Value, Vec<Value>), String> {
+        let cwd = service_dir(state)?;
+        self.request_in_dir(state, &cwd, command, params, timeout)
+    }
+
+    /// 在指定目录的服务进程里发请求（项目斜杠命令按任务目录收集）。目录不同就重开连接。
+    pub fn request_in_dir(
+        &self,
+        state: &AppState,
+        cwd: &std::path::Path,
+        command: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<(Value, Vec<Value>), String> {
         let mut guard = self.connection.lock();
+        let wrong_dir = guard.as_ref().is_some_and(|connection| connection.cwd != cwd);
+        if wrong_dir {
+            *guard = None;
+        }
         if guard.is_none() {
-            *guard = Some(ServiceConnection::spawn(state)?);
+            *guard = Some(ServiceConnection::spawn_at(state, cwd)?);
         }
         let result = guard
             .as_mut()
@@ -65,6 +87,7 @@ impl ServiceClient {
 }
 
 struct ServiceConnection {
+    cwd: PathBuf,
     child: Child,
     stdin: ChildStdin,
     lines: Receiver<Result<String, String>>,
@@ -86,14 +109,19 @@ fn service_dir(state: &AppState) -> Result<PathBuf, String> {
 
 impl ServiceConnection {
     fn spawn(state: &AppState) -> Result<Self, String> {
-        let ready = omp_ready(state)?;
         let cwd = service_dir(state)?;
-        match Self::try_spawn(&ready.path, &cwd, None) {
+        Self::spawn_at(state, &cwd)
+    }
+
+    fn spawn_at(state: &AppState, cwd: &std::path::Path) -> Result<Self, String> {
+        let ready = omp_ready(state)?;
+        std::fs::create_dir_all(cwd).map_err(|error| error.to_string())?;
+        match Self::try_spawn(&ready.path, cwd, None) {
             Ok(connection) => Ok(connection),
             Err((error, stderr)) => {
                 let no_model = stderr.contains("No default model selected") || stderr.contains("No models available");
                 if no_model {
-                    Self::try_spawn(&ready.path, &cwd, Some(PLACEHOLDER_MODEL))
+                    Self::try_spawn(&ready.path, cwd, Some(PLACEHOLDER_MODEL))
                         .map_err(|(error, _)| error)
                 } else {
                     Err(error)
@@ -102,7 +130,7 @@ impl ServiceConnection {
         }
     }
 
-    fn try_spawn(path: &str, cwd: &PathBuf, model: Option<&str>) -> Result<Self, (String, String)> {
+    fn try_spawn(path: &str, cwd: &std::path::Path, model: Option<&str>) -> Result<Self, (String, String)> {
         let mut command = Command::new(path);
         command
             .args(["--mode", "rpc-ui", "--no-session"])
@@ -161,6 +189,7 @@ impl ServiceConnection {
             }
         });
         let mut connection = Self {
+            cwd: cwd.to_path_buf(),
             child,
             stdin,
             lines,
@@ -268,7 +297,11 @@ impl ServiceConnection {
     }
 }
 
-fn kill_tree(child: &mut Child) {
+pub(crate) fn kill_tree_handle(child: &Arc<Mutex<Child>>) {
+    kill_tree(&mut child.lock());
+}
+
+pub(crate) fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

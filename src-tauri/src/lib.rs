@@ -9,6 +9,7 @@ mod features;
 mod process;
 mod input_history;
 mod logging;
+mod login;
 mod omp;
 mod paths;
 mod pet;
