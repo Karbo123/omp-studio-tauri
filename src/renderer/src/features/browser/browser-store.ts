@@ -4,6 +4,7 @@ import type { BrowserState, TaskId } from "../../../../shared/ipc.ts";
 import { createStore, useStoreValue } from "../../store/create-store.ts";
 import { closeAgentsPanel } from "../agents/agents-store.ts";
 import { closeFilePreview } from "../file-preview/preview-store.ts";
+import { closeWorkflowsPanel } from "../workflows/workflows-store.ts";
 
 const panel = createStore<TaskId | null>(null);
 const states = createStore<ReadonlyMap<TaskId, BrowserState>>(new Map());
@@ -33,6 +34,7 @@ export function openBrowserPanel(taskId: TaskId, focus = true): void {
   if (panel.get() === taskId) return;
   closeFilePreview();
   closeAgentsPanel(false);
+  closeWorkflowsPanel(false);
   if (focus && panel.get() === null) {
     const active = document.activeElement;
     returnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
