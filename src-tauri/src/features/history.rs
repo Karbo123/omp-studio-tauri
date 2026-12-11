@@ -305,38 +305,21 @@ fn get_task_session_info(state: &AppState, task_id: &Value) -> Result<Value, Str
     }))
 }
 
-fn stats_db_path(state: &AppState) -> PathBuf {
-    let config = std::env::var("PI_CONFIG_DIR").ok().filter(|dir| !dir.is_empty());
-    let root = match config {
-        Some(dir) if Path::new(&dir).is_absolute() => PathBuf::from(dir),
-        Some(dir) => state.paths.home.join(dir),
-        None => state.paths.home.join(".omp"),
-    };
-    // OMP_PROFILE 优先（即使为空串也压过 PI_PROFILE）；空串和 default 都是默认 profile。
-    let profile = std::env::var("OMP_PROFILE")
-        .ok()
-        .or_else(|| std::env::var("PI_PROFILE").ok())
-        .unwrap_or_default();
-    if profile.is_empty() || profile == "default" {
-        root.join("stats.db")
-    } else {
-        root.join("profiles").join(profile).join("stats.db")
-    }
-}
-
 fn get_task_session_trace(state: &AppState, task_id: &Value, refresh: &Value) -> Result<Value, String> {
     let task_id = parse_string(task_id, "taskId", 200)?;
-    let _refresh = parse_bool(refresh, "refresh")?;
-    // 先确认任务存在（和 Electron 版一样按任务 id 查会话文件）。
-    let _file = pool(state)?.session_file_of(&task_id)?;
-    // 请求记录来自 omp 的 stats.db（SQLite）。这个移植版没有 SQLite 依赖，读不了；
-    // 返回"数据库是否存在 + 空记录"的形状，界面照常打开，不假装读到了记录。
-    log::warn!("getTaskSessionTrace: reading stats.db is not implemented in this port; returning an empty trace");
-    Ok(json!({
-        "hasDatabase": stats_db_path(state).is_file(),
-        "requests": [],
-        "truncated": false,
-    }))
+    let refresh = parse_bool(refresh, "refresh")?;
+    let file = pool(state)?.session_file_of(&task_id)?;
+    if refresh {
+        if let Ok(ready) = crate::features::omp_config::omp_ready(state) {
+            let _ = crate::features::omp_config::run_omp(
+                &ready.path,
+                &state.paths.user_data.join("service"),
+                vec!["stats".into(), "--json".into()],
+                std::time::Duration::from_secs(120),
+            );
+        }
+    }
+    crate::features::stats::session_trace(state, file.as_deref().unwrap_or_default())
 }
 
 fn get_session_tree(state: &AppState, task_id: &Value) -> Result<Value, String> {

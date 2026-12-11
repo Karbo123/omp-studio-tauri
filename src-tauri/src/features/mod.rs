@@ -1,5 +1,6 @@
 // 各功能模块的命令分发入口：commands/mod.rs 依次调用，谁认领谁处理。
 pub mod builtin;
+pub mod stats;
 pub mod usage;
 pub mod export;
 pub mod files;

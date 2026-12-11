@@ -1,7 +1,5 @@
 // omp 的 `/login <provider>` 在 TSP 里的流程：登录窗 role `omp.overlay.login`、结果 toast / 文字。
 // 文字和 role 不是公开契约；认不出时返回 idle，由调用方等下一帧。
-use serde_json::Value;
-
 use super::document::{live_surfaces, plain_text, tree_nodes, TspDocument};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +53,7 @@ pub fn derive_login_flow(doc: &TspDocument) -> LoginFlow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use crate::tsp::document::{DocMessage, TspDocument};
 
     fn replay(jsonl: &str) -> TspDocument {

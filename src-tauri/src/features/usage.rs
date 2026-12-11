@@ -1,9 +1,8 @@
 // 用量：`omp usage --json` 的订阅额度 + `omp stats --json` 的小时序列按本地日期汇总成热力图。
 // stats.db 的 per-model 每日明细没有接（stats 的 modelSeries 只有请求数），modelDays 留空。
-use std::collections::BTreeMap;
 use std::time::Duration;
 
-use chrono::{Local, TimeZone};
+use chrono::Local;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -13,7 +12,7 @@ use crate::state::AppState;
 pub fn dispatch(_app: &tauri::AppHandle, state: &AppState, name: &str, args: &[Value]) -> Option<Result<Value, String>> {
     let result = match name {
         "getUsageQuota" => quota(state),
-        "getUsageHeatmap" => heatmap(state),
+        "getUsageHeatmap" => heatmap(state, args.first().and_then(Value::as_bool).unwrap_or(false)),
         _ => return None,
     };
     Some(result)
@@ -189,41 +188,12 @@ fn identity_hash(provider: &str, metadata: Option<&Map<String, Value>>) -> Optio
     Some(format!("{:x}", hasher.finalize()))
 }
 
-fn heatmap(state: &AppState) -> Result<Value, String> {
-    let root = run_json(state, &["stats", "--json"], 120)?;
-    let now = Local::now();
-    let from = (now - chrono::Duration::days(365)).format("%Y-%m-%d").to_string();
-    let to = now.format("%Y-%m-%d").to_string();
-    let mut days: BTreeMap<String, (f64, f64, f64)> = BTreeMap::new();
-    for point in root.get("timeSeries").and_then(Value::as_array).into_iter().flatten() {
-        let Some(timestamp) = point.get("timestamp").and_then(Value::as_i64) else {
-            continue;
-        };
-        let Some(at) = Local.timestamp_millis_opt(timestamp).single() else {
-            continue;
-        };
-        let date = at.format("%Y-%m-%d").to_string();
-        if date < from || date > to {
-            continue;
-        }
-        let entry = days.entry(date).or_insert((0.0, 0.0, 0.0));
-        entry.0 += point.get("requests").and_then(Value::as_f64).unwrap_or(0.0);
-        entry.1 += point.get("tokens").and_then(Value::as_f64).unwrap_or(0.0);
-        entry.2 += point.get("cost").and_then(Value::as_f64).unwrap_or(0.0);
+fn heatmap(state: &AppState, refresh: bool) -> Result<Value, String> {
+    if refresh {
+        // 让 omp 自己同步一次 stats.db；失败不挡读库（库可能已经是最新的）。
+        let _ = run_json(state, &["stats", "--json"], 120);
     }
-    let days = days
-        .into_iter()
-        .map(|(date, (requests, tokens, cost))| {
-            json!({ "date": date, "requests": requests, "tokens": tokens, "costUsd": cost })
-        })
-        .collect::<Vec<_>>();
-    Ok(json!({
-        "from": from,
-        "to": to,
-        "days": days,
-        "modelDays": [],
-        "hasDatabase": true,
-    }))
+    crate::features::stats::heatmap(state)
 }
 
 #[cfg(test)]
