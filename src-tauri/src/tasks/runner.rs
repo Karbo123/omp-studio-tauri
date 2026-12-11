@@ -1835,3 +1835,129 @@ impl TspRunner {
         Ok(false)
     }
 }
+
+#[cfg(test)]
+mod real_omp_tests {
+    use super::*;
+    use crate::tasks::registry::{ModelKey, Project, TaskRecord};
+    use crate::tsp::session::LaunchSpec;
+    use serde_json::Map;
+
+    struct Host {
+        record: Mutex<TaskRecord>,
+        state: Mutex<Value>,
+        batches: AtomicU64,
+    }
+
+    impl RunnerHost for Host {
+        fn persist(&self, _id: &str, _patch: Value) -> Result<TaskRecord, String> {
+            Ok(self.record.lock().clone())
+        }
+        fn is_foreground(&self, _id: &str) -> bool {
+            true
+        }
+        fn on_state(&self, state: Value) {
+            *self.state.lock() = state;
+        }
+        fn on_batch(&self, _batch: Value) {
+            self.batches.fetch_add(1, Ordering::SeqCst);
+        }
+        fn on_btw(&self, _payload: Value) {}
+        fn on_notice(&self, _notice: Value) {}
+        fn build_launch(&self, _record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String> {
+            let omp = crate::omp::find_omp_on_path()
+                .map_err(|_| "omp on PATH is a script launcher".to_string())?
+                .ok_or_else(|| "omp was not found on PATH".to_string())?;
+            let mut env: HashMap<String, String> = std::env::vars().collect();
+            env.insert("TERM_PROGRAM".into(), "tern".into());
+            env.insert("TERM".into(), "xterm-256color".into());
+            env.insert("COLORTERM".into(), "truecolor".into());
+            Ok(LaunchSpec {
+                command: omp,
+                args: vec!["--model".into(), "local/deepseek-v4.1-flash".into()],
+                cwd: project.path.clone(),
+                env,
+            })
+        }
+        fn model_catalog(&self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn default_model(&self) -> Option<Value> {
+            None
+        }
+        fn assert_can_start(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn appearance(&self) -> (bool, bool) {
+            (true, false)
+        }
+    }
+
+    #[test]
+    fn completes_a_prompt_and_btw_with_real_omp() {
+        if std::env::var("STUDIO_REAL_OMP").as_deref() != Ok("1") {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("omp-studio-real-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = Project {
+            id: "p1".into(),
+            path: dir.to_string_lossy().into_owned(),
+            name: "probe".into(),
+            hidden: false,
+            extra: Map::new(),
+        };
+        let record = TaskRecord {
+            id: "t1".into(),
+            project_id: "p1".into(),
+            session_file: None,
+            title: String::new(),
+            created_at: 0,
+            updated_at: 0,
+            archived: false,
+            model: Some(ModelKey { provider: "local".into(), model_id: "deepseek-v4.1-flash".into() }),
+            thinking_level: None,
+            worktree_path: None,
+            worktree_branch: None,
+            worktree_base: None,
+            fork_from: None,
+            cwd: None,
+            left_session_files: None,
+            extra: Map::new(),
+        };
+        let host = Arc::new(Host {
+            record: Mutex::new(record.clone()),
+            state: Mutex::new(Value::Null),
+            batches: AtomicU64::new(0),
+        });
+        let runner = TspRunner::new(record, project, host.clone());
+        runner.start().expect("start omp");
+        runner.send_prompt("Reply with exactly the word: pong".into()).expect("send prompt");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let state = host.state.lock().clone();
+            if state.get("status").and_then(Value::as_str) == Some("idle")
+                && state.get("lastTurn").and_then(|turn| turn.get("status")).and_then(Value::as_str) == Some("completed")
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "prompt did not finish: {state}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let id = runner.ask_btw("Reply with exactly the word: ping", None).expect("ask btw");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let records = runner.btw_records();
+            if records.iter().any(|record| {
+                record.get("id").and_then(Value::as_str) == Some(id.as_str())
+                    && record.get("status").and_then(Value::as_str) == Some("complete")
+            }) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "btw did not finish: {records:?}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        runner.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
