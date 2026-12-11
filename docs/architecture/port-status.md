@@ -14,7 +14,7 @@
 | omp 设置、模型角色、自定义模型、MCP、Skills、SSH、插件 | `src-tauri/src/features/omp_config*` | 69 个单测；真实 omp 配置 / agent.db 探针 |
 | 文件树、`@` 补全、预览、路径链接、右键菜单 | `src-tauri/src/features/files.rs`、`src-tauri/src/previews.rs` | 5 个单测；界面里读过目录和 AGENTS.md |
 | 无边框窗口、三键、拖拽区、窗口位置记忆、托盘 | `src-tauri/src/window_state.rs`、`src/renderer/src/app/WindowControls.tsx`、`src-tauri/src/lib.rs` | 界面里最大化和还原过；关闭隐藏到托盘 |
-| 模型目录和默认模型 | `src-tauri/src/features/omp_config/fetch_models.rs` | `omp models --json` 36 个模型；默认选 DeepSeek V4.1 Flash |
+| 模型目录和默认模型 | `src-tauri/src/features/omp_config/fetch_models.rs` | `omp models --json` 36 个模型；默认模型来自服务进程 `get_state`（DeepSeek V4.1 Flash，thinking max） |
 | 任务级命令（切模型、思考强度、快慢模式、压缩、排队、斜杠命令、/context） | `src-tauri/src/tsp/commands.rs`、`src-tauri/src/tasks/runner.rs` | 33 个新单测；真实 omp 命令路径已接 |
 | omp 服务进程：provider 列表、账号、退出、斜杠命令、API key | `src-tauri/src/service.rs`、`src-tauri/src/commands/mod.rs` | 真实 `omp --mode rpc-ui` 握手、`get_login_providers`、无效 provider 的登录失败路径验证过 |
 | MCP OAuth 登录（/mcp reauth） | `src-tauri/src/mcp_reauth.rs` | 真实 omp 对不存在的服务器返回 failed 和原文 |
@@ -38,7 +38,7 @@
 2. **内置浏览器面板**：CDP、browser manager、页面预览（`src/main/browser`）。
 3. **自动更新**：`getUpdateState` / `checkForUpdate` / `installUpdate`。
 4. **路径链接图标**：`getPathIcon` 返回 null（Tauri 没有 Electron 的 `app.getFileIcon`），界面用内置图标。
-5. **omp 服务进程 RPC**：已接 provider / 账号 / 退出 / 斜杠命令 / API key / OAuth 登录；默认模型 `get_state` 和扩展 UI 的其它方法（widget 等）还没接。
+5. **omp 服务进程 RPC**：已接 provider / 账号 / 退出 / 斜杠命令 / API key / OAuth 登录 / 默认模型 `get_state`；扩展 UI 的其它方法（widget 等）还没接。
 6. **macOS / Linux**：当前只在 Windows 上编译和冒烟；平台分支代码已按条件编译保留，但没有在真机验证。
 
 ## 测试和成本

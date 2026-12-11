@@ -377,6 +377,28 @@ pub fn get_default_model(state: &AppState) -> Result<Value, String> {
     let Some(models) = models.as_array() else {
         return Ok(Value::Null);
     };
+    if let Ok(data) = state.service.request(state, "get_state", Value::Null) {
+        let model = data.get("model");
+        let provider = model.and_then(|model| model.get("provider")).and_then(Value::as_str);
+        let model_id = model.and_then(|model| model.get("id")).and_then(Value::as_str);
+        if let (Some(provider), Some(model_id)) = (provider, model_id) {
+            if let Some(found) = models.iter().find(|entry| {
+                entry.get("key").and_then(|key| key.get("provider")).and_then(Value::as_str) == Some(provider)
+                    && entry.get("key").and_then(|key| key.get("modelId")).and_then(Value::as_str) == Some(model_id)
+            }) {
+                let thinking = data
+                    .get("configuredThinkingLevel")
+                    .or_else(|| data.get("thinkingLevel"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                return Ok(json!({
+                    "key": found.get("key").cloned().unwrap_or(Value::Null),
+                    "name": found.get("name").cloned().unwrap_or(Value::Null),
+                    "thinkingLevel": thinking,
+                }));
+            }
+        }
+    }
     let pick = models
         .iter()
         .find(|model| {
