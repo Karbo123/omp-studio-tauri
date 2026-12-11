@@ -77,6 +77,29 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "getModelPerf" => Ok(serde_json::json!({})),
         "getOmpKeybindings" => Ok(serde_json::json!([])),
         "getUpdateState" => Ok(app::get_update_state(state)),
+        "installOmp" => {
+            crate::features::omp_manager::install_omp(app, state)?;
+            Ok(Value::Null)
+        }
+        "cancelOmpInstall" => {
+            crate::features::omp_manager::cancel(state);
+            Ok(Value::Null)
+        }
+        "checkOmpUpdate" => crate::features::omp_manager::check_update(app, state),
+        "upgradePathOmp" => crate::features::omp_manager::upgrade_path(app, state),
+        "takeOverOmp" => {
+            crate::features::omp_manager::take_over(app, state)?;
+            Ok(Value::Null)
+        }
+        "addManagedOmpToPath" => {
+            crate::features::omp_manager::add_to_path(state)?;
+            Ok(Value::Null)
+        }
+        "retryOmpSetup" => {
+            crate::features::omp_manager::retry(app, state)?;
+            Ok(Value::Null)
+        }
+        "answerTakeover" => Err("omp-studio is not asking about taking over omp".into()),
         "checkForUpdate" => Ok(Value::Null),
         "installUpdate" => Err("updates are disabled: this build has no update feed".into()),
         "getOmpStatus" => Ok(app::get_omp_status(state)),

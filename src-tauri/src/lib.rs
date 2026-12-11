@@ -76,7 +76,10 @@ pub fn run() {
             // omp 发现在后台做，不挡首帧；界面先拿到 discovering，结果到了推 ompStatus。
             let handle = app.handle().clone();
             std::thread::spawn(move || {
-                let status = omp::discover_status();
+                let status = handle
+                    .try_state::<AppState>()
+                    .and_then(|state| crate::features::omp_manager::managed_status(&state))
+                    .unwrap_or_else(omp::discover_status);
                 if let Some(state) = handle.try_state::<AppState>() {
                     *state.omp.write() = status.clone();
                 }

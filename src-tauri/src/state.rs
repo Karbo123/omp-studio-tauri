@@ -39,6 +39,8 @@ pub struct AppState {
     pub mcp_reauth: Mutex<Option<std::sync::Arc<crate::mcp_reauth::McpReauth>>>,
     /// 提示词优化的取消标志，按输入框目标键。
     pub enhance_cancels: Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    /// 取消正在下载的自管 omp。
+    pub omp_install_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl AppState {
@@ -70,6 +72,7 @@ impl AppState {
             terminal_login: Mutex::new(None),
             mcp_reauth: Mutex::new(None),
             enhance_cancels: Mutex::new(std::collections::HashMap::new()),
+            omp_install_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
