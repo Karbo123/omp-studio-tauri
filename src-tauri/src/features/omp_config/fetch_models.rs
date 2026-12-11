@@ -968,7 +968,9 @@ pub fn handle_list(state: &AppState, refresh: bool) -> Result<Value, String> {
         .map(|models| models.iter().filter_map(model_option).collect())
         .unwrap_or_default();
     *models_cache().lock() = Some((std::time::Instant::now(), models.clone()));
-    Ok(Value::Array(models))
+    let value = Value::Array(models);
+    crate::startup_cache::set_models(&value);
+    Ok(value)
 }
 
 /// 非对话模型（tiny / search / image / tts / stt / judge…），给设置里的角色选。

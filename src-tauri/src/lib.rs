@@ -18,6 +18,7 @@ mod process;
 mod service;
 mod settings;
 mod shell_state;
+mod startup_cache;
 mod state;
 mod tasks;
 mod terminal_login;

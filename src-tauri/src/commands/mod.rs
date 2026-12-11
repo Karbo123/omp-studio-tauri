@@ -662,7 +662,7 @@ pub fn dispatch(
             let input_id = arg::string(&at(args, 0), "inputId")?;
             let value = match at(args, 1) {
                 Value::Null => None,
-                Value::String(value) if value.len() <= 8192 => Some(value),
+                Value::String(value) if value.encode_utf16().count() <= 8192 => Some(value),
                 _ => return Err("value must be a string or null".into()),
             };
             crate::login::answer(state, input_id, value)?;
@@ -685,13 +685,21 @@ pub fn dispatch(
                 "get_logout_accounts",
                 json!({ "providerId": provider_id }),
             )?;
-            Ok(data.get("accounts").cloned().unwrap_or_else(|| json!([])))
+            let accounts = data.get("accounts").cloned().unwrap_or_else(|| json!([]));
+            crate::startup_cache::set_subscription(
+                &provider_id,
+                accounts.as_array().is_some_and(|list| !list.is_empty()),
+            );
+            Ok(accounts)
         }
         "logout" => {
             let provider_id = arg::string(&at(args, 0), "providerId")?;
             let credential_id = at(args, 1)
                 .as_i64()
                 .ok_or_else(|| "credentialId must be an integer".to_string())?;
+            if credential_id < 0 {
+                return Err("credentialId must be a non-negative integer".into());
+            }
             let data = state.service.request(
                 state,
                 "logout",
@@ -730,7 +738,7 @@ pub fn dispatch(
             state.service.list_slash_commands(state, cwd.as_deref())
         }
 
-        "listModels" | "listRunnerModels" | "listTerminalShells" => Ok(serde_json::json!([])),
+        "listTerminalShells" => Ok(serde_json::json!([])),
         "getLastCommit" => Ok(Value::Null),
         "getDraftGit" => Ok(Value::Null),
         "getWorktreeSetupScript" => Ok(Value::Null),

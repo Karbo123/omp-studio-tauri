@@ -680,7 +680,10 @@ pub fn handle_get(state: &AppState, args: &[Value]) -> Result<Value, String> {
     Ok(read_mcp_server(&file, &name, &scope))
 }
 
+static SAVE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 pub fn handle_save(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let _guard = SAVE_LOCK.lock();
     let input = parse_mcp_input(args.first().unwrap_or(&Value::Null))?;
     let file = file_for(state, &input.scope, args.get(1).unwrap_or(&Value::Null))?;
     save_mcp_server(&file, &input)

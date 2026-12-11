@@ -21,7 +21,6 @@ use crate::tsp::session::{
 };
 
 pub const LOGIN_TASK_ID: &str = "terminal-login";
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const COMPOSER_TIMEOUT: Duration = Duration::from_secs(30);
 const RESULT_GRACE: Duration = Duration::from_millis(1_500);
 const TAIL_LINES: usize = 4;
@@ -349,17 +348,10 @@ pub fn start_terminal_login(
             login.observe(doc);
         }
     });
-    let outcome = match rx.recv_timeout(LOGIN_TIMEOUT) {
-        Ok(outcome) => outcome,
-        Err(_) => {
-            login.finish(false, LOGIN_CANCELLED.into());
-            let _ = rx.recv_timeout(Duration::from_secs(10));
-            LoginOutcome {
-                ok: false,
-                message: LOGIN_CANCELLED.into(),
-            }
-        }
-    };
+    let outcome = rx.recv().unwrap_or(LoginOutcome {
+        ok: false,
+        message: LOGIN_CANCELLED.into(),
+    });
     {
         let mut slot = state.terminal_login.lock();
         if slot

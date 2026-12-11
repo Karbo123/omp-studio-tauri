@@ -214,6 +214,10 @@ impl ServiceClient {
         let context = cache_context(state);
         let key = crate::tasks::pool::path_key_of(&dir.to_string_lossy());
         let stamp = slash_command_stamp(&context, &dir);
+        if let Some(cached) = crate::startup_cache::slash_commands(&key, &stamp) {
+            self.inner.slash.lock().set(key.clone(), stamp.clone(), cached.clone());
+            return Ok(cached);
+        }
         if let Some(cached) = self.inner.slash.lock().get(&key, &stamp) {
             return Ok(cached);
         }
@@ -236,7 +240,8 @@ impl ServiceClient {
         }
         let stamp = slash_command_stamp(context, dir);
         let key = crate::tasks::pool::path_key_of(&dir.to_string_lossy());
-        self.inner.slash.lock().set(key, stamp, commands.clone());
+        self.inner.slash.lock().set(key.clone(), stamp.clone(), commands.clone());
+        crate::startup_cache::set_slash_commands(&key, &stamp, commands);
     }
 
     fn entry_for(&self, state: &AppState, cwd: &Path) -> Result<Arc<PoolEntry>, String> {

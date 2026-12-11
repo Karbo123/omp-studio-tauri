@@ -100,6 +100,13 @@
 | omp | 启动参数缺 `--allow-home`；自管 PATH 前置固定 `;` | 主目录项目补 `--allow-home`；PATH 分隔符按平台 |
 | omp | 下载 / 补丁 / 激活 rename 不重试 | `rename_retry`（8 次退避）覆盖三处 |
 | omp | `omp::discover_status` 死代码；退出不取消安装 | 删除；`begin_shutdown` 调 `omp_manager::cancel` |
+| startup | `getStartupSnapshot` 返回 `{}`，冷启动工具行没有首屏数据 | 新增 `startup_cache.rs`（format v2、原子串行写）：models / defaultModel / modelDefaults / subscriptions / approvalMode、omp 版本、斜杠命令；接到 `getStartupSnapshot`、模型 / 审批 / 账号读取、`inspect_omp` |
+| startup | 每次发现都 spawn `omp --version`；斜杠命令只在内存 | 版本按 (path,size,mtime) 缓存；斜杠命令写入磁盘，重启后先查 |
+| startup | 模型相关配置写完不清目录 / 默认模型 | `setOmpConfig` / `resetOmpConfig` / `setModelRole` 成功后 `forgetCatalog` + 清模型缓存 + 关服务 |
+| login | 登录 / 终端登录 10 分钟硬超时（参考版没有） | 去掉硬超时，只靠显式取消 / 进程退出 |
+| login | `answerLoginInput` 按字节限长；logout 接受负 credentialId | UTF-16 限长；credentialId 必须非负 |
+| mcp | 替换登录时旧调用无条件清槽；启动不等就绪；保存不串行 | `Arc::ptr_eq` 清槽；`wait_omp_ready`；保存加锁 |
+| 其它 | 不可达的 `listModels` / `listRunnerModels` 兜底 | 删除 |
 
 仍未对齐（P1，后续按此清单做）：
 
@@ -114,7 +121,10 @@
 - 聊天图逐会话串行读文件（参考版 8 路并发）；删除会话额外 `remove_dir_all(<id> 目录)` 与参考版不同，尚未用真实 omp `/delete` 核对产物目录归属；`getSessionTree` / `getPreCompactionHistory` 允许归档任务（参考版只对已打开任务，属有意的超集）。
 - git 没有参考版的 spawn gate（macOS/Linux 从 Finder / Dock 启动时 PATH 缺 `/opt/homebrew/bin` 等，整个 git 面板报 `git_missing`）——macOS/Linux 接线时补。
 - git untracked 统计串行（参考版 32 并发）；`mergeWorktree` 先列冲突再 abort 的顺序与参考版一致，两边的“diff 失败会跳过 abort”风险尚未修（有意保持对齐，待决定）。`check_repo_path` 的 root 参数未用、`find_repo` 不做路径 normalize，均无用户可见影响。
-- omp 构建服务只走显式代理设置，没有系统代理 / PAC 与 `proxyReady` 门（参考版走 Chromium 网络栈）；`omp --version` 无 `(path,size,mtime)` 缓存，每次发现两次 spawn；service / project rpc-ui / login 的 omp 子进程没有进 Job Object（崩溃可能残留）；`read_manager` 把非 NotFound 读错当“不是 manager”；`retryOmpSetup` / `installOmp` / `answerTakeover` 的 promise 时序与参考版不同；`set_missing` 持 `OPERATION` 锁做 30s 元数据请求。打包版仍认 `STUDIO_OMP_HOME` / `STUDIO_USER_DATA`（为隔离冒烟保留的有意超集）。
+- omp 构建服务只走显式代理设置，没有系统代理 / PAC 与 `proxyReady` 门（参考版走 Chromium 网络栈）；service / project rpc-ui / login 的 omp 子进程没有进 Job Object（崩溃可能残留）；`read_manager` 把非 NotFound 读错当“不是 manager”；`retryOmpSetup` / `installOmp` / `answerTakeover` 的 promise 时序与参考版不同；`set_missing` 持 `OPERATION` 锁做 30s 元数据请求。打包版仍认 `STUDIO_OMP_HOME` / `STUDIO_USER_DATA`（为隔离冒烟保留的有意超集）。
+- 启动缓存只做了值持久化 + 快照 / 版本 / 斜杠复用；模型目录与默认模型的输入指纹（`freshModels` / `freshDefaultModel`）和“缓存优先、指纹命中不起服务”的预热还没接，冷启动仍会起服务 + `omp models`。
+- 服务：同一连接的请求仍靠 `use_connection` 持锁串行（长 `prompt` 阻塞其他请求）；`close_service` 延迟到在途请求结束；项目空闲回收与 `use_connection` 有竞态；服务目录 key 未 canonicalize。
+- 登录 / 终端登录：独立 login 进程让 `startLogin` 慢 1–2s，成功后同步起一个新服务；URL 未规范化、`input_closed` 未按 pending 过滤；终端登录在 `TspSession::start` 期间取消会留下未登记的 omp，替代登录时 seq base 有竞态，composer 门未考虑面板 / 提问；MCP reauth reader 未协商 v2。
 - 夹具回放缺口：Rust 只回放 14 个 `fixtures/tsp/*.jsonl`（btw、compact、context-report、goal、picker、switch-compact 等）；参考版 document / parser / composer / facts 还回放 task、approval、ask、queue、image-attach、composer-modes 等 19 个。逐帧行为已核对但没有对应回归测试，后续按审计输出补。
 
 已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。

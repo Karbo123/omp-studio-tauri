@@ -203,7 +203,13 @@ pub fn read_model_insights(
 /// getModelDefaults(projectId) / getModelRoles(projectId) / getApprovalMode(projectId) / setModelRole。
 pub fn handle_model_defaults(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let project = project_path(state, args.first().unwrap_or(&Value::Null))?;
-    read_model_defaults(state, project.as_deref())
+    let value = read_model_defaults(state, project.as_deref())?;
+    let project_id = args
+        .first()
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
+    crate::startup_cache::set_model_defaults(project_id, &value);
+    Ok(value)
 }
 
 pub fn handle_model_roles(state: &AppState, args: &[Value]) -> Result<Value, String> {
@@ -213,7 +219,9 @@ pub fn handle_model_roles(state: &AppState, args: &[Value]) -> Result<Value, Str
 
 pub fn handle_approval_mode(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let project = project_path(state, args.first().unwrap_or(&Value::Null))?;
-    read_approval_mode(state, project.as_deref())
+    let value = read_approval_mode(state, project.as_deref())?;
+    crate::startup_cache::set_approval_mode(&value);
+    Ok(value)
 }
 
 pub fn handle_set_model_role(state: &AppState, args: &[Value]) -> Result<Value, String> {

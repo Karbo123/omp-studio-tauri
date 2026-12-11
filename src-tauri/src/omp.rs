@@ -165,7 +165,27 @@ fn is_executable(_path: &Path) -> bool {
 }
 
 pub fn inspect_omp(exe_path: &str) -> Result<OmpInstall, String> {
-    let version = run_version(exe_path)?;
+    let metadata = std::fs::metadata(exe_path).ok();
+    let size = metadata.as_ref().map(std::fs::Metadata::len).unwrap_or_default();
+    let mtime_ms = metadata
+        .as_ref()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_default();
+    let version = match metadata
+        .as_ref()
+        .and_then(|_| crate::startup_cache::omp_version(exe_path, size, mtime_ms))
+    {
+        Some(version) => version,
+        None => {
+            let version = run_version(exe_path)?;
+            if metadata.is_some() {
+                crate::startup_cache::set_omp_version(exe_path, size, mtime_ms, &version);
+            }
+            version
+        }
+    };
     let manager = read_manager(exe_path);
     Ok(OmpInstall {
         path: exe_path.to_string(),

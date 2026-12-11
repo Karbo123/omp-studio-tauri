@@ -500,15 +500,17 @@ fn read_default_model(state: &AppState) -> Result<Value, String> {
         .or_else(|| data.get("thinkingLevel"))
         .cloned()
         .unwrap_or(Value::Null);
-    Ok(json!({
+    let value = json!({
         "key": { "provider": provider, "modelId": model_id },
         "name": model.get("name").cloned().unwrap_or(Value::Null),
         "thinkingLevel": thinking,
-    }))
+    });
+    crate::startup_cache::set_default_model(&value);
+    Ok(value)
 }
 
 pub fn get_startup_snapshot() -> Value {
-    json!({})
+    crate::startup_cache::snapshot()
 }
 
 /// 无边框窗口没有系统三键；渲染进程的遮罩打开时发这个事件，界面里的三键跟着变暗。

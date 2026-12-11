@@ -13,7 +13,6 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::events;
-use crate::features::omp_config::omp_ready;
 use crate::state::AppState;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -47,7 +46,7 @@ pub fn start(
         return Err("that is not a manageable MCP server name".into());
     }
     cancel(state);
-    let ready = omp_ready(state)?;
+    let ready = crate::features::omp_config::wait_omp_ready(state)?;
     let cwd = match project_id {
         Some(id) => state
             .pool
@@ -106,7 +105,15 @@ pub fn start(
         reauth.finish(outcome.clone());
         outcome
     });
-    *state.mcp_reauth.lock() = None;
+    {
+        let mut slot = state.mcp_reauth.lock();
+        if slot
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &reauth))
+        {
+            *slot = None;
+        }
+    }
     Ok(outcome)
 }
 

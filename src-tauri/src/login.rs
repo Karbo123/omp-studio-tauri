@@ -21,7 +21,6 @@ use crate::service::{kill_tree, FrameDecoder};
 use crate::state::AppState;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
-const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const STDERR_TAIL: usize = 16 * 1024;
 const PLACEHOLDER_MODEL: &str = "anthropic/claude-sonnet-4-5";
 
@@ -157,19 +156,10 @@ pub fn start_login(
         kill_tree(&mut thread_child.lock());
         let _ = tx.send(outcome);
     });
-    let outcome = match rx.recv_timeout(LOGIN_TIMEOUT) {
-        Ok(outcome) => outcome,
-        Err(_) => {
-            // 真的超时：结束进程，别留一个还在等浏览器回调的 omp。
-            cancelled.store(true, Ordering::SeqCst);
-            kill_tree(&mut child.lock());
-            let _ = rx.recv_timeout(Duration::from_secs(2));
-            LoginOutcome {
-                ok: false,
-                message: "cancelled".into(),
-            }
-        }
-    };
+    let outcome = rx.recv().unwrap_or(LoginOutcome {
+        ok: false,
+        message: "cancelled".into(),
+    });
     clear_slot(state);
     Ok(outcome)
 }

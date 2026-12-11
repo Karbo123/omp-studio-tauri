@@ -395,6 +395,10 @@ pub fn dispatch(
                 if let Some(key) = args.first().and_then(Value::as_str) {
                     crate::events::emit(app, "ompConfigChanged", serde_json::json!({ "key": key }));
                 }
+                // 模型相关配置变了：目录 / 默认模型作废，服务进程下次现读（参考版 onOmpConfigChanged）。
+                crate::startup_cache::forget_catalog();
+                fetch_models::clear_cache();
+                state.service.close();
             }
             result
         }
@@ -404,6 +408,9 @@ pub fn dispatch(
                 if let Some(key) = args.first().and_then(Value::as_str) {
                     crate::events::emit(app, "ompConfigChanged", serde_json::json!({ "key": key }));
                 }
+                crate::startup_cache::forget_catalog();
+                fetch_models::clear_cache();
+                state.service.close();
             }
             result
         }
@@ -411,7 +418,14 @@ pub fn dispatch(
         // 模型角色 / 默认值 / 审批模式 / 实测速度 / 键位
         "getModelDefaults" => model_roles::handle_model_defaults(state, args),
         "getModelRoles" => model_roles::handle_model_roles(state, args),
-        "setModelRole" => model_roles::handle_set_model_role(state, args),
+        "setModelRole" => {
+            let result = model_roles::handle_set_model_role(state, args);
+            if result.is_ok() {
+                crate::startup_cache::forget_catalog();
+                fetch_models::clear_cache();
+            }
+            result
+        }
         "getApprovalMode" => model_roles::handle_approval_mode(state, args),
         "getModelPerf" => model_roles::handle_model_perf(state, args),
         "getModelInsights" => model_roles::handle_model_insights(state, args),
