@@ -63,6 +63,10 @@ pub trait TspCommandsHost: Send + Sync {
     fn set_slow_enabled(&self, enabled: bool);
     /// 切思考强度时转满一圈看到的档位：记成当前模型的档位（界面的档位列表跟着改正）。
     fn set_observed_thinking_levels(&self, levels: Vec<String>);
+    /// 当前目标状态（TaskState.goal）。
+    fn goal(&self) -> Option<Value>;
+    /// 创建目标时先记下文字，会话记录读到之前显示它。
+    fn expect_goal_objective(&self, objective: &str);
 }
 
 pub struct TspCommands {
@@ -394,6 +398,82 @@ impl TspCommands {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
+    }
+
+    /// `/goal get|create|pause|resume|drop`；返回操作后的 TaskState.goal。
+    pub fn goal(&self, op: &str, objective: Option<&str>) -> Result<Value, String> {
+        match op {
+            "get" => Ok(self.host.goal().unwrap_or(Value::Null)),
+            "create" => {
+                let text = objective.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
+                if text.is_empty() {
+                    return Err("goal objective is empty".into());
+                }
+                self.create_goal(&text)?;
+                Ok(self.host.goal().unwrap_or(Value::Null))
+            }
+            "pause" | "resume" => {
+                let test = if op == "pause" { goal_paused } else { goal_resumed };
+                self.run_session_command(&format!("/goal {op}"), Some(test))?;
+                Ok(self.host.goal().unwrap_or(Value::Null))
+            }
+            "drop" => {
+                self.drop_goal()?;
+                Ok(self.host.goal().unwrap_or(Value::Null))
+            }
+            other => Err(format!("unknown goal op {other}")),
+        }
+    }
+
+    fn create_goal(&self, text: &str) -> Result<(), String> {
+        self.host.start()?;
+        let target = self.host.await_composer()?;
+        let session = self.host.session().ok_or_else(|| "the omp process exited".to_string())?;
+        let before = session.probe(status_toast_texts)?;
+        self.host.expect_goal_objective(text);
+        session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": format!("/goal {text}") }));
+        let check = move |document: &TspDocument| -> Option<Result<(), String>> {
+            if let Some(fresh) = fresh_toast_texts(document, &before) {
+                return Some(Err(fresh));
+            }
+            if crate::tsp::goal::derive_goal_fact(document).flatten().is_some() {
+                return Some(Ok(()));
+            }
+            None
+        };
+        session
+            .wait_for(check, Duration::from_millis(CONFIRM_TIMEOUT_MS), "omp did not confirm creating the goal")
+            .map_err(|error| {
+                if self.host.goal().is_none() {
+                    self.host.expect_goal_objective("");
+                }
+                error
+            })
+            .map(|_| ())
+    }
+
+    fn drop_goal(&self) -> Result<(), String> {
+        self.host.start()?;
+        let target = self.host.await_composer()?;
+        let session = self.host.session().ok_or_else(|| "the omp process exited".to_string())?;
+        let before = session.probe(status_toast_texts)?;
+        session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": "/goal drop" }));
+        let prompt = session.wait_for(
+            crate::tsp::goal::find_goal_drop_prompt,
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            "omp did not open the drop goal prompt",
+        )?;
+        session.send_event(json!({ "ev": "activate", "sf": prompt.sf, "id": prompt.id, "item": prompt.yes }));
+        let check = move |document: &TspDocument| -> Option<Result<(), String>> {
+            let texts = status_toast_texts(document);
+            if texts.iter().any(|text| goal_dropped(text)) {
+                return Some(Ok(()));
+            }
+            fresh_toast_texts(document, &before).map(Err)
+        };
+        session
+            .wait_for(check, Duration::from_millis(CONFIRM_TIMEOUT_MS), "omp did not confirm dropping the goal")
+            .map(|_| ())
     }
 
     /// `TaskCommand` → omp 的 `/命令` 文本，按命令的结局等不同的信号；返回 omp 的 toast 原文（没有时为空串）。
@@ -1755,4 +1835,16 @@ mod tests {
         assert_eq!(entry_label("[System Block 1] 3,623 tokens"), "System Block 1");
         assert_eq!(entry_label("plain title"), "plain title");
     }
+}
+
+fn goal_paused(text: &str) -> bool {
+    text.to_ascii_lowercase().starts_with("goal mode paused")
+}
+
+fn goal_resumed(text: &str) -> bool {
+    text.to_ascii_lowercase().starts_with("goal mode resumed")
+}
+
+fn goal_dropped(text: &str) -> bool {
+    text.to_ascii_lowercase().starts_with("goal dropped")
 }

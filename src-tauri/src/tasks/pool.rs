@@ -410,13 +410,16 @@ impl TaskPool {
         Ok(Value::Array(self.runner(id)?.list_models()))
     }
 
-    /// 目标模式还没移植：读返回 null（和任务状态一致），写操作明确报错，不假装改过目标。
-    pub fn task_goal(&self, id: &str, op: &Value, _objective: &Value) -> Result<Value, String> {
-        let _ = self.runner(id)?;
-        match op.as_str() {
-            Some("get") => Ok(Value::Null),
-            _ => Err("goal mode is not implemented yet".into()),
-        }
+    pub fn task_goal(&self, id: &str, op: &Value, objective: &Value) -> Result<Value, String> {
+        let op = op
+            .as_str()
+            .ok_or_else(|| "op must be a string".to_string())?;
+        let objective = match objective {
+            Value::Null => None,
+            Value::String(text) if text.chars().count() <= 4000 => Some(text.as_str()),
+            _ => return Err("objective must be a string or null".into()),
+        };
+        self.runner(id)?.goal(op, objective)
     }
 
     pub fn read_tsp_context(&self, id: &str) -> Result<Value, String> {

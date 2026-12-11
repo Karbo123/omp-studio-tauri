@@ -163,7 +163,7 @@ fn parse_subagent_cost(text: &str) -> f64 {
 }
 
 /// 文档里的 omp 输入框卡片：dock 里 role `omp.editor` 的节点。composer 被提问/审批替换时没有。
-fn find_composer_card<'a>(doc: &'a TspDocument) -> Option<(&'a DocSurface, &'a DocNode)> {
+pub(crate) fn find_composer_card<'a>(doc: &'a TspDocument) -> Option<(&'a DocSurface, &'a DocNode)> {
     for surface in live_surfaces(doc) {
         if !surface.nodes.contains_key("dock") {
             continue;

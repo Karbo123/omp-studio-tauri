@@ -2,6 +2,7 @@
 pub mod commands;
 pub mod composer;
 pub mod dirs;
+pub mod goal;
 pub mod toggles;
 pub mod document;
 pub mod osc7;

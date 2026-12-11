@@ -71,6 +71,10 @@ pub struct TspRunner {
     /// 本会话被 /命令改过的开关值（null = 没动过，界面用配置默认值补）。
     session_toggles: Mutex<Value>,
     seen_toasts: Mutex<Vec<String>>,
+    goal_fact: Mutex<Option<crate::tsp::goal::GoalFact>>,
+    goal_record: Mutex<Option<crate::tsp::goal::GoalRecord>>,
+    goal: Mutex<Option<Value>>,
+    goal_fallback: Mutex<String>,
     /// 刚在选择器里选的模型：目录里有重名的显示名时以它为准。
     chosen_key: Mutex<Option<(String, String)>>,
     /// 切思考强度时实际转过一圈看到的档位（`provider/model-id` → 档位）。
@@ -196,6 +200,10 @@ impl TspRunner {
                 "prewalk": Value::Null,
             })),
             seen_toasts: Mutex::new(Vec::new()),
+            goal_fact: Mutex::new(None),
+            goal_record: Mutex::new(None),
+            goal: Mutex::new(None),
+            goal_fallback: Mutex::new(String::new()),
             chosen_key: Mutex::new(None),
             observed_levels: Mutex::new(HashMap::new()),
             slow_enabled: AtomicBool::new(false),
@@ -297,7 +305,7 @@ impl TspRunner {
             "runStartedAt": if working { json!(self.run_started_at.load(Ordering::SeqCst)) } else { Value::Null },
             "fastMode": { "enabled": fast, "active": fast },
             "slowMode": { "supported": true, "enabled": self.slow_enabled.load(Ordering::SeqCst), "scope": Value::Null },
-            "goal": Value::Null,
+            "goal": self.goal.lock().clone(),
             "sessionToggles": self.session_toggles.lock().clone(),
             "workspaceDirs": self.workspace_dirs.lock().clone(),
             "restartable": self.restartable(),
@@ -557,6 +565,10 @@ impl TspRunner {
             "prewalk": Value::Null,
         });
         self.seen_toasts.lock().clear();
+        *self.goal_fact.lock() = None;
+        *self.goal_record.lock() = None;
+        *self.goal.lock() = None;
+        *self.goal_fallback.lock() = String::new();
 
         let previous_seq = self
             .final_snapshot
@@ -668,12 +680,45 @@ impl TspRunner {
             self.publish();
         }
         self.sync_session_toggles(doc);
+        self.sync_goal(doc);
         if self.status() == "idle" && !has_running_work(doc) {
             // 重开按钮的可用状态可能变了。
         }
     }
 
     /// 文档变化时读新出现的状态 toast，合进 sessionToggles；变了才发布。
+    fn current_session_file(&self) -> Option<String> {
+        if let Some(file) = self.pending_session_file.lock().clone() {
+            return Some(file);
+        }
+        self.record.lock().session_file.clone()
+    }
+
+    /// 输入框卡片的目标事实变化时，重读会话文件尾部，合成 TaskState.goal；卡片不在时沿用上次。
+    fn sync_goal(&self, doc: &crate::tsp::document::TspDocument) {
+        use crate::tsp::goal::{derive_goal_fact, read_goal_session, task_goal_from_fact};
+        let Some(fact) = derive_goal_fact(doc) else {
+            return;
+        };
+        if *self.goal_fact.lock() == fact {
+            return;
+        }
+        *self.goal_fact.lock() = fact.clone();
+        let record = if fact.is_some() {
+            self.current_session_file()
+                .and_then(|file| read_goal_session(&file))
+                .and_then(|state| state.record)
+        } else {
+            None
+        };
+        let goal = fact.as_ref().map(|fact| {
+            task_goal_from_fact(fact, record.as_ref(), &self.goal_fallback.lock())
+        });
+        *self.goal_record.lock() = record;
+        *self.goal.lock() = goal;
+        self.publish();
+    }
+
     fn sync_session_toggles(&self, doc: &crate::tsp::document::TspDocument) {
         use crate::tsp::toggles::{fresh_toasts, parse_toggle_toast, ToggleObservation};
         let current = crate::tsp::composer::status_toast_texts(doc);
@@ -1001,6 +1046,11 @@ impl TspRunner {
         self.commands().set_slow_mode(enabled)
     }
 
+    pub fn goal(self: &Arc<Self>, op: &str, objective: Option<&str>) -> Result<Value, String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().goal(op, objective)
+    }
+
     pub fn compact(self: &Arc<Self>) -> Result<(), String> {
         let _guard = self.ui_lock.lock();
         self.commands().compact()
@@ -1207,6 +1257,14 @@ impl TspCommandsHost for RunnerCommands {
 
     fn sync_composer(&self) {
         self.runner.sync_composer();
+    }
+
+    fn goal(&self) -> Option<Value> {
+        self.runner.goal.lock().clone()
+    }
+
+    fn expect_goal_objective(&self, objective: &str) {
+        *self.runner.goal_fallback.lock() = objective.to_string();
     }
 
     fn set_slow_enabled(&self, enabled: bool) {
