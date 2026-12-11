@@ -37,6 +37,8 @@ pub struct AppState {
     pub login: Mutex<Option<crate::login::LoginSession>>,
     pub terminal_login: Mutex<Option<std::sync::Arc<crate::terminal_login::TerminalLogin>>>,
     pub mcp_reauth: Mutex<Option<std::sync::Arc<crate::mcp_reauth::McpReauth>>>,
+    /// 提示词优化的取消标志，按输入框目标键。
+    pub enhance_cancels: Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 impl AppState {
@@ -67,6 +69,7 @@ impl AppState {
             login: Mutex::new(None),
             terminal_login: Mutex::new(None),
             mcp_reauth: Mutex::new(None),
+            enhance_cancels: Mutex::new(std::collections::HashMap::new()),
         }
     }
 

@@ -545,6 +545,14 @@ impl TaskPool {
         }
     }
 
+    pub fn project_path(&self, id: &str) -> Result<String, String> {
+        self.registry
+            .lock()
+            .find_project(id)
+            .map(|project| project.path)
+            .ok_or_else(|| format!("unknown project {id}"))
+    }
+
     pub fn task_cwd(&self, id: &str) -> Result<String, String> {
         Ok(self.runner(id)?.cwd())
     }

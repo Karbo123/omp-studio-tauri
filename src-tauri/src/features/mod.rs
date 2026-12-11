@@ -8,6 +8,7 @@ pub mod git;
 pub mod history;
 pub mod omp_config;
 pub mod shell;
+pub mod prompt_enhance;
 pub mod tavily;
 pub mod terminal;
 pub mod workflows;

@@ -7,7 +7,7 @@ use crate::events;
 use crate::state::AppState;
 use crate::tasks::pool::TaskPool;
 
-fn pool(state: &AppState) -> Result<&std::sync::Arc<TaskPool>, String> {
+pub(crate) fn pool(state: &AppState) -> Result<&std::sync::Arc<TaskPool>, String> {
     state.pool.get().ok_or_else(|| "task pool is not ready".to_string())
 }
 
@@ -134,6 +134,16 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
                 "input.text",
             )?;
             pool(state)?.send_prompt(&task_id, &text)?;
+            Ok(Value::Null)
+        }
+        "enhancePrompt" => {
+            let target = at(args, 0);
+            let text = at(args, 1);
+            let options = at(args, 3);
+            Ok(crate::features::prompt_enhance::enhance(state, &target, &text, &options)?)
+        }
+        "cancelEnhancePrompt" => {
+            crate::features::prompt_enhance::cancel(state, &at(args, 0))?;
             Ok(Value::Null)
         }
         "askBtw" => {
