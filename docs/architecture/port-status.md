@@ -17,6 +17,7 @@
 | 模型目录和默认模型 | `src-tauri/src/features/omp_config/fetch_models.rs` | `omp models --json` 36 个模型；默认模型来自服务进程 `get_state`（DeepSeek V4.1 Flash，thinking max） |
 | 任务级命令（切模型、思考强度、快慢模式、压缩、排队、斜杠命令、/context） | `src-tauri/src/tsp/commands.rs`、`src-tauri/src/tasks/runner.rs` | 33 个新单测；真实 omp 命令路径已接 |
 | omp 服务进程：provider 列表、账号、退出、斜杠命令、API key | `src-tauri/src/service.rs`、`src-tauri/src/commands/mod.rs` | 真实 `omp --mode rpc-ui` 握手、`get_login_providers`、无效 provider 的登录失败路径验证过 |
+| 路径系统图标（Windows shell HICON → PNG data URL） | `src-tauri/src/features/files.rs` | 1 个单测；真实 README.md 返回 4 KB PNG |
 | MCP OAuth 登录（/mcp reauth） | `src-tauri/src/mcp_reauth.rs` | 真实 omp 对不存在的服务器返回 failed 和原文 |
 | 会话请求记录（stats.db messages / tool_calls） | `src-tauri/src/features/stats.rs` | 真实 stats.db 返回 500 条请求和工具调用 |
 | 用量额度和每日消耗（omp usage / stats） | `src-tauri/src/features/usage.rs` | 1 个解析单测；真实 `omp usage --json`、`omp stats --json` 返回过数据（无登录账号时 accounts 为空） |
@@ -37,12 +38,11 @@
 1. **登录和客户端账号**：provider 列表、OAuth 登录（`open_url` / `input` / 取消）、终端登录、账号列表、退出、API key 已接；Tavily 备用 key 还没接。
 2. **内置浏览器面板**：CDP、browser manager、页面预览（`src/main/browser`）。
 3. **自动更新**：`getUpdateState` / `checkForUpdate` / `installUpdate`。
-4. **路径链接图标**：`getPathIcon` 返回 null（Tauri 没有 Electron 的 `app.getFileIcon`），界面用内置图标。
-5. **omp 服务进程 RPC**：已接 provider / 账号 / 退出 / 斜杠命令 / API key / OAuth 登录 / 默认模型 `get_state`；扩展 UI 的其它方法（widget 等）还没接。
-6. **macOS / Linux**：当前只在 Windows 上编译和冒烟；平台分支代码已按条件编译保留，但没有在真机验证。
+4. **omp 服务进程 RPC**：已接 provider / 账号 / 退出 / 斜杠命令 / API key / OAuth 登录 / 默认模型 `get_state`；扩展 UI 的其它方法（widget 等）还没接。
+5. **macOS / Linux**：当前只在 Windows 上编译和冒烟；平台分支代码已按条件编译保留，但没有在真机验证。
 
 ## 测试和成本
 
 - 默认模型选 `local/deepseek-v4.1-flash`，任何真实 omp 冒烟都只发 DeepSeek 的小请求；不要用别的模型跑长文本。
-- `cargo test --lib`：270 个测试；`npm run typecheck`、`npm run build` 通过。
+- `cargo test --lib`：271 个测试；`npm run typecheck`、`npm run build` 通过。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。

@@ -39,7 +39,7 @@ pub fn dispatch(
         "readLinkedPreviewFile" => read_linked_preview_file(state, &args[0], &args[1]),
         "resolvePathLinks" => resolve_path_links(state, &args[0], &args[1]),
         "openPathWithSystem" => open_path_with_system(&args[0]),
-        "getPathIcon" => Ok(Value::Null),
+        "getPathIcon" => get_path_icon(&args[0]),
         "showFileContextMenu" => show_file_context_menu(app, state, &args[0], &args[1]),
         "registerHtmlPreview" => register_html_preview(state, &args[0]),
         "releaseHtmlPreview" => release_html_preview(state, &args[0]),
@@ -1171,4 +1171,153 @@ fn refresh_workspace_dirs(state: &AppState, task_id: &Value) -> Result<Value, St
     let id = string_arg(task_id, "taskId", 128)?;
     pool(state)?.refresh_workspace_dirs(&id)?;
     Ok(Value::Null)
+}
+
+// ---------- 系统文件图标 ----------
+
+fn get_path_icon(input: &Value) -> Result<Value, String> {
+    let raw = string_arg(input, "path", 2048)?;
+    let file = normalize_path_input(&raw, &std::env::current_dir().unwrap_or_default())
+        .ok_or_else(|| "invalid local path".to_string())?;
+    assert_local_path(&file)?;
+    if !Path::new(&file).exists() {
+        return Ok(Value::Null);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(data) = windows_file_icon(Path::new(&file)) {
+            use base64::Engine;
+            return Ok(Value::String(format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(data)
+            )));
+        }
+    }
+    Ok(Value::Null)
+}
+
+#[cfg(windows)]
+fn windows_file_icon(path: &Path) -> Option<Vec<u8>> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Gdi::{
+        DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
+        BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+    };
+    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, ICONINFO};
+
+    let normalized = path.to_string_lossy().replace('/', "\\");
+    let wide: Vec<u16> = OsStr::new(&normalized).encode_wide().chain(std::iter::once(0)).collect();
+    let mut info = SHFILEINFOW::default();
+    let ok = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            Default::default(),
+            Some(&mut info),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        )
+    };
+    if ok == 0 || info.hIcon.is_invalid() {
+        return None;
+    }
+    let icon = info.hIcon;
+    let mut icon_info = ICONINFO::default();
+    let icon_result = unsafe { GetIconInfo(icon, &mut icon_info) };
+    if icon_result.is_err() {
+        unsafe { let _ = DestroyIcon(icon); }
+        return None;
+    }
+    let color = icon_info.hbmColor;
+    let mask = icon_info.hbmMask;
+    let mut bitmap = BITMAP::default();
+    let got = unsafe {
+        GetObjectW(
+            HGDIOBJ(color.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bitmap as *mut _ as *mut _),
+        )
+    };
+    if got == 0 || bitmap.bmWidth <= 0 || bitmap.bmHeight <= 0 {
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(color.0));
+            let _ = DeleteObject(HGDIOBJ(mask.0));
+            let _ = DestroyIcon(icon);
+        }
+        return None;
+    }
+    let width = bitmap.bmWidth as u32;
+    let height = bitmap.bmHeight.unsigned_abs();
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    let mut header = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: -(height as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let dc = unsafe { GetDC(None) };
+    let lines = unsafe {
+        GetDIBits(
+            dc,
+            color,
+            0,
+            height,
+            Some(pixels.as_mut_ptr() as *mut _),
+            &mut header,
+            DIB_RGB_COLORS,
+        )
+    };
+    unsafe {
+        let _ = ReleaseDC(None, dc);
+        let _ = DeleteObject(HGDIOBJ(color.0));
+        let _ = DeleteObject(HGDIOBJ(mask.0));
+        let _ = DestroyIcon(icon);
+    }
+    if lines == 0 {
+        return None;
+    }
+    let mut has_alpha = false;
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2); // BGRA -> RGBA
+        if pixel[3] != 0 {
+            has_alpha = true;
+        }
+    }
+    if !has_alpha {
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+    }
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(&pixels).ok()?;
+    }
+    Some(png)
+}
+
+#[cfg(all(test, windows))]
+mod icon_tests {
+    #[test]
+    fn extracts_a_shell_icon() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let icon = super::windows_file_icon(&path);
+        assert!(icon.is_some(), "no icon extracted for {}", path.display());
+        let txt = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert!(super::windows_file_icon(&txt).is_some(), "no icon for toml");
+        let forward_string = txt.to_string_lossy().replace('\\', "/");
+        let forward = std::path::Path::new(&forward_string);
+        assert!(super::windows_file_icon(forward).is_some(), "no icon for forward slashes");
+    }
 }

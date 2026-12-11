@@ -29,6 +29,7 @@ parking_lot = "0.12"
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
+png = "0.17"
 rusqlite = { version = "0.32", features = ["bundled"] }
 base64 = "0.22"
 dirs = "6"
@@ -54,6 +55,10 @@ windows = { version = "0.101", features = [
   "Win32_System_Threading",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_Security",
+  "Win32_UI_Shell",
+  "Win32_Storage_FileSystem",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Graphics_Gdi",
 ] }
 
 [features]
