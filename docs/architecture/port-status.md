@@ -15,7 +15,7 @@
 | git 状态、diff、stage/unstage/discard、提交、push、PR、worktree | `src-tauri/src/features/git*` | 42 个单测 + 真实 git 检查；真实 omp 建 worktree、移除成功 |
 | 会话列表、恢复、归档、会话树、压缩前历史、聊天图、用量、删除 / 标签 | `src-tauri/src/features/history*`、`tsp/commands.rs` | 单测 + 真实 `~/.omp/agent/sessions` 只读冒烟；真实 `/delete` 删掉会话文件 |
 | `/tree` 回溯、`forkTask` / `forkSession` / `branchTask`、leafOverride | `src-tauri/src/tsp/commands.rs`、`tasks/{runner,pool}.rs`、`history/session_tree.rs` | 分叉点单测；真实 omp 回溯到首条消息后继续对话 |
-| 工作流面板：可用性、Web 控制台、触发设置、运行视图 | `src-tauri/src/features/workflows.rs` | 单测（lexical project key、run 去重 / 排序、设置合并、id 形态 parentSession、终态 5 分钟退避） |
+| 工作流面板：可用性、Web 控制台、触发设置、运行视图 | `src-tauri/src/features/workflows.rs` | 单测（lexical project key、run 去重 / 排序、设置合并、id 形态 parentSession、终态 5 分钟退避）；2026-12-12 审计后补：构造时立即首查、start / exit 保留快照、终止状态不计忙、minActionSignals / 非字符串 model / UTF-16 长度、Unix `kill(0)` 判活 |
 | 终端（pwsh / powershell / ComSpec / Git Bash / WSL / POSIX） | `src-tauri/src/features/terminal*` | 22 个纯逻辑单测；真实 pwsh 冒烟（echo 回显）；PATH 前置自管 omp |
 | omp 设置、模型角色、自定义模型、MCP、Skills、SSH、插件 | `src-tauri/src/features/omp_config*` | 69 个单测；真实 omp 配置 / agent.db 探针 |
 | 启动默认值门（startup defaults gate） | `src-tauri/src/features/omp_config.rs` | 单测；TSP 起进程前最多等 15s |
@@ -70,7 +70,7 @@
 - `/tree`：`layout == "tree"` 识别、`all` + `filter` 回退、`Summarize branch?`（选 `0`）、失败必发 Esc、1500ms settle、`atFileLeaf` 跳过非消息条目。
 - leafOverride：runner 记录、pool 按 pathKey 暴露，会话树 / 压缩前历史 / 聊天图 / fork 全部读取。
 - git：Windows `cmd.exe /d /s /c` 双层引号；setup 输出改保留尾部；repo hash 用 SHA-1；未跟踪路径越界校验；PR URL 只剥 authority 的 `@`、拒绝 `owner//repo`、大小写不敏感 `.git/`。
-- workflows：project key 改词法 `path.resolve`（去掉 `\\?\`）、runView 的 history / duration / 未知状态 / token 回退 / 图去重、半写 JSON 保留上次快照、runner 每秒轮询 run 记录（不依赖 TSP 帧）、`restartable` 排除运行中的 workflow / btw、在跑的 workflow 计入任务标签 / 侧栏状态点 / 托盘 / 任务栏进度的“运行中”、设置单复数同步、Web 控制台支持 `~/.pi` 和归档任务。
+- workflows：project key 改词法 `path.resolve`（去掉 `\\?\`）、runView 的 history / duration / 未知状态 / token 回退 / 图去重、半写 JSON 保留上次快照、runner 每秒轮询 run 记录（不依赖 TSP 帧）、`restartable` 排除运行中的 workflow / btw、在跑的 workflow 计入任务标签 / 侧栏状态点 / 托盘 / 任务栏进度的“运行中”、设置单复数同步、Web 控制台支持 `~/.pi` 和归档任务；2026-12-12 审计后补：构造时立即首查、start / exit 不再清空 workflows、stopped / error 不再被磁盘上的 running 记录拉回“运行中”、`restartable` 补进程检查、触发设置的 minActionSignals / 非字符串 model / UTF-16 长度、macOS 控制台改用 `kill(0)` 判活、删掉两条不可达兜底。
 - 服务 / 登录：protocol v2 + rpc_chunk、普通 `success:false` 不杀进程、按目录小连接池、`serviceHasNoModel`、占槽防并发、真实超时杀进程。
 - 启动默认值闸门：omp 就绪后写一次，TSP 起进程前最多等 15s；空 / 纯注释 `config.yml` 不算显式设置；`goal.continuationModes` 追加 `"rpc"`；写完发 `ompConfigChanged`。
 - 代理：只给 omp_manager / fetch_models / updater，不再注入 omp 子进程。

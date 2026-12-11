@@ -2802,6 +2802,7 @@ dependencies = [
  "dirs 6.0.0",
  "include_dir",
  "indexmap 2.14.2",
+ "libc",
  "log",
  "open",
  "parking_lot",

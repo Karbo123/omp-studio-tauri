@@ -574,7 +574,10 @@ static TASKBAR_RUNNING: AtomicBool = AtomicBool::new(false);
 fn task_running_for_taskbar(task: &Value) -> bool {
     let status = task.get("status").and_then(Value::as_str);
     status == Some("running")
-        || (status != Some("needs_you") && crate::features::workflows::has_running_workflow(task))
+        || (status != Some("needs_you")
+            && status != Some("stopped")
+            && status != Some("error")
+            && crate::features::workflows::has_running_workflow(task))
 }
 
 fn refresh_taskbar(app: &AppHandle) {

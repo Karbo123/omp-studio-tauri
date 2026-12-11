@@ -76,6 +76,12 @@
 | session | 进程退出就收尾，pty / 通道里的尾帧可能被丢 | 监视线程报退出后等读线程 EOF（上限 1s）再交付最后一帧；新增 `ExitDrain` 单测 |
 | lib | 最小化 / 还原不重推隐藏批次 | `Resized` / `Focused(true)` 调 `feed.sync_hidden()` |
 | IPC | taskId / projectId 无上限、title / apiKey 允许空、blobId 不校验 64 位十六进制、TSP 事件无白名单、按键无上限、Tavily 按字节、createTask 不校验 model / thinking | `commands/mod.rs` + `arg.rs` 按 `validate.ts` 补形状校验；新增单测 |
+| workflow | `start()` / `handle_exit()` 清空 `TaskState.workflows`，参考版从不重置 → 重启 / 退出后至少 1s 所有外壳显示“没有任务在运行” | 去掉两处清空；watch 线程构造时先查一次（参考版 `ready = poll()`） |
+| workflow | 进程退出后磁盘上残留的 `running` 记录继续把托盘 / 任务栏 / 侧栏点 / 关标签算成运行中 | `task_running_for_shell`、`task_running_for_taskbar`、`dotKind`、`isBusy` 对 `stopped` / `error` 排除 workflow 忙态 |
+| workflow | 项目只写 `heuristicTrigger.minActionSignals` 被忽略；非字符串 `semanticTrigger.model` 把全局模型打成 null；字数按 UTF-8 字节 | 块存在性看两个键；model 只认 null / string；长度按 UTF-16；新增三组单测 |
+| workflow | macOS 上 `/proc` 判活恒假，Web 控制台永远不出现 | Unix 改用 `kill(pid, 0)`，EPERM 算活 |
+| workflow | 通用分发器里 `workflowsAvailable` / `getWorkflowWebConsole` 两条不可达兜底 | 删除 |
+| workflow | `restartable` 缺参考版的 `session !== null` 合取 | 补 `has_process()` |
 
 仍未对齐（P1，后续按此清单做）：
 
@@ -84,6 +90,7 @@
 - `EditorClaim::drop` 不重新跑 `sync_editor_prefill`：占用期间 omp 预填的文字可能留到下一帧。
 - `resolve_model`：没有 `shown_name_matches` 校验、目录缺模型时没有占位显示、`/model` 切换后不持久化。
 - 少数校验器用 `str::len()` / `chars()` 代替 UTF-16 计数；`sendTspKeys` 上限是 1e6 字符。错误边界与 Electron 差少量字符。
+- 工作流 watch 的跨任务缓存 `RUN_FILES` / `SESSIONS` 到上限时整体 clear（参考版是每个 runner 自己的 Map）：只多读几次文件，不影响正确性，后续改 LRU；Web 控制台 pid 只认整数（参考版 `Number.isInteger` 同样拒绝浮点）。
 - 夹具回放缺口：Rust 只回放 14 个 `fixtures/tsp/*.jsonl`（btw、compact、context-report、goal、picker、switch-compact 等）；参考版 document / parser / composer / facts 还回放 task、approval、ask、queue、image-attach、composer-modes 等 19 个。逐帧行为已核对但没有对应回归测试，后续按审计输出补。
 
 已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。

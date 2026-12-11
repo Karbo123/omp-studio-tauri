@@ -70,5 +70,8 @@ windows = { version = "0.101", features = [
   "Win32_Globalization",
 ] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 custom-protocol = ["tauri/custom-protocol"]

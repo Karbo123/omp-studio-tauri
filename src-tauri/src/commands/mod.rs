@@ -729,8 +729,6 @@ pub fn dispatch(
         }
 
         "listModels" | "listRunnerModels" | "listTerminalShells" => Ok(serde_json::json!([])),
-        "workflowsAvailable" => Ok(serde_json::json!(false)),
-        "getWorkflowWebConsole" => Ok(Value::Null),
         "getLastCommit" => Ok(Value::Null),
         "getDraftGit" => Ok(Value::Null),
         "getWorktreeSetupScript" => Ok(Value::Null),

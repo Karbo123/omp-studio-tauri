@@ -245,9 +245,16 @@ fn process_alive(pid: i64) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 fn process_alive(pid: i64) -> bool {
-    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
+    // 参考版 `process.kill(pid, 0)`：0 = 活着；EPERM = 进程在但没权限（也算活着）。
+    if pid <= 0 {
+        return false;
+    }
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 fn web_console(state: &AppState, task: &Value) -> Result<Value, String> {
@@ -299,6 +306,8 @@ fn web_console(state: &AppState, task: &Value) -> Result<Value, String> {
 #[derive(Default, Clone)]
 struct HeuristicBlock {
     min_chars: Option<u64>,
+    /// 项目文件只写了 minActionSignals 时也算"写了这个块"（合并时整块盖掉全局）；值本身不回给界面。
+    has_action_signals: bool,
 }
 
 #[derive(Default, Clone)]
@@ -369,21 +378,28 @@ fn normalize_file(raw: Option<&Value>) -> TriggerFile {
         let mut block = HeuristicBlock::default();
         block.min_chars =
             finite(heuristic.get("minChars")).map(|value| value.floor().clamp(1.0, 2000.0) as u64);
-        if block.min_chars.is_some() {
+        // 参考版 clamp 到 1..10 后保留；它不影响返回值，只在合并时决定这个块算不算写过。
+        block.has_action_signals = finite(heuristic.get("minActionSignals")).is_some();
+        if block.min_chars.is_some() || block.has_action_signals {
             out.heuristic = Some(block);
         }
     }
     if let Some(semantic) = record.get("semanticTrigger").and_then(Value::as_object) {
         let mut block = SemanticBlock::default();
         if let Some(model) = semantic.get("model") {
-            block.model = Some(if model.is_null() {
-                None
-            } else {
-                model
-                    .as_str()
-                    .map(|text| text.trim().to_string())
-                    .filter(|text| !text.is_empty())
-            });
+            // 参考版只认 null / string；其它类型当没写，让全局的 model 漏下来。
+            match model {
+                Value::Null => block.model = Some(None),
+                Value::String(text) => {
+                    let text = text.trim();
+                    block.model = Some(if text.is_empty() {
+                        None
+                    } else {
+                        Some(text.to_string())
+                    });
+                }
+                _ => {}
+            }
         }
         block.threshold = finite(semantic.get("threshold")).map(|value| value.clamp(0.1, 0.95));
         if block.model.is_some() || block.threshold.is_some() {
@@ -483,7 +499,7 @@ fn validate_patch(value: &Value) -> Result<Value, String> {
             if word.is_empty() {
                 return Err("a trigger word is empty".into());
             }
-            if word.len() > 64 {
+            if word.encode_utf16().count() > 64 {
                 return Err("a trigger word is too long".into());
             }
         }
@@ -496,7 +512,7 @@ fn validate_patch(value: &Value) -> Result<Value, String> {
             let text = model
                 .as_str()
                 .ok_or_else(|| "semanticModel must be a string or null".to_string())?;
-            if text.len() > 500 {
+            if text.encode_utf16().count() > 500 {
                 return Err("semanticModel is too long".into());
             }
             patch.insert("semanticModel".into(), json!(text));
@@ -616,10 +632,11 @@ pub fn has_running_workflow(task: &Value) -> bool {
 /// 托盘 / 任务栏口径：omp 在跑（running / starting），或有 workflow 在跑。
 /// 等用户确认（needs_you）由调用方先判成等待，不在这里排除。
 pub fn task_running_for_shell(task: &Value) -> bool {
-    matches!(
-        task.get("status").and_then(Value::as_str),
-        Some("running") | Some("starting")
-    ) || has_running_workflow(task)
+    let status = task.get("status").and_then(Value::as_str);
+    matches!(status, Some("running") | Some("starting"))
+        // 进程已经退出（stopped / error）时，磁盘上残留的 running 记录不再算数：
+        // 参考版的托盘 / 任务栏本来不看 workflows，这道门是加宽之后才需要的。
+        || (status != Some("stopped") && status != Some("error") && has_running_workflow(task))
 }
 
 #[cfg(test)]
@@ -644,6 +661,18 @@ mod tests {
             "status": "needs_you",
             "workflows": [{ "status": "running" }]
         })));
+    }
+
+    #[test]
+    fn terminal_tasks_ignore_stale_running_workflows() {
+        for status in ["stopped", "error"] {
+            let task = json!({
+                "status": status,
+                "workflows": [{ "status": "running" }]
+            });
+            assert!(has_running_workflow(&task), "{status}");
+            assert!(!task_running_for_shell(&task), "{status}");
+        }
     }
 
     #[test]
@@ -1654,5 +1683,29 @@ mod run_tests {
         assert_eq!(merged["semanticThreshold"], 0.5);
         assert_eq!(merged["enabled"], false);
         assert_eq!(merged["mode"], "hybrid");
+    }
+
+    #[test]
+    fn project_heuristic_block_with_only_action_signals_shadows_the_global_min_chars() {
+        let global = normalize_file(Some(&json!({"heuristicTrigger": {"minChars": 123}})));
+        let project = normalize_file(Some(&json!({"heuristicTrigger": {"minActionSignals": 5}})));
+        let merged = merge(global, project);
+        assert_eq!(merged["heuristicMinChars"], DEFAULT_HEURISTIC_MIN_CHARS);
+    }
+
+    #[test]
+    fn non_string_project_semantic_model_keeps_the_global_one() {
+        let global = normalize_file(Some(&json!({"semanticTrigger": {"model": "m"}})));
+        let project = normalize_file(Some(&json!({"semanticTrigger": {"model": 3}})));
+        let merged = merge(global, project);
+        assert_eq!(merged["semanticModel"], "m");
+    }
+
+    #[test]
+    fn trigger_settings_length_uses_utf16_units() {
+        assert!(validate_patch(&json!({"words": ["字".repeat(64)]})).is_ok());
+        assert!(validate_patch(&json!({"words": ["字".repeat(65)]})).is_err());
+        assert!(validate_patch(&json!({"semanticModel": "模".repeat(500)})).is_ok());
+        assert!(validate_patch(&json!({"semanticModel": "模".repeat(501)})).is_err());
     }
 }

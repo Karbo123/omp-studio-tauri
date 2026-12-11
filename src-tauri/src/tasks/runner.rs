@@ -630,15 +630,24 @@ impl TspRunner {
             let weak = Arc::downgrade(&runner);
             if let Err(error) = std::thread::Builder::new()
                 .name("workflow-watch".to_string())
-                .spawn(move || loop {
-                    std::thread::sleep(Duration::from_secs(1));
-                    let Some(runner) = weak.upgrade() else {
-                        break;
-                    };
-                    if runner.disposed.load(Ordering::SeqCst) {
-                        break;
+                .spawn(move || {
+                    // 参考版 WorkflowWatch 构造时先 poll 一次（`ready`）：恢复 / 重启的任务
+                    // 不用等第一个 1s 才看到 run。
+                    if let Some(runner) = weak.upgrade() {
+                        if !runner.disposed.load(Ordering::SeqCst) {
+                            runner.sync_workflows();
+                        }
                     }
-                    runner.sync_workflows();
+                    loop {
+                        std::thread::sleep(Duration::from_secs(1));
+                        let Some(runner) = weak.upgrade() else {
+                            break;
+                        };
+                        if runner.disposed.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        runner.sync_workflows();
+                    }
                 })
             {
                 log::warn!("starting the workflow watcher failed: {error}");
@@ -730,6 +739,8 @@ impl TspRunner {
             && !self.revival.active()
             && !btw_running(&self.btw_records.lock())
             && !workflows_running
+            // 参考版条件末尾还有 `session !== null`；这里用 has_process() 表达。
+            && self.has_process()
     }
 
     pub fn state_json(&self) -> Value {
@@ -1083,7 +1094,6 @@ impl TspRunner {
         // 新进程的 7501 从头累积；握手前就可能到（omp 一启动就发 `state=idle`），所以在起进程之前清。
         *self.composer_facts.lock() = crate::tsp::facts::ComposerFacts::default();
         self.todo_phases.lock().clear();
-        self.workflows.lock().clear();
         *self.workflow_read_at.lock() = None;
         *self.last_nodes.lock() = TspStatusInfo::default();
         *self.signal.lock() = RunSignal::default();
@@ -1634,7 +1644,6 @@ impl TspRunner {
         self.workspace_dirs.lock().clear();
         *self.composer_facts.lock() = crate::tsp::facts::ComposerFacts::default();
         self.todo_phases.lock().clear();
-        self.workflows.lock().clear();
         *self.workflow_read_at.lock() = None;
         *self.last_nodes.lock() = TspStatusInfo::default();
         *self.signal.lock() = RunSignal::default();

@@ -456,7 +456,7 @@ export function dotKind(task: TaskState): DotKind {
   if (
     task.status === "running" ||
     task.status === "starting" ||
-    hasRunningWorkflow(task.workflows)
+    (task.status !== "stopped" && hasRunningWorkflow(task.workflows))
   )
     return "running";
   if (task.unread && task.lastTurn?.status === "completed") return "unread";

@@ -72,7 +72,10 @@ function isBusy(id: TaskId): boolean {
   return (
     task?.status === "running" ||
     task?.status === "needs_you" ||
-    hasRunningWorkflow(task?.workflows)
+    (task !== null &&
+      task.status !== "stopped" &&
+      task.status !== "error" &&
+      hasRunningWorkflow(task.workflows))
   );
 }
 
