@@ -13,6 +13,7 @@ mod omp;
 mod paths;
 mod pet;
 mod previews;
+mod service;
 mod settings;
 mod shell_state;
 mod window_state;
@@ -108,6 +109,7 @@ pub fn run() {
                             if let Some(pool) = state.pool.get() {
                                 pool.shutdown();
                             }
+                            state.service.close();
                             state.settings.flush(Duration::from_secs(2));
                         }
                         app.exit(0);
@@ -178,6 +180,7 @@ pub fn run() {
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 if let Some(state) = app.try_state::<AppState>() {
                     state.shutting_down.store(true, Ordering::SeqCst);
+                    state.service.close();
                     state.settings.flush(Duration::from_secs(2));
                 }
             }

@@ -32,6 +32,8 @@ pub struct AppState {
     /// 正在退出：新的任务进程不再启动（和 Electron 版的 assertCanStart 一致）。
     pub shutting_down: Arc<std::sync::atomic::AtomicBool>,
     pub pool: OnceLock<Arc<crate::tasks::pool::TaskPool>>,
+    /// omp 服务进程（按需启动，请求串行）。
+    pub service: crate::service::ServiceClient,
 }
 
 impl AppState {
@@ -58,6 +60,7 @@ impl AppState {
             is_packaged,
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pool: OnceLock::new(),
+            service: crate::service::ServiceClient::new(),
         }
     }
 

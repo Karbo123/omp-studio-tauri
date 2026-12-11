@@ -1,0 +1,287 @@
+// omp 服务进程（`omp --mode rpc-ui --no-session`）：登录 provider、账号、斜杠命令这类不属于任何任务的请求。
+// 一个连接按需启动，请求串行；进程退出后下次请求重开。扩展 UI 请求统一回 cancelled（登录 UI 还没接）。
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use serde_json::{Map, Value};
+
+use crate::features::omp_config::omp_ready;
+use crate::state::AppState;
+
+const READY_TIMEOUT: Duration = Duration::from_secs(20);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+const PROMPT_TIMEOUT: Duration = Duration::from_secs(180);
+const STDERR_TAIL: usize = 16 * 1024;
+const PLACEHOLDER_MODEL: &str = "anthropic/claude-sonnet-4-5";
+
+pub struct ServiceClient {
+    connection: Mutex<Option<ServiceConnection>>,
+}
+
+impl ServiceClient {
+    pub fn new() -> Self {
+        Self {
+            connection: Mutex::new(None),
+        }
+    }
+
+    pub fn request(&self, state: &AppState, command: &str, params: Value) -> Result<Value, String> {
+        self.request_with_frames(state, command, params, REQUEST_TIMEOUT)
+            .map(|(data, _)| data)
+    }
+
+    /// 发送命令并收集应答之前的其它帧（`command_output` / `notice` 等，runBuiltin 用）。
+    pub fn request_with_frames(
+        &self,
+        state: &AppState,
+        command: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<(Value, Vec<Value>), String> {
+        let mut guard = self.connection.lock();
+        if guard.is_none() {
+            *guard = Some(ServiceConnection::spawn(state)?);
+        }
+        let result = guard
+            .as_mut()
+            .expect("service connection")
+            .request(command, params, timeout);
+        if result.is_err() {
+            // 连接坏了（超时 / 进程退出）：丢掉，下次请求重开。
+            *guard = None;
+        }
+        result
+    }
+
+    pub fn close(&self) {
+        *self.connection.lock() = None;
+    }
+}
+
+struct ServiceConnection {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Receiver<Result<String, String>>,
+    stderr: Arc<Mutex<String>>,
+    next_id: u64,
+}
+
+impl Drop for ServiceConnection {
+    fn drop(&mut self) {
+        kill_tree(&mut self.child);
+    }
+}
+
+fn service_dir(state: &AppState) -> Result<PathBuf, String> {
+    let dir = state.paths.user_data.join("service");
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    Ok(dir)
+}
+
+impl ServiceConnection {
+    fn spawn(state: &AppState) -> Result<Self, String> {
+        let ready = omp_ready(state)?;
+        let cwd = service_dir(state)?;
+        match Self::try_spawn(&ready.path, &cwd, None) {
+            Ok(connection) => Ok(connection),
+            Err((error, stderr)) => {
+                let no_model = stderr.contains("No default model selected") || stderr.contains("No models available");
+                if no_model {
+                    Self::try_spawn(&ready.path, &cwd, Some(PLACEHOLDER_MODEL))
+                        .map_err(|(error, _)| error)
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    fn try_spawn(path: &str, cwd: &PathBuf, model: Option<&str>) -> Result<Self, (String, String)> {
+        let mut command = Command::new(path);
+        command
+            .args(["--mode", "rpc-ui", "--no-session"])
+            .current_dir(cwd)
+            .env("NO_COLOR", "1")
+            .env("FORCE_COLOR", "0")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(model) = model {
+            command.args(["--model", model]);
+        }
+        let mut child = command.spawn().map_err(|error| (error.to_string(), String::new()))?;
+        let stdin = child.stdin.take().ok_or_else(|| ("omp has no stdin".to_string(), String::new()))?;
+        let stdout = child.stdout.take().ok_or_else(|| ("omp has no stdout".to_string(), String::new()))?;
+        let stderr_pipe = child.stderr.take().ok_or_else(|| ("omp has no stderr".to_string(), String::new()))?;
+        let stderr = Arc::new(Mutex::new(String::new()));
+        {
+            let stderr = Arc::clone(&stderr);
+            thread::spawn(move || {
+                let mut reader = BufReader::new(stderr_pipe);
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let mut tail = stderr.lock();
+                    tail.push_str(&line);
+                    if tail.len() > STDERR_TAIL {
+                        let cut = tail.len() - STDERR_TAIL;
+                        let boundary = tail[cut..].char_indices().next().map(|(index, _)| cut + index).unwrap_or(cut);
+                        tail.drain(..boundary);
+                    }
+                    line.clear();
+                }
+            });
+        }
+        let (tx, lines) = mpsc::channel();
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) => {
+                        let _ = tx.send(Err("omp exited".into()));
+                        break;
+                    }
+                    Ok(_) => {
+                        if tx.send(Ok(line.trim_end().to_string())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Err(error.to_string()));
+                        break;
+                    }
+                }
+            }
+        });
+        let mut connection = Self {
+            child,
+            stdin,
+            lines,
+            stderr,
+            next_id: 1,
+        };
+        connection.wait_ready().map_err(|error| (error, connection.stderr_text()))?;
+        Ok(connection)
+    }
+
+    fn stderr_text(&self) -> String {
+        self.stderr.lock().clone()
+    }
+
+    fn wait_ready(&mut self) -> Result<(), String> {
+        let deadline = Instant::now() + READY_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("omp did not become ready".into());
+            }
+            match self.lines.recv_timeout(remaining) {
+                Ok(Ok(line)) => {
+                    let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    if value.get("type").and_then(Value::as_str) == Some("ready") {
+                        return Ok(());
+                    }
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(RecvTimeoutError::Timeout) => return Err("omp did not become ready".into()),
+                Err(RecvTimeoutError::Disconnected) => return Err("omp exited before it was ready".into()),
+            }
+        }
+    }
+
+    fn request(&mut self, command: &str, params: Value, timeout: Duration) -> Result<(Value, Vec<Value>), String> {
+        let id = format!("req-{}", self.next_id);
+        self.next_id += 1;
+        let mut frame = match params {
+            Value::Null => Map::new(),
+            Value::Object(map) => map,
+            _ => return Err("RPC params must be an object".into()),
+        };
+        frame.insert("id".into(), Value::String(id.clone()));
+        frame.insert("type".into(), Value::String(command.to_string()));
+        let line = serde_json::to_string(&Value::Object(frame)).map_err(|error| error.to_string())?;
+        self.stdin
+            .write_all(line.as_bytes())
+            .and_then(|_| self.stdin.write_all(b"\n"))
+            .and_then(|_| self.stdin.flush())
+            .map_err(|error| error.to_string())?;
+        let deadline = Instant::now() + timeout;
+        let mut frames = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(format!("omp did not answer {command} in time"));
+            }
+            let line = match self.lines.recv_timeout(remaining) {
+                Ok(Ok(line)) => line,
+                Ok(Err(error)) => return Err(format!("{error}: {}", self.stderr_text())),
+                Err(RecvTimeoutError::Timeout) => return Err(format!("omp did not answer {command} in time")),
+                Err(RecvTimeoutError::Disconnected) => return Err("omp exited".into()),
+            };
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            match value.get("type").and_then(Value::as_str).unwrap_or_default() {
+                "response" => {
+                    let response_id = value.get("id").and_then(Value::as_str).unwrap_or_default();
+                    if response_id != id {
+                        frames.push(value);
+                        continue;
+                    }
+                    if value.get("success").and_then(Value::as_bool).unwrap_or(false) {
+                        return Ok((value.get("data").cloned().unwrap_or(Value::Null), frames));
+                    }
+                    return Err(value
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("omp command failed")
+                        .to_string());
+                }
+                "extension_ui_request" => {
+                    let input_id = value.get("id").and_then(Value::as_str).unwrap_or_default();
+                    if !input_id.is_empty() {
+                        let reply = serde_json::json!({
+                            "type": "extension_ui_response",
+                            "id": input_id,
+                            "cancelled": true,
+                        });
+                        let _ = self
+                            .stdin
+                            .write_all(serde_json::to_string(&reply).unwrap_or_default().as_bytes())
+                            .and_then(|_| self.stdin.write_all(b"\n"))
+                            .and_then(|_| self.stdin.flush());
+                    }
+                    frames.push(value);
+                }
+                _ => frames.push(value),
+            }
+        }
+    }
+}
+
+fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let pid = child.id().to_string();
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid, "/T", "/F"])
+            .creation_flags(0x0800_0000)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub fn prompt_timeout() -> Duration {
+    PROMPT_TIMEOUT
+}

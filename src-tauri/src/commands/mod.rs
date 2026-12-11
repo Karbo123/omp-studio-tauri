@@ -1,6 +1,6 @@
 // IPC 调度：渲染进程按 `studio:<name>` 调用的全部函数在这里按名字分发。
 // 参数一律是 unknown 值数组，各命令自己校验后再用（和 Electron 版 register.ts 的约定一致）。
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, State};
 
 use crate::events;
@@ -268,10 +268,37 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.read_tsp_context_detail(&task_id)
         }
-        "runBuiltin" => Err("runBuiltin is not implemented yet (omp service RPC is not ported)".into()),
+        "runBuiltin" => Err("runBuiltin is not implemented yet".into()),
+        "listLoginProviders" => {
+            let data = state.service.request(state, "get_login_providers", Value::Null)?;
+            Ok(data.get("providers").cloned().unwrap_or_else(|| json!([])))
+        }
+        "listAccounts" => {
+            let provider_id = arg::string(&at(args, 0), "providerId")?;
+            let data = state
+                .service
+                .request(state, "get_logout_accounts", json!({ "providerId": provider_id }))?;
+            Ok(data.get("accounts").cloned().unwrap_or_else(|| json!([])))
+        }
+        "logout" => {
+            let provider_id = arg::string(&at(args, 0), "providerId")?;
+            let credential_id = at(args, 1).as_i64().ok_or_else(|| "credentialId must be an integer".to_string())?;
+            let data = state.service.request(
+                state,
+                "logout",
+                json!({ "providerId": provider_id, "credentialId": credential_id }),
+            )?;
+            Ok(data.get("signOutError").cloned().unwrap_or(Value::Null))
+        }
+        "apiKeyEnvSources" => api_key_env_sources(state),
+        "saveApiKey" => save_api_key(state, &at(args, 0), &at(args, 1)),
+        "tavilyBackupKeyCount" => Ok(json!(0)),
+        "listSlashCommands" => {
+            let data = state.service.request(state, "get_available_commands", Value::Null)?;
+            Ok(data.get("commands").cloned().unwrap_or_else(|| json!([])))
+        }
 
-        "listModels" | "listRunnerModels" | "listLoginProviders" | "listAccounts"
-        | "listSlashCommands" | "listTerminalShells" => Ok(serde_json::json!([])),
+        "listModels" | "listRunnerModels" | "listTerminalShells" => Ok(serde_json::json!([])),
         "listSessions" => Ok(serde_json::json!([])),
         "getTspSessionExtras" => Ok(serde_json::json!({ "turns": [] })),
         "getTspFigureSources" => Ok(Value::Null),
@@ -328,3 +355,125 @@ pub async fn studio_drop_paths(state: State<'_, AppState>, paths: Vec<String>) -
     Ok(std::path::Path::new(first).is_dir())
 }
 
+
+// 设置页能填 API key 的内置 provider -> omp 认的环境变量（和 Electron 版 shared/provider-keys.ts 同表）。
+static KEY_ENV_TABLE: &[(&str, &[&str])] = &[
+    ("anthropic", &["ANTHROPIC_API_KEY"]),
+    ("openai", &["OPENAI_API_KEY"]),
+    ("google", &["GEMINI_API_KEY"]),
+    ("groq", &["GROQ_API_KEY"]),
+    ("cerebras", &["CEREBRAS_API_KEY"]),
+    ("fireworks", &["FIREWORKS_API_KEY"]),
+    ("together", &["TOGETHER_API_KEY"]),
+    ("huggingface", &["HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"]),
+    ("synthetic", &["SYNTHETIC_API_KEY"]),
+    ("nvidia", &["NVIDIA_API_KEY"]),
+    ("nanogpt", &["NANO_GPT_API_KEY"]),
+    ("novita", &["NOVITA_API_KEY"]),
+    ("venice", &["VENICE_API_KEY"]),
+    ("litellm", &["LITELLM_API_KEY"]),
+    ("xiaomi", &["XIAOMI_API_KEY"]),
+    ("moonshot", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]),
+    ("stepfun", &["STEPFUN_API_KEY"]),
+    ("xai", &["XAI_API_KEY"]),
+    ("openrouter", &["OPENROUTER_API_KEY"]),
+    ("mistral", &["MISTRAL_API_KEY"]),
+    ("zai", &["ZAI_API_KEY"]),
+    ("zhipu-coding-plan", &["ZHIPU_API_KEY"]),
+    ("minimax", &["MINIMAX_API_KEY"]),
+    ("minimax-code", &["MINIMAX_CODE_API_KEY"]),
+    ("minimax-code-cn", &["MINIMAX_CODE_CN_API_KEY"]),
+    ("opencode-go", &["OPENCODE_API_KEY"]),
+    ("opencode-zen", &["OPENCODE_API_KEY"]),
+    ("qianfan", &["QIANFAN_API_KEY"]),
+    ("qwen-portal", &["QWEN_PORTAL_API_KEY"]),
+    ("zenmux", &["ZENMUX_API_KEY"]),
+    ("vercel-ai-gateway", &["AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"]),
+    ("deepinfra", &["DEEPINFRA_API_KEY"]),
+    ("deepseek", &["DEEPSEEK_API_KEY"]),
+    ("siliconflow", &["SILICONFLOW_API_KEY"]),
+    ("siliconflow-cn", &["SILICONFLOW_CN_API_KEY"]),
+    ("kilo", &["KILO_API_KEY"]),
+    ("ollama-cloud", &["OLLAMA_CLOUD_API_KEY"]),
+    ("cline-pass", &["CLINE_API_KEY"]),
+    ("baseten", &["BASETEN_API_KEY"]),
+    ("sambanova", &["SAMBANOVA_API_KEY"]),
+    ("alibaba-coding-plan", &["ALIBABA_CODING_PLAN_API_KEY"]),
+    ("alibaba-token-plan", &["ALIBABA_TOKEN_PLAN_API_KEY"]),
+    ("tavily", &["TAVILY_API_KEY"]),
+    ("exa", &["EXA_API_KEY"]),
+    ("kagi", &["KAGI_API_KEY"]),
+    ("parallel", &["PARALLEL_API_KEY"]),
+];
+
+fn api_key_env_sources(state: &AppState) -> Result<Value, String> {
+    use crate::features::omp_config::env_file::{env_source, read_env_text};
+    let text = read_env_text(&crate::features::omp_config::agent_dir(state))?;
+    let mut result = serde_json::Map::new();
+    for (provider, names) in KEY_ENV_TABLE {
+        let chosen = names
+            .iter()
+            .find(|name| env_source(text.as_deref(), name) != "missing")
+            .copied()
+            .unwrap_or(names[0]);
+        result.insert(
+            (*provider).to_string(),
+            json!({ "name": chosen, "source": env_source(text.as_deref(), chosen) }),
+        );
+    }
+    Ok(Value::Object(result))
+}
+
+fn save_api_key(state: &AppState, provider_id: &Value, key: &Value) -> Result<Value, String> {
+    use crate::features::omp_config::env_file::{env_file_path, env_source, read_env_text, set_env_line};
+    let provider = arg::string(provider_id, "providerId")?;
+    let key = key
+        .as_str()
+        .ok_or_else(|| "key must be a string".to_string())?
+        .trim()
+        .to_string();
+    if key.is_empty() {
+        return Err("the API key is empty".into());
+    }
+    if key.chars().any(|ch| ch.is_control()) {
+        return Err("the API key contains control characters (such as a line break or NUL); paste it again".into());
+    }
+    let Some((_, names)) = KEY_ENV_TABLE.iter().find(|(id, _)| *id == provider) else {
+        return Err(format!("provider {provider} does not take an API key"));
+    };
+    let agent_dir = crate::features::omp_config::agent_dir(state);
+    let text = read_env_text(&agent_dir)?;
+    let in_env_file = names
+        .iter()
+        .find(|name| env_source(text.as_deref(), name) == "env-file");
+    if let Some(name) = in_env_file {
+        let next = set_env_line(text.as_deref(), name, &key)
+            .map_err(|_| "the .env line is malformed; edit it by hand".to_string())?;
+        std::fs::write(env_file_path(&agent_dir), next).map_err(|error| error.to_string())?;
+        return Ok(Value::Null);
+    }
+    let ready = crate::features::omp_config::omp_ready(state)?;
+    let cwd = state.paths.user_data.join("service");
+    std::fs::create_dir_all(&cwd).map_err(|error| error.to_string())?;
+    let input = serde_json::to_vec(&json!({
+        "version": 1,
+        "credentials": [{ "provider": provider, "credential": { "type": "api_key", "key": key } }],
+    }))
+    .map_err(|error| error.to_string())?;
+    let mut spec = crate::process::CommandSpec::new(&ready.path, vec!["auth".into(), "import".into(), "-".into()]);
+    let cwd_text = cwd.to_string_lossy().into_owned();
+    spec.cwd = Some(&cwd_text);
+    spec.env = crate::features::omp_config::standard_env();
+    spec.input = Some(input);
+    spec.timeout = std::time::Duration::from_secs(30);
+    let output = crate::process::run(spec)?;
+    if output.code != 0 {
+        let tail = crate::features::omp_config::stderr_tail(&output.stderr_text());
+        return Err(format!(
+            "omp auth import exited with code {}{}",
+            output.code,
+            if tail.is_empty() { String::new() } else { format!(": {tail}") }
+        ));
+    }
+    Ok(Value::Null)
+}

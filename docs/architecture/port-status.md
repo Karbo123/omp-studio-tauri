@@ -16,6 +16,7 @@
 | 无边框窗口、三键、拖拽区、窗口位置记忆、托盘 | `src-tauri/src/window_state.rs`、`src/renderer/src/app/WindowControls.tsx`、`src-tauri/src/lib.rs` | 界面里最大化和还原过；关闭隐藏到托盘 |
 | 模型目录和默认模型 | `src-tauri/src/features/omp_config/fetch_models.rs` | `omp models --json` 36 个模型；默认选 DeepSeek V4.1 Flash |
 | 任务级命令（切模型、思考强度、快慢模式、压缩、排队、斜杠命令、/context） | `src-tauri/src/tsp/commands.rs`、`src-tauri/src/tasks/runner.rs` | 33 个新单测；真实 omp 命令路径已接 |
+| omp 服务进程：provider 列表、账号、退出、斜杠命令、API key | `src-tauri/src/service.rs`、`src-tauri/src/commands/mod.rs` | 真实 `omp --mode rpc-ui` 握手和 `get_login_providers` 应答验证过 |
 | 导出 HTML、在文件夹中显示 | `src-tauri/src/features/export.rs` | 2 个单测；`omp --export` 真实导出过一份会话 |
 | 会话删除和标签 | `src-tauri/src/features/history/mutations.rs` | 7 个临时目录单测（回收站、标签追加、半行拒绝） |
 | 宠物窗口和 `window.pet` | `src-tauri/src/pet.rs`、`src/bridge/pet.ts` | 13 个单测；release 里宠物页加载、改名和摸一摸成功 |
@@ -26,18 +27,18 @@
 按用户可见程度排：
 
 1. **会话变更**：`forkTask` / `forkSession`、`branchTask` 还没移植（需要任务池的 `forkFrom` 和 omp `/tree` 驱动）；`deleteSession`、`labelTreeEntry`、`setShowPreCompactionHistory` 已实现。
-2. **登录和客户端账号**：`login`、账号切换、OAuth 扩展（`src/main/client-accounts`）整块。
+2. **登录和客户端账号**：provider 列表、账号列表、退出、API key 已接；OAuth `startLogin` / 终端登录 / MCP reauth / Tavily 备用 key 还没接。
 3. **内置浏览器面板**：CDP、browser manager、页面预览（`src/main/browser`）。
 4. **自动更新**：`getUpdateState` / `checkForUpdate` / `installUpdate`。
 5. **分享**：`getShareSettings` / `shareTask` 明确返回“不支持”，不伪造上传。
 6. **会话请求记录**：`getTaskSessionTrace` 的 `stats.db` 读取（没有 SQLite 依赖），现在返回空请求表。
-6. **路径链接图标**：`getPathIcon` 返回 null（Tauri 没有 Electron 的 `app.getFileIcon`），界面用内置图标。
-7. **runBuiltin / goal**：`runBuiltin` 需要 omp 服务进程 RPC；goal 模式返回空。会话开关（`/skillful` 等）已按状态 toast 更新 `TaskState.sessionToggles`。
-8. **omp 服务进程 RPC**：默认模型用 `omp models --json` + DeepSeek 回退，不是 omp 服务进程 `get_state`；模型目录的实时重载没有 `defaultModel` / `ompConfigChanged` 的完整推送。
-9. **macOS / Linux**：当前只在 Windows 上编译和冒烟；平台分支代码已按条件编译保留，但没有在真机验证。
+7. **路径链接图标**：`getPathIcon` 返回 null（Tauri 没有 Electron 的 `app.getFileIcon`），界面用内置图标。
+8. **runBuiltin / goal**：`runBuiltin` 需要 omp 服务进程 RPC 的 `prompt` 收集 `command_output`；goal 模式返回空。会话开关（`/skillful` 等）已按状态 toast 更新 `TaskState.sessionToggles`。
+9. **omp 服务进程 RPC 的登录流程**：已接 provider / 账号 / 退出 / 斜杠命令 / API key；OAuth 的扩展 UI（`open_url`、`input`、`cancel`）和默认模型 `get_state` 还没接。
+10. **macOS / Linux**：当前只在 Windows 上编译和冒烟；平台分支代码已按条件编译保留，但没有在真机验证。
 
 ## 测试和成本
 
 - 默认模型选 `local/deepseek-v4.1-flash`，任何真实 omp 冒烟都只发 DeepSeek 的小请求；不要用别的模型跑长文本。
-- `cargo test --lib`：257 个测试；`npm run typecheck`、`npm run build` 通过。
+- `cargo test --lib`：256 个测试；`npm run typecheck`、`npm run build` 通过。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。
