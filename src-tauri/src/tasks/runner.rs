@@ -68,6 +68,9 @@ pub struct TspRunner {
     catalog: Mutex<Vec<Value>>,
     default_model: Mutex<Option<Value>>,
     workspace_dirs: Mutex<Vec<String>>,
+    /// 本会话被 /命令改过的开关值（null = 没动过，界面用配置默认值补）。
+    session_toggles: Mutex<Value>,
+    seen_toasts: Mutex<Vec<String>>,
     /// 刚在选择器里选的模型：目录里有重名的显示名时以它为准。
     chosen_key: Mutex<Option<(String, String)>>,
     /// 切思考强度时实际转过一圈看到的档位（`provider/model-id` → 档位）。
@@ -184,6 +187,15 @@ impl TspRunner {
             catalog: Mutex::new(Vec::new()),
             default_model: Mutex::new(None),
             workspace_dirs: Mutex::new(Vec::new()),
+            session_toggles: Mutex::new(json!({
+                "skillful": Value::Null,
+                "extendedContext": Value::Null,
+                "computer": Value::Null,
+                "advisor": Value::Null,
+                "browser": Value::Null,
+                "prewalk": Value::Null,
+            })),
+            seen_toasts: Mutex::new(Vec::new()),
             chosen_key: Mutex::new(None),
             observed_levels: Mutex::new(HashMap::new()),
             slow_enabled: AtomicBool::new(false),
@@ -286,14 +298,7 @@ impl TspRunner {
             "fastMode": { "enabled": fast, "active": fast },
             "slowMode": { "supported": true, "enabled": self.slow_enabled.load(Ordering::SeqCst), "scope": Value::Null },
             "goal": Value::Null,
-            "sessionToggles": {
-                "skillful": Value::Null,
-                "extendedContext": Value::Null,
-                "computer": Value::Null,
-                "advisor": Value::Null,
-                "browser": Value::Null,
-                "prewalk": Value::Null,
-            },
+            "sessionToggles": self.session_toggles.lock().clone(),
             "workspaceDirs": self.workspace_dirs.lock().clone(),
             "restartable": self.restartable(),
             "loaderText": nodes.loader,
@@ -543,6 +548,15 @@ impl TspRunner {
         // `/slow`、刚选的模型是会话（进程）级的：新进程从记录里的模型和"关"开始。
         *self.chosen_key.lock() = None;
         self.slow_enabled.store(false, Ordering::SeqCst);
+        *self.session_toggles.lock() = json!({
+            "skillful": Value::Null,
+            "extendedContext": Value::Null,
+            "computer": Value::Null,
+            "advisor": Value::Null,
+            "browser": Value::Null,
+            "prewalk": Value::Null,
+        });
+        self.seen_toasts.lock().clear();
 
         let previous_seq = self
             .final_snapshot
@@ -653,8 +667,55 @@ impl TspRunner {
         if changed {
             self.publish();
         }
+        self.sync_session_toggles(doc);
         if self.status() == "idle" && !has_running_work(doc) {
             // 重开按钮的可用状态可能变了。
+        }
+    }
+
+    /// 文档变化时读新出现的状态 toast，合进 sessionToggles；变了才发布。
+    fn sync_session_toggles(&self, doc: &crate::tsp::document::TspDocument) {
+        use crate::tsp::toggles::{fresh_toasts, parse_toggle_toast, ToggleObservation};
+        let current = crate::tsp::composer::status_toast_texts(doc);
+        let fresh = {
+            let mut seen = self.seen_toasts.lock();
+            let fresh = fresh_toasts(&seen, &current);
+            *seen = current;
+            fresh
+        };
+        if fresh.is_empty() {
+            return;
+        }
+        let mut toggles = self.session_toggles.lock();
+        let mut changed = false;
+        for text in fresh {
+            let Some(observation) = parse_toggle_toast(&text) else {
+                continue;
+            };
+            let (name, value) = match observation {
+                ToggleObservation::OnOff { name: "slow", on } => {
+                    if self.slow_enabled.swap(on, Ordering::SeqCst) != on {
+                        changed = true;
+                    }
+                    continue;
+                }
+                ToggleObservation::OnOff { name, on } => (name, Value::Bool(on)),
+                ToggleObservation::Browser(mode) => ("browser", Value::String(mode)),
+                ToggleObservation::Prewalk(message) => ("prewalk", Value::String(message)),
+            };
+            if name == "fast" {
+                continue;
+            }
+            if let Some(slot) = toggles.get_mut(name) {
+                if *slot != value {
+                    *slot = value;
+                    changed = true;
+                }
+            }
+        }
+        drop(toggles);
+        if changed {
+            self.publish();
         }
     }
 
