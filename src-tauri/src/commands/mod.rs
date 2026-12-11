@@ -531,14 +531,26 @@ pub async fn studio_composer_files(
     Ok(rest)
 }
 
-/// 拖进窗口的路径：目录作为项目加入（项目表接入前先返回 false），其余忽略。
+/// 拖进窗口的路径：目录作为项目加入并通知界面，其余忽略。
 #[tauri::command]
-pub async fn studio_drop_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<bool, String> {
-    let _ = state;
+pub async fn studio_drop_paths(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<bool, String> {
     let Some(first) = paths.first() else {
         return Ok(false);
     };
-    Ok(std::path::Path::new(first).is_dir())
+    if !std::path::Path::new(first).is_dir() {
+        return Ok(false);
+    }
+    let project = pool(&state)?.ensure_project(first)?;
+    crate::events::emit(
+        &app,
+        "projectDropped",
+        serde_json::to_value(project).map_err(|error| error.to_string())?,
+    );
+    Ok(true)
 }
 
 
