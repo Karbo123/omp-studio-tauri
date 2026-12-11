@@ -83,6 +83,7 @@
 - `EditorClaim::drop` 不重新跑 `sync_editor_prefill`：占用期间 omp 预填的文字可能留到下一帧。
 - `resolve_model`：没有 `shown_name_matches` 校验、目录缺模型时没有占位显示、`/model` 切换后不持久化。
 - 少数校验器用 `str::len()` / `chars()` 代替 UTF-16 计数；`sendTspKeys` 上限是 1e6 字符。错误边界与 Electron 差少量字符。
+- 夹具回放缺口：Rust 只回放 14 个 `fixtures/tsp/*.jsonl`（btw、compact、context-report、goal、picker、switch-compact 等）；参考版 document / parser / composer / facts 还回放 task、approval、ask、queue、image-attach、composer-modes 等 19 个。逐帧行为已核对但没有对应回归测试，后续按审计输出补。
 
 已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。
 
