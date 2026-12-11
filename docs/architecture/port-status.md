@@ -17,6 +17,7 @@
 | 模型目录和默认模型 | `src-tauri/src/features/omp_config/fetch_models.rs` | `omp models --json` 36 个模型；默认模型来自服务进程 `get_state`（DeepSeek V4.1 Flash，thinking max） |
 | 任务级命令（切模型、思考强度、快慢模式、压缩、排队、斜杠命令、/context） | `src-tauri/src/tsp/commands.rs`、`src-tauri/src/tasks/runner.rs` | 33 个新单测；真实 omp 命令路径已接 |
 | omp 服务进程：provider 列表、账号、退出、斜杠命令、API key | `src-tauri/src/service.rs`、`src-tauri/src/commands/mod.rs` | 真实 `omp --mode rpc-ui` 握手、`get_login_providers`、无效 provider 的登录失败路径验证过 |
+| 子代理记录（只读存档 jsonl + md） | `src-tauri/src/features/history/subagent.rs` | 2 个临时目录单测；子代理面板的聚焦/插话/结束/恢复还没接 |
 | 路径系统图标（Windows shell HICON → PNG data URL） | `src-tauri/src/features/files.rs` | 1 个单测；真实 README.md 返回 4 KB PNG |
 | MCP OAuth 登录（/mcp reauth） | `src-tauri/src/mcp_reauth.rs` | 真实 omp 对不存在的服务器返回 failed 和原文 |
 | 会话请求记录（stats.db messages / tool_calls） | `src-tauri/src/features/stats.rs` | 真实 stats.db 返回 500 条请求和工具调用 |
@@ -44,5 +45,5 @@
 ## 测试和成本
 
 - 默认模型选 `local/deepseek-v4.1-flash`，任何真实 omp 冒烟都只发 DeepSeek 的小请求；不要用别的模型跑长文本。
-- `cargo test --lib`：271 个测试；`npm run typecheck`、`npm run build` 通过。
+- `cargo test --lib`：273 个测试；`npm run typecheck`、`npm run build` 通过。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。

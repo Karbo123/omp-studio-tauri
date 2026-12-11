@@ -6,6 +6,7 @@ mod index;
 mod mutations;
 mod pins;
 mod session_file;
+pub(crate) mod subagent;
 mod session_header;
 pub(crate) mod session_tree;
 mod summaries;
@@ -502,6 +503,7 @@ pub fn dispatch(
         "shareTask" => share_task(state, &at(args, 0), &at(args, 1)),
         // ── 会话树、压缩前历史、项目会话图 ──
         "getSessionTree" => get_session_tree(state, &at(args, 0)),
+        "getTspSubagentRecord" => get_tsp_subagent_record(state, &at(args, 0), &at(args, 1)),
         "getPreCompactionHistory" => get_pre_compaction_history(state, &at(args, 0)),
         "getProjectChatGraph" => get_project_chat_graph(state, &at(args, 0)),
         "labelTreeEntry" => label_tree_entry(state, &at(args, 0), &at(args, 1), &at(args, 2)),
@@ -545,4 +547,11 @@ mod share_tests {
         let (none, _) = parse_share_output("Share URL: file:///x\n");
         assert_eq!(none, None);
     }
+}
+
+fn get_tsp_subagent_record(state: &AppState, task_id: &Value, name: &Value) -> Result<Value, String> {
+    let task_id = parse_string(task_id, "taskId", 200)?;
+    let name = parse_string(name, "name", 200)?;
+    let file = pool(state)?.session_file_of(&task_id)?;
+    Ok(subagent::record(file.as_deref(), &name))
 }
