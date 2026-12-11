@@ -333,8 +333,7 @@ fn approve_worktree_setup(state: &AppState, args: &[Value]) -> Result<Value, Str
     }
 }
 
-// openTaskPullRequest / cleanupOrphanWorktrees / discardTaskWorktree 依赖 pool 侧还没提供的接口
-// （omp 标题里的 PR 号、含已归档任务的全部 worktree 引用、discardWorktree），这里不认领、由中央分发器报 unknown command。
+// openTaskPullRequest / cleanupOrphanWorktrees / discardTaskWorktree 由本文件和任务池分发。
 pub fn dispatch(
     _app: &AppHandle,
     state: &AppState,

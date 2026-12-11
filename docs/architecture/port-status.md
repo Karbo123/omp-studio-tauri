@@ -12,7 +12,7 @@
 | 会话文件增量读取、标题 / 备用模型 / 订阅账号 / 用量 / 额外信息 / 图片源码 | `src-tauri/src/tsp/session_files.rs` | 临时文件单测；真实会话文件只读冒烟 |
 | 子代理唤醒监听（issue #23） | `src-tauri/src/tsp/subagent_revival.rs` | 单测 + 任务状态接线；候选会话文件与 idle 5s 退避 |
 | 门通知（needs_you 系统通知 / soundOnDone） | `src-tauri/src/tasks/gate_notifier.rs` | 单测；任务池接线 |
-| git 状态、diff、stage/unstage/discard、提交、push、PR、worktree | `src-tauri/src/features/git*` | 42 个单测 + 真实 git 检查；真实 omp 建 worktree、移除成功 |
+| git 状态、diff、stage/unstage/discard、提交、push、PR、worktree | `src-tauri/src/features/git*` | 42 个单测 + 真实 git 检查；真实 omp 建 worktree、移除成功；2026-12-12 审计后补：Unix 整棵进程树、`branch -D` 失败、worktree.base 120s、真实路径比较、omp 就绪门槛、删除重试分类、最近提交并行 |
 | 会话列表、恢复、归档、会话树、压缩前历史、聊天图、用量、删除 / 标签 | `src-tauri/src/features/history*`、`tsp/commands.rs` | 单测 + 真实 `~/.omp/agent/sessions` 只读冒烟；真实 `/delete` 删掉会话文件；2026-12-12 审计后补：读失败不缓存、pins 有损解码、停在标签自动 start、输入历史校验、索引锁 / 正则优化 |
 | `/tree` 回溯、`forkTask` / `forkSession` / `branchTask`、leafOverride | `src-tauri/src/tsp/commands.rs`、`tasks/{runner,pool}.rs`、`history/session_tree.rs` | 分叉点单测；真实 omp 回溯到首条消息后继续对话 |
 | 工作流面板：可用性、Web 控制台、触发设置、运行视图 | `src-tauri/src/features/workflows.rs` | 单测（lexical project key、run 去重 / 排序、设置合并、id 形态 parentSession、终态 5 分钟退避）；2026-12-12 审计后补：构造时立即首查、start / exit 保留快照、终止状态不计忙、minActionSignals / 非字符串 model / UTF-16 长度、Unix `kill(0)` 判活 |

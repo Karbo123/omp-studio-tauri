@@ -1082,6 +1082,71 @@ fn hour12() -> bool {
     true
 }
 
+/// `ps -A -o pid=,ppid=,pgid=` 的一行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PsRow {
+    pid: u32,
+    ppid: u32,
+    pgid: u32,
+}
+
+/// 解析 ps 表：每行三个整数，空白数量不定；格式不对的行跳过。
+fn parse_ps_table(output: &str) -> Vec<PsRow> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse().ok()?;
+            let ppid = parts.next()?.parse().ok()?;
+            let pgid = parts.next()?.parse().ok()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            Some(PsRow { pid, ppid, pgid })
+        })
+        .collect()
+}
+
+/// root 自己、按父子关系的所有后代、以及 root 开的进程组里的成员（连同它们的后代）。
+/// root 不是组长时不碰它所在的组（可能是主进程自己的组）；pid <= 1 和 self_pid 不杀。
+fn collect_tree_pids(rows: &[PsRow], root: u32, self_pid: u32) -> Vec<u32> {
+    if root <= 1 || root == self_pid {
+        return Vec::new();
+    }
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for row in rows {
+        children.entry(row.ppid).or_default().push(row.pid);
+    }
+    fn add_with_descendants(
+        start: u32,
+        children: &HashMap<u32, Vec<u32>>,
+        found: &mut std::collections::HashSet<u32>,
+    ) {
+        let mut stack = vec![start];
+        while let Some(next) = stack.pop() {
+            if !found.insert(next) {
+                continue;
+            }
+            if let Some(kids) = children.get(&next) {
+                stack.extend(kids);
+            }
+        }
+    }
+    let mut found = std::collections::HashSet::new();
+    add_with_descendants(root, &children, &mut found);
+    for row in rows {
+        if row.pgid == root {
+            add_with_descendants(row.pid, &children, &mut found);
+        }
+    }
+    let mut pids: Vec<u32> = found
+        .into_iter()
+        .filter(|pid| *pid > 1 && *pid != self_pid)
+        .collect();
+    pids.sort_unstable();
+    pids
+}
+
 pub fn kill_tree(pid: u32) {
     if pid == 0 {
         return;
@@ -1096,9 +1161,36 @@ pub fn kill_tree(pid: u32) {
     }
     #[cfg(not(windows))]
     {
-        let _ = std::process::Command::new("kill")
-            .args(["-9", &format!("-{pid}")])
-            .output();
+        // 参考版 platform/posix/process-tree.ts：先列全表，再 SIGKILL 整棵树（根进程最后杀）。
+        let self_pid = std::process::id();
+        if pid == self_pid {
+            return;
+        }
+        let rows = std::process::Command::new("/bin/ps")
+            .args(["-A", "-o", "pid=,ppid=,pgid="])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| parse_ps_table(&String::from_utf8_lossy(&output.stdout)))
+            .unwrap_or_default();
+        let mut pids = if rows.is_empty() {
+            vec![pid]
+        } else {
+            collect_tree_pids(&rows, pid, self_pid)
+        };
+        if pids.is_empty() {
+            pids.push(pid);
+        }
+        if let Some(index) = pids.iter().position(|target| *target == pid) {
+            pids.swap_remove(index);
+            pids.push(pid);
+        }
+        for target in pids {
+            // ESRCH 等错误忽略：进程可能刚好自己退出。
+            unsafe {
+                libc::kill(target as libc::pid_t, libc::SIGKILL);
+            }
+        }
     }
 }
 
@@ -1191,5 +1283,19 @@ mod tests {
         eof.process_exited(t0);
         eof.reader_eof();
         assert!(eof.ready(t0), "reader reached EOF: finish at once");
+    }
+
+    #[test]
+    fn ps_table_and_tree_collection_match_the_reference() {
+        let table = "  100   1 100\n101 100 100\n102 100 100\n103 101 100\n200 1 100\n201 200 100\n300 1 300\n";
+        let rows = parse_ps_table(table);
+        assert_eq!(rows.len(), 7);
+        let tree = collect_tree_pids(&rows, 100, 999);
+        assert_eq!(tree, vec![100, 101, 102, 103, 200, 201]);
+        let other = collect_tree_pids(&rows, 300, 999);
+        assert_eq!(other, vec![300]);
+        assert!(collect_tree_pids(&rows, 1, 999).is_empty());
+        assert!(collect_tree_pids(&rows, 100, 100).is_empty());
+        assert!(parse_ps_table("bad\n\n  1 2\n").is_empty());
     }
 }

@@ -85,9 +85,17 @@ pub fn last_commit(cwd: &str) -> Result<Option<GitLastCommit>, String> {
     if !has_commits(&root)? {
         return Ok(None);
     }
-    let message =
-        git_text(&root, &["log", "-1", "--format=%B"]).map_err(|error| error.message())?;
-    let not_on_remote = git_text(&root, &["rev-list", "-n1", "HEAD", "--not", "--remotes"])
+    let (message, not_on_remote) = std::thread::scope(|scope| {
+        let message = scope.spawn(|| git_text(&root, &["log", "-1", "--format=%B"]));
+        let unpushed =
+            scope.spawn(|| git_text(&root, &["rev-list", "-n1", "HEAD", "--not", "--remotes"]));
+        (message.join(), unpushed.join())
+    });
+    let message = message
+        .map_err(|_| "reading the last commit failed".to_string())?
+        .map_err(|error| error.message())?;
+    let not_on_remote = not_on_remote
+        .map_err(|_| "reading the unpushed commits failed".to_string())?
         .map_err(|error| error.message())?;
     Ok(Some(GitLastCommit {
         commit: head_commit(&root)?,

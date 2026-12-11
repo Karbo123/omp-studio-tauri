@@ -20,13 +20,20 @@ use super::exec::{
 use super::status::status_at;
 use super::types::{GitMergeResult, MergeBlockedReason, TaskWorktreeInfo, WorktreeSetupInfo};
 
+/// 真实路径比较（符号链接 / junction 解析）；解析不了时退回词法 path_key。
+fn real_path_key(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|path| path_key(&path.to_string_lossy()))
+        .unwrap_or_else(|_| path_key(path))
+}
+
 /// 项目目录必须正好是仓库根：任务的 cwd 就是 worktree 根，子目录项目没法一一对应。
 fn require_repo_root_project(project_path: &str) -> Result<String, String> {
     match find_repo(project_path)? {
         RepoLookup::GitMissing => Err("git was not found on PATH".into()),
         RepoLookup::NotGit => Err("worktrees need a git repository".into()),
         RepoLookup::Ok { root } => {
-            if path_key(project_path) != path_key(&root) {
+            if real_path_key(project_path) != real_path_key(&root) {
                 return Err(
                     "the project folder must be the repository root to use a worktree".into(),
                 );
@@ -305,15 +312,22 @@ fn expand_home(state: &AppState, value: &str) -> Option<std::path::PathBuf> {
     expanded.is_absolute().then_some(expanded)
 }
 
-fn worktrees_dir(state: &AppState, repo_root: &str) -> std::path::PathBuf {
+fn worktrees_dir(state: &AppState, repo_root: &str) -> Result<std::path::PathBuf, String> {
     if let Ok(value) = std::env::var("OMP_WORKTREE_DIR") {
         if let Some(dir) = expand_home(state, &value) {
-            return dir;
+            return Ok(dir);
         }
     }
-    if let Some(path) = state.omp.read().get("path").and_then(Value::as_str) {
-        if let Ok(output) = exec::run(exec::RunOptions {
-            program: path,
+    let omp_path = state
+        .omp
+        .read()
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(path) = omp_path {
+        // 参考版 runOmp：120s、NO_COLOR / FORCE_COLOR=0；超时或 spawn 失败让创建失败，而不是悄悄换目录。
+        let output = exec::run(exec::RunOptions {
+            program: &path,
             args: vec![
                 "config".into(),
                 "get".into(),
@@ -321,26 +335,29 @@ fn worktrees_dir(state: &AppState, repo_root: &str) -> std::path::PathBuf {
                 "--json".into(),
             ],
             cwd: Some(repo_root),
-            env: vec![("NO_COLOR".into(), "1".into())],
+            env: vec![
+                ("NO_COLOR".into(), "1".into()),
+                ("FORCE_COLOR".into(), "0".into()),
+            ],
             input: None,
-            timeout: std::time::Duration::from_secs(30),
+            timeout: std::time::Duration::from_secs(120),
             stdout_cap: 1024 * 1024,
             cancel: None,
-        }) {
-            if output.code == 0 {
-                if let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) {
-                    let value = value
-                        .get("value")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    if let Some(dir) = expand_home(state, value) {
-                        return dir;
-                    }
+        })
+        .map_err(|error| format!("reading worktree.base failed: {}", error.message()))?;
+        if output.code == 0 {
+            if let Ok(value) = serde_json::from_slice::<Value>(&output.stdout) {
+                let value = value
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if let Some(dir) = expand_home(state, value) {
+                    return Ok(dir);
                 }
             }
         }
     }
-    state.paths.home.join(".omp").join("wt")
+    Ok(state.paths.home.join(".omp").join("wt"))
 }
 
 /// 词法解析路径（对齐 Node 的 `path.resolve`）：不碰磁盘、不产生 Windows `\\?\` 前缀。
@@ -505,16 +522,20 @@ pub fn create_worktree(state: &AppState, project_path: &str) -> Result<CreatedWo
             return Err(format!("setup script not approved: {}", script.name));
         }
     }
-    let omp_path = state
-        .omp
-        .read()
-        .get("path")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| "omp was not found on PATH".to_string())?;
+    let omp_path = {
+        let status = state.omp.read();
+        if status.get("state").and_then(Value::as_str) != Some("ready") {
+            return Err("omp is not ready".to_string());
+        }
+        status
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+    .ok_or_else(|| "omp is not ready".to_string())?;
     let slug = uuid::Uuid::new_v4().to_string()[..8].to_string();
     let branch = format!("{BRANCH_PREFIX}{slug}");
-    let path = worktrees_dir(state, &repo_root).join(format!("{slug}-{}", repo_hash(&repo_root)));
+    let path = worktrees_dir(state, &repo_root)?.join(format!("{slug}-{}", repo_hash(&repo_root)));
     let path_text = path.to_string_lossy().into_owned();
     run_omp_worktree_add(&omp_path, &repo_root, &branch, &path_text)?;
     if let Some(script) = approved {
@@ -591,12 +612,18 @@ fn registered_worktree(repo_root: &str, worktree_path: &str, branch: &str) -> Re
     Ok(false)
 }
 
+/// 参考版 rmWithRetry 只重试占用类错误：EBUSY / EPERM / EACCES / ENOTEMPTY。
+fn retryable_remove_error(error: &std::io::Error) -> bool {
+    // Windows：ACCESS_DENIED 5、SHARING_VIOLATION 32、DIR_NOT_EMPTY 145；Unix：EPERM 1、EACCES 13、EBUSY 16、ENOTEMPTY 39。
+    matches!(error.raw_os_error(), Some(1 | 5 | 13 | 16 | 32 | 39 | 145))
+}
+
 fn remove_dir_retry(path: &str) -> Result<(), String> {
     for attempt in 0..8 {
         match std::fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(_error) if attempt < 7 => {
+            Err(error) if attempt < 7 && retryable_remove_error(&error) => {
                 std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)))
             }
             Err(error) => return Err(error.to_string()),
@@ -646,7 +673,7 @@ pub fn remove_worktree(repo_root: &str, worktree_path: &str, branch: &str) -> Re
     .map(|output| output.code == 0)
     .unwrap_or(false);
     if exists {
-        exec::git_raw(
+        let output = exec::git_raw(
             repo_root,
             &["branch", "-D", "--end-of-options", branch],
             None,
@@ -654,6 +681,10 @@ pub fn remove_worktree(repo_root: &str, worktree_path: &str, branch: &str) -> Re
             exec::DEFAULT_STDOUT_CAP,
         )
         .map_err(|error| error.message())?;
+        if output.code != 0 {
+            // branch -D 被拒（分支在别的 worktree 检出、ref 被锁……）不能当成功：参考版会抛 GitError。
+            return Err(exec::failure_message(&output));
+        }
     }
     Ok(())
 }

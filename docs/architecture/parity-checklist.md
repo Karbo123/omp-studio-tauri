@@ -87,6 +87,13 @@
 | history | 给树条目打标签要求任务有活进程，参考版由 omp `start()` | 去掉预检查，交给 `label_entry` 自己 start（与回溯 / fork 一致） |
 | history | 输入历史不校验项目、空串 / 超长静默丢弃、按 `chars` 计长 | `arg::project_id` + `project_path` 校验；空串 / 超长按参考文案报错；长度按 UTF-16 |
 | history | 扫描全程持有全局索引锁；聊天图每次调用编译正则 | 扫描期间把表 take 出来，读完再放回；正则提升为 `OnceLock` |
+| git | Unix 只杀根进程（`kill -9 -<pid>` 的进程组不存在），超时 / 取消后孙进程残留 | 移植参考版 `ps` 表解析 + 后代 / 同组收集，根最后杀；纯函数单测 |
+| git | `branch -D` 非零退出被吞，discard 报成功但 `studio/*` 分支留下 | 检查 `code != 0` 并返回 `failure_message` |
+| git | `worktree.base` 30s、无 `FORCE_COLOR`、超时静默换默认目录 | 120s、补 `FORCE_COLOR=0`、spawn / 超时失败让创建失败 |
+| git | 仓库根用词法 key 比较，符号链接 / junction 项目被拒 | `canonicalize` 后比较，失败回退 `path_key` |
+| git | worktree 创建不检查 omp 就绪 | 要求 `state == "ready"`，否则 `omp is not ready` |
+| git | 删除目录重试所有错误；最近提交三条 git 串行 | 只重试占用类错误；`log` 与 `rev-list` 并行 |
+| git | 过时注释称三个命令未认领 | 删除 |
 
 仍未对齐（P1，后续按此清单做）：
 
@@ -99,6 +106,8 @@
 - 历史索引只在内存（参考版持久化 `userData\session-index.json`，带 store 版本 + app 版本戳）：每次冷启动仍要全量列目录、stat、读文件。P1。
 - `getSessionTree` / `getPreCompactionHistory` / `getTaskSessionInfo` / `getSessionModelUsage` / fork 仍每次调用重读整个 JSONL；参考版用 append-only reader cache（`SessionReaderCache` / 增量 usage 累计）。P1。
 - 聊天图逐会话串行读文件（参考版 8 路并发）；删除会话额外 `remove_dir_all(<id> 目录)` 与参考版不同，尚未用真实 omp `/delete` 核对产物目录归属；`getSessionTree` / `getPreCompactionHistory` 允许归档任务（参考版只对已打开任务，属有意的超集）。
+- git 没有参考版的 spawn gate（macOS/Linux 从 Finder / Dock 启动时 PATH 缺 `/opt/homebrew/bin` 等，整个 git 面板报 `git_missing`）——macOS/Linux 接线时补。
+- git untracked 统计串行（参考版 32 并发）；`mergeWorktree` 先列冲突再 abort 的顺序与参考版一致，两边的“diff 失败会跳过 abort”风险尚未修（有意保持对齐，待决定）。`check_repo_path` 的 root 参数未用、`find_repo` 不做路径 normalize，均无用户可见影响。
 - 夹具回放缺口：Rust 只回放 14 个 `fixtures/tsp/*.jsonl`（btw、compact、context-report、goal、picker、switch-compact 等）；参考版 document / parser / composer / facts 还回放 task、approval、ask、queue、image-attach、composer-modes 等 19 个。逐帧行为已核对但没有对应回归测试，后续按审计输出补。
 
 已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。
