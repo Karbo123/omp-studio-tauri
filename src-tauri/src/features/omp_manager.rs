@@ -484,7 +484,14 @@ fn add_bin_to_path(state: &AppState) -> Result<(), String> {
         let wanted = bin.to_string_lossy().into_owned();
         parts.retain(|part| !part.eq_ignore_ascii_case(&wanted));
         parts.insert(0, wanted);
-        environment.set_value("Path", &parts.join(";")).map_err(|error| error.to_string())?;
+        let mut bytes: Vec<u8> = Vec::new();
+        for unit in parts.join(";").encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes.extend_from_slice(&[0, 0]);
+        environment
+            .set_raw_value("Path", &winreg::RegValue { bytes, vtype: winreg::enums::RegType::REG_EXPAND_SZ })
+            .map_err(|error| error.to_string())?;
         return Ok(());
     }
     #[cfg(not(windows))]

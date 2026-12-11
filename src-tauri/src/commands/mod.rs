@@ -93,6 +93,7 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         }
         "addManagedOmpToPath" => {
             crate::features::omp_manager::add_to_path(state)?;
+            crate::events::emit(app, "ompStatus", state.omp.read().clone());
             Ok(Value::Null)
         }
         "retryOmpSetup" => {
