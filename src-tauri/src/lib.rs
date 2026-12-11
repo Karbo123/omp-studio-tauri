@@ -731,6 +731,7 @@ fn run_shutdown(app: &AppHandle) {
         pool.shutdown();
     }
     crate::features::browser::close_all();
+    crate::features::omp_manager::cancel(&state);
     crate::mcp_reauth::cancel(&state);
     crate::login::cancel(&state);
     crate::features::prompt_enhance::cancel_all(&state);

@@ -43,7 +43,7 @@
 | PR 打开（标题 `· #N` → remote 地址） | `src-tauri/src/tasks/runner.rs`、`src-tauri/src/features/git/pull_request_url.rs` | 标题解析和 remote 地址单测 |
 | `/btw` 旁路提问（弹窗/便签读取、提问、追问、取消、磁盘历史） | `src-tauri/src/tsp/btw.rs`、`src-tauri/src/tsp/btw_history.rs`、`src-tauri/src/tasks/runner.rs` | 弹窗/便签夹具、历史目录、状态词单测；真实 omp 发过普通 prompt 和 /btw（DeepSeek） |
 | Tavily 备用 key 存储和用量查询 | `src-tauri/src/features/tavily.rs` | 回复解析单测；并发按 key 查用量，损坏文件报错 |
-| omp 自管安装、接管、检查更新、PATH、`omp update` | `src-tauri/src/features/omp_manager.rs` | 真实构建服务 JSON；版本切换/裁剪单测；`resolve` 默认直接用 PATH 上可执行的自装 / 他人管理 omp，只有脚本形式问安装官方版；接管状态机 + `omp-takeover` 记录 |
+| omp 自管安装、接管、检查更新、PATH、`omp update` | `src-tauri/src/features/omp_manager.rs` | 真实构建服务 JSON；版本切换/裁剪单测；`resolve` 默认直接用 PATH 上可执行的自装 / 他人管理 omp，只有脚本形式问安装官方版；接管状态机 + `omp-takeover` 记录；2026-12-12 审计后补：非 Windows 不改 PATH 不报错、只在本次同意/安装后写 PATH、build_launch 等就绪、`--allow-home`、平台 PATH 分隔符、rename 重试、退出取消安装 |
 | 提示词增强（风格、自定义要求、上下文、fallback 模型、流式预览、取消） | `src-tauri/src/features/prompt_enhance.rs` | 纯逻辑单测；真实 DeepSeek 一次增强 + `studio:event:promptEnhanceStream` 事件 |
 | 内置浏览器面板（原生子 WebView、地址栏、前进后退刷新停止、AI 的 CDP 控制） | `src-tauri/src/features/browser.rs`、`browser_cdp.rs` | 地址/帧解析单测；真实面板导航 example.com、隐藏/重建恢复地址、CDP `/json/version` + WebSocket 协议冒烟 |
 | 应用更新（GitHub latest.json、签名、下载、安装） | `src-tauri/src/features/update.rs`、`.github/workflows/release.yml` | 状态单测；真实 v0.13.4 检查到 v0.13.5 并下载 14.8 MB 签名包；安装未点（会替换本机应用） |
@@ -74,7 +74,7 @@
 - 服务 / 登录：protocol v2 + rpc_chunk、普通 `success:false` 不杀进程、按目录小连接池、`serviceHasNoModel`、占槽防并发、真实超时杀进程。
 - 启动默认值闸门：omp 就绪后写一次，TSP 起进程前最多等 15s；空 / 纯注释 `config.yml` 不算显式设置；`goal.continuationModes` 追加 `"rpc"`；写完发 `ompConfigChanged`。
 - 代理：只给 omp_manager / fetch_models / updater，不再注入 omp 子进程。
-- omp 管理器：默认使用 PATH 上可执行的自装 / 他人管理 omp（不再弹接管），只有脚本形式问安装官方版；接管状态机、取消令牌、安装锁 + `update.lock`、HDiffPatch、每小时检查、用户 PATH 备份、Unix `chmod`、旧二进制清理。
+- omp 管理器：默认使用 PATH 上可执行的自装 / 他人管理 omp（不再弹接管），只有脚本形式问安装官方版；接管状态机、取消令牌、安装锁 + `update.lock`、HDiffPatch、每小时检查、用户 PATH 备份、Unix `chmod`、旧二进制清理；2026-12-12 审计后补：非 Windows 不改 PATH 不报错、只在本次同意 / 刚安装后写用户 PATH（不再每次启动改注册表）、`build_launch` 等 `wait_omp_ready`、主目录项目加 `--allow-home`、PATH 前置按平台分隔符、下载 / 补丁 / 激活 rename 重试、退出取消安装。
 - 日志 / 诊断：Bearer / Basic 前缀保留、家目录四种写法（含 encodeURI）大小写不敏感、用户名边界 + encodeURIComponent、14 天清理、诊断头补运行时 / 系统 / 语言。
 - 浏览器：面板 / omp / CDP 客户端三态决定页面存活，关面板隐藏 + 收集，全空时销毁并记 `restore_url`；AI 连接建隐藏页；CDP 拒绝任何 Origin、每个回复回显 sessionId、拦截 crash / close / dispose、实现 createTarget / getTargetInfo / setDownloadBehavior。
 - 文件 / 预览：CSP 加 `tauri://localhost`、`/token` 严格匹配、Windows 路径大小写不敏感、路径链接覆盖全部 workspaceDirs、`%` 解码、`@` 补全 BFS、目录 size 0、previewable 只探 8 KiB。

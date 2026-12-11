@@ -184,28 +184,20 @@ impl RunnerHost for PoolHost {
     }
 
     fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String> {
-        let status = self.omp.read().clone();
-        if status.get("state").and_then(Value::as_str) != Some("ready") {
-            let state = status
-                .get("state")
+        let mut status = self.omp.read().clone();
+        // 发现 / 等接管 / 下载安装期间先等（参考版 ensureReady）；error / unusable 立即失败。
+        let path = match status.get("state").and_then(Value::as_str) {
+            Some("ready") => status
+                .get("path")
                 .and_then(Value::as_str)
-                .unwrap_or("missing");
-            return Err(match state {
-                "missing" => "omp was not found on PATH".to_string(),
-                "unusable" => "the omp on PATH is a script launcher, which omp-studio cannot start"
-                    .to_string(),
-                "error" => status
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("omp is not available")
-                    .to_string(),
-                other => format!("omp is not ready ({other})"),
-            });
+                .map(str::to_string),
+            _ => match self.app.try_state::<AppState>() {
+                Some(state) => Some(crate::features::omp_config::wait_omp_ready(&state)?.path),
+                None => None,
+            },
         }
-        let path = status
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "omp is not ready".to_string())?;
+        .ok_or_else(|| "omp is not ready".to_string())?;
+        status = self.omp.read().clone();
         let mut args = session_launch_args(record);
         if let Some(model) = &record.model {
             args.push("--model".into());
@@ -223,6 +215,13 @@ impl RunnerHost for PoolHost {
             .clone()
             .or_else(|| record.worktree_path.clone())
             .unwrap_or_else(|| project.path.clone());
+        // 项目就是用户主目录时 omp 默认会换目录；参考版 buildTspArgs 用 --allow-home 保留。
+        if let Some(state) = self.app.try_state::<AppState>() {
+            let home = state.paths.home.to_string_lossy().into_owned();
+            if path_key(&cwd) == path_key(&home) {
+                args.push("--allow-home".into());
+            }
+        }
         let mut env: HashMap<String, String> = std::env::vars().collect();
         #[cfg(windows)]
         if self.temporary.is_none() {
@@ -256,18 +255,27 @@ impl RunnerHost for PoolHost {
             .and_then(Value::as_str)
             == Some("studio_managed")
         {
-            if let Some(parent) = std::path::Path::new(path).parent() {
+            if let Some(parent) = std::path::Path::new(&path).parent() {
                 let key = env
                     .keys()
                     .find(|key| key.eq_ignore_ascii_case("PATH"))
                     .cloned()
                     .unwrap_or_else(|| "Path".into());
                 let current = env.get(&key).cloned().unwrap_or_default();
-                env.insert(key, format!("{};{current}", parent.to_string_lossy()));
+                let delimiter = if cfg!(windows) { ';' } else { ':' };
+                let parent = parent.to_string_lossy();
+                env.insert(
+                    key,
+                    if current.is_empty() {
+                        parent.into_owned()
+                    } else {
+                        format!("{parent}{delimiter}{current}")
+                    },
+                );
             }
         }
         Ok(LaunchSpec {
-            command: path.to_string(),
+            command: path,
             args,
             cwd,
             env,

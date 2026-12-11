@@ -485,7 +485,8 @@ fn add_bin_to_user_path(state: &AppState, bin: &Path) -> Result<bool, String> {
 
 #[cfg(not(windows))]
 fn add_bin_to_user_path(_state: &AppState, _bin: &Path) -> Result<bool, String> {
-    Err("this platform does not support editing the user PATH".into())
+    // 参考版 userPath = null：非 Windows 不改用户 PATH，也不算错误；自管 bin 通过子进程 PATH 前置使用。
+    Ok(false)
 }
 
 fn add_managed_bin(state: &AppState) -> Result<bool, String> {
@@ -654,6 +655,8 @@ fn run_discovery(app: &AppHandle, state: &AppState) {
     let state_file = state.paths.user_data.join("omp-studio-state.json");
     let record = read_takeover(&state_file);
     let mut record = record;
+    // 只有这次运行里刚同意接管 / 刚下载安装才改用户 PATH；之后启动发现 bin 被拿走不再悄悄加回。
+    let mut fresh_path = false;
     loop {
         let scan = match scan_path() {
             Ok(scan) => scan,
@@ -713,6 +716,7 @@ fn run_discovery(app: &AppHandle, state: &AppState) {
                 *TAKEOVER.lock() = Some(tx);
                 let accepted = rx.recv().unwrap_or(false);
                 *TAKEOVER.lock() = None;
+                fresh_path = accepted;
                 record.insert(
                     takeover_key(&path),
                     Value::String(if accepted { "accepted" } else { "declined" }.into()),
@@ -729,14 +733,17 @@ fn run_discovery(app: &AppHandle, state: &AppState) {
                     if download_and_install(app, state, None, None).is_none() {
                         return;
                     }
+                    fresh_path = true;
                 }
                 let Some(install) = managed_install(state) else {
                     set_error(app, state, "install", "the installed omp cannot be started");
                     return;
                 };
-                if let Err(error) = add_managed_bin(state) {
-                    set_error(app, state, "path", &error);
-                    return;
+                if fresh_path {
+                    if let Err(error) = add_managed_bin(state) {
+                        set_error(app, state, "path", &error);
+                        return;
+                    }
                 }
                 let bin = root.join("bin");
                 set_status(
@@ -942,6 +949,22 @@ fn progress(app: &AppHandle, state: &AppState, version: &str, received: u64, tot
     );
 }
 
+/// Windows 上 rename 覆盖刚写过的文件可能短暂失败（杀软 / 索引）；参考版 renameWithRetry。
+fn rename_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut last: Option<std::io::Error> = None;
+    for attempt in 0..8 {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(error) if attempt < 7 => {
+                last = Some(error);
+                std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+}
+
 fn download_verified(
     app: &AppHandle,
     state: &AppState,
@@ -1007,7 +1030,7 @@ fn download_verified(
         let _ = std::fs::remove_file(&partial);
         return Err(InstallError::Verify("sha256 mismatch".into()));
     }
-    std::fs::rename(&partial, dest).map_err(|error| InstallError::Install(error.to_string()))
+    rename_retry(&partial, dest).map_err(|error| InstallError::Install(error.to_string()))
 }
 
 /// 下补丁（约 30 MB）并应用到 fromExe；不适用或任何一步失败返回 false，退回全量下载。
@@ -1057,7 +1080,7 @@ fn install_from_patch(
         if size != build.size || sha != build.sha256 {
             return Err("the patched file does not match the build".into());
         }
-        std::fs::rename(&partial, target).map_err(|error| error.to_string())?;
+        rename_retry(&partial, target).map_err(|error| error.to_string())?;
         Ok(true)
     })();
     let _ = std::fs::remove_file(&patch_file);
@@ -1105,11 +1128,11 @@ fn activate(root: &Path, version: &str) -> Result<(), String> {
     let old = bin_dir.join(format!(".{}.old-{}", exe_name(), crate::omp::now_ms()));
     let had_old = target.exists();
     if had_old {
-        std::fs::rename(&target, &old).map_err(|error| error.to_string())?;
+        rename_retry(&target, &old).map_err(|error| error.to_string())?;
     }
-    if let Err(error) = std::fs::rename(&staging, &target) {
+    if let Err(error) = rename_retry(&staging, &target) {
         if had_old {
-            let _ = std::fs::rename(&old, &target);
+            let _ = rename_retry(&old, &target);
         }
         let _ = std::fs::remove_file(&staging);
         return Err(error.to_string());

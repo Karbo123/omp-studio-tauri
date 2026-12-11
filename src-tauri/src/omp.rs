@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// 支持的最低 omp 版本：`omp session lease` 从 18.14.1 起才有。
 pub const MIN_OMP_VERSION: &str = "18.14.1";
@@ -214,44 +214,6 @@ pub fn compare_versions(a: &str, b: &str) -> i32 {
 
 pub fn below_minimum(version: &str) -> bool {
     compare_versions(version, MIN_OMP_VERSION) < 0
-}
-
-/// 启动时的发现结果，形状对应 shared/ipc.ts 的 OmpStatus。
-pub fn discover_status() -> Value {
-    match find_omp_on_path() {
-        Err(unsupported) => json!({
-            "state": "unusable",
-            "path": unsupported.path,
-            "reason": "script_launcher"
-        }),
-        Ok(None) => json!({
-            "state": "missing",
-            "version": null,
-            "sizeBytes": null,
-            "source": "https://build.stencil.so/omp/",
-        }),
-        Ok(Some(path)) => match inspect_omp(&path) {
-            Ok(install) => {
-                let source = match &install.manager_name {
-                    Some(name) => json!({ "kind": "managed_by_other", "managerName": name }),
-                    None => json!({ "kind": "user_installed" }),
-                };
-                json!({
-                    "state": "ready",
-                    "source": source,
-                    "path": install.path,
-                    "version": install.version,
-                    "belowMinimum": below_minimum(&install.version),
-                    "stagedUpdate": null,
-                })
-            }
-            Err(message) => json!({
-                "state": "error",
-                "stage": "discover",
-                "message": message,
-            }),
-        },
-    }
 }
 
 pub fn omp_exe(path: &str) -> PathBuf {
