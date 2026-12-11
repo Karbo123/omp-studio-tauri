@@ -136,6 +136,7 @@
 
 ## 测试和成本
 
-- `cargo test --lib`：**418 个测试**；`cargo check --tests`、`npm run typecheck`、`npm run build` 通过；`npm test`：**5 个文件 85 个用例**（agent-model / agents-history / tsp-agent-hub / tsp-agent-timeline / path-links）。
+- `cargo test --lib`：**423 个测试**；`cargo check --tests`、`npm run typecheck`、`npm run build` 通过；`npm test`：**6 个文件 121 个用例**（agent-model / agents-history / tsp-agent-hub / tsp-agent-timeline / path-links / sidebar-model）。
+- 语义审计（2026-12-12）：document/parser、composer/facts、commands、feed/session 与 IPC 校验对表已完成一轮；已修畸形 op 报错、18.13 `/context` 激活 id、Goal 模式、成本 / 额度解析、队列提交守卫、退出尾帧排空、最小化恢复批次与一批 IPC 形状校验。剩余 P1（用量汇总、toast 出现身份、EditorClaim 释放、resolve_model）记在 `parity-checklist.md`「语义审计」。
 - 真实 omp 冒烟（DeepSeek V4.1 Flash，短文本，隔离 `STUDIO_USER_DATA`，omp 19.4.8 用户安装）：上一轮已验证普通问答 / `followUp`（`/queue`）/ 图片发送 / stop 取回排队并恢复 / 提示词增强 `promptEnhanceStream` / `/tree` 回溯 / 浏览器面板导航与隐藏重建 / 任务经 omp `/delete` 删除并移除会话文件；本轮验证 before-user / after-answer 裁剪分叉（新文件只含 `root → 分叉点` 父链、标题槽 255B、分叉头字段、原文件前缀不变）、`--resume` 后继续对话、原会话就地回溯。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。

@@ -65,12 +65,20 @@ pub struct ContextInfo {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct AiCredits {
+    pub credits: f64,
+    /// 有调用的账单还没回来：这是下限（omp 写 `1.25+ cr`）。
+    pub partial: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ComposerInfo {
     pub model_name: Option<String>,
     pub effort: Option<String>,
     pub context: Option<ContextInfo>,
     pub cost: Option<f64>,
     pub subagent_cost: Option<f64>,
+    pub ai_credits: Option<AiCredits>,
     pub fast: bool,
 }
 
@@ -146,7 +154,8 @@ fn parse_context(props: &serde_json::Map<String, Value>) -> Option<ContextInfo> 
 
 fn strip_cost_noise(text: &str) -> String {
     let brackets = Regex::new(r"\[[^\]]*\]").expect("static regex");
-    let credits = Regex::new(r"(?i)[\d,]*\d\.\d+\+?\s*cr\b").expect("static regex");
+    // 和 TS 的 AI_CREDITS 一致：`1.25 cr` / `1.25+ cr`，小写、单个空格。
+    let credits = Regex::new(r"[\d,]*\d\.\d+\+? cr\b").expect("static regex");
     credits
         .replace_all(&brackets.replace_all(text, ""), "")
         .to_string()
@@ -154,7 +163,8 @@ fn strip_cost_noise(text: &str) -> String {
 
 fn parse_cost(text: &str) -> Option<f64> {
     let own = strip_cost_noise(text);
-    let re = Regex::new(r"(?:^|[\s$S])([\d,]*\d\.\d+)").expect("static regex");
+    // TS 是负向后行断言 `(?<![\d(+])`；regex crate 不支持后行断言，用"前一个字符不能是数字 / ( / +"来模拟。
+    let re = Regex::new(r"(?:^|[^0-9(+])([\d,]*\d\.\d+)").expect("static regex");
     if let Some(caps) = re.captures(&own) {
         let value: f64 = caps.get(1)?.as_str().replace(',', "").parse().ok()?;
         return value.is_finite().then_some(value);
@@ -164,6 +174,18 @@ fn parse_cost(text: &str) -> Option<f64> {
     } else {
         None
     }
+}
+
+/// 本会话用掉的 AI 额度（`$0.42 1.25+ cr [$3.10 9.00 cr]` 里的 `1.25 cr`；方括号里分叉前的不算）。
+fn parse_ai_credits(text: &str) -> Option<AiCredits> {
+    let brackets = Regex::new(r"\[[^\]]*\]").expect("static regex");
+    let re = Regex::new(r"([\d,]*\d\.\d+)(\+?) cr\b").expect("static regex");
+    let without_baseline = brackets.replace_all(text, "");
+    let caps = re.captures(&without_baseline)?;
+    let credits: f64 = caps.get(1)?.as_str().replace(',', "").parse().ok()?;
+    credits
+        .is_finite()
+        .then_some(AiCredits { credits, partial: caps.get(2)?.as_str() == "+" })
 }
 
 fn parse_subagent_cost(text: &str) -> f64 {
@@ -227,6 +249,7 @@ pub fn derive_composer_info(doc: &TspDocument) -> Option<ComposerInfo> {
         context,
         cost,
         subagent_cost: usage.as_deref().map(parse_subagent_cost),
+        ai_credits: usage.as_deref().and_then(parse_ai_credits),
         fast,
     })
 }
@@ -249,6 +272,7 @@ pub fn merge_composer_info(
         context: next.context.or_else(|| previous.context.clone()),
         cost: next.cost.or(previous.cost),
         subagent_cost: next.subagent_cost.or(previous.subagent_cost),
+        ai_credits: next.ai_credits.or(previous.ai_credits.clone()),
         fast: next.fast,
     })
 }
@@ -712,8 +736,25 @@ mod tests {
         assert_eq!(parse_cost("$0.00 (+0.02) ↓"), Some(0.0));
         assert_eq!(parse_cost("$1.25 (+0.02)"), Some(1.25));
         assert_eq!(parse_cost("(sub)"), Some(0.0));
+        // 图标紧贴金额、没有空白也要取到（TS 用负向后行断言；这里用前一个字符的字符类模拟）。
+        assert_eq!(parse_cost("\u{F0E7}0.44"), Some(0.44));
         assert_eq!(parse_subagent_cost("$0.00 (+0.02) ↓"), 0.02);
         assert_eq!(parse_subagent_cost("$0.00"), 0.0);
+        assert_eq!(
+            parse_ai_credits("$0.42 1.25+ cr [$3.10 9.00 cr]"),
+            Some(AiCredits {
+                credits: 1.25,
+                partial: true,
+            })
+        );
+        assert_eq!(
+            parse_ai_credits("$0.42 2.00 cr"),
+            Some(AiCredits {
+                credits: 2.0,
+                partial: false,
+            })
+        );
+        assert_eq!(parse_ai_credits("$0.42"), None);
     }
 
     #[test]
@@ -805,6 +846,10 @@ mod tests {
             }),
             cost: Some(0.5),
             subagent_cost: Some(0.1),
+            ai_credits: Some(AiCredits {
+                credits: 1.5,
+                partial: false,
+            }),
             fast: true,
         };
         assert_eq!(
@@ -817,6 +862,7 @@ mod tests {
             context: None,
             cost: None,
             subagent_cost: None,
+            ai_credits: None,
             fast: false,
         };
         let merged = merge_composer_info(Some(&previous), Some(next)).expect("merged");

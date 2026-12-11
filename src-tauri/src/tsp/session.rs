@@ -26,6 +26,8 @@ const BATCH_INTERVAL_MS: u64 = 16;
 const HELLO_TIMEOUT_MS: u64 = 30_000;
 const CLOSE_TIMEOUT_MS: u64 = 5_000;
 const KILL_GRACE_MS: u64 = 2_000;
+/// 子进程退出后最多再等读线程这么久把 pty 里的尾字节读完（读线程正常时几十毫秒内就 EOF）。
+const EXIT_DRAIN_MS: u64 = 1_000;
 const TEXT_TAIL_CHARS: usize = 4_000;
 const MAX_BLOB_BYTES: usize = 16 * 1024 * 1024;
 
@@ -146,6 +148,9 @@ type ProbeFn = Box<dyn FnOnce(&TspDocument) -> Box<dyn Any + Send> + Send>;
 
 enum Command {
     Data(Vec<u8>),
+    /** 读线程读到 pty EOF：omp 的输出已经全部进来了。 */
+    ReaderEof,
+    /** 监视线程看到子进程退出。此时 pty 里可能还有没读完的尾字节，不能立刻收尾。 */
     ReaderClosed,
     SendEvent(Value),
     SendKeys(String),
@@ -244,7 +249,7 @@ impl TspSession {
                     }
                 }
             }
-            let _ = reader_tx.send(Command::ReaderClosed);
+            let _ = reader_tx.send(Command::ReaderEof);
         });
 
         // 监视线程：轮询子进程退出，通知会话线程。
@@ -436,6 +441,30 @@ impl TspSession {
     }
 }
 
+/// 退出收尾：监视线程看到进程退出后，还要等读线程读到 pty EOF（或超过 `EXIT_DRAIN_MS`）。
+/// 进程退出不等于输出结束：pty 缓冲和命令通道里可能还有没处理完的尾帧，提前 `finish_exit` 会把它们丢掉。
+#[derive(Default)]
+struct ExitDrain {
+    seen_at: Option<Instant>,
+    eof: bool,
+}
+
+impl ExitDrain {
+    fn process_exited(&mut self, at: Instant) {
+        self.seen_at.get_or_insert(at);
+    }
+
+    fn reader_eof(&mut self) {
+        self.eof = true;
+    }
+
+    fn ready(&self, now: Instant) -> bool {
+        self.seen_at.is_some_and(|at| {
+            self.eof || now.saturating_duration_since(at) >= Duration::from_millis(EXIT_DRAIN_MS)
+        })
+    }
+}
+
 struct SessionInner {
     options: TspSessionOptions,
     rx: Receiver<Command>,
@@ -458,6 +487,8 @@ struct SessionInner {
     textTail: String,
     lastFlush: Instant,
     exitReported: bool,
+    /// 退出收尾：进程退出后等读线程 EOF（有上限）再交付最后一帧。
+    exitDrain: ExitDrain,
     events: std::sync::Arc<std::sync::Mutex<Vec<TspStreamEvent>>>,
     _job: Option<JobHandle>,
 }
@@ -502,6 +533,7 @@ impl SessionInner {
             textTail: String::new(),
             lastFlush: Instant::now(),
             exitReported: false,
+            exitDrain: ExitDrain::default(),
             events,
             _job: job,
         }
@@ -539,6 +571,15 @@ impl SessionInner {
                     "omp did not start the TSP handshake (no hello query was received)",
                 );
             }
+            if self.exitDrain.ready(Instant::now()) {
+                if !self.exitDrain.eof {
+                    log::debug!(
+                        "tsp session: pty reader did not reach EOF within {EXIT_DRAIN_MS}ms after the process exited"
+                    );
+                }
+                self.finish_exit();
+                return;
+            }
             if self.hasExited {
                 self.finish_exit();
                 return;
@@ -552,10 +593,15 @@ impl SessionInner {
                 self.on_data(&bytes);
                 false
             }
+            Command::ReaderEof => {
+                self.exitDrain.reader_eof();
+                false
+            }
             Command::ReaderClosed => {
+                // 监视线程看到子进程退出。pty 里可能还有没读完的尾帧和 textTail：
+                // 先记下时刻，由 run() 的收尾检查等读线程 EOF（最多 EXIT_DRAIN_MS）。
                 if self.session.has_exited() {
-                    self.finish_exit();
-                    return true;
+                    self.exitDrain.process_exited(Instant::now());
                 }
                 false
             }
@@ -940,6 +986,24 @@ impl SessionInner {
                 "tsp session: omp did not report exit after being killed: pid {}",
                 self.session.pid
             );
+            self.finish_exit();
+            return;
+        }
+        // 进程已经没了，但 kill 之后 pty 缓冲里可能还有收尾消息：在会话线程上把通道里剩下的
+        // 数据和读线程的 EOF 收完再交付最后一帧，最多等 EXIT_DRAIN_MS。
+        let deadline = Instant::now() + Duration::from_millis(EXIT_DRAIN_MS);
+        while !self.exitDrain.eof {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            match self.rx.recv_timeout(remaining) {
+                Ok(Command::Data(bytes)) => self.on_data(&bytes),
+                Ok(Command::ReaderEof) => self.exitDrain.reader_eof(),
+                // close 期间不再处理其它命令；等它们的调用方会超时或断开。
+                Ok(_) => {}
+                Err(_) => break,
+            }
         }
         self.finish_exit();
     }
@@ -1105,5 +1169,27 @@ impl DocMessage {
                 "data": data,
             }),
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// 进程退出不等于输出结束：读线程没 EOF 前不能收尾（否则 pty 缓冲和通道里的尾帧被丢），
+    /// 但也不能无限等（读线程可能一直等不到 EOF）。
+    #[test]
+    fn exit_finishes_only_after_reader_eof_or_the_grace() {
+        let t0 = Instant::now();
+        let mut drain = ExitDrain::default();
+        assert!(!drain.ready(t0), "process still running: keep waiting");
+        drain.process_exited(t0);
+        assert!(!drain.ready(t0 + Duration::from_millis(10)), "process exited but the reader is still open: keep draining");
+        assert!(!drain.ready(t0 + Duration::from_millis(EXIT_DRAIN_MS - 1)));
+        assert!(drain.ready(t0 + Duration::from_millis(EXIT_DRAIN_MS)), "grace expired: finish");
+        let mut eof = ExitDrain::default();
+        eof.process_exited(t0);
+        eof.reader_eof();
+        assert!(eof.ready(t0), "reader reached EOF: finish at once");
     }
 }

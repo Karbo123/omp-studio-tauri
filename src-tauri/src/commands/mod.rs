@@ -28,6 +28,104 @@ fn at(args: &[Value], index: usize) -> Value {
     args.get(index).cloned().unwrap_or(Value::Null)
 }
 
+/// 渲染进程能发给 omp 的 TSP 事件（和 src/main/ipc/validate.ts 的 TSP_RENDERER_EVENTS 一致；
+/// `ack` / `error` / `gone` 由会话自己发）。
+const TSP_RENDERER_EVENTS: [&str; 16] = [
+    "resize",
+    "theme",
+    "motion",
+    "visible",
+    "toggle",
+    "select",
+    "activate",
+    "action",
+    "change",
+    "edit",
+    "undo",
+    "send",
+    "focus",
+    "comment",
+    "uncomment",
+    "editing",
+];
+
+fn validate_tsp_event(event: &Value) -> Result<(), String> {
+    let Some(record) = event.as_object() else {
+        return Err("event 必须是对象".into());
+    };
+    let ev = record
+        .get("ev")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "event.ev 必须是字符串".to_string())?;
+    if !TSP_RENDERER_EVENTS.contains(&ev) {
+        return Err(format!(
+            "event.ev 必须是 {} 之一",
+            TSP_RENDERER_EVENTS.join(" | ")
+        ));
+    }
+    if let Some(sf) = record.get("sf") {
+        let sf = sf
+            .as_str()
+            .ok_or_else(|| "event.sf 必须是字符串".to_string())?;
+        if sf.is_empty() {
+            return Err("event.sf 不能为空".into());
+        }
+        if sf.chars().count() > 200 {
+            return Err("event.sf 超过 200 个字符".into());
+        }
+    }
+    Ok(())
+}
+
+/// createTask 的形状校验（Electron 的 task-handlers 用 parseProjectId / parseModelKey / parseThinkingLevel）：
+/// projectId 非空且 ≤200；可选 model 是 { provider ≤200, modelId ≤500 }（都非空）；
+/// thinkingLevel 是任务支持的 8 档之一（不含 inherit）；worktree 是布尔。
+fn validate_create_task_input(input: &Value) -> Result<(), String> {
+    let Some(record) = input.as_object() else {
+        return Err("task 必须是对象".into());
+    };
+    arg::project_id(record.get("projectId").unwrap_or(&Value::Null))?;
+    if let Some(model) = record.get("model").filter(|value| !value.is_null()) {
+        let Some(model) = model.as_object() else {
+            return Err("model 必须是对象".into());
+        };
+        let provider = model
+            .get("provider")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "model.provider 不能为空".to_string())?;
+        if provider.chars().count() > 200 {
+            return Err("model.provider 超过 200 个字符".into());
+        }
+        let model_id = model
+            .get("modelId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "model.modelId 不能为空".to_string())?;
+        if model_id.chars().count() > 500 {
+            return Err("model.modelId 超过 500 个字符".into());
+        }
+    }
+    if let Some(level) = record.get("thinkingLevel").filter(|value| !value.is_null()) {
+        let level = level
+            .as_str()
+            .ok_or_else(|| "thinkingLevel 必须是字符串".to_string())?;
+        if ![
+            "auto", "off", "minimal", "low", "medium", "high", "xhigh", "max",
+        ]
+        .contains(&level)
+        {
+            return Err("thinkingLevel 不是支持的档位".into());
+        }
+    }
+    if let Some(worktree) = record.get("worktree") {
+        if !worktree.is_boolean() {
+            return Err("worktree 必须是布尔值".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn dispatch(
     app: &AppHandle,
     state: &AppState,
@@ -172,7 +270,11 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "listTasks" => Ok(serde_json::json!(pool(state)?.list_tasks())),
-        "createTask" => pool(state)?.create_task(&at(args, 0)),
+        "createTask" => {
+            let input = at(args, 0);
+            validate_create_task_input(&input)?;
+            pool(state)?.create_task(&input)
+        }
         "openTask" => {
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.open_task(&task_id)?;
@@ -284,8 +386,11 @@ pub fn dispatch(
         "renameTask" => {
             let task_id = arg::task_id(&at(args, 0))?;
             let title = arg::string(&at(args, 1), "title")?;
+            if title.is_empty() {
+                return Err("title 不能为空".into());
+            }
             if title.chars().count() > 200 {
-                return Err("title 过长".into());
+                return Err("title 超过 200 个字符".into());
             }
             pool(state)?.rename_task(&task_id, &title)?;
             Ok(Value::Null)
@@ -377,6 +482,10 @@ pub fn dispatch(
         "getTspBlob" => {
             let task_id = arg::task_id(&at(args, 0))?;
             let blob_id = arg::string(&at(args, 1), "blobId")?;
+            if blob_id.len() != 64 || !blob_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err("blobId 必须是 64 位十六进制".into());
+            }
+            let blob_id = blob_id.to_ascii_lowercase();
             if task_id == crate::terminal_login::LOGIN_TASK_ID {
                 Ok(state
                     .terminal_login
@@ -391,9 +500,7 @@ pub fn dispatch(
         "sendTspEvent" => {
             let task_id = arg::task_id(&at(args, 0))?;
             let event = at(args, 1);
-            if !event.is_object() {
-                return Err("event 必须是对象".into());
-            }
+            validate_tsp_event(&event)?;
             if task_id == crate::terminal_login::LOGIN_TASK_ID {
                 if let Some(login) = state.terminal_login.lock().clone() {
                     login.send_event(event)?;
@@ -406,6 +513,12 @@ pub fn dispatch(
         "sendTspKeys" => {
             let task_id = arg::task_id(&at(args, 0))?;
             let data = arg::string(&at(args, 1), "data")?;
+            if data.is_empty() {
+                return Err("data 不能为空".into());
+            }
+            if data.chars().count() > 1_000_000 {
+                return Err("data 超过 1000000 个字符".into());
+            }
             if task_id == crate::terminal_login::LOGIN_TASK_ID {
                 if let Some(login) = state.terminal_login.lock().clone() {
                     login.send_keys(data)?;
@@ -596,8 +709,8 @@ pub fn dispatch(
         )),
         "setTavilyBackupKeys" => {
             let keys = arg::string(&at(args, 0), "keys")?;
-            if keys.len() > 8192 {
-                return Err("keys 过长".into());
+            if keys.chars().count() > 4096 {
+                return Err("keys 超过 4096 个字符".into());
             }
             Ok(json!(crate::features::tavily::set_backup_keys(
                 state, &keys
@@ -751,10 +864,16 @@ fn api_key_env_sources(state: &AppState) -> Result<Value, String> {
 
 fn save_api_key(state: &AppState, provider_id: &Value, key: &Value) -> Result<Value, String> {
     let provider = arg::string(provider_id, "providerId")?;
+    if provider.is_empty() {
+        return Err("providerId 不能为空".into());
+    }
     if provider.chars().count() > 200 {
         return Err("providerId 超过 200 个字符".into());
     }
     let key = arg::string(key, "key")?;
+    if key.is_empty() {
+        return Err("key 不能为空".into());
+    }
     if key.chars().count() > 4096 {
         return Err("key 超过 4096 个字符".into());
     }
@@ -851,4 +970,48 @@ fn run_builtin(state: &AppState, command: &Value, scope: &Value) -> Result<Value
         return Err(failures.join("\n"));
     }
     Ok(json!({ "text": output.join("\n") }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn accepts_only_renderer_tsp_events() {
+        assert!(validate_tsp_event(&json!({ "ev": "action", "sf": "s:1", "id": "x" })).is_ok());
+        assert!(validate_tsp_event(&json!({ "ev": "resize" })).is_ok());
+        assert!(validate_tsp_event(&json!({ "ev": "ack" })).is_err());
+        assert!(validate_tsp_event(&json!({ "ev": "gone" })).is_err());
+        assert!(validate_tsp_event(&json!({ "ev": "error" })).is_err());
+        assert!(validate_tsp_event(&json!({ "sf": "s:1" })).is_err());
+        assert!(validate_tsp_event(&json!({ "ev": "send", "sf": "" })).is_err());
+        assert!(validate_tsp_event(&json!({ "ev": "send", "sf": "x".repeat(201) })).is_err());
+        assert!(validate_tsp_event(&json!("action")).is_err());
+    }
+
+    #[test]
+    fn validates_create_task_shape() {
+        assert!(validate_create_task_input(&json!({ "projectId": "p" })).is_ok());
+        assert!(validate_create_task_input(&json!({
+            "projectId": "p",
+            "model": { "provider": "local", "modelId": "m" },
+            "thinkingLevel": "auto",
+            "worktree": false
+        }))
+        .is_ok());
+        assert!(validate_create_task_input(&json!({})).is_err());
+        assert!(validate_create_task_input(&json!({ "projectId": "" })).is_err());
+        assert!(
+            validate_create_task_input(&json!({ "projectId": "p", "model": { "provider": "local" } }))
+                .is_err()
+        );
+        assert!(
+            validate_create_task_input(&json!({ "projectId": "p", "thinkingLevel": "inherit" }))
+                .is_err()
+        );
+        assert!(
+            validate_create_task_input(&json!({ "projectId": "p", "worktree": "yes" })).is_err()
+        );
+    }
 }

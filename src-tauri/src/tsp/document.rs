@@ -287,8 +287,12 @@ fn apply_op(
     op: &Value,
     changed: &mut HashSet<String>,
 ) -> Option<String> {
-    let list = op.as_array()?;
-    let verb = list.first()?.as_str()?;
+    let Some(list) = op.as_array() else {
+        return Some("malformed op".into());
+    };
+    let Some(verb) = list.first().and_then(Value::as_str) else {
+        return Some("malformed op".into());
+    };
     match verb {
         "add" => add_op(surface, list, changed),
         "set" => set_op(surface, list, changed),
@@ -296,7 +300,9 @@ fn apply_op(
         "splice" => splice_op(surface, list, changed),
         "move" => move_op(surface, list, changed),
         "del" => {
-            let id = list.get(1)?.as_str()?;
+            let Some(id) = list.get(1).and_then(Value::as_str) else {
+                return Some("malformed op".into());
+            };
             if id == surface.id {
                 return Some("can't delete the surface root".into());
             }
@@ -307,7 +313,9 @@ fn apply_op(
             None
         }
         "settle" => {
-            let id = list.get(1)?.as_str()?;
+            let Some(id) = list.get(1).and_then(Value::as_str) else {
+                return Some("malformed op".into());
+            };
             if surface.nodes.contains_key(id) {
                 None
             } else {
@@ -315,7 +323,9 @@ fn apply_op(
             }
         }
         "focus" => {
-            let value = list.get(1)?;
+            let Some(value) = list.get(1) else {
+                return Some("malformed op".into());
+            };
             match value {
                 Value::Null => {
                     surface.focus = None;
@@ -332,7 +342,9 @@ fn apply_op(
             }
         }
         "reveal" => {
-            let id = list.get(1)?.as_str()?;
+            let Some(id) = list.get(1).and_then(Value::as_str) else {
+                return Some("malformed op".into());
+            };
             if !surface.nodes.contains_key(id) {
                 return Some(format!("unknown id {id}"));
             }
@@ -351,8 +363,12 @@ fn apply_op(
             None
         }
         "scroll" => {
-            let id = list.get(1)?.as_str()?;
-            let by = list.get(2).and_then(Value::as_str)?;
+            let Some(id) = list.get(1).and_then(Value::as_str) else {
+                return Some("malformed op".into());
+            };
+            let Some(by) = list.get(2).and_then(Value::as_str) else {
+                return Some("malformed op".into());
+            };
             if !surface.nodes.contains_key(id) {
                 return Some(format!("unknown id {id}"));
             }
@@ -384,14 +400,23 @@ fn apply_op(
 }
 
 fn add_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<String>) -> Option<String> {
-    let id = op.get(1)?.as_str()?;
-    let parent_id = op.get(2)?.as_str()?;
-    let before = match op.get(3)? {
+    let Some(id) = op.get(1).and_then(Value::as_str) else {
+        return Some("malformed op".into());
+    };
+    let Some(parent_id) = op.get(2).and_then(Value::as_str) else {
+        return Some("malformed op".into());
+    };
+    let Some(before) = op.get(3) else {
+        return Some("malformed op".into());
+    };
+    let before = match before {
         Value::Null => None,
         Value::String(value) => Some(value.as_str()),
         _ => return Some("add: before must be a string or null".into()),
     };
-    let node = op.get(4)?;
+    let Some(node) = op.get(4) else {
+        return Some("malformed op".into());
+    };
     if node.get("id").and_then(Value::as_str) != Some(id) {
         return Some("add: id must equal node.id".into());
     }
@@ -414,7 +439,9 @@ fn add_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<String>)
     for record in flat {
         surface.nodes.insert(record.id.clone(), record);
     }
-    let parent = surface.nodes.get(parent_id)?.clone();
+    let Some(parent) = surface.nodes.get(parent_id).cloned() else {
+        return Some(format!("unknown parent {parent_id}"));
+    };
     let mut children = parent.c.clone();
     let at = before.and_then(|before| children.iter().position(|child| child == before));
     match at {
@@ -490,7 +517,9 @@ fn drop_nulls(props: Option<&Value>) -> Map<String, Value> {
 }
 
 fn set_op(surface: &mut DocSurface, op: &[Value], changed: &mut HashSet<String>) -> Option<String> {
-    let id = op.get(1)?.as_str()?;
+    let Some(id) = op.get(1).and_then(Value::as_str) else {
+        return Some("malformed op".into());
+    };
     let Some(node) = surface.nodes.get(id) else {
         return Some(format!("unknown id {id}"));
     };
@@ -519,9 +548,13 @@ fn text_op(
     op: &[Value],
     changed: &mut HashSet<String>,
 ) -> Option<String> {
-    let id = op.get(1)?.as_str()?;
+    let Some(id) = op.get(1).and_then(Value::as_str) else {
+        return Some("malformed op".into());
+    };
     let mode = op.get(2).and_then(Value::as_str).unwrap_or("replace");
-    let text = op.get(3).and_then(Value::as_str)?;
+    let Some(text) = op.get(3).and_then(Value::as_str) else {
+        return Some("text: string expected".into());
+    };
     let Some(node) = surface.nodes.get(id) else {
         return Some(format!("unknown id {id}"));
     };
@@ -550,10 +583,18 @@ fn splice_op(
     op: &[Value],
     changed: &mut HashSet<String>,
 ) -> Option<String> {
-    let id = op.get(1)?.as_str()?;
-    let at = op.get(2).and_then(Value::as_i64)?;
-    let del = op.get(3).and_then(Value::as_i64)?;
-    let text = op.get(4).and_then(Value::as_str)?;
+    let Some(id) = op.get(1).and_then(Value::as_str) else {
+        return Some("malformed op".into());
+    };
+    let Some(at) = op.get(2).and_then(Value::as_i64) else {
+        return Some("splice: range outside the text".into());
+    };
+    let Some(del) = op.get(3).and_then(Value::as_i64) else {
+        return Some("splice: range outside the text".into());
+    };
+    let Some(text) = op.get(4).and_then(Value::as_str) else {
+        return Some("malformed op".into());
+    };
     let Some(node) = surface.nodes.get(id) else {
         return Some(format!("unknown id {id}"));
     };
@@ -586,9 +627,16 @@ fn move_op(
     op: &[Value],
     changed: &mut HashSet<String>,
 ) -> Option<String> {
-    let id = op.get(1)?.as_str()?;
-    let parent_id = op.get(2)?.as_str()?;
-    let before = match op.get(3)? {
+    let Some(id) = op.get(1).and_then(Value::as_str) else {
+        return Some("malformed op".into());
+    };
+    let Some(parent_id) = op.get(2).and_then(Value::as_str) else {
+        return Some("malformed op".into());
+    };
+    let Some(before) = op.get(3) else {
+        return Some("malformed op".into());
+    };
+    let before = match before {
         Value::Null => None,
         Value::String(value) => Some(value.as_str()),
         _ => return Some("move: before must be a string or null".into()),
@@ -635,7 +683,9 @@ fn move_op(
             surface.nodes.insert(updated.id.clone(), updated);
         }
     }
-    let target = surface.nodes.get(parent_id)?.clone();
+    let Some(target) = surface.nodes.get(parent_id).cloned() else {
+        return Some(format!("unknown parent {parent_id}"));
+    };
     let mut children: Vec<String> = target
         .c
         .iter()
@@ -700,7 +750,17 @@ fn remove_subtree(surface: &mut DocSurface, id: &str, changed: &mut HashSet<Stri
 // ───── 状态行 ─────
 
 fn action_label(act: &str) -> String {
-    let words = act.replace(['-', '_'], " ");
+    // 和 TS 的 `act.replace(/[-_]+/g, " ")` 一致：连续的分隔符折成一个空格。
+    let mut words = String::with_capacity(act.len());
+    for ch in act.chars() {
+        if ch == '-' || ch == '_' {
+            if !words.ends_with(' ') {
+                words.push(' ');
+            }
+        } else {
+            words.push(ch);
+        }
+    }
     let trimmed = words.trim();
     let mut chars = trimmed.chars();
     match chars.next() {
@@ -828,12 +888,20 @@ fn merge_status_notes(existing: &[StatusNote], added: &[StatusNote]) -> Vec<Stat
 }
 
 fn tool_expansion_in(notes: &[StatusNote]) -> Option<bool> {
+    // TS 的正则以 `\b` 结尾：`enabled.` 算，`enabledly` 不算。
+    let starts_word = |rest: &str, prefix: &str| {
+        rest.strip_prefix(prefix).is_some_and(|tail| {
+            tail.chars()
+                .next()
+                .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        })
+    };
     let mut expanded = None;
     for note in notes {
         if let Some(rest) = note.text.strip_prefix("Tool output expansion: ") {
-            if rest.starts_with("enabled") {
+            if starts_word(rest, "enabled") {
                 expanded = Some(true);
-            } else if rest.starts_with("disabled") {
+            } else if starts_word(rest, "disabled") {
                 expanded = Some(false);
             }
         }
@@ -1021,11 +1089,18 @@ mod tests {
                     ["add","main","s:1",null,{"id":"main","k":"col"}],
                     ["del","nope"],
                     ["add","x","missing",null,{"id":"x","k":"text"}],
-                    ["settle","main"]
+                    ["settle","main"],
+                    "not-an-array",
+                    [123],
+                    ["del"],
+                    ["text","main","append",42],
+                    ["splice","main",1.5,1,"x"],
+                    ["scroll","main"],
+                    ["set","main",42]
                 ]
             })),
         );
-        assert_eq!(result.errors.len(), 2);
+        assert_eq!(result.errors.len(), 9);
         assert!(doc.surfaces.get("s:1").unwrap().nodes.contains_key("main"));
     }
 

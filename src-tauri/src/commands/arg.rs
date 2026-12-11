@@ -40,6 +40,9 @@ pub fn task_id(value: &Value) -> Result<String, String> {
     if id.is_empty() {
         return Err("taskId 不能为空".into());
     }
+    if id.chars().count() > 200 {
+        return Err("taskId 超过 200 个字符".into());
+    }
     Ok(id)
 }
 
@@ -48,5 +51,25 @@ pub fn project_id(value: &Value) -> Result<String, String> {
     if id.is_empty() {
         return Err("projectId 不能为空".into());
     }
+    if id.chars().count() > 200 {
+        return Err("projectId 超过 200 个字符".into());
+    }
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bounds_ids_like_the_reference_validator() {
+        assert_eq!(task_id(&json!("abc")).as_deref(), Ok("abc"));
+        assert_eq!(project_id(&json!("p")).as_deref(), Ok("p"));
+        assert!(task_id(&json!("")).is_err());
+        assert!(project_id(&json!("")).is_err());
+        assert!(task_id(&json!("x".repeat(201))).is_err());
+        assert!(project_id(&json!("x".repeat(201))).is_err());
+        assert!(task_id(&json!(42)).is_err());
+    }
 }

@@ -277,6 +277,33 @@ impl TspStreamParser {
         self.tsp_message(&content[4..]);
     }
 
+    /// OSC 1337 SetUserVar 的 base64：omp 通常写标准带填充的，但 Node 的 Buffer.from 更宽松。
+    /// 去掉空白、补齐填充、把 URL-safe 字母表换回标准；解不出来算无效（不要当成"清空"）。
+    fn decode_user_var(value: &str) -> Option<String> {
+        let normalized: String = value
+            .chars()
+            .filter(|ch| !ch.is_ascii_whitespace())
+            .map(|ch| match ch {
+                '-' => '+',
+                '_' => '/',
+                other => other,
+            })
+            .collect();
+        if normalized.is_empty() {
+            return Some(String::new());
+        }
+        let padded = match normalized.len() % 4 {
+            0 => normalized,
+            2 => format!("{normalized}=="),
+            3 => format!("{normalized}="),
+            _ => return None,
+        };
+        base64::engine::general_purpose::STANDARD
+            .decode(padded.as_bytes())
+            .ok()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     fn tsp_message(&mut self, content: &[u8]) {
         let verb = String::from_utf8_lossy(&content[0..1]).into_owned();
         let mut params = HashMap::new();
@@ -386,14 +413,16 @@ impl TspStreamParser {
                     if name.is_empty() {
                         return;
                     }
-                    let decoded = encoded
-                        .map(|value| {
-                            base64::engine::general_purpose::STANDARD
-                                .decode(value)
-                                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                                .unwrap_or_default()
-                        })
-                        .unwrap_or_default();
+                    let decoded = match encoded {
+                        Some(value) => match Self::decode_user_var(value) {
+                            Some(text) => text,
+                            None => {
+                                log::debug!("tsp parser: SetUserVar {name} is not valid base64");
+                                return;
+                            }
+                        },
+                        None => String::new(),
+                    };
                     self.emit(TspStreamEvent::UserVar {
                         name: name.to_string(),
                         value: decoded,

@@ -215,6 +215,18 @@ pub fn run() {
                         {
                             window_state::track(&webview, false);
                         }
+                        // 最小化 / 还原也走 Resized：隐藏期间压住的批次要在这里补发（参考版把所有
+                        // show/hide/minimize/restore/focus/maximize/unmaximize 都接到同一个 sync）。
+                        if let Some(feed) = crate::tasks::feed::tsp_feed() {
+                            feed.sync_hidden();
+                        }
+                    }
+                }
+                WindowEvent::Focused(true) => {
+                    if window.label() == "main" {
+                        if let Some(feed) = crate::tasks::feed::tsp_feed() {
+                            feed.sync_hidden();
+                        }
                     }
                 }
                 WindowEvent::ThemeChanged(theme) => {

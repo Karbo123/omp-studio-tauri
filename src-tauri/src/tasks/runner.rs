@@ -785,13 +785,17 @@ impl TspRunner {
         );
         let session_usage = composer.as_ref().and_then(|info| {
             let cost = info.cost?;
-            Some(json!({
+            let mut usage = json!({
                 "tokens": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 },
                 "cost": cost,
                 "subagentCost": info.subagent_cost.unwrap_or(0.0),
                 "premiumRequests": 0,
                 "requests": 0,
-            }))
+            });
+            if let Some(credits) = &info.ai_credits {
+                usage["aiCredits"] = json!({ "credits": credits.credits, "partial": credits.partial });
+            }
+            Some(usage)
         });
         let fast = composer.as_ref().map(|info| info.fast).unwrap_or(false);
         let facts = self.composer_facts.lock().clone();
@@ -837,7 +841,12 @@ impl TspRunner {
             "loaderText": nodes.loader,
             "prNumber": self.pr_number.lock().map(Value::from).unwrap_or(Value::Null),
             "contextCompaction": facts.compaction.clone(),
-            "composerMode": facts.mode.clone(),
+            "composerMode": facts
+                .mode
+                .as_ref()
+                .filter(|mode| mode.get("kind").and_then(Value::as_str) != Some("goal"))
+                .cloned()
+                .unwrap_or(Value::Null),
             "extStatuses": facts.ext_statuses.clone(),
             "fallbackModel": fallback,
             "credentialPins": Value::Object(pins),
@@ -1365,8 +1374,14 @@ impl TspRunner {
         let mut facts_changed = false;
         if facts.composer {
             let mut stored = self.composer_facts.lock();
-            if *stored != facts {
-                *stored = facts;
+            let mut next = facts;
+            if !next.context {
+                // 部分帧里卡片在、上下文 meter 不在：沿用上一次的 auto-compact 信息（TS 返回 undefined 保留）。
+                next.compaction = stored.compaction.clone();
+            }
+            next.context = true;
+            if *stored != next {
+                *stored = next;
                 facts_changed = true;
             }
         }
@@ -2390,14 +2405,15 @@ impl TspRunner {
     }
 
     pub fn submit_queued_messages(self: &Arc<Self>) -> Result<(), String> {
+        // 先拿队列锁和自己的占用，再数占用：>1 表示除了自己还有别的界面操作在占输入框（和 TS 的 #exclusive 内判定一致）。
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         if self.editor_claims.load(Ordering::SeqCst) > 1
             || self.taking_editor.load(Ordering::SeqCst)
             || self.btw_driving.load(Ordering::SeqCst)
         {
             return Err(TSP_COMPOSER_UNAVAILABLE.into());
         }
-        let _guard = self.ui_lock.lock();
-        let _claim = self.claim_editor();
         self.commands().submit_queued_messages()
     }
 

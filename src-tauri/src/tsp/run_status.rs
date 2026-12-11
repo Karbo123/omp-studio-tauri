@@ -74,7 +74,10 @@ pub fn parse_run_status(body: &str) -> Option<RunStatusMessage> {
     if state == "clear" {
         return Some(RunStatusMessage::Clear);
     }
-    let kind = fields.get("kind").map(|value| value.to_string());
+    let kind = fields
+        .get("kind")
+        .filter(|value| **value == "question" || **value == "permission")
+        .map(|value| (*value).to_string());
     let msg = fields
         .get("msg")
         .and_then(|value| decode_base64_utf8(value));

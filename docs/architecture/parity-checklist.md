@@ -57,6 +57,35 @@
 | `src/main/omp-manager/*` | `features/omp_manager.rs` | PATH 缺失时用自管副本；其余按 `omp-install.md` 验收 |
 | `src/main/git/exec.ts` | `features/git/exec.rs` | 输出管道 2s 收尾上限；worktree 丢弃前 `close_under` |
 
+## 语义审计（2026-12-12，对照 d735985f）
+
+五组只读审查（document/parser、composer/facts、commands、feed/session、IPC 校验对表），结论逐条在本仓库核实。已修：
+
+| 面 | 问题 | 修复 |
+|---|---|---|
+| document | 畸形 op 被 `?` 当成成功，协议错误不回给 omp | `apply_op` 和各 op 助手返回 "malformed op" / 具体错误；`rejects_bad_ops_but_applies_others` 覆盖 11 条 |
+| document | omp 18.13 `/context` 的 `list_rows` 把驼峰 key 当 activate 的 item id | `overview.items` 用节点 id 原样最后一段；`rows[].key` 保留驼峰 |
+| document | `action` 缺省文案不折叠连续 `-`/`_`；`toolsExpanded` 缺词边界 | `action_label` 折叠分隔符；`enabled`/`disabled` 后要求非词字符 |
+| parser | OSC 1337 的 base64 只认标准带填充，失败当"清空" | 去空白、补填充、URL-safe 归一；解不出跳过事件 |
+| run-status | `kind` 未收窄到 question / permission | 其他值归 null |
+| composer | 成本正则要求空白 / `$` 前缀（图标紧贴时读不到）；缺 AI 额度 | 用前一个字符类模拟 TS 负向后行断言；新增 `aiCredits` 并从 usage 段解析 |
+| composer | 部分帧缺上下文 meter 时清掉 auto-compact | `ComposerFacts.context` 标记；runner 缺节点时沿用旧值 |
+| facts | `Goal ...` 不算模式，模式命令跨 Goal 切换永不确认 | `parse_mode` 解析 goal 事实（图标定状态）；`TaskState.composerMode` 过滤 goal |
+| commands | 空提交缺审批 / 提问 / 面板守卫，有排队却静默成功 | 移植 `queuedSubmitTarget`；不可提交时报 `composer_unavailable`；先取自己的占用再比 >1 |
+| session | 进程退出就收尾，pty / 通道里的尾帧可能被丢 | 监视线程报退出后等读线程 EOF（上限 1s）再交付最后一帧；新增 `ExitDrain` 单测 |
+| lib | 最小化 / 还原不重推隐藏批次 | `Resized` / `Focused(true)` 调 `feed.sync_hidden()` |
+| IPC | taskId / projectId 无上限、title / apiKey 允许空、blobId 不校验 64 位十六进制、TSP 事件无白名单、按键无上限、Tavily 按字节、createTask 不校验 model / thinking | `commands/mod.rs` + `arg.rs` 按 `validate.ts` 补形状校验；新增单测 |
+
+仍未对齐（P1，后续按此清单做）：
+
+- `sessionUsage.tokens` / `requests` 仍是 0：参考版在费用 / 上下文 / 模型变化时异步重读会话文件（`#refreshTotals`）；Rust 需要同样的缓存与失效触发。
+- 状态 toast 的出现判定：参考版按 `StatusNote` 对象身份（WeakSet）认新；Rust 按文字比对 `status_notes`，重复的同文 toast 可能误判。修法：给每条 note 一个内部 occurrence id（不进快照），命令等待器按 id 增量匹配。
+- `EditorClaim::drop` 不重新跑 `sync_editor_prefill`：占用期间 omp 预填的文字可能留到下一帧。
+- `resolve_model`：没有 `shown_name_matches` 校验、目录缺模型时没有占位显示、`/model` 切换后不持久化。
+- 少数校验器用 `str::len()` / `chars()` 代替 UTF-16 计数；`sendTspKeys` 上限是 1e6 字符。错误边界与 Electron 差少量字符。
+
+已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。
+
 ## 剩余验收
 
 - 真机：安装版 / 便携版在隔离数据目录启动，× 只隐藏、托盘"退出"结束测试应用及子孙进程（本文件写就时还没做原生点击自动化）。
@@ -64,4 +93,4 @@
   - 已用 CDP 直接调 IPC 验证恢复合同（同一任务 id、项目 / 创建时间 / 会话文件不变、只有一条记录、两次恢复一致）；界面点击仍待真实 WebView2 操作。
 - 真实 WebView2：PNG/SVG 预览与登录终端取图、隐藏后重开不丢末帧。
 - 真实 omp：隔离 `STUDIO_USER_DATA` 发一条 `local/deepseek-v4.1-flash` 短 prompt，看到事件流完成（`/btw` 单独报告）。—— 已完成一轮（见 `port-status.md`「本轮实测」）。
-- 逐项对表 `ipc/validate.ts` 的极限值；按行 git 操作；OAuth / 自动更新安装 / macOS / Linux / 通知激活按实测条件记录。
+- IPC 校验首轮对表已完成（见上）；剩余：UTF-16 / bytes 边界与未逐一列出的命令。按行 git 操作；OAuth / 自动更新安装 / macOS / Linux / 通知激活按实测条件记录。

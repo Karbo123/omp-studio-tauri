@@ -12,6 +12,8 @@ const CONTEXT_ROLE: &str = "omp.composer.context";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ComposerFacts {
     pub composer: bool,
+    /// 这一帧里看到了输入框卡片的上下文 meter。没有时 auto-compact 信息沿用上一次（和 TS 的 undefined 保留一致）。
+    pub context: bool,
     pub mode: Option<Value>,
     pub ext_statuses: Vec<String>,
     pub compaction: Option<Value>,
@@ -278,14 +280,45 @@ fn parse_loop(text: &str) -> Option<Value> {
 }
 
 fn parse_mode(text: &str) -> Option<Value> {
+    parse_mode_with_icon(text, None)
+}
+
+/// 和 `shared/tsp/composer-facts.ts parseModeText` 对齐：`Goal <已用>[/<预算>]` 也算一种模式（图标决定状态）。
+/// 目标模式的细节由 `goal.rs` 从别的来源合并；这里保留事实形状，模式命令的"前后是否变了"才能跨目标模式判断。
+fn parse_mode_with_icon(text: &str, icon: Option<&str>) -> Option<Value> {
     let text = text.trim();
-    match text {
+    let mode = match text {
         "Plan" => Some(json!({ "kind": "plan", "paused": false })),
         "Plan (paused)" => Some(json!({ "kind": "plan", "paused": true })),
         "Prewalk" => Some(json!({ "kind": "prewalk" })),
         "Vibe" => Some(json!({ "kind": "vibe" })),
-        _ => parse_loop(text),
+        _ => None,
+    };
+    if mode.is_some() {
+        return mode;
     }
+    if let Some(rest) = text
+        .strip_prefix("Goal")
+        .filter(|rest| rest.chars().next().is_none_or(|ch| !ch.is_alphanumeric() && ch != '_'))
+    {
+        let mut parts = rest.trim().splitn(2, '/');
+        let used = parts.next().unwrap_or_default().trim().to_string();
+        let budget = parts
+            .next()
+            .map(str::trim)
+            .filter(|budget| !budget.is_empty())
+            .map(str::to_string);
+        let status = match icon {
+            Some("pause") => "paused",
+            Some("warning") => "budget-limited",
+            _ => "active",
+        };
+        return Some(json!({
+            "kind": "goal",
+            "fact": { "status": status, "usedLabel": used, "budgetLabel": budget },
+        }));
+    }
+    parse_loop(text)
 }
 
 /// 模式命令（`/plan` `/plan-review` `/vibe` `/loop`）；它们是切换，发之前要知道现在是什么模式。
@@ -339,6 +372,7 @@ pub fn composer_facts(doc: &TspDocument) -> ComposerFacts {
     for node in tree_nodes(surface, &card.id) {
         let role = node.role();
         if role == Some(CONTEXT_ROLE) {
+            facts.context = true;
             facts.compaction = parse_compaction(&node.p);
             continue;
         }
@@ -347,7 +381,10 @@ pub fn composer_facts(doc: &TspDocument) -> ComposerFacts {
         }
         let segment = node.id.rsplit('/').next().unwrap_or_default();
         if segment == "mode" {
-            facts.mode = parse_mode(&plain_text(node));
+            facts.mode = parse_mode_with_icon(
+                &plain_text(node),
+                node.p.get("icon").and_then(Value::as_str),
+            );
         } else if segment.strip_prefix("hook-").is_some_and(|number| {
             !number.is_empty() && number.chars().all(|ch| ch.is_ascii_digit())
         }) {
@@ -451,6 +488,21 @@ mod tests {
         assert_eq!(strip_phase_numeral("II.\t Build"), "Build");
         assert_eq!(strip_phase_numeral("II.Build"), "II.Build");
         assert_eq!(strip_phase_numeral("Build"), "Build");
+    }
+
+    #[test]
+    fn parses_goal_mode_facts() {
+        let goal = parse_mode_with_icon("Goal 1.2K/2.0K", Some("pause")).expect("goal");
+        assert_eq!(goal["kind"], "goal");
+        assert_eq!(goal["fact"]["status"], "paused");
+        assert_eq!(goal["fact"]["usedLabel"], "1.2K");
+        assert_eq!(goal["fact"]["budgetLabel"], "2.0K");
+        let active = parse_mode_with_icon("Goal 1.2K", Some("warning")).expect("goal");
+        assert_eq!(active["fact"]["status"], "budget-limited");
+        assert_eq!(active["fact"]["budgetLabel"], Value::Null);
+        assert!(parse_mode_with_icon("Goalpost", None).is_none());
+        // 目标模式是模式事实，但界面上的 composerMode 不显示它（runner 过滤 goal）。
+        assert_eq!(parse_mode("Goal 1.2K").expect("goal")["kind"], "goal");
     }
 
     #[test]

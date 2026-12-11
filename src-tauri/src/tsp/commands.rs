@@ -9,10 +9,11 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::composer::{
-    compaction_in_progress, composer_focused, derive_composer_info, find_composer_editor,
-    find_composer_editor_any, find_composer_targets, find_picker, has_blocking_panel,
-    has_queued_messages, pending_image_count, status_toast_texts, ComposerInfo,
-    ACTION_CYCLE_THINKING, ACTION_PICK_MODEL, TSP_COMPOSER_UNAVAILABLE,
+    compaction_in_progress, derive_composer_info, find_composer_editor,
+    find_composer_editor_any, find_composer_targets, find_message_target, find_picker,
+    has_blocking_panel, has_queued_messages, pending_image_count, status_toast_texts,
+    ComposerInfo, MessageTarget, ACTION_CYCLE_THINKING, ACTION_PICK_MODEL,
+    TSP_COMPOSER_UNAVAILABLE,
 };
 use super::document::{
     find_node, live_surfaces, plain_text, tree_nodes, DocNode, DocSurface, TspDocument,
@@ -367,7 +368,8 @@ impl TspCommands {
         }
     }
 
-    /// 运行中按空提交（CLI 再按一次 Enter）：omp 中断并消费排队消息。没有排队 / 不在跑时什么也不做。
+    /// 运行中按空提交（CLI 再按一次 Enter）：omp 中断并消费排队消息。没有排队 / 不在跑时什么也不做；
+    /// 有排队但输入框此刻不能提交（提问、审批、面板、聚焦子代理、草稿、排队图片）时按 composer_unavailable 报错，不静默成功。
     pub fn submit_queued_messages(&self) -> Result<(), String> {
         if !self.host.working() {
             return Ok(());
@@ -377,19 +379,11 @@ impl TspCommands {
             .host
             .session()
             .ok_or_else(|| "the omp process exited".to_string())?;
-        let target = session.probe(|document| {
-            if !has_queued_messages(document) || composer_focused(document) {
-                return None;
-            }
-            if pending_image_count(document) > 0 {
-                return None;
-            }
-            let editor = find_composer_editor(document)?;
-            // 有草稿时提交会把草稿也发出去：只有输入框空着才提交。
-            editor.text.is_empty().then_some((editor.sf, editor.id))
-        })?;
-        let Some((sf, id)) = target else {
+        if !session.probe(has_queued_messages)? {
             return Ok(());
+        }
+        let Some((sf, id)) = session.probe(queued_submit_target)? else {
+            return Err(TSP_COMPOSER_UNAVAILABLE.into());
         };
         session.send_event(json!({ "ev": "action", "sf": sf, "id": id, "act": "submit" }));
         session.wait_for(
@@ -800,6 +794,24 @@ fn slow_mode_enabled(text: &str) -> Option<bool> {
 fn is_ambient_toast(text: &str) -> bool {
     text.starts_with("xdev: ")
         || (text.starts_with("Background task ") && text.ends_with(" completed"))
+}
+
+/// 和 shared/tsp/queue-submit.ts 的 queuedSubmitTarget 一致：主会话输入框空着、没有排队图片、
+/// 没有聚焦子代理，消息目标是没有审批的输入框（提问 / 面板 / 审批都不提交）。
+fn queued_submit_target(doc: &TspDocument) -> Option<(String, String)> {
+    if !has_queued_messages(doc)
+        || crate::tsp::agent_hub::find_focus(doc).is_some()
+        || pending_image_count(doc) > 0
+    {
+        return None;
+    }
+    let MessageTarget::Ready { sf, id, approval } = find_message_target(doc) else {
+        return None;
+    };
+    if approval || find_composer_editor(doc)?.text != "" {
+        return None;
+    }
+    Some((sf, id))
 }
 
 /// 发送后新出现的、不是 omp 自发通知的状态 toast。
@@ -1272,13 +1284,15 @@ fn list_rows(surface: &DocSurface, body: &DocNode) -> Option<ParsedRows> {
         if label.is_empty() {
             continue;
         }
-        let key = camel_case(&last_segment(&node.id));
+        let raw = last_segment(&node.id);
         rows.push(ContextReportRow {
-            key: key.clone(),
+            key: camel_case(&raw),
             label,
             tokens,
         });
-        items.push(key);
+        // overview.items 回填给 omp 的 activate 事件，必须是节点 id 原样的最后一段；
+        // 只有 rows[].key 用驼峰（界面用），见 shared/tsp/context-report.ts listRows。
+        items.push(raw);
     }
     let used =
         find_node(surface, &body.id, |node| node.role() == Some(USED_ROLE)).and_then(|node| {
