@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tauri::webview::{PageLoadEvent, WebviewBuilder};
-use tauri::{Emitter, WebviewUrl};
+use tauri::WebviewUrl;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager};
 
 use crate::state::AppState;
@@ -82,7 +82,7 @@ pub fn address_to_url(text: &str) -> Option<String> {
         if local {
             return url::Url::parse(&format!("http://{value}")).ok().map(|url| url.to_string());
         }
-        if let Some((scheme, rest)) = value.split_once(':') {
+        if let Some((_scheme, rest)) = value.split_once(':') {
             let port = rest.chars().next().is_some_and(|ch| ch.is_ascii_digit());
             if !port {
                 let Ok(url) = url::Url::parse(value) else {
