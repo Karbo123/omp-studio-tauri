@@ -77,6 +77,8 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "getModelPerf" => Ok(serde_json::json!({})),
         "getOmpKeybindings" => Ok(serde_json::json!([])),
         "getUpdateState" => Ok(app::get_update_state(state)),
+        "checkForUpdate" => Ok(Value::Null),
+        "installUpdate" => Err("updates are disabled: this build has no update feed".into()),
         "getOmpStatus" => Ok(app::get_omp_status(state)),
 
         // ── 草稿和输入历史 ──
