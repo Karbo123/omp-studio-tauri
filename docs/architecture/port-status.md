@@ -40,8 +40,8 @@
 | 提示词增强（风格、自定义要求、输出清洗、取消、流式预览） | `src-tauri/src/features/prompt_enhance.rs` | 2 个纯逻辑单测；没发真实模型请求 |
 | 内置浏览器面板（原生子 WebView、地址栏、前进后退刷新停止、AI 的 CDP 控制） | `src-tauri/src/features/browser.rs`、`browser_cdp.rs` | 地址/帧解析单测；真实 omp 19.4.8 + Puppeteer 打开 example.com、截图 |
 | 应用更新（GitHub latest.json、签名、下载、安装） | `src-tauri/src/features/update.rs`、`.github/workflows/release.yml` | 状态单测；真实 v0.13.4 检查到 v0.13.5 并下载 14.8 MB 签名包；安装未点（会替换本机应用） |
-| 客户端账号扩展部署 | `src-tauri/src/features/client_accounts.rs`、`resources/studio-accounts/` | 临时目录单测（递归文件、清单删除）；真实 omp 扩展加载待冒烟 |
-| 任务删除（带会话文件） | `src-tauri/src/tsp/commands.rs`、`tasks/pool.rs` | 编译和删除路径；真实 omp `/delete` 冒烟待跑 |
+| 客户端账号扩展部署 | `src-tauri/src/features/client_accounts.rs`、`resources/studio-accounts/` | 临时目录单测（递归文件、清单删除）；release 启动后 `~/.omp/extensions/studio-accounts/` 文件齐全，`omp -p` 加载无扩展错误 |
+| 任务删除（带会话文件） | `src-tauri/src/tsp/commands.rs`、`tasks/pool.rs` | 真实 omp 发 prompt 产生会话文件，`/delete` 后文件不存在、任务移除 |
 | 诊断导出、窗口主题 | `src-tauri/src/features/diagnostics.rs`、`commands/app.rs` | 编译和界面调用路径；文件内容未人工检查 |
 
 ## 还没接
