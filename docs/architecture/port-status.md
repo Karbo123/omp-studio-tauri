@@ -37,13 +37,14 @@
 | `/btw` 旁路提问（弹窗/便签读取、提问、追问、取消、磁盘历史） | `src-tauri/src/tsp/btw.rs`、`src-tauri/src/tsp/btw_history.rs`、`src-tauri/src/tasks/runner.rs` | 弹窗/便签夹具、历史目录、状态词 4 个单测；没发真实模型请求 |
 | Tavily 备用 key 存储和用量查询 | `src-tauri/src/features/tavily.rs` | 回复解析单测；扩展部署不在这个移植里 |
 | 提示词增强（风格、自定义要求、输出清洗、取消） | `src-tauri/src/features/prompt_enhance.rs` | 2 个纯逻辑单测；没发真实模型请求，流式预览还没接 |
+| 内置浏览器面板（原生子 WebView、地址栏、前进后退刷新停止） | `src-tauri/src/features/browser.rs` | 地址解析单测；CDP 控制还没接 |
 
 ## 还没接
 
 按用户可见程度排：
 
 1. **登录和客户端账号**：provider 列表、OAuth 登录（`open_url` / `input` / 取消）、终端登录、账号列表、退出、API key、Tavily 备用 key 的存储和用量已接；扩展部署和 key 轮换还没接。
-2. **内置浏览器面板**：CDP、browser manager、页面预览（`src/main/browser`）。
+2. **内置浏览器的 AI 控制**：用户浏览已接；CDP、browser manager、`browserConnected` 还没接（`src/main/browser`）。
 3. **自动更新**：`getUpdateState` / `checkForUpdate` / `installUpdate`；没有发布 feed。
 4. **omp 服务进程 RPC**：已接 provider / 账号 / 退出 / 斜杠命令 / API key / OAuth 登录 / 默认模型 `get_state`；扩展 UI 的其它方法（widget 等）还没接。
 5. **omp 安装 / 接管 / 升级**：`installOmp`、`takeOverOmp`、`checkOmpUpdate` 等 8 个命令还没接。
@@ -53,5 +54,5 @@
 ## 测试和成本
 
 - 默认模型选 `local/deepseek-v4.1-flash`，任何真实 omp 冒烟都只发 DeepSeek 的小请求；不要用别的模型跑长文本。
-- `cargo test --lib`：288 个测试；`npm run typecheck`、`npm run build` 通过。
+- `cargo test --lib`：289 个测试；`npm run typecheck`、`npm run build` 通过。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。
