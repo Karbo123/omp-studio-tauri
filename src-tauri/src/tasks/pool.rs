@@ -1091,7 +1091,8 @@ impl TaskPool {
 
     /// 删除一条历史会话（已归档的、终端里开的）：挂在任务上的按任务删，没挂的起临时 omp 删。
     pub fn delete_session(&self, session_file: &str, cwd: &str) -> Result<(), String> {
-        if let Some(existing) = self.registry.lock().find_task_by_session_file(session_file) {
+        let existing = self.registry.lock().find_task_by_session_file(session_file);
+        if let Some(existing) = existing {
             return self.delete_task(&existing.id);
         }
         if session_file_missing(session_file) {
@@ -1297,7 +1298,8 @@ impl TaskPool {
     }
 
     pub fn task_cwd(&self, id: &str) -> Result<String, String> {
-        if let Some(runner) = self.runners.lock().get(id).cloned() {
+        let runner = self.runners.lock().get(id).cloned();
+        if let Some(runner) = runner {
             return Ok(runner.cwd());
         }
         // 已归档的任务没有运行时：按记录回退（cwd > worktree > 项目目录）。
@@ -1552,13 +1554,18 @@ impl TaskPool {
         title: Option<&str>,
         modified_at: i64,
     ) -> Result<Value, String> {
-        if let Some(existing) = self.registry.lock().find_task_by_session_file(session_file) {
-            if let Some(runner) = self.runners.lock().get(&existing.id).cloned() {
+        // 先取出记录再进分支：`if let Some(x) = self.registry.lock()...` 会把临时锁活到整个分支体，
+        // 分支里再 `lock` 同一把非重入锁就死锁（历史会话点开就是这么卡住的）。
+        let existing = self.registry.lock().find_task_by_session_file(session_file);
+        if let Some(existing) = existing {
+            let live = self.runners.lock().get(&existing.id).cloned();
+            if let Some(runner) = live {
                 return Ok(runner.state_json());
             }
             // 任务还挂着原项目就保持归属：worktree 里、`/move` 过的会话不该被挂到会话文件所在目录的项目上。
             // 原项目记录没了（用户删掉了项目）才按参考规则回退到 cwd 对应的项目。
-            let project = match self.registry.lock().find_project(&existing.project_id) {
+            let own = self.registry.lock().find_project(&existing.project_id);
+            let project = match own {
                 Some(own) => self.ensure_project(&own.path)?,
                 None => self.ensure_project(cwd)?,
             };
@@ -1626,7 +1633,8 @@ impl TaskPool {
             return Ok(());
         }
         // 任务记录要挂在项目上：会话的目录还不是项目就加进来；已是隐藏项目时保持隐藏（归档不该把同目录的其它会话一起显示出来）。
-        let project = match self.registry.lock().find_project_by_path(cwd) {
+        let known = self.registry.lock().find_project_by_path(cwd);
+        let project = match known {
             Some(project) => project,
             None => self.ensure_project(cwd)?,
         };
