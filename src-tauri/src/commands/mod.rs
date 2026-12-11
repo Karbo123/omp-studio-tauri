@@ -21,6 +21,7 @@ fn at(args: &[Value], index: usize) -> Value {
 pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -> Result<Value, String> {
     for handler in [
         crate::features::export::dispatch,
+        crate::features::usage::dispatch,
         crate::features::files::dispatch,
         crate::features::git::dispatch,
         crate::features::history::dispatch,
