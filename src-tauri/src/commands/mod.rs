@@ -20,6 +20,7 @@ fn at(args: &[Value], index: usize) -> Value {
 
 pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -> Result<Value, String> {
     for handler in [
+        crate::features::export::dispatch,
         crate::features::files::dispatch,
         crate::features::git::dispatch,
         crate::features::history::dispatch,
@@ -161,11 +162,13 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "archiveTask" => {
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.archive_task(&task_id)?;
+            state.exports.lock().remove(&task_id);
             Ok(Value::Null)
         }
         "deleteTask" => {
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.delete_task(&task_id)?;
+            state.exports.lock().remove(&task_id);
             Ok(Value::Null)
         }
         "releaseTspDocument" => Ok(Value::Null),

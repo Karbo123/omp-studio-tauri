@@ -442,6 +442,10 @@ impl TaskPool {
         Ok(self.runner(id)?.cwd())
     }
 
+    pub fn task_title(&self, id: &str) -> Result<String, String> {
+        Ok(self.runner(id)?.record().title)
+    }
+
     pub fn task_workspace_dirs(&self, id: &str) -> Result<Vec<String>, String> {
         Ok(self.runner(id)?.workspace_dirs())
     }

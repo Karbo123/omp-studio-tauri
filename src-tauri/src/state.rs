@@ -24,6 +24,8 @@ pub struct AppState {
     pub previews: PreviewRegistry,
     /// 桌面宠物的 pet.json（成长、位置、魂、花费）。
     pub pet: PetService,
+    /// 每个任务最近一次导出的 HTML（路径由主进程选并记住）。
+    pub exports: Mutex<std::collections::HashMap<String, String>>,
     pub omp: Arc<RwLock<Value>>,
     pub app_version: String,
     pub is_packaged: bool,
@@ -50,6 +52,7 @@ impl AppState {
             composer_files,
             previews,
             pet,
+            exports: Mutex::new(std::collections::HashMap::new()),
             omp: Arc::new(RwLock::new(json!({ "state": "discovering" }))),
             app_version,
             is_packaged,

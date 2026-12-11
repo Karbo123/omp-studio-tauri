@@ -1017,7 +1017,7 @@ fn open_task_folder(state: &AppState, task_id: &Value) -> Result<Value, String> 
     Ok(Value::Null)
 }
 
-fn reveal_in_file_manager(file: &Path) {
+pub(crate) fn reveal_in_file_manager(file: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
