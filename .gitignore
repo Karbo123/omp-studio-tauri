@@ -11,3 +11,7 @@ Thumbs.db
 !.env.example
 
 *.tsbuildinfo
+
+# 本地更新签名密钥；只放仓库外或 CI secret
+*.key
+*.key.pub

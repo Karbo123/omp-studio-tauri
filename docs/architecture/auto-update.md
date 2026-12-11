@@ -1,6 +1,6 @@
 # 应用自身的自动更新
 
-omp-studio 自己的版本更新，和 omp 的更新是两套（omp 的见 `omp-install.md`）。当前状态：**更新器还没有启用**；`getUpdateState` 返回 `disabled` / `no-feed`，`installUpdate` 明确报错。下面是接上 GitHub Releases 需要的东西。
+omp-studio 自己的版本更新，和 omp 的更新是两套（omp 的见 `omp-install.md`）。实现：`src-tauri/src/features/update.rs` + `tauri-plugin-updater`，发布源是 GitHub Releases。开发版 `getUpdateState` 返回 `disabled` / `not-packaged`；安装版启动 8 秒后检查，设置页和侧栏读同一个状态。
 
 ## Tauri 更新的三个概念
 
@@ -12,12 +12,8 @@ GitHub Releases 可以同时充当 1 和 3，但 `latest.json` 和签名不会�
 
 ## 接上 GitHub Releases（Windows）
 
-1. 生成密钥（只做一次，私钥保存在仓库外）：
-   ```bash
-   cargo tauri signer generate -w ~/.tauri/omp-studio.key
-   ```
-   记下输出的公钥。
-2. 在 `src-tauri/tauri.conf.json` 里配置：
+1. 密钥已经生成，私钥在仓库外（`C:\Users\Karbo\.omp-studio-tauri\updater.key`，密码在同目录的 `updater-key-password.txt`）；公钥已写进 `src-tauri/tauri.conf.json`。
+2. 配置（已接）：
    ```json
    "bundle": { "createUpdaterArtifacts": true },
    "plugins": {
@@ -29,13 +25,11 @@ GitHub Releases 可以同时充当 1 和 3，但 `latest.json` 和签名不会�
      }
    }
    ```
-3. 在 GitHub 仓库 Secrets 里加：
-   - `TAURI_SIGNING_PRIVATE_KEY`：私钥文件内容（或路径，CI 用内容）。
-   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：生成密钥时设的密码；没设密码就留空。
-4. 发版工作流用 `tauri-apps/tauri-action@v0` 打 `nsis`，把安装包、签名和 `latest.json` 传到 Release。tag 必须比应用当前版本高。
+3. GitHub 仓库 Secrets 已设置：`TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
+4. 发版工作流 `.github/workflows/release.yml` 在推 `v*` tag 时用 `tauri-apps/tauri-action@v0` 打 `nsis`，把安装包、签名和 `latest.json` 传到 Release。tag 必须比应用当前版本高。
 5. 应用启动后检查 `plugins.updater.endpoints`，下载、验签、安装。Windows 只出 NSIS；免安装 exe 不参与更新。
 
-没有公钥 / 没有 Release 时不要把 `updater` 插件接进命令路径：检查会失败，界面应继续显示 `disabled`，而不是卡在 `checking` 或显示假进度。
+没有 Release 时 `check()` 返回 `ReleaseNotFound`，实现把它当成 `up-to-date`，不会让界面停在 `checking`。网络错误、签名错误显示 `error`，可以再点检查重试。
 
 ## 发版顺序
 

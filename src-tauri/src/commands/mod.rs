@@ -60,11 +60,11 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
         "setShowPreCompactionHistory" => app::set_show_pre_compaction_history(app, state, &at(args, 0)),
         "openExternal" => app::open_external(app, &at(args, 0)),
         "openLogsFolder" => app::open_logs_folder(app, state),
-        "exportDiagnostics" => Err("exportDiagnostics is not implemented yet".into()),
+        "exportDiagnostics" => crate::features::diagnostics::export(app, state),
         "getShellState" => app::get_shell_state(state),
         "setShellState" => app::set_shell_state(state, &at(args, 0)),
         "setTitleBarDimmed" => app::set_title_bar_dimmed(app, &at(args, 0), &at(args, 1)),
-        "setTitleBarTheme" => Ok(Value::Null),
+        "setTitleBarTheme" => app::set_title_bar_theme(app, &at(args, 0), &at(args, 1)),
         "editField" => app::edit_field(app, &at(args, 0)),
         "windowReady" => app::window_ready(app),
 
@@ -101,8 +101,14 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             Ok(Value::Null)
         }
         "answerTakeover" => Err("omp-studio is not asking about taking over omp".into()),
-        "checkForUpdate" => Ok(Value::Null),
-        "installUpdate" => Err("updates are disabled: this build has no update feed".into()),
+        "checkForUpdate" => {
+            crate::features::update::check(app, state)?;
+            Ok(Value::Null)
+        }
+        "installUpdate" => {
+            crate::features::update::install(app, state)?;
+            Ok(Value::Null)
+        }
         "getOmpStatus" => Ok(app::get_omp_status(state)),
 
         // ── 草稿和输入历史 ──

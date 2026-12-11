@@ -324,15 +324,7 @@ pub fn get_omp_status(state: &AppState) -> Value {
 }
 
 pub fn get_update_state(state: &AppState) -> Value {
-    json!({
-        "currentVersion": state.app_version,
-        "latestVersion": null,
-        "phase": "disabled",
-        "percent": 0,
-        "lastCheckedAt": null,
-        "error": null,
-        "disabledReason": if state.is_packaged { "no-feed" } else { "not-packaged" },
-    })
+    crate::features::update::get(state)
 }
 
 pub fn open_external(app: &AppHandle, value: &Value) -> Result<Value, String> {
@@ -455,6 +447,19 @@ pub fn omp_discover(state: &AppState) -> Value {
 }
 
 /// 无边框窗口没有系统三键；渲染进程的遮罩打开时发这个事件，界面里的三键跟着变暗。
+pub fn set_title_bar_theme(app: &AppHandle, theme: &Value, _crossfade: &Value) -> Result<Value, String> {
+    let name = theme.as_str().unwrap_or("system");
+    let value = match name {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_theme(value);
+    }
+    Ok(Value::Null)
+}
+
 pub fn set_title_bar_dimmed(app: &AppHandle, dimmed: &Value, fade: &Value) -> Result<Value, String> {
     let dimmed = dimmed.as_bool().ok_or("dimmed must be a boolean")?;
     let fade = fade.as_str().ok_or("fade must be a string")?;

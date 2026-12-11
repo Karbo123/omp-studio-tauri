@@ -34,6 +34,18 @@
       "icons/icon.png",
       "icons/icon.ico"
     ],
-    "license": "MIT"
+    "license": "MIT",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgwN0RFNDMyMjA0M0Y4NjMKUldSaitFTWdNdVI5Z0pxa0JFZkNQdng1bzBFRi9LaDBTSGNva2NUOUpwempnTlN0OWVZRjlSdEcK",
+      "endpoints": [
+        "https://github.com/Karbo123/omp-studio-tauri/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

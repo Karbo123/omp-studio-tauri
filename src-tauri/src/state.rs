@@ -41,6 +41,10 @@ pub struct AppState {
     pub enhance_cancels: Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     /// 取消正在下载的自管 omp。
     pub omp_install_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 应用自身的更新状态和已下载的安装包。
+    pub update_state: Mutex<Value>,
+    pub pending_update: Mutex<Option<Vec<u8>>>,
+    pub update_busy: std::sync::atomic::AtomicBool,
 }
 
 impl AppState {
@@ -52,6 +56,7 @@ impl AppState {
         let composer_files = ComposerFileRegistry::new();
         let previews = PreviewRegistry::new();
         let pet = PetService::load(paths.user_data.join("pet.json"));
+        let update_state = crate::features::update::initial(&app_version, is_packaged);
         Self {
             paths,
             settings,
@@ -73,6 +78,9 @@ impl AppState {
             mcp_reauth: Mutex::new(None),
             enhance_cancels: Mutex::new(std::collections::HashMap::new()),
             omp_install_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            update_state: Mutex::new(update_state),
+            pending_update: Mutex::new(None),
+            update_busy: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

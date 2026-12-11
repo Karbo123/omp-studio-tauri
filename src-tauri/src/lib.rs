@@ -44,6 +44,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_uri_scheme_protocol("studio-preview", previews::handle_preview)
         .register_uri_scheme_protocol("app", previews::handle_app)
         .setup(|app| {
@@ -72,6 +73,7 @@ pub fn run() {
             pool.init();
             // 桌面宠物：按 settings.petEnabled 打开透明置顶窗口；之后跟着 settings 事件开关。
             pet::start(app.handle());
+            crate::features::update::start(app.handle());
 
             // omp 发现在后台做，不挡首帧；界面先拿到 discovering，结果到了推 ompStatus。
             let handle = app.handle().clone();
