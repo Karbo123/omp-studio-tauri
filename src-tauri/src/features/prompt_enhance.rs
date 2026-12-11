@@ -239,7 +239,7 @@ pub fn cancel(state: &AppState, target: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub fn enhance(state: &AppState, target: &Value, draft: &Value, options: &Value) -> Result<Value, String> {
+pub fn enhance(app: &tauri::AppHandle, state: &AppState, target: &Value, draft: &Value, options: &Value) -> Result<Value, String> {
     let draft = draft.as_str().ok_or("text must be a string")?;
     if draft.chars().count() > MAX_CHARS {
         return Err("text is too long".into());
@@ -262,48 +262,40 @@ pub fn enhance(state: &AppState, target: &Value, draft: &Value, options: &Value)
         .ok_or_else(|| "omp was not found on PATH".to_string())?;
     let flag = Arc::new(AtomicBool::new(false));
     state.enhance_cancels.lock().insert(key.clone(), Arc::clone(&flag));
-    let output = crate::features::git::exec::run(crate::features::git::exec::RunOptions {
-        program: &omp,
-        args: vec![
-            "-p".into(),
-            "--no-session".into(),
-            "--tools=".into(),
-            "--no-lsp".into(),
-            "--no-skills".into(),
-            "--no-rules".into(),
-            "--no-context-files".into(),
-            "--no-title".into(),
-            "--model".into(),
-            "@smol".into(),
-            "--system-prompt".into(),
-            system,
-        ],
-        cwd: Some(&cwd),
-        env: vec![("PI_AUTO_QA".into(), "0".into()), ("OMP_MCP_TIMEOUT_MS".into(), "1".into())],
-        input: Some(user_message(draft).into_bytes()),
-        timeout: TIMEOUT,
-        stdout_cap: 1024 * 1024,
-        cancel: Some(&flag),
-    });
+    let args = vec![
+        "-p".into(),
+        "--no-session".into(),
+        "--tools=".into(),
+        "--no-lsp".into(),
+        "--no-skills".into(),
+        "--no-rules".into(),
+        "--no-context-files".into(),
+        "--no-title".into(),
+        "--model".into(),
+        "@smol".into(),
+        "--system-prompt".into(),
+        system,
+    ];
+    let request_id = options.get("requestId").and_then(Value::as_str).unwrap_or("");
+    let output = run_streaming(app, target, request_id, &omp, &args, &cwd, &user_message(draft), &flag);
     state.enhance_cancels.lock().remove(&key);
-    let output = match output {
+    let (code, stdout, stderr) = match output {
         Ok(output) => output,
-        Err(crate::features::git::exec::RunError::Cancelled) => return Ok(json!({ "kind": "cancelled" })),
-        Err(crate::features::git::exec::RunError::TimedOut(_)) => {
-            return Ok(json!({ "kind": "failed", "message": "omp timed out" }))
-        }
-        Err(error) => return Err(error.message()),
+        Err(error) if error == "cancelled" => return Ok(json!({ "kind": "cancelled" })),
+        Err(error) if error == "timed out" => return Ok(json!({ "kind": "failed", "message": "omp timed out" })),
+        Err(error) => return Err(error),
     };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    if output.code != 0 {
-        let combined = format!("{}\n{}", output.stderr, stdout);
+    let stdout = String::from_utf8_lossy(&stdout);
+
+    if code != 0 {
+        let combined = format!("{}\n{}", stderr, stdout);
         if combined.to_lowercase().contains("no model available") || combined.to_lowercase().contains("no api key") {
             return Ok(json!({ "kind": "no_model" }));
         }
-        let message = error_line(&output.stderr);
+        let message = error_line(&stderr);
         return Ok(json!({
             "kind": "failed",
-            "message": if message.is_empty() { format!("omp exited with code {}", output.code) } else { message },
+            "message": if message.is_empty() { format!("omp exited with code {code}") } else { message },
         }));
     }
     let text = clean_output(&stdout);
@@ -334,4 +326,142 @@ mod tests {
         assert!(missing_markers("a [Image #1, 2x2]", "b"));
         assert!(!missing_markers("a [Image #1, 2x2]", "a [Image #1, 2x2]"));
     }
+}
+
+fn clean_streaming_preview(raw: &str) -> String {
+    let mut text = strip_ansi(raw).replace("\r\n", "\n");
+    text = strip_thinking(&text);
+    // 未闭合的思考块：还在思考阶段，不把半截思考过程打进输入框。
+    let lower = text.to_lowercase();
+    if let Some(start) = lower.find("<think") {
+        text.truncate(start);
+    }
+    let mut text = text.trim_start().to_string();
+    if text.starts_with("```") {
+        if let Some(end) = text.find('\n') {
+            text = text[end + 1..].to_string();
+        }
+    }
+    if text.starts_with("<draft>") {
+        text = text["<draft>".len()..].trim_start().to_string();
+    }
+    if text.ends_with("```") {
+        text.truncate(text.len() - 3);
+    }
+    if text.ends_with("</draft>") {
+        text.truncate(text.len() - "</draft>".len());
+    }
+    text.trim_end().to_string()
+}
+
+fn run_streaming(
+    app: &tauri::AppHandle,
+    target: &Value,
+    request_id: &str,
+    program: &str,
+    args: &[String],
+    cwd: &str,
+    input: &str,
+    cancel: &AtomicBool,
+) -> Result<(i32, Vec<u8>, String), String> {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use tauri::Emitter;
+
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .env("PI_AUTO_QA", "0")
+        .env("OMP_MCP_TIMEOUT_MS", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command.spawn().map_err(|error| format!("failed to start omp: {error}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let input = input.as_bytes().to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
+    let stdout = child.stdout.take();
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let Some(mut stream) = stdout else { return };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    if tx.send(chunk[..read].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let stderr = child.stderr.take();
+    let stderr_thread = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut stream) = stderr {
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => text.push_str(&String::from_utf8_lossy(&chunk[..read])),
+                }
+            }
+        }
+        text
+    });
+    let started = std::time::Instant::now();
+    let mut raw = Vec::new();
+    let mut last_emit = std::time::Instant::now();
+    let deadline = started + TIMEOUT;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            crate::tsp::session::kill_tree(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("cancelled".into());
+        }
+        match rx.recv_timeout(Duration::from_millis(40)) {
+            Ok(chunk) => {
+                raw.extend_from_slice(&chunk);
+                if !request_id.is_empty() && last_emit.elapsed() >= Duration::from_millis(30) {
+                    last_emit = std::time::Instant::now();
+                    let preview = clean_streaming_preview(&String::from_utf8_lossy(&raw));
+                    if !preview.is_empty() {
+                        let _ = app.emit(
+                            "promptEnhanceStream",
+                            json!({ "target": target, "requestId": request_id, "text": preview }),
+                        );
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if std::time::Instant::now() >= deadline {
+            crate::tsp::session::kill_tree(child.id());
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("timed out".into());
+        }
+        if child.try_wait().ok().flatten().is_some() {
+            while let Ok(chunk) = rx.try_recv() {
+                raw.extend_from_slice(&chunk);
+            }
+            break;
+        }
+    }
+    let status = child.wait().map_err(|error| error.to_string())?;
+    let stderr = stderr_thread.join().unwrap_or_default();
+    Ok((status.code().unwrap_or(-1), raw, stderr))
 }

@@ -140,7 +140,7 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             let target = at(args, 0);
             let text = at(args, 1);
             let options = at(args, 3);
-            Ok(crate::features::prompt_enhance::enhance(state, &target, &text, &options)?)
+            Ok(crate::features::prompt_enhance::enhance(app, state, &target, &text, &options)?)
         }
         "cancelEnhancePrompt" => {
             crate::features::prompt_enhance::cancel(state, &at(args, 0))?;
