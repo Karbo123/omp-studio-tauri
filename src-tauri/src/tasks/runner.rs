@@ -1046,6 +1046,11 @@ impl TspRunner {
         self.commands().set_slow_mode(enabled)
     }
 
+    pub fn rewind_to(self: &Arc<Self>, entry_id: &str, summarize: bool) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().rewind_to(entry_id, summarize)
+    }
+
     pub fn goal(self: &Arc<Self>, op: &str, objective: Option<&str>) -> Result<Value, String> {
         let _guard = self.ui_lock.lock();
         self.commands().goal(op, objective)

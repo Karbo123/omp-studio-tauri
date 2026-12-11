@@ -1015,3 +1015,153 @@ mod tests {
         assert_eq!(summary_preview("## Only heading"), "Only heading");
     }
 }
+
+/// 会话条目里的消息角色（`message.role`）；不是消息为 None。
+pub fn message_role(entry: &SessionEntry) -> Option<&str> {
+    entry
+        .raw
+        .get("message")
+        .and_then(Value::as_object)
+        .and_then(|message| message.get("role"))
+        .and_then(Value::as_str)
+}
+
+/// omp 注入的用户消息（attribution: "agent"）不算用户消息。
+pub fn is_user_entry(entry: &SessionEntry) -> bool {
+    message_role(entry) == Some("user")
+        && entry
+            .raw
+            .get("attribution")
+            .and_then(Value::as_str)
+            != Some("agent")
+}
+
+pub fn is_assistant_entry(entry: &SessionEntry) -> bool {
+    message_role(entry) == Some("assistant")
+}
+
+pub fn entry_text(entry: &SessionEntry) -> String {
+    text_blocks(&entry.raw)
+}
+
+fn path_to<'a>(entries: &'a [SessionEntry], leaf: &str) -> Vec<&'a SessionEntry> {
+    let by_id: HashMap<&str, &SessionEntry> = entries.iter().map(|entry| (entry.id.as_str(), entry)).collect();
+    let mut path = Vec::new();
+    let mut current = by_id.get(leaf).copied();
+    while let Some(entry) = current {
+        path.push(entry);
+        current = entry.parent_id.as_deref().and_then(|parent| by_id.get(parent).copied());
+    }
+    path.reverse();
+    path
+}
+
+/// 当前分支上最后一条用户消息。
+pub fn last_user_on_branch<'a>(entries: &'a [SessionEntry], leaf: &str) -> Option<&'a SessionEntry> {
+    path_to(entries, leaf).into_iter().rev().find(|entry| is_user_entry(entry))
+}
+
+/// 一条用户消息在当前分支上的回答：到下一条用户消息之前最后一条助手消息。
+pub fn find_answer_entry<'a>(entries: &'a [SessionEntry], user_id: &str, leaf: &str) -> Option<&'a SessionEntry> {
+    let path = path_to(entries, leaf);
+    let start = path.iter().position(|entry| entry.id == user_id)?;
+    let mut answer = None;
+    for entry in &path[start + 1..] {
+        if is_user_entry(entry) {
+            break;
+        }
+        if is_assistant_entry(entry) {
+            answer = Some(*entry);
+        }
+    }
+    answer
+}
+
+pub struct ForkPoint {
+    pub target: String,
+    pub text: String,
+}
+
+/// 校验分叉点：entryId 为 null 时取当前分支最后一条用户消息。
+pub fn prepare_fork(
+    entries: &[SessionEntry],
+    entry_id: Option<&str>,
+    mode: &str,
+    leaf: &str,
+) -> Result<ForkPoint, String> {
+    let entry = match entry_id {
+        Some(id) => entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| "that message is not in the session file".to_string())?,
+        None => last_user_on_branch(entries, leaf).ok_or_else(|| "this session has no user message".to_string())?,
+    };
+    match mode {
+        "after-answer" => {
+            if !is_user_entry(entry) {
+                return Err("after-answer needs a user message".into());
+            }
+            let answer = find_answer_entry(entries, &entry.id, leaf)
+                .ok_or_else(|| "that message has no answer on the current branch".to_string())?;
+            Ok(ForkPoint { target: answer.id.clone(), text: String::new() })
+        }
+        "before-user" | "before-entry" | "at-entry" => {
+            if !is_user_entry(entry) {
+                return Err("only user messages can be forked".into());
+            }
+            Ok(ForkPoint { target: entry.id.clone(), text: entry_text(entry) })
+        }
+        other => Err(format!("unknown fork mode {other}")),
+    }
+}
+
+#[cfg(test)]
+mod fork_tests {
+    use super::*;
+
+    fn entry(id: &str, parent: Option<&str>, role: &str, text: &str) -> SessionEntry {
+        let mut raw = Map::new();
+        raw.insert("type".into(), Value::String("message".into()));
+        raw.insert(
+            "message".into(),
+            serde_json::json!({ "role": role, "content": [{ "type": "text", "text": text }] }),
+        );
+        SessionEntry {
+            id: id.into(),
+            parent_id: parent.map(str::to_owned),
+            raw,
+        }
+    }
+
+    fn tree() -> Vec<SessionEntry> {
+        vec![
+            entry("a", None, "user", "ALPHA"),
+            entry("a1", Some("a"), "assistant", "answer A"),
+            entry("b", Some("a1"), "user", "BETA"),
+            entry("b1", Some("b"), "assistant", "answer B"),
+        ]
+    }
+
+    #[test]
+    fn finds_answers_and_last_user() {
+        let entries = tree();
+        assert_eq!(last_user_on_branch(&entries, "b1").unwrap().id, "b");
+        assert_eq!(find_answer_entry(&entries, "a", "b1").unwrap().id, "a1");
+        assert_eq!(find_answer_entry(&entries, "b", "b1").unwrap().id, "b1");
+        assert!(find_answer_entry(&entries, "a1", "b1").is_none());
+    }
+
+    #[test]
+    fn prepares_fork_points() {
+        let entries = tree();
+        let before = prepare_fork(&entries, Some("a"), "before-user", "b1").unwrap();
+        assert_eq!(before.target, "a");
+        assert_eq!(before.text, "ALPHA");
+        let after = prepare_fork(&entries, Some("a"), "after-answer", "b1").unwrap();
+        assert_eq!(after.target, "a1");
+        assert_eq!(after.text, "");
+        let last = prepare_fork(&entries, None, "before-user", "b1").unwrap();
+        assert_eq!(last.target, "b");
+        assert!(prepare_fork(&entries, Some("b1"), "before-user", "b1").is_err());
+    }
+}

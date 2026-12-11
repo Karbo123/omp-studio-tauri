@@ -7,7 +7,7 @@ mod mutations;
 mod pins;
 mod session_file;
 mod session_header;
-mod session_tree;
+pub(crate) mod session_tree;
 mod summaries;
 mod usage;
 
@@ -85,9 +85,9 @@ fn parse_label(value: &Value) -> Result<Option<String>, String> {
     }
 }
 
-fn parse_fork_mode(value: &Value) -> Result<(), String> {
+fn parse_fork_mode(value: &Value) -> Result<String, String> {
     match value.as_str() {
-        Some("before-user" | "after-answer" | "before-entry" | "at-entry") => Ok(()),
+        Some(mode @ ("before-user" | "after-answer" | "before-entry" | "at-entry")) => Ok(mode.to_string()),
         Some(other) => Err(format!("unknown fork mode: {other}")),
         None => Err("mode 必须是字符串".to_string()),
     }
@@ -450,31 +450,49 @@ fn share_task(state: &AppState, task_id: &Value, gist: &Value) -> Result<Value, 
 
 // 分叉和就地回溯要起 omp 进程（`--fork`）并在进程里驱动 `/tree`，任务池（tasks/pool.rs、tasks/runner.rs）
 // 还没有这些接口；这个切片只拥有 history 模块，不能安全地自己起进程、改任务表。先明确报"不支持"，不伪造结果。
-fn fork_task(task_id: &Value, entry_id: &Value, mode: &Value) -> Result<Value, String> {
-    let _ = parse_string(task_id, "taskId", 200)?;
-    let _ = parse_optional_string(entry_id, "entryId", 200)?;
-    parse_fork_mode(mode)?;
-    Err("forking is not supported in this build".to_string())
+fn fork_task(state: &AppState, task_id: &Value, entry_id: &Value, mode: &Value) -> Result<Value, String> {
+    let id = parse_string(task_id, "taskId", 200)?;
+    let entry_id = parse_optional_string(entry_id, "entryId", 200)?;
+    let mode = parse_fork_mode(mode)?;
+    let (task, text) = pool(state)?.fork_task(&id, entry_id.as_deref(), &mode)?;
+    Ok(json!({ "task": task, "text": text }))
 }
 
-fn fork_session(session_id: &Value, entry_id: &Value, mode: &Value) -> Result<Value, String> {
-    let _ = parse_string(session_id, "sessionId", 200)?;
-    let _ = parse_optional_string(entry_id, "entryId", 200)?;
-    parse_fork_mode(mode)?;
-    Err("forking is not supported in this build".to_string())
+fn fork_session(state: &AppState, session_id: &Value, entry_id: &Value, mode: &Value) -> Result<Value, String> {
+    let session_id = parse_string(session_id, "sessionId", 200)?;
+    let entry_id = parse_optional_string(entry_id, "entryId", 200)?;
+    let mode = parse_fork_mode(mode)?;
+    let session = find_live_session(state, &session_id)?;
+    let pool = pool(state)?;
+    let task = pool.resume_session(&session.file, &session.cwd, session.title.as_deref(), session.modified_at)?;
+    let task_id = task
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "the restored task has no id".to_string())?
+        .to_string();
+    for _ in 0..100 {
+        if pool.runner(&task_id)?.status() == "idle" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let (task, text) = pool.fork_task(&task_id, entry_id.as_deref(), &mode)?;
+    Ok(json!({ "task": task, "text": text }))
 }
 
 fn branch_task(
+    state: &AppState,
     task_id: &Value,
     entry_id: &Value,
     summarize: &Value,
     include: &Value,
 ) -> Result<Value, String> {
-    let _ = parse_string(task_id, "taskId", 200)?;
-    let _ = parse_string(entry_id, "entryId", 200)?;
-    let _ = parse_optional_bool(summarize, "summarize")?;
+    let id = parse_string(task_id, "taskId", 200)?;
+    let entry_id = parse_string(entry_id, "entryId", 200)?;
+    let summarize = parse_optional_bool(summarize, "summarize")?.unwrap_or(false);
     let _ = parse_optional_bool(include, "include")?;
-    Err("branching is not supported in this build".to_string())
+    let (text, summarized) = pool(state)?.branch_task(&id, &entry_id, summarize)?;
+    Ok(json!({ "text": text, "summarized": summarized }))
 }
 
 pub fn dispatch(
@@ -504,9 +522,9 @@ pub fn dispatch(
         "getPreCompactionHistory" => get_pre_compaction_history(state, &at(args, 0)),
         "getProjectChatGraph" => get_project_chat_graph(state, &at(args, 0)),
         "labelTreeEntry" => label_tree_entry(state, &at(args, 0), &at(args, 1), &at(args, 2)),
-        "forkTask" => fork_task(&at(args, 0), &at(args, 1), &at(args, 2)),
-        "forkSession" => fork_session(&at(args, 0), &at(args, 1), &at(args, 2)),
-        "branchTask" => branch_task(&at(args, 0), &at(args, 1), &at(args, 2), &at(args, 3)),
+        "forkTask" => fork_task(state, &at(args, 0), &at(args, 1), &at(args, 2)),
+        "forkSession" => fork_session(state, &at(args, 0), &at(args, 1), &at(args, 2)),
+        "branchTask" => branch_task(state, &at(args, 0), &at(args, 1), &at(args, 2), &at(args, 3)),
         _ => return None,
     };
     Some(result)

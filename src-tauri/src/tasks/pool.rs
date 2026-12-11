@@ -597,3 +597,67 @@ impl TaskPool {
         Ok(())
     }
 }
+
+// ---------- 会话树：分叉和就地回溯 ----------
+
+impl TaskPool {
+    /// 从任务会话的一条用户消息分叉出新任务（omp --fork），再在新进程里把叶子移过去。
+    pub fn fork_task(&self, id: &str, entry_id: Option<&str>, mode: &str) -> Result<(Value, String), String> {
+        let source = self.runner(id)?;
+        let record = source.record();
+        if source.status() != "idle" {
+            return Err("the session is busy; wait for the current turn to finish".into());
+        }
+        let file = record
+            .session_file
+            .clone()
+            .ok_or_else(|| "this task has no session file yet".to_string())?;
+        let entries = crate::features::history::session_tree::read_session_entries(std::path::Path::new(&file))?;
+        let leaf = crate::features::history::session_tree::file_leaf_id(&entries, None)
+            .ok_or_else(|| "this session has no messages yet".to_string())?;
+        let point = crate::features::history::session_tree::prepare_fork(&entries, entry_id, mode, &leaf)?;
+        let project = self
+            .registry
+            .lock()
+            .find_project(&record.project_id)
+            .ok_or_else(|| "unknown project".to_string())?;
+        let mut fields = Map::new();
+        fields.insert("projectId".into(), json!(record.project_id));
+        fields.insert("sessionFile".into(), Value::Null);
+        fields.insert("forkFrom".into(), json!(file));
+        fields.insert("title".into(), json!(record.title));
+        fields.insert("model".into(), json!(record.model));
+        fields.insert("thinkingLevel".into(), json!(record.thinking_level));
+        fields.insert("worktreePath".into(), json!(record.worktree_path));
+        fields.insert("worktreeBranch".into(), json!(record.worktree_branch));
+        fields.insert("worktreeBase".into(), json!(record.worktree_base));
+        fields.insert("cwd".into(), json!(record.cwd));
+        let forked = self.registry.lock().add_task(fields)?;
+        let runner = TspRunner::new(forked, project, self.host());
+        self.runners
+            .lock()
+            .insert(runner.id.clone(), Arc::clone(&runner));
+        runner.start()?;
+        if point.target != leaf {
+            runner.rewind_to(&point.target, false)?;
+        }
+        Ok((runner.state_json(), point.text))
+    }
+
+    /// 在同一个会话文件里把叶子移到一条消息（branchTask）；返回那条用户消息的文字。
+    pub fn branch_task(&self, id: &str, entry_id: &str, summarize: bool) -> Result<(String, bool), String> {
+        let runner = self.runner(id)?;
+        let file = runner
+            .record()
+            .session_file
+            .ok_or_else(|| "this task has no session file yet".to_string())?;
+        let entries = crate::features::history::session_tree::read_session_entries(std::path::Path::new(&file))?;
+        let entry = entries
+            .iter()
+            .find(|entry| entry.id == entry_id)
+            .ok_or_else(|| "that message is not in the session file".to_string())?;
+        let text = crate::features::history::session_tree::entry_text(entry);
+        runner.rewind_to(entry_id, summarize)?;
+        Ok((text, summarize))
+    }
+}

@@ -1848,3 +1848,112 @@ fn goal_resumed(text: &str) -> bool {
 fn goal_dropped(text: &str) -> bool {
     text.to_ascii_lowercase().starts_with("goal dropped")
 }
+
+struct TreePicker {
+    sf: String,
+    id: String,
+    items: Vec<String>,
+}
+
+fn find_tree_picker(doc: &TspDocument) -> Option<TreePicker> {
+    for surface in live_surfaces(doc) {
+        if !surface.nodes.contains_key("layer") {
+            continue;
+        }
+        let Some(node) = find_node(surface, "layer", |node| {
+            node.k == "picker"
+                && node
+                    .p
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|title| title == "Session tree")
+        }) else {
+            continue;
+        };
+        let items = node
+            .p
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Some(TreePicker {
+            sf: surface.id.clone(),
+            id: node.id.clone(),
+            items,
+        });
+    }
+    None
+}
+
+impl TspCommands {
+    /// 驱动 omp 的 `/tree`：把叶子移到 `entry_id`（同一个会话文件，不新建任务）；summarize = Shift+Enter。
+    pub fn rewind_to(&self, entry_id: &str, summarize: bool) -> Result<(), String> {
+        self.host.start()?;
+        if self.host.working() {
+            return Err("the session is busy; wait for the current turn to finish".into());
+        }
+        let (sf, composer_id) = self.host.await_composer()?;
+        let session = self.host.session().ok_or_else(|| "the omp process exited".to_string())?;
+        if let Ok(Some(editor)) = session.probe(find_composer_editor) {
+            clear_editor(&session, &editor);
+        }
+        session.send_event(json!({ "ev": "send", "sf": sf, "id": composer_id, "text": "/tree" }));
+        let picker = session.wait_for(
+            find_tree_picker,
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            "omp did not open the session tree",
+        )?;
+        let target = entry_id.to_string();
+        let has_target = |picker: &TreePicker| picker.items.iter().any(|item| item == &target);
+        let mut picker = picker;
+        if !has_target(&picker) {
+            session.send_event(json!({ "ev": "action", "sf": picker.sf, "id": picker.id, "act": "tab", "value": "all" }));
+            let wanted = target.clone();
+            picker = session.wait_for(
+                move |doc| find_tree_picker(doc).filter(|picker| picker.items.iter().any(|item| item == &wanted)),
+                Duration::from_millis(PICKER_TIMEOUT_MS),
+                "omp did not show that message in the session tree",
+            )?;
+        }
+        if summarize {
+            session.send_event(json!({ "ev": "select", "sf": picker.sf, "id": picker.id, "item": target }));
+            session.send_event(json!({ "ev": "action", "sf": picker.sf, "id": picker.id, "act": "summarize" }));
+        } else {
+            session.send_event(json!({ "ev": "activate", "sf": picker.sf, "id": picker.id, "item": target }));
+        }
+        session.wait_for(
+            |doc| find_tree_picker(doc).is_none().then_some(()),
+            Duration::from_millis(if summarize { 60_000 } else { CONFIRM_TIMEOUT_MS }),
+            "omp did not move to that message",
+        )?;
+        // 等 omp 把输入框预填/清空完；等不到不算失败。
+        let _ = session.wait_for(
+            |doc| find_composer_editor(doc).map(|editor| editor.text.clone()),
+            Duration::from_millis(1_000),
+            "omp did not update the composer",
+        );
+        if let Ok(Some(editor)) = session.probe(find_composer_editor) {
+            clear_editor(&session, &editor);
+        }
+        Ok(())
+    }
+}
+
+fn clear_editor(session: &Arc<TspSession>, editor: &super::composer::ComposerEditor) {
+    let len = editor.text.chars().count();
+    session.send_event(json!({
+        "ev": "edit",
+        "sf": editor.sf,
+        "id": editor.id,
+        "from": 0,
+        "to": len,
+        "text": "",
+        "cursor": 0,
+        "len": len,
+    }));
+}
