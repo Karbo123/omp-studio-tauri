@@ -248,7 +248,11 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             state.exports.lock().remove(&task_id);
             Ok(Value::Null)
         }
-        "releaseTspDocument" => Ok(Value::Null),
+        "releaseTspDocument" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            pool(state)?.release_tsp_document(&task_id);
+            Ok(Value::Null)
+        }
         "placeBrowser" => {
             let task_id = arg::task_id(&at(args, 0))?;
             let bounds = at(args, 1);

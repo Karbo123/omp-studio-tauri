@@ -20,15 +20,24 @@ const PROMPT_TIMEOUT: Duration = Duration::from_secs(180);
 const STDERR_TAIL: usize = 16 * 1024;
 const PLACEHOLDER_MODEL: &str = "anthropic/claude-sonnet-4-5";
 
+pub type CommandsListener = Arc<dyn Fn(PathBuf, Value) + Send + Sync>;
+
 pub struct ServiceClient {
     connection: Mutex<Option<ServiceConnection>>,
+    commands_listener: Mutex<Option<CommandsListener>>,
 }
 
 impl ServiceClient {
     pub fn new() -> Self {
         Self {
             connection: Mutex::new(None),
+            commands_listener: Mutex::new(None),
         }
+    }
+
+    /// 项目 rpc-ui 主动推来 `available_commands_update` 时调用；cwd 是这条连接的项目目录。
+    pub fn set_commands_listener(&self, listener: CommandsListener) {
+        *self.commands_listener.lock() = Some(listener);
     }
 
     pub fn request_at(&self, state: &AppState, cwd: &std::path::Path, command: &str) -> Result<Value, String> {
@@ -68,7 +77,8 @@ impl ServiceClient {
             *guard = None;
         }
         if guard.is_none() {
-            *guard = Some(ServiceConnection::spawn_at(state, cwd)?);
+            let listener = self.commands_listener.lock().clone();
+            *guard = Some(ServiceConnection::spawn_at(state, cwd, listener)?);
         }
         let result = guard
             .as_mut()
@@ -110,18 +120,18 @@ fn service_dir(state: &AppState) -> Result<PathBuf, String> {
 impl ServiceConnection {
     fn spawn(state: &AppState) -> Result<Self, String> {
         let cwd = service_dir(state)?;
-        Self::spawn_at(state, &cwd)
+        Self::spawn_at(state, &cwd, None)
     }
 
-    fn spawn_at(state: &AppState, cwd: &std::path::Path) -> Result<Self, String> {
+    fn spawn_at(state: &AppState, cwd: &std::path::Path, listener: Option<CommandsListener>) -> Result<Self, String> {
         let ready = omp_ready(state)?;
         std::fs::create_dir_all(cwd).map_err(|error| error.to_string())?;
-        match Self::try_spawn(&ready.path, cwd, None) {
+        match Self::try_spawn(&ready.path, cwd, None, listener.clone()) {
             Ok(connection) => Ok(connection),
             Err((error, stderr)) => {
                 let no_model = stderr.contains("No default model selected") || stderr.contains("No models available");
                 if no_model {
-                    Self::try_spawn(&ready.path, cwd, Some(PLACEHOLDER_MODEL))
+                    Self::try_spawn(&ready.path, cwd, Some(PLACEHOLDER_MODEL), listener)
                         .map_err(|(error, _)| error)
                 } else {
                     Err(error)
@@ -130,7 +140,7 @@ impl ServiceConnection {
         }
     }
 
-    fn try_spawn(path: &str, cwd: &std::path::Path, model: Option<&str>) -> Result<Self, (String, String)> {
+    fn try_spawn(path: &str, cwd: &std::path::Path, model: Option<&str>, listener: Option<CommandsListener>) -> Result<Self, (String, String)> {
         let mut command = Command::new(path);
         command
             .args(["--mode", "rpc-ui", "--no-session"])
@@ -166,6 +176,7 @@ impl ServiceConnection {
             });
         }
         let (tx, lines) = mpsc::channel();
+        let listener_cwd = cwd.to_path_buf();
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
@@ -177,7 +188,26 @@ impl ServiceConnection {
                         break;
                     }
                     Ok(_) => {
-                        if tx.send(Ok(line.trim_end().to_string())).is_err() {
+                        let text = line.trim_end().to_string();
+                        if let Some(listener) = listener.as_ref() {
+                            if let Ok(frame) = serde_json::from_str::<Value>(&text) {
+                                match frame.get("type").and_then(Value::as_str) {
+                                    Some("available_commands_update") => {
+                                        if let Some(commands) = frame.get("commands").cloned() {
+                                            listener(listener_cwd.clone(), commands);
+                                        }
+                                    }
+                                    Some("extension_ui_request") => {
+                                        let method = frame.get("method").and_then(Value::as_str).unwrap_or("");
+                                        if matches!(method, "notify" | "setStatus" | "setWidget") {
+                                            log::info!("omp extension {method}: {}", frame.get("message").or_else(|| frame.get("statusText")).or_else(|| frame.get("widgetKey")).and_then(Value::as_str).unwrap_or(""));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if tx.send(Ok(text)).is_err() {
                             break;
                         }
                     }

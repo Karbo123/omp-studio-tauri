@@ -27,6 +27,9 @@ pub const ESC_KEY: &str = "\x1b";
 const QUIET_SETTLE_MS: u64 = 1_500;
 /// `/compact` 要调模型：等压缩结局的上限。
 const COMPACT_TIMEOUT_MS: u64 = 5 * 60_000;
+/// `/delete` 等 omp 删掉会话文件的上限。
+const DELETE_TIMEOUT_MS: u64 = 30_000;
+const DELETE_POLL_MS: u64 = 100;
 /// 思考强度循环的最多步数（omp 最多 8 个级别，转满一圈就不会再有新的）。
 const MAX_THINKING_CYCLES: usize = 10;
 /// 读 /context 分类详情时，逐条拉全文的总预算：超时就把还没拉到的条目留成预览。
@@ -267,6 +270,46 @@ impl TspCommands {
         )?;
         self.host.set_slow_enabled(slow_mode_enabled(&text) == Some(true));
         Ok(())
+    }
+
+    /// 经 omp 的 `/delete` 删掉会话：发命令后轮询文件，文件真的不在了才算成功。
+    /// omp 的删除是尽力而为，删不掉也会说 Session deleted，所以不能只看 toast。
+    pub fn delete_session(&self, file: &str) -> Result<(), String> {
+        if file_missing(file) {
+            return Ok(());
+        }
+        self.host.start()?;
+        let target = self.host.await_composer()?;
+        let session = self
+            .host
+            .session()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        let toasts_before = session.probe(status_toast_texts)?;
+        let errors_before = session.probe(error_lines)?;
+        session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": "/delete" }));
+        let deadline = Instant::now() + Duration::from_millis(DELETE_TIMEOUT_MS);
+        loop {
+            if file_missing(file) {
+                return Ok(());
+            }
+            if self.host.session().is_none() {
+                return Err("the omp process exited".into());
+            }
+            let failure = session.probe({
+                let errors = errors_before.clone();
+                let toasts = toasts_before.clone();
+                move |document: &TspDocument| {
+                    new_error_line(document, &errors).or_else(|| fresh_toast_texts(document, &toasts))
+                }
+            })?;
+            if let Some(failure) = failure {
+                return Err(failure);
+            }
+            if Instant::now() >= deadline {
+                return Err("omp did not delete the session file".into());
+            }
+            std::thread::sleep(Duration::from_millis(DELETE_POLL_MS));
+        }
     }
 
     /// `/compact`：成功 = main 里新增 `omp.compaction` 分隔，失败 = 新增 "Error: Compaction failed: …"（原文抛出）。
@@ -2066,5 +2109,12 @@ impl TspCommands {
 
     pub fn revive_subagent(&self, name: &str) -> Result<(), String> {
         self.hub_action(name, crate::tsp::agent_hub::HUB_ACTION_REVIVE, |dot| dot != "error")
+    }
+}
+
+fn file_missing(file: &str) -> bool {
+    match std::fs::metadata(file) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound || error.kind() == std::io::ErrorKind::NotADirectory => true,
+        _ => false,
     }
 }

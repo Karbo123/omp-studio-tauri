@@ -1,5 +1,5 @@
 // 任务池：项目、任务记录和运行时（TspRunner）的集合。和 Electron 版 src/main/tasks/task-pool.ts 对齐（核心生命周期）。
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -22,6 +22,7 @@ pub struct TaskPool {
     foreground: Arc<Mutex<Option<String>>>,
     shutting_down: Arc<AtomicBool>,
     omp: Arc<RwLock<Value>>,
+    tsp_mirrors: Arc<Mutex<HashSet<String>>>,
 }
 
 struct PoolHost {
@@ -30,6 +31,7 @@ struct PoolHost {
     foreground: Arc<Mutex<Option<String>>>,
     shutting_down: Arc<AtomicBool>,
     omp: Arc<RwLock<Value>>,
+    tsp_mirrors: Arc<Mutex<HashSet<String>>>,
 }
 
 impl RunnerHost for PoolHost {
@@ -47,7 +49,9 @@ impl RunnerHost for PoolHost {
     }
 
     fn on_batch(&self, batch: Value) {
-        events::emit(&self.app, "tspBatch", batch);
+        if batch.get("taskId").and_then(Value::as_str).is_some_and(|id| self.tsp_mirrors.lock().contains(id)) {
+            events::emit(&self.app, "tspBatch", batch);
+        }
     }
 
     fn on_btw(&self, payload: Value) {
@@ -210,6 +214,7 @@ impl TaskPool {
             foreground: Arc::clone(&foreground),
             shutting_down: Arc::clone(&shutting_down),
             omp: Arc::clone(&omp),
+            tsp_mirrors: Arc::new(Mutex::new(HashSet::new())),
         });
         pool
     }
@@ -217,6 +222,7 @@ impl TaskPool {
     fn host(&self) -> Arc<dyn RunnerHost> {
         Arc::new(PoolHost {
             app: self.app.clone(),
+            tsp_mirrors: Arc::clone(&self.tsp_mirrors),
             registry: Arc::clone(&self.registry),
             foreground: Arc::clone(&self.foreground),
             shutting_down: Arc::clone(&self.shutting_down),
@@ -434,8 +440,16 @@ impl TaskPool {
         Ok(())
     }
 
+    fn cleanup_browser_overlay(&self, id: &str) {
+        if let Some(state) = self.app.try_state::<AppState>() {
+            let _ = std::fs::remove_file(state.paths.user_data.join("browser-overlays").join(format!("{id}.yml")));
+        }
+    }
+
     pub fn close_task(&self, id: &str) -> Result<(), String> {
         self.runner(id)?.close();
+        crate::features::browser::close_task(id);
+        self.cleanup_browser_overlay(id);
         Ok(())
     }
 
@@ -451,7 +465,10 @@ impl TaskPool {
         let runner = self.runner(id)?;
         runner.dispose();
         runner.set_archived(true)?;
+        crate::features::browser::close_task(id);
+        self.cleanup_browser_overlay(id);
         self.runners.lock().remove(id);
+        self.tsp_mirrors.lock().remove(id);
         if self.foreground.lock().as_deref() == Some(id) {
             *self.foreground.lock() = None;
         }
@@ -462,11 +479,17 @@ impl TaskPool {
     pub fn delete_task(&self, id: &str) -> Result<(), String> {
         let runner = self.runner(id)?;
         let record = runner.record();
-        if record.session_file.is_some() {
-            return Err("deleting sessions is not implemented yet".into());
+        if let Some(file) = record.session_file.as_deref() {
+            if std::path::Path::new(file).exists() {
+                runner.start()?;
+                runner.delete_session(file)?;
+            }
         }
         runner.dispose();
+        crate::features::browser::close_task(id);
+        self.cleanup_browser_overlay(id);
         self.runners.lock().remove(id);
+        self.tsp_mirrors.lock().remove(id);
         self.registry.lock().remove_task(id)?;
         if self.foreground.lock().as_deref() == Some(id) {
             *self.foreground.lock() = None;
@@ -476,7 +499,12 @@ impl TaskPool {
     }
 
     pub fn get_tsp_snapshot(&self, id: &str) -> Result<Value, String> {
+        self.tsp_mirrors.lock().insert(id.to_string());
         Ok(self.runner(id)?.tsp_snapshot())
+    }
+
+    pub fn release_tsp_document(&self, id: &str) {
+        self.tsp_mirrors.lock().remove(id);
     }
 
     pub fn get_tsp_seq(&self, id: &str) -> Result<Value, String> {

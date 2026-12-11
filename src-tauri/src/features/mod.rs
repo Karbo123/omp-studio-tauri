@@ -2,6 +2,7 @@
 pub mod browser;
 pub mod browser_cdp;
 pub mod builtin;
+pub mod client_accounts;
 pub mod stats;
 pub mod usage;
 pub mod diagnostics;
@@ -9,6 +10,7 @@ pub mod export;
 pub mod files;
 pub mod git;
 pub mod history;
+pub mod native_input;
 pub mod omp_config;
 pub mod omp_manager;
 pub mod shell;

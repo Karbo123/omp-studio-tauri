@@ -1,6 +1,6 @@
 [package]
 name = "omp-studio"
-version = "0.13.5"
+version = "0.13.6"
 description = "oh-my-pi (omp) desktop client — Rust + Tauri 2 port of omp-studio"
 authors = ["omp-studio contributors"]
 license = "MIT"
@@ -35,6 +35,7 @@ png = "0.17"
 rusqlite = { version = "0.32", features = ["bundled"] }
 base64 = "0.22"
 dirs = "6"
+include_dir = "0.7"
 
 regex = "1"
 url = "2"

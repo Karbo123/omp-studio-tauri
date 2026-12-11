@@ -64,6 +64,10 @@ pub fn run() {
                 let (bounds, maximized) = window_state::load(&window, &state.paths.user_data);
                 window_state::apply(&window, bounds, maximized);
             }
+            if let Err(error) = crate::features::client_accounts::deploy(&state.paths.omp_agent_dir) {
+                log::error!("account provider extension: deploy failed: {error}");
+            }
+            let _ = std::fs::remove_dir_all(state.paths.user_data.join("omp-extensions"));
             let pool = tasks::pool::TaskPool::new(
                 app.handle().clone(),
                 std::sync::Arc::clone(&state.omp),
@@ -71,8 +75,29 @@ pub fn run() {
             );
             let _ = state.pool.set(std::sync::Arc::clone(&pool));
             pool.init();
+            let commands_handle = app.handle().clone();
+            state.service.set_commands_listener(std::sync::Arc::new(move |cwd, commands| {
+                let Some(state) = commands_handle.try_state::<AppState>() else {
+                    return;
+                };
+                let Some(pool) = state.pool.get() else {
+                    return;
+                };
+                let key = crate::tasks::pool::path_key_of(&cwd.to_string_lossy());
+                for task in pool.list_tasks() {
+                    let id = task.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    let task_cwd = task.get("cwd").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    if !id.is_empty() && crate::tasks::pool::path_key_of(task_cwd) == key {
+                        crate::events::emit(&commands_handle, "slashCommands", serde_json::json!({
+                            "taskId": id,
+                            "commands": commands,
+                        }));
+                    }
+                }
+            }));
             // 桌面宠物：按 settings.petEnabled 打开透明置顶窗口；之后跟着 settings 事件开关。
             pet::start(app.handle());
+            crate::features::native_input::install(app.handle());
             crate::features::update::start(app.handle());
 
             // omp 发现在后台做，不挡首帧；界面先拿到 discovering，结果到了推 ompStatus。

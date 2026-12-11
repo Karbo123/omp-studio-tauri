@@ -1095,6 +1095,11 @@ impl TspRunner {
         }))
     }
 
+    pub fn delete_session(self: &Arc<Self>, file: &str) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        self.commands().delete_session(file)
+    }
+
     pub fn set_model(self: &Arc<Self>, provider: &str, model_id: &str) -> Result<(), String> {
         if provider.trim().is_empty() || model_id.trim().is_empty() {
             return Err("model key is empty".into());
