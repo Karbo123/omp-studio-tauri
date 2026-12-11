@@ -12,7 +12,7 @@ GitHub Releases 可以同时充当 1 和 3，但 `latest.json` 和签名不会�
 
 ## 接上 GitHub Releases（Windows）
 
-1. 密钥已经生成，私钥在仓库外（`C:\Users\Karbo\.omp-studio-tauri\updater.key`，密码在同目录的 `updater-key-password.txt`）；公钥已写进 `src-tauri/tauri.conf.json`。
+1. 密钥已经生成，私钥和密码在仓库外由仓库所有者保管；公钥已写进 `src-tauri/tauri.conf.json`。
 2. 配置（已接）：
    ```json
    "bundle": { "createUpdaterArtifacts": true },

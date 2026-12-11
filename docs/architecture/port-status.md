@@ -38,21 +38,22 @@
 | Tavily 备用 key 存储和用量查询 | `src-tauri/src/features/tavily.rs` | 回复解析单测；扩展部署不在这个移植里 |
 | omp 自管安装、接管、检查更新、PATH、`omp update` | `src-tauri/src/features/omp_manager.rs` | 真实构建服务 JSON；版本切换/裁剪单测；没跑 220 MB 下载 |
 | 提示词增强（风格、自定义要求、输出清洗、取消、流式预览） | `src-tauri/src/features/prompt_enhance.rs` | 2 个纯逻辑单测；没发真实模型请求 |
-| 内置浏览器面板（原生子 WebView、地址栏、前进后退刷新停止） | `src-tauri/src/features/browser.rs` | 地址解析单测；CDP 控制还没接 |
+| 内置浏览器面板（原生子 WebView、地址栏、前进后退刷新停止、AI 的 CDP 控制） | `src-tauri/src/features/browser.rs`、`browser_cdp.rs` | 地址/帧解析单测；真实 omp 19.4.8 + Puppeteer 打开 example.com、截图 |
+| 应用更新（GitHub latest.json、签名、下载、安装） | `src-tauri/src/features/update.rs`、`.github/workflows/release.yml` | 状态单测；真实发布 feed 待首个 tag 跑通 |
+| 诊断导出、窗口主题 | `src-tauri/src/features/diagnostics.rs`、`commands/app.rs` | 编译和界面调用路径；文件内容未人工检查 |
 
 ## 还没接
 
 按用户可见程度排：
 
-1. **登录和客户端账号**：provider 列表、OAuth 登录（`open_url` / `input` / 取消）、终端登录、账号列表、退出、API key、Tavily 备用 key 的存储和用量已接；扩展部署和 key 轮换还没接。
-2. **内置浏览器的 AI 控制**：用户浏览已接；CDP、browser manager、`browserConnected` 还没接（`src/main/browser`）。
-3. **自动更新**：`getUpdateState` / `checkForUpdate` / `installUpdate`；没有发布 feed。
+1. **客户端账号扩展**：provider 列表、OAuth 登录、终端登录、账号列表、退出、API key、Tavily 备用 key 的存储和用量已接；扩展部署和 key 轮换还没接。
+2. **任务删除**：删除带会话文件的任务仍返回 `deleting sessions is not implemented yet`；历史列表的 `deleteSession` 走的是另一条已实现的回收站路径。
+3. **三个推送事件**：`slashCommands` 的初次拉取已接（`listSlashCommands`），omp 主动更新列表的推送还没接；`zoomGesture`、`frameEscape` 需要 WebView2 原生输入钩子，目前没接。
 4. **omp 服务进程 RPC**：已接 provider / 账号 / 退出 / 斜杠命令 / API key / OAuth 登录 / 默认模型 `get_state`；扩展 UI 的其它方法（widget 等）还没接。
-5. **omp 安装 / 接管 / 升级**：`installOmp`、`takeOverOmp`、`checkOmpUpdate` 等 8 个命令还没接。
 5. **macOS / Linux**：当前只在 Windows 上编译和冒烟；平台分支代码已按条件编译保留，但没有在真机验证。
 
 ## 测试和成本
 
 - 默认模型选 `local/deepseek-v4.1-flash`，任何真实 omp 冒烟都只发 DeepSeek 的小请求；不要用别的模型跑长文本。
-- `cargo test --lib`：292 个测试；`npm run typecheck`、`npm run build` 通过。
+- `cargo test --lib`：298 个测试；`npm run typecheck`、`npm run build` 通过。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。

@@ -128,6 +128,7 @@ pub fn check(app: &AppHandle, state: &AppState) -> Result<(), String> {
                     .await;
                 match result {
                     Ok(bytes) => {
+                        log::info!("update downloaded: {version} ({} bytes)", bytes.len());
                         *state.pending_update.lock() = Some(bytes);
                         set(&handle, &state, json!({
                             "phase": "downloaded",
