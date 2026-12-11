@@ -32,6 +32,8 @@
 
 共享层 5 个差异：`ipc.ts`（`runtime` 字段、`OmpStatus.ask_takeover` 注释、分叉说明、`previewUrl`/`backdropUrl` 的 Tauri 地址）、两份 `i18n/*/omp.ts`（自装 omp 文案）、`ui/sidebar-model.ts`、`workflows.ts`（后台运行判断）。命令名与事件名两边完全一致（231 / 24）。
 
+侧栏三文件（`Sidebar.tsx`、`TaskRow.tsx`、`use-sidebar-menus.tsx`）逐字节一致（比较时统一行尾）；历史会话行的完整菜单就是参考版实现。`test/sidebar-model.test.ts` 已恢复参考仓库的完整 559 行用例（项目标签、等待队列、文件夹/对话分组、归档、分叉收起、显示更多），并保留 Tauri 版"在跑的 workflow 打运行点"的 3 个扩展用例；`npm test` 121 个用例通过。
+
 ## IPC
 
 - `invokeNames` 231 个、`eventNames` 24 个：Tauri 与参考逐项相同。
