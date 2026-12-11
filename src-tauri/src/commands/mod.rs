@@ -268,7 +268,7 @@ pub fn dispatch(app: &AppHandle, state: &AppState, name: &str, args: &[Value]) -
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.read_tsp_context_detail(&task_id)
         }
-        "runBuiltin" => Err("runBuiltin is not implemented yet".into()),
+        "runBuiltin" => run_builtin(state, &at(args, 0), &at(args, 1)),
         "startLogin" => {
             let provider = arg::string(&at(args, 0), "providerId")?;
             let outcome = crate::login::start_login(app, state, provider.clone())?;
@@ -503,4 +503,85 @@ fn save_api_key(state: &AppState, provider_id: &Value, key: &Value) -> Result<Va
         ));
     }
     Ok(Value::Null)
+}
+
+fn run_builtin(state: &AppState, command: &Value, scope: &Value) -> Result<Value, String> {
+    use crate::features::builtin::{builtin_text, command_name};
+    use std::time::Duration;
+    let text = builtin_text(command)?;
+    let cwd = match scope.get("projectId").and_then(Value::as_str) {
+        Some(project_id) => pool(state)?
+            .list_projects()
+            .into_iter()
+            .find(|project| project.id == project_id)
+            .map(|project| std::path::PathBuf::from(project.path))
+            .ok_or_else(|| "unknown project".to_string())?,
+        None => state.paths.user_data.join("service"),
+    };
+    let (available, _) = state.service.request_in_dir(
+        state,
+        &cwd,
+        "get_available_commands",
+        Value::Null,
+        Duration::from_secs(90),
+    )?;
+    let name = command_name(&text)?;
+    let commands = available
+        .get("commands")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let known = commands.iter().any(|entry| {
+        entry.get("source").and_then(Value::as_str) == Some("builtin")
+            && (entry.get("name").and_then(Value::as_str) == Some(name.as_str())
+                || entry
+                    .get("aliases")
+                    .and_then(Value::as_array)
+                    .is_some_and(|aliases| aliases.iter().any(|alias| alias.as_str() == Some(name.as_str()))))
+    });
+    if !known {
+        return Err(format!("/{name} is not an omp builtin command"));
+    }
+    let (ack, frames) = state.service.request_in_dir(
+        state,
+        &cwd,
+        "prompt",
+        json!({ "message": text }),
+        Duration::from_secs(180),
+    )?;
+    if ack.get("agentInvoked").and_then(Value::as_bool) != Some(false) {
+        return Err(format!("omp treated {text} as a message to the model, not a builtin command"));
+    }
+    let mut output = Vec::new();
+    let mut failures = Vec::new();
+    for frame in frames {
+        match frame.get("type").and_then(Value::as_str).unwrap_or_default() {
+            "command_output" => output.push(
+                frame
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+            "notice" => output.push(
+                frame
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+            "extension_error" | "rpc_frame_error" => failures.push(
+                frame
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("omp command failed")
+                    .to_string(),
+            ),
+            _ => {}
+        }
+    }
+    if !failures.is_empty() {
+        return Err(failures.join("\n"));
+    }
+    Ok(json!({ "text": output.join("\n") }))
 }
