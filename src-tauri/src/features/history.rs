@@ -381,17 +381,71 @@ fn get_project_chat_graph(state: &AppState, project_cwd: &Value) -> Result<Value
     ))
 }
 
-fn share_settings(task_id: &Value) -> Result<Value, String> {
-    let _ = parse_string(task_id, "taskId", 200)?;
-    // 分享经 `omp share` 上传会话快照；这个移植版还没接 omp CLI 和分享输出解析。
-    // 明确报"不支持"，不走确认流程、不伪造上传结果。
-    Err("sharing is not supported in this build".to_string())
+fn share_settings(state: &AppState, task_id: &Value) -> Result<Value, String> {
+    let id = parse_string(task_id, "taskId", 200)?;
+    let cwd = pool(state)?.task_cwd(&id)?;
+    let listed = crate::features::omp_config::config_service::config_list(state, Some(&cwd))?;
+    let value = |key: &str| listed.get(key).and_then(|entry| entry.get("value"));
+    let server_url = value("share.serverUrl")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+        .unwrap_or("https://my.omp.sh/s");
+    let store = value("share.store")
+        .and_then(Value::as_str)
+        .filter(|store| !store.is_empty())
+        .unwrap_or("blob");
+    let redact = value("share.redactSecrets").and_then(Value::as_bool).unwrap_or(true);
+    Ok(json!({ "serverUrl": server_url, "store": store, "redactSecrets": redact }))
 }
 
-fn share_task(task_id: &Value, gist: &Value) -> Result<Value, String> {
-    let _ = parse_string(task_id, "taskId", 200)?;
-    let _ = parse_bool(gist, "gist")?;
-    Err("sharing is not supported in this build".to_string())
+fn share_task(state: &AppState, task_id: &Value, gist: &Value) -> Result<Value, String> {
+    let id = parse_string(task_id, "taskId", 200)?;
+    let gist = parse_bool(gist, "gist")?;
+    let pool = pool(state)?;
+    let session_file = pool
+        .session_file_of(&id)?
+        .ok_or_else(|| "this task has no session file yet, so there is nothing to share".to_string())?;
+    let cwd = pool.task_cwd(&id)?;
+    let ready = crate::features::omp_config::omp_ready(state)?;
+    let mut args = vec!["share".to_string(), session_file, ];
+    if gist {
+        args.push("--gist".into());
+    }
+    let output = crate::features::omp_config::run_omp(
+        &ready.path,
+        Path::new(&cwd),
+        args,
+        std::time::Duration::from_secs(120),
+    )?;
+    if output.code != 0 {
+        let stderr = output.stderr_text();
+        let lines: Vec<&str> = stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        let picked = lines
+            .iter()
+            .find(|line| line.to_ascii_lowercase().starts_with("error:"))
+            .or_else(|| lines.last())
+            .copied()
+            .unwrap_or_default();
+        let message = picked
+            .trim_start_matches(|ch: char| ch != ':')
+            .trim_start_matches(':')
+            .trim()
+            .chars()
+            .take(400)
+            .collect::<String>();
+        return Err(if message.is_empty() {
+            format!("omp share exited with code {}", output.code)
+        } else {
+            message
+        });
+    }
+    let text = output.stdout_text();
+    let (url, gist_url) = parse_share_output(&text);
+    Ok(json!({ "url": url, "gistUrl": gist_url, "text": text }))
 }
 
 // 分叉和就地回溯要起 omp 进程（`--fork`）并在进程里驱动 `/tree`，任务池（tasks/pool.rs、tasks/runner.rs）
@@ -443,8 +497,8 @@ pub fn dispatch(
         // ── 会话信息、请求记录、分享 ──
         "getTaskSessionInfo" => get_task_session_info(state, &at(args, 0)),
         "getTaskSessionTrace" => get_task_session_trace(state, &at(args, 0), &at(args, 1)),
-        "getShareSettings" => share_settings(&at(args, 0)),
-        "shareTask" => share_task(&at(args, 0), &at(args, 1)),
+        "getShareSettings" => share_settings(state, &at(args, 0)),
+        "shareTask" => share_task(state, &at(args, 0), &at(args, 1)),
         // ── 会话树、压缩前历史、项目会话图 ──
         "getSessionTree" => get_session_tree(state, &at(args, 0)),
         "getPreCompactionHistory" => get_pre_compaction_history(state, &at(args, 0)),
@@ -456,4 +510,38 @@ pub fn dispatch(
         _ => return None,
     };
     Some(result)
+}
+
+fn parse_share_output(text: &str) -> (Option<String>, Option<String>) {
+    let mut url: Option<String> = None;
+    let mut gist_url: Option<String> = None;
+    for line in text.lines() {
+        let Some((label, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if !(value.starts_with("http://") || value.starts_with("https://")) {
+            continue;
+        }
+        match label.trim().to_ascii_lowercase().as_str() {
+            "share url" => url.get_or_insert_with(|| value.to_string()),
+            "gist url" => gist_url.get_or_insert_with(|| value.to_string()),
+            _ => continue,
+        };
+    }
+    (url, gist_url)
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::parse_share_output;
+
+    #[test]
+    fn parses_share_links() {
+        let (url, gist) = parse_share_output("Share URL: https://my.omp.sh/s/abc#key\nGist URL: https://gist.github.com/x\n");
+        assert_eq!(url.as_deref(), Some("https://my.omp.sh/s/abc#key"));
+        assert_eq!(gist.as_deref(), Some("https://gist.github.com/x"));
+        let (none, _) = parse_share_output("Share URL: file:///x\n");
+        assert_eq!(none, None);
+    }
 }
