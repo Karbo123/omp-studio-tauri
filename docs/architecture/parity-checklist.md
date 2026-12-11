@@ -38,8 +38,9 @@
 
 - `invokeNames` 231 个、`eventNames` 24 个：Tauri 与参考逐项相同。
 - Rust：231 个命令在 `commands/mod.rs` 与各 `features/*::dispatch` 的 `match` 里都有同名臂；24 个事件都能在 `src-tauri/src` 里找到发射点（`taskRemoved` 在 `tasks/pool.rs::emit_task_removed`，`tspBatch` 在 `tasks/feed.rs`）。
-- 渲染进程使用点（`.name(` 反查）：除 git 按行/hunk 的 7 个命令（`stageGitHunk` / `stageGitLines` / `unstageGitHunk` / `unstageGitLines` / `discardGitLines`，以及 `openTaskFile` / `revealTaskFile` 由菜单组件间接调用）外都有直接调用点；这些命令由 git 面板的按行组件使用，仍需在按行操作场景里验收。
-- 参数校验以 `commands/arg.rs` + 各 `features::*::dispatch` 为准；与 Electron `ipc/validate.ts` 的极限值（数量、长度、UTF-16 边界）尚未逐项对表，属于 P1 剩余项。
+- 渲染进程使用点（`.name(` 反查）：除 git 按行/hunk 的 7 个命令（`stageGitHunk` / `stageGitLines` / `unstageGitHunk` / `unstageGitLines` / `discardGitLines`，以及 `openTaskFile` / `revealTaskFile` 由菜单组件间接调用）外都有直接调用点；这些命令由 git 面板的按行组件使用，仍需在按行操作场景里验收。`archiveSession` 在参考版渲染层同样没有调用者，属于契约预留。
+- 参数校验以 `commands/arg.rs` + 各 `features::*::dispatch` 为准；2026-12-12 已按 `validate.ts` 对表并修掉无上限 / 空串 / blobId / TSP 白名单等差距（见「语义审计」），剩余 UTF-16 / bytes 极限边界记为 P1。
+- 2026-12-12 复核：231 个命令名在 `src-tauri/src` 都有分发字面量，bridge 按 `invokeNames` 全量转发；24 个事件都有发送点（8 个跨行 `emit` 调用，`taskRemoved` 直接 `app.emit`）。
 
 ## 主进程路径映射
 
@@ -91,7 +92,7 @@
 
 - 真机：安装版 / 便携版在隔离数据目录启动，× 只隐藏、托盘"退出"结束测试应用及子孙进程（本文件写就时还没做原生点击自动化）。
   - × 只隐藏：**已验收**（2026-12-12，release 构建）。`CloseMainWindow` 后主窗句柄仍存在、`IsWindowVisible` 为 false，进程存活；`document.visibilityState` 仍是 visible（WebView2 不随宿主窗隐藏更新，不能拿它判断）。
-  - 托盘"退出"：首次尝试时工作站锁屏（`GetForegroundWindow=0`、`OpenInputDesktop=0`），注入的鼠标 / 键盘不生效，UIA 只能枚举到静态窗口（浮出层不打开），不能算原生点击证据；已安排解锁后自动执行，结果待补。
+  - 托盘"退出"：首次尝试时工作站锁屏（`GetForegroundWindow=0`、`OpenInputDesktop=0`），注入的鼠标 / 键盘不生效，UIA 只能枚举到静态窗口（浮出层不打开），不能算原生点击证据；随后 28 分钟等待解锁超时（仍锁屏），本次**未验证**，测试实例已清理。测试脚本就绪：UIA 找"显示隐藏的图标" → 打开浮出层 → 按目标 PID 认菜单 → 原生点击"退出" → 核对应用与全部子孙进程消失；用户回到桌面后重跑。
 - 真机：历史/归档行点击后使用恢复返回的任务 ID 的完整菜单；恢复失败可重试、重复点击、原选中任务与 worktree 不变。
   - 已用 CDP 直接调 IPC 验证恢复合同（同一任务 id、项目 / 创建时间 / 会话文件不变、只有一条记录、两次恢复一致）；界面点击仍待真实 WebView2 操作。
 - 真实 WebView2：PNG/SVG 预览与登录终端取图、隐藏后重开不丢末帧。
