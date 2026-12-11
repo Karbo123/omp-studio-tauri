@@ -385,7 +385,7 @@ fn run_setup_script(script: &SetupScript, repo_root: &str, worktree_path: &str) 
         ],
         input: None,
         timeout: SETUP_TIMEOUT,
-        stdout_cap: SETUP_TAIL * 4,
+        stdout_cap: 16 * 1024 * 1024,
         cancel: None,
     })
     .map_err(|error| error.message())?;
@@ -506,7 +506,7 @@ fn remove_dir_retry(path: &str) -> Result<(), String> {
         match std::fs::remove_dir_all(path) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) if attempt < 7 => std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1))),
+            Err(_error) if attempt < 7 => std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1))),
             Err(error) => return Err(error.to_string()),
         }
     }

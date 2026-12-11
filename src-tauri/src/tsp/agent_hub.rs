@@ -1,7 +1,7 @@
 // Agent Hub 的文档读取：打开胶囊、picker、聚焦行。角色和文字是 omp 自己的命名，集中在这里。
 use serde_json::Value;
 
-use super::document::{find_node, live_surfaces, tree_nodes, DocNode, DocSurface, TspDocument};
+use super::document::{find_node, live_surfaces, tree_nodes, DocNode, TspDocument};
 
 pub const HUB_OPEN_ACTION: &str = "agents.open";
 pub const HUB_ACTION_KILL: &str = "kill";

@@ -1,6 +1,5 @@
 // 任务和项目的持久化：userData/tasks.json（应用自己的元数据，不写 ~/.omp；重命名、归档也存这里）。
 // 先写临时文件再改名；写盘串行化，避免两次保存交错。和 Electron 版 src/main/tasks/task-registry.ts 对齐。
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
