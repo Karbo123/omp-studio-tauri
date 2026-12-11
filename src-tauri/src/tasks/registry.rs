@@ -6,7 +6,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::settings::{read_json_file, write_json_atomic};
+use crate::settings::write_json_atomic;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,8 +39,12 @@ pub struct TaskRecord {
     pub archived: bool,
     pub model: Option<ModelKey>,
     pub thinking_level: Option<String>,
+    // 老版本写的记录没有 worktree 三件套：缺字段当 null（Electron 版 task-registry.ts 的 load 同样补 null）。
+    #[serde(default)]
     pub worktree_path: Option<String>,
+    #[serde(default)]
     pub worktree_branch: Option<String>,
+    #[serde(default)]
     pub worktree_base: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_from: Option<String>,
@@ -64,6 +68,16 @@ struct TasksFile {
     version: u32,
     projects: Vec<Project>,
     tasks: Vec<TaskRecord>,
+}
+
+impl TasksFile {
+    fn empty() -> Self {
+        Self {
+            version: 1,
+            projects: Vec::new(),
+            tasks: Vec::new(),
+        }
+    }
 }
 
 /// 会话文件已经挂在另一个任务上：一个会话文件最多对应一个任务。
@@ -111,6 +125,8 @@ pub struct TaskRegistry {
     file: PathBuf,
     data: Mutex<TasksFile>,
     saving: Mutex<()>,
+    /// 载入失败的原因：有值时任何写盘都返回它，绝不把空表覆盖到用户的 tasks.json 上。
+    fatal: Option<String>,
 }
 
 fn now_ms() -> i64 {
@@ -121,57 +137,95 @@ fn now_ms() -> i64 {
 }
 
 /// Windows 路径不区分大小写；比较用的键。
+/// 和 Electron 版 task-registry.ts 的 pathKey 一致：词法 `path.resolve`（不碰磁盘、不加 `\\?\`）+ Windows 小写。
+/// 不能 canonicalize：会话文件被删掉后 canonicalize 会失败，键就和记录里的对不上了。
 pub fn path_key(path: &str) -> String {
-    let resolved = std::fs::canonicalize(path)
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| path.to_string());
+    let resolved = crate::features::workflows::lexical_resolve(path)
+        .to_string_lossy()
+        .into_owned();
     if cfg!(windows) {
-        resolved.to_ascii_lowercase()
+        resolved.to_lowercase()
     } else {
         resolved
     }
 }
 
 impl TaskRegistry {
+    /// 读 tasks.json：文件不存在 = 第一次用；损坏、版本不支持、I/O 失败都返回错误，让问题被看见——
+    /// 当作空表继续会把用户的任务列表覆盖掉（Electron 版 task-registry.ts 的 load 同样抛错）。
     pub fn load(file: PathBuf) -> Result<Self, String> {
-        let mut data = TasksFile {
-            version: 1,
-            projects: Vec::new(),
-            tasks: Vec::new(),
-        };
-        if let Some(raw) = read_json_file(&file) {
-            if raw.get("version").and_then(Value::as_u64) != Some(1) {
-                return Err(format!("{}: unsupported tasks.json format", file.display()));
+        let text = match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::ready(file, TasksFile::empty()));
             }
-            let projects = raw
-                .get("projects")
-                .and_then(Value::as_array)
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|value| serde_json::from_value::<Project>(value.clone()).ok())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let tasks = raw
-                .get("tasks")
-                .and_then(Value::as_array)
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|value| sanitize_task(value))
-                        .collect()
-                })
-                .unwrap_or_default();
-            data.projects = projects;
-            data.tasks = tasks;
+            Err(error) => return Err(format!("读取 {} 失败: {error}", file.display())),
+        };
+        let raw: Value = serde_json::from_str(&text)
+            .map_err(|error| format!("{}: 不是合法 JSON: {error}", file.display()))?;
+        if raw.get("version").and_then(Value::as_u64) != Some(1) {
+            return Err(format!(
+                "{}: unsupported tasks.json format",
+                file.display()
+            ));
         }
-        Ok(Self {
+        let projects = raw
+            .get("projects")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("{}: projects 不是数组", file.display()))?;
+        let tasks = raw
+            .get("tasks")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("{}: tasks 不是数组", file.display()))?;
+        let projects = projects
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                serde_json::from_value::<Project>(value.clone()).map_err(|error| {
+                    format!("{}: projects[{index}] 无效: {error}", file.display())
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let tasks = tasks
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                sanitize_task(index, value).map_err(|error| format!("{}: {error}", file.display()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::ready(
+            file,
+            TasksFile {
+                version: 1,
+                projects,
+                tasks,
+            },
+        ))
+    }
+
+    /// 读不出来的任务表：原文件不动，读操作当空表，任何写操作都返回这条错。
+    pub fn broken(file: PathBuf, error: String) -> Self {
+        Self {
+            file,
+            data: Mutex::new(TasksFile::empty()),
+            saving: Mutex::new(()),
+            fatal: Some(error),
+        }
+    }
+
+    fn ready(file: PathBuf, data: TasksFile) -> Self {
+        Self {
             file,
             data: Mutex::new(data),
             saving: Mutex::new(()),
-        })
+            fatal: None,
+        }
     }
 
     pub fn save(&self) -> Result<(), String> {
+        if let Some(error) = &self.fatal {
+            return Err(error.clone());
+        }
         let _guard = self.saving.lock();
         let snapshot = {
             let data = self.data.lock();
@@ -427,13 +481,13 @@ impl TaskRegistry {
     }
 }
 
-fn sanitize_task(value: &Value) -> Option<TaskRecord> {
-    let mut record = value.as_object()?.clone();
+fn sanitize_task(index: usize, value: &Value) -> Result<TaskRecord, String> {
+    let Some(mut record) = value.as_object().cloned() else {
+        return Err(format!("tasks[{index}] 不是对象"));
+    };
+    // rpc 引擎、"保持运行"删除之前写的字段：丢掉，不写回。
     record.remove("engine");
     record.remove("keepAlive");
-    record.entry("worktreePath").or_insert(Value::Null);
-    record.entry("worktreeBranch").or_insert(Value::Null);
-    record.entry("worktreeBase").or_insert(Value::Null);
     if let Some(left) = record.get("leftSessionFiles") {
         let files: Vec<String> = left
             .as_array()
@@ -451,7 +505,8 @@ fn sanitize_task(value: &Value) -> Option<TaskRecord> {
             record.insert("leftSessionFiles".into(), json!(files));
         }
     }
-    serde_json::from_value(Value::Object(record)).ok()
+    serde_json::from_value(Value::Object(record))
+        .map_err(|error| format!("tasks[{index}] 无效: {error}"))
 }
 
 #[cfg(test)]
@@ -542,6 +597,158 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("tasks.json"), "{\"version\":9}").unwrap();
         assert!(TaskRegistry::load(dir.join("tasks.json")).is_err());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn seeded_dir() -> (PathBuf, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("omp-studio-registry-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tasks.json");
+        (dir, file)
+    }
+
+    #[test]
+    fn first_use_starts_empty_and_creates_the_file_on_save() {
+        let (dir, file) = seeded_dir();
+        let registry = TaskRegistry::load(file.clone()).unwrap();
+        assert!(registry.list_tasks().is_empty());
+        assert!(registry.list_projects().is_empty());
+        assert!(!file.exists());
+        registry.add_project(&dir.to_string_lossy()).unwrap();
+        assert!(file.exists());
+        assert_eq!(
+            TaskRegistry::load(file.clone()).unwrap().list_projects().len(),
+            1
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn corrupt_json_is_reported_and_never_overwritten() {
+        let (dir, file) = seeded_dir();
+        std::fs::write(&file, "{\"version\":1,\"tasks\":[").unwrap();
+        let error = TaskRegistry::load(file.clone()).err().expect("load error");
+        assert!(error.contains("不是合法 JSON"), "{error}");
+        let broken = TaskRegistry::broken(file.clone(), error);
+        assert!(broken.list_tasks().is_empty());
+        assert!(broken.save().is_err());
+        assert!(broken.add_project(&dir.to_string_lossy()).is_err());
+        assert!(broken.remove_task("unknown").is_ok());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\"version\":1,\"tasks\":["
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn unsupported_version_and_missing_arrays_are_reported() {
+        let (dir, file) = seeded_dir();
+        std::fs::write(&file, "{\"version\":2,\"projects\":[],\"tasks\":[]}").unwrap();
+        assert!(TaskRegistry::load(file.clone())
+            .err()
+            .expect("load error")
+            .contains("unsupported tasks.json format"));
+        std::fs::write(&file, "{\"version\":1}").unwrap();
+        assert!(TaskRegistry::load(file.clone())
+            .err()
+            .expect("load error")
+            .contains("projects 不是数组"));
+        std::fs::write(&file, "{\"version\":1,\"projects\":[]}").unwrap();
+        assert!(TaskRegistry::load(file.clone())
+            .err()
+            .expect("load error")
+            .contains("tasks 不是数组"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn unreadable_file_is_reported() {
+        let (dir, file) = seeded_dir();
+        // 目录当文件读：Windows 上是 ERROR_ACCESS_DENIED / 其它 I/O 错误。
+        std::fs::create_dir_all(&file).unwrap();
+        let error = TaskRegistry::load(file).err().expect("load error");
+        assert!(error.contains("读取"), "{error}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn old_records_get_optional_defaults_and_legacy_fields_drop() {
+        let (dir, file) = seeded_dir();
+        std::fs::write(
+            &file,
+            json!({
+                "version": 1,
+                "projects": [{ "id": "p", "path": dir.to_string_lossy(), "name": "p" }],
+                "tasks": [{
+                    "id": "t",
+                    "projectId": "p",
+                    "sessionFile": null,
+                    "title": "t",
+                    "createdAt": 1,
+                    "updatedAt": 2,
+                    "archived": false,
+                    "model": null,
+                    "thinkingLevel": null,
+                    "engine": "rpc",
+                    "keepAlive": true,
+                    "leftSessionFiles": ["a.jsonl", 3, ""]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let registry = TaskRegistry::load(file.clone()).unwrap();
+        let projects = registry.list_projects();
+        assert!(!projects[0].hidden);
+        let task = registry.find_task("t").unwrap();
+        assert!(task.worktree_path.is_none());
+        assert!(task.worktree_branch.is_none());
+        assert!(task.worktree_base.is_none());
+        assert_eq!(task.left_session_files, Some(vec!["a.jsonl".to_string()]));
+        assert!(!task.extra.contains_key("engine"));
+        assert!(!task.extra.contains_key("keepAlive"));
+        registry.save().unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains("engine"), "{saved}");
+        assert!(!saved.contains("keepAlive"), "{saved}");
+        let reloaded = TaskRegistry::load(file.clone()).unwrap();
+        assert_eq!(reloaded.find_task("t").unwrap().id, "t");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn path_key_is_lexical_and_case_folded() {
+        let (dir, _) = seeded_dir();
+        // 目录 / 文件不存在也照样能算出键：不能依赖 canonicalize（删掉的会话文件还要能对上记录）。
+        let missing = dir.join("gone").join("session.jsonl");
+        let key = path_key(&missing.to_string_lossy());
+        assert!(!key.contains(r"\\?\"), "{key}");
+        assert!(key.ends_with("session.jsonl"), "{key}");
+        if cfg!(windows) {
+            assert_eq!(key, path_key(&missing.to_string_lossy().to_uppercase()));
+            // Unicode 大小写（JS 的 toLowerCase 也不是只折 ASCII）。
+            assert_eq!(path_key("C:/tmp/Ä"), path_key("C:/tmp/ä"));
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn bad_record_is_reported_not_dropped() {
+        let (dir, file) = seeded_dir();
+        std::fs::write(
+            &file,
+            json!({
+                "version": 1,
+                "projects": [],
+                "tasks": [{ "id": "t", "projectId": "p", "title": "t", "createdAt": 1, "updatedAt": 2, "archived": "yes" }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let error = TaskRegistry::load(file.clone()).err().expect("load error");
+        assert!(error.contains("tasks[0] 无效"), "{error}");
         std::fs::remove_dir_all(dir).ok();
     }
 }

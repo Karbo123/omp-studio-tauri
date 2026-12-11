@@ -507,14 +507,6 @@ fn read_default_model(state: &AppState) -> Result<Value, String> {
     }))
 }
 
-pub fn get_model_defaults() -> Value {
-    json!({ "model": null, "thinkingLevel": null })
-}
-
-pub fn get_approval_mode() -> Value {
-    json!({ "mode": null, "source": "global" })
-}
-
 pub fn get_startup_snapshot() -> Value {
     json!({})
 }

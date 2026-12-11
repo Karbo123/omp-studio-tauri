@@ -102,7 +102,7 @@ export interface RowHandlers {
   onToggleForks(key: string): void;
   /** 任务菜单：右键时锚点是指针位置，⋯ 时贴在按钮下面（anchorBelow）。 */
   onOpenMenu(task: TaskState, anchor: MenuAnchor): void;
-  /** 历史会话行的 ⋯ / 右键菜单（Chat Graph、归档、删除）。 */
+  /** 历史会话行的 ⋯ / 右键菜单：恢复成任务后展开与任务行相同的完整菜单。 */
   onOpenSessionMenu(session: SessionSummary, anchor: MenuAnchor): void;
   onStartRename(task: TaskState): void;
   onCommitRename(task: TaskState, title: string | null): void;

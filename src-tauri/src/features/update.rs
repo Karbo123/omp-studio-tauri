@@ -273,6 +273,10 @@ pub fn install(app: &AppHandle, state: &AppState) -> Result<(), String> {
         }
         state.service.close();
         if let Err(error) = update.install(bytes) {
+            // 安装没启动：把 running/stopped 的任务重建回来，否则 disposed 的 runner 让界面看着有任务却起不了进程。
+            if let Some(pool) = state.pool.get() {
+                pool.revive_after_failed_shutdown();
+            }
             state.shutting_down.store(false, Ordering::SeqCst);
             set(
                 &handle,

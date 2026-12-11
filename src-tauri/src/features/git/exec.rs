@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+/// 父进程退出后最多再等这么久收 stdout/stderr（继承管道的孙进程可能把 read 拖住）。
+const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const STDERR_TAIL: usize = 64 * 1024;
 pub const DEFAULT_STDOUT_CAP: usize = 64 * 1024 * 1024;
 
@@ -17,6 +19,7 @@ pub struct Output {
     pub stderr: String,
 }
 
+#[derive(Debug)]
 pub enum RunError {
     NotFound(String),
     TooLarge,
@@ -153,14 +156,19 @@ fn run_with(options: RunOptions<'_>, keep_tail: Option<usize>) -> Result<Output,
     let overflow = Arc::new(AtomicBool::new(false));
     let cap = options.stdout_cap;
     let overflow_flag = Arc::clone(&overflow);
+    // 输出写在共享缓冲里：父进程退出后如果孙进程还握着管道，至少能拿到已经读到的部分。
+    let stdout_bytes = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::channel::<()>();
     let stdout_reader = stdout.map(|mut stream| {
+        let overflow_flag = Arc::clone(&overflow_flag);
+        let sink = Arc::clone(&stdout_bytes);
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
             let mut chunk = [0u8; 8192];
             loop {
                 match stream.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(read) => {
+                        let mut bytes = sink.lock().unwrap_or_else(|poison| poison.into_inner());
                         if let Some(limit) = keep_tail {
                             push_tail(&mut bytes, &chunk[..read], limit);
                         } else if bytes.len().saturating_add(read) > cap {
@@ -174,21 +182,26 @@ fn run_with(options: RunOptions<'_>, keep_tail: Option<usize>) -> Result<Output,
                     }
                 }
             }
-            bytes
+            let _ = stdout_tx.send(());
         })
     });
     let stderr_tail = keep_tail.unwrap_or(STDERR_TAIL);
+    let stderr_bytes = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel::<()>();
     let stderr_reader = stderr.map(|mut stream| {
+        let sink = Arc::clone(&stderr_bytes);
         std::thread::spawn(move || {
-            let mut bytes = Vec::new();
             let mut chunk = [0u8; 8192];
             loop {
                 match stream.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
-                    Ok(read) => push_tail(&mut bytes, &chunk[..read], stderr_tail),
+                    Ok(read) => {
+                        let mut bytes = sink.lock().unwrap_or_else(|poison| poison.into_inner());
+                        push_tail(&mut bytes, &chunk[..read], stderr_tail);
+                    }
                 }
             }
-            bytes
+            let _ = stderr_tx.send(());
         })
     });
     if let Some(input) = options.input {
@@ -230,12 +243,24 @@ fn run_with(options: RunOptions<'_>, keep_tail: Option<usize>) -> Result<Output,
         }
     };
 
-    let stdout = stdout_reader
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_reader
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
+    // 父进程退出不等于管道关上了：继承管道的子进程（git 钩子、setup 里 start 的后台进程）能把 read 拖住。
+    // 最多再等 PIPE_DRAIN_TIMEOUT，拿已经读到的输出——git 命令结束要能被退出链和 UI 看到。
+    if stdout_rx.recv_timeout(PIPE_DRAIN_TIMEOUT).is_err() {
+        log::warn!(
+            "{} left a child holding its stdout; using the output read so far",
+            options.program
+        );
+    }
+    if stderr_rx.recv_timeout(PIPE_DRAIN_TIMEOUT).is_err() {
+        log::warn!(
+            "{} left a child holding its stderr; using the output read so far",
+            options.program
+        );
+    }
+    let _ = stdout_reader;
+    let _ = stderr_reader;
+    let stdout = std::mem::take(&mut *stdout_bytes.lock().unwrap_or_else(|poison| poison.into_inner()));
+    let stderr = std::mem::take(&mut *stderr_bytes.lock().unwrap_or_else(|poison| poison.into_inner()));
     if overflow.load(Ordering::SeqCst) {
         return Err(RunError::TooLarge);
     }
@@ -471,5 +496,37 @@ mod tests {
         assert_eq!(strip_one_eol("main\r\n"), "main");
         assert_eq!(strip_one_eol("main"), "main");
         assert_eq!(strip_one_eol("a\n\n"), "a\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn returns_when_a_grandchild_keeps_the_pipe_open() {
+        // Start-Process -NoNewWindow 让 ping 继承 stdout/stderr 继续跑；没有限时收尾时这里会等 ping 自己结束。
+        let started = Instant::now();
+        let output = run_with(
+            RunOptions {
+                program: "powershell",
+                args: vec![
+                    "-NoProfile".into(),
+                    "-Command".into(),
+                    "Start-Process -NoNewWindow ping -ArgumentList '-n','30','127.0.0.1'; exit 0"
+                        .into(),
+                ],
+                cwd: None,
+                env: Vec::new(),
+                input: None,
+                timeout: Duration::from_secs(30),
+                stdout_cap: DEFAULT_STDOUT_CAP,
+                cancel: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(output.code, 0);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the pipe drain waited for the grandchild: {:?}",
+            started.elapsed()
+        );
     }
 }

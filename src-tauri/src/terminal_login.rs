@@ -11,7 +11,6 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
-use crate::events;
 use crate::state::AppState;
 use crate::tsp::composer::find_composer_editor;
 use crate::tsp::document::TspDocument;
@@ -244,7 +243,6 @@ pub fn start_terminal_login(
     let (tx, rx) = mpsc::channel();
     let login = TerminalLogin::new(provider.clone(), tx, seq_base);
     let weak = Arc::downgrade(&login);
-    let app_for_batch = app.clone();
     let batch_weak = Arc::downgrade(&login);
     let callbacks = TspSessionCallbacks {
         on_batch: Box::new(move |batch: TspSessionBatch| {
@@ -254,15 +252,14 @@ pub fn start_terminal_login(
             if login.finished() {
                 return;
             }
-            events::emit(
-                &app_for_batch,
-                "tspBatch",
-                json!({
-                    "taskId": LOGIN_TASK_ID,
-                    "firstSeq": login.seq_base + batch.first_seq,
-                    "messages": batch.messages,
-                }),
-            );
+            let payload = json!({
+                "taskId": LOGIN_TASK_ID,
+                "firstSeq": login.seq_base + batch.first_seq,
+                "messages": batch.messages,
+            });
+            if let Some(feed) = crate::tasks::feed::tsp_feed() {
+                feed.push(payload);
+            }
         }),
         on_exit: Box::new({
             let weak = Arc::downgrade(&login);

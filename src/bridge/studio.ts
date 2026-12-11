@@ -9,6 +9,7 @@ import {
   type EditCommand,
   type StudioApi,
   type StudioEventPayloads,
+  type TspBlobBytes,
 } from "../shared/ipc.ts";
 
 type Listener = (payload: unknown) => void;
@@ -92,6 +93,18 @@ function editField(command: EditCommand): void {
 api["editField"] = (command: unknown) => {
   editField(command as EditCommand);
   return Promise.resolve();
+};
+
+/** getTspBlob：Rust 侧传 blob 的原始字节（base64，`{mime,data}`），契约要的是 `{mime,bytes: Uint8Array}`。 */
+api["getTspBlob"] = async (taskId: unknown, blobId: unknown): Promise<TspBlobBytes | null> => {
+  const value = await call("getTspBlob", [taskId, blobId]);
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as { mime?: unknown; data?: unknown };
+  if (typeof record.data !== "string") return null;
+  return {
+    mime: typeof record.mime === "string" ? record.mime : null,
+    bytes: decodeBase64(record.data),
+  };
 };
 
 // 拖入：Tauri 的 drag-drop 事件带路径；页面里的覆盖层和输入框要的是 DOM 拖放事件。

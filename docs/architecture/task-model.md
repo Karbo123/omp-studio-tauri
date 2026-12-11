@@ -7,6 +7,7 @@
 一个任务 = 一个项目目录 + 一个 omp 会话 + （存活时）一个 omp 进程。所有任务都是同一种：交互式 `omp` 跑在伪终端里（node-pty，`useConptyDll: true`），界面是 omp 发来的 TSP 节点树。进程会结束（关标签页、停止、退出），任务和会话不会：再打开任务时起新进程，`omp --resume=<会话文件>` 回到同一个会话。
 
 - 持久化：`userData/tasks.json`（`TaskRegistry`，先写临时文件再改名，写盘串行）。`tasks.json` 损坏时 `load` 抛错，不当成空表覆盖。重命名和归档存这里。字段见 `TaskRecord`。`updatedAt` 只由用户发消息和一轮结束写入（侧栏按它排序，改名、存会话文件、归档等记账写入不碰它）。
+  - Tauri 实现（`tasks/registry.rs`）：JSON 坏、`version` 不是 1、`projects`/`tasks` 不是数组、某条记录解不出来都返回错误；启动时弹原生对话框（带文件路径和原文），任务表进入"只读"——读当空表，任何写盘返回同一条错，原文件绝不被覆盖。老记录缺 `worktreePath`/`worktreeBranch`/`worktreeBase` 补 `null`，`engine`/`keepAlive` 丢掉，`leftSessionFiles` 只留非空字符串。路径键用词法 `path.resolve`（不加 `\\?\`、不要求文件存在）+ Windows `toLowerCase`，和 Electron 的 `pathKey` 一致。
 - 读老记录：`load` 丢掉已无意义的 `engine`、`keepAlive` 字段，其余原样保留；设置里残留的 `taskEngine`、`idleClose`、`maxLiveProcesses` 由 `sanitize` 在下次写设置时丢掉。
 - `sessionFile`：omp 启动时就用 `OSC 1337 SetUserVar=omp_session_file=<base64 路径>` 报出路径，但新会话的文件要到第一条回复之后才落盘，所以只在文件存在时才记进任务；每批帧、回合结束、进程退出、关闭时都重试。必须在第一轮进行中就记上：否则会话列表（`SessionSummary.taskId` 按记录里的会话文件匹配）把它当另一条列出，点开后再 `--resume` 同一个文件，omp 发现文件被占就分叉，侧栏出现两条同名任务（见 [session-history.md](session-history.md) 「终端正在使用同一个会话时恢复」；`test/task-tsp.test.ts`「一轮进行中」；真实 omp 18.12.6 实测还在 running 时就记上了）。
 - 一个会话文件最多挂在一个任务上（issue #11）：`TaskRegistry.addTask` / `updateTask` 遇到别的任务已经挂着的 `sessionFile`（按 `pathKey` 比，Windows 上不分大小写、不看斜杠写法）抛 `SessionFileTakenError`。`resume` / `archiveSession` 先按会话文件找已有任务，不会撞上；omp 在进程里换到了别的任务的会话（omp 里 `/resume` 了它）时，`TspRunner.#persistSessionFile` 记一条 WARN，这个任务的记录保持原来的文件，同一个文件不再重试。两个任务挂同一个文件就会对同一个会话起两个 omp，后写的那个被 omp 分叉成新文件。
@@ -67,7 +68,8 @@ omp 不给的数据从会话文件补（只读，不写 `~/.omp`）：每轮的�
 - 别的结束路径：用户停止、重开会话（`restartTask`，关进程再 `--resume`；只在 `restartable` 时）、进程自己退出或出错、归档、删除、应用退出（`shutdown`）。
 - 进程结束后任务保留最后一份节点树快照，已停止的任务的快照按 LRU 限量保留，更久的释放，再打开时 `--resume` 由 omp 重发整段对话。意外退出（error）同样留着最后一份。进程不在时快照里可能还有 `running` 的工具卡、子代理和计时节点：渲染进程不改文档，只按 `TspEndedAtCtx` 把它们画成已取消 / 已中止、计时停在看到进程结束的那一刻（`use-clock.ts`），见 spec「omp 进程意外退出」。Windows 上 pty 的 Job 在进程退出时关掉，后台作业随之结束，所以这样画是真实状态。
 - `shutdown()`：并行 `close` 任务的进程和删除会话的临时 omp（先 `taskkill /T /F` 进程树，再 `pty.kill()`）。退出路径只有 Shell 的 `before-quit`：`runtime.ts` 用 `registerShutdownHook(() => pool.shutdown())` 接入。
-- 窗口 × 不退出：窗口只隐藏（`hide-on-close.ts`），任务池、状态机和 omp 子进程都不受影响，应用常驻托盘（决策见 [background-run.md](background-run.md)）。窗口隐藏期间状态变化照常经 `taskState` 推给渲染进程并刷新托盘；节点树批次（`tspBatch`）在窗口隐藏或最小化期间压下不发，窗口出来时渲染进程重拉快照（`main/tasks/tsp-feed.ts`，见 [tsp-migration.md](tsp-migration.md) §8）。真正的退出入口（托盘"退出"、应用菜单退出、安装更新、系统注销）才走 `shutdown()`。
+- 窗口 × 不退出：窗口只隐藏（`hide-on-close.ts`），任务池、状态机和 omp 子进程都不受影响，应用常驻托盘（决策见 [background-run.md](background-run.md)）。窗口隐藏期间状态变化照常经 `taskState` 推给渲染进程并刷新托盘；节点树批次（`tspBatch`）在窗口隐藏或最小化期间压下不发，窗口出来时渲染进程重拉快照（`main/tasks/tsp-feed.ts`，见 [tsp-migration.md](tsp-migration.md) §8；Tauri 对应 `tasks/feed.rs`：批次的 blob 消息只带小写 id，窗口可见性按 `is_visible() || is_minimized()` 判定，补发的空批次 firstSeq = 压下最后一条 + 1，`getTspSeq` 在压着时返回压下前最后一条）。真正的退出入口（托盘"退出"、应用菜单退出、安装更新、系统注销）才走 `shutdown()`。
+  - Tauri 退出链：`begin_shutdown` 在起收尾线程之前同步置 `shutting_down`（挡住新的受管进程）；任务池并行 dispose 所有 runner，总时长上限 8s，超时的进程交给 Job Object；`TspRunner::close` 最多等 `start_lock` 3s（启动中就拿不到最终快照），启动线程在进程建好后复查 `disposed` 并自己收掉；`TspSession` 的监视线程只在 kill 那一刻短暂持有 `child` 锁。更新安装失败时按任务记录重建 runner 并清掉 `shutting_down`（`revive_after_failed_shutdown`）。托盘菜单只缓存"真的换上去了"的那份签名，换菜单失败下一次刷新会重试。
 - 新加一种以某个目录为 cwd 的常驻子进程（项目 rpc-ui、终端、pty）时，同时检查所有会删这个目录的路径（丢弃 worktree、清理无主 worktree）有没有先把它关掉：cwd 占着目录，`rmdir` 报 EBUSY（例：`service/project-omp.ts` 的 `closeUnder` 由 `runtime.ts` 的 `worktreeOps.remove` 先调）。
 
 ## 进程树兜底（Job Object）

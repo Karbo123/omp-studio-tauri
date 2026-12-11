@@ -527,6 +527,8 @@ enum Decision {
 #[derive(PartialEq)]
 enum ManagedReason {
     Missing,
+    /// PATH 上没有 omp，但自管副本可用：直接用，不问安装。
+    Managed,
     Takeover,
 }
 
@@ -553,12 +555,18 @@ fn is_studio_manager(install: &crate::omp::OmpInstall) -> bool {
 
 fn resolve(
     scan: &PathScan,
-    _managed: Option<&crate::omp::OmpInstall>,
+    managed: Option<&crate::omp::OmpInstall>,
     record: &TakeoverRecord,
 ) -> Decision {
     match &scan.kind {
+        // PATH 上没有 omp：有可用的自管副本就直接用它（常见于用户自己把 bin 从 PATH 拿掉），
+        // 两者都缺才是"缺失"，让用户点一键安装。
         ScanKind::None => Decision::UseManaged {
-            reason: ManagedReason::Missing,
+            reason: if managed.is_some() {
+                ManagedReason::Managed
+            } else {
+                ManagedReason::Missing
+            },
         },
         ScanKind::Exe(install) if is_studio_manager(install) => Decision::Use {
             path: install.path.clone(),
@@ -1887,6 +1895,31 @@ mod tests {
             resolve(&scan_exe(path, None, None), None, &record),
             Decision::UseManaged {
                 reason: ManagedReason::Takeover
+            }
+        ));
+    }
+
+    #[test]
+    fn missing_from_path_uses_a_working_managed_copy() {
+        let managed = crate::omp::OmpInstall {
+            path: "C:\\studio\\omp\\bin\\omp.exe".into(),
+            version: "19.4.8".into(),
+            manager_id: None,
+            manager_name: None,
+        };
+        let scan = PathScan {
+            kind: ScanKind::None,
+        };
+        assert!(matches!(
+            resolve(&scan, Some(&managed), &serde_json::Map::new()),
+            Decision::UseManaged {
+                reason: ManagedReason::Managed
+            }
+        ));
+        assert!(matches!(
+            resolve(&scan, None, &serde_json::Map::new()),
+            Decision::UseManaged {
+                reason: ManagedReason::Missing
             }
         ));
     }

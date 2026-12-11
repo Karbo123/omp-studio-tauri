@@ -1,5 +1,5 @@
 // 任务池：项目、任务记录和运行时（TspRunner）的集合。和 Electron 版 src/main/tasks/task-pool.ts 对齐（核心生命周期）。
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -26,6 +26,9 @@ use super::runner::{
 /// 对账时会话文件不在，隔这么久再看一次（Windows 上原子重写时文件可能短暂不在）。
 const MISSING_RECHECK_MS: u64 = 1_500;
 
+/// 退出时并行收尾所有任务的总时长上限；超时的进程交给 Job Object。
+const SHUTDOWN_DEADLINE_SECS: u64 = 8;
+
 pub struct TaskPool {
     app: AppHandle,
     registry: Arc<Mutex<TaskRegistry>>,
@@ -33,12 +36,13 @@ pub struct TaskPool {
     foreground: Arc<Mutex<Option<String>>>,
     shutting_down: Arc<AtomicBool>,
     omp: Arc<RwLock<Value>>,
-    tsp_mirrors: Arc<Mutex<HashSet<String>>>,
     gate: Arc<GateNotifier>,
     /// 会话 id → 会话文件（工作流父会话链里 ID 形态的 `parentSession`）。
     resolve_session_file: SessionFileResolver,
     /// 正在跑的对账（pruneMissingSessions）；同时只跑一次。
     pruning: AtomicBool,
+    /// tasks.json 载入失败的原因（损坏、版本不支持、I/O 错）：读操作当空表，任何写盘都报它，启动时弹给用户看。
+    tasks_load_error: Option<String>,
     self_weak: OnceLock<Weak<TaskPool>>,
 }
 
@@ -48,7 +52,6 @@ struct PoolHost {
     foreground: Arc<Mutex<Option<String>>>,
     shutting_down: Arc<AtomicBool>,
     omp: Arc<RwLock<Value>>,
-    tsp_mirrors: Arc<Mutex<HashSet<String>>>,
     gate: Arc<GateNotifier>,
     resolve_session_file: SessionFileResolver,
     pool: Weak<TaskPool>,
@@ -115,12 +118,8 @@ impl RunnerHost for PoolHost {
         if self.temporary.is_some() {
             return;
         }
-        if batch
-            .get("taskId")
-            .and_then(Value::as_str)
-            .is_some_and(|id| self.tsp_mirrors.lock().contains(id))
-        {
-            events::emit(&self.app, "tspBatch", batch);
+        if let Some(feed) = crate::tasks::feed::tsp_feed() {
+            feed.push(batch);
         }
     }
 
@@ -508,13 +507,16 @@ impl TaskPool {
             state.paths.clone()
         };
         let registry = match TaskRegistry::load(paths.tasks_file()) {
-            Ok(registry) => registry,
+            Ok(registry) => (registry, None),
             Err(error) => {
                 log::error!("loading tasks.json failed: {error}");
-                TaskRegistry::load(std::env::temp_dir().join("omp-studio-tauri-tasks.json"))
-                    .expect("temporary registry")
+                (
+                    TaskRegistry::broken(paths.tasks_file(), error.clone()),
+                    Some(error),
+                )
             }
         };
+        let (registry, tasks_load_error) = registry;
         let registry = Arc::new(Mutex::new(registry));
         let foreground = Arc::new(Mutex::new(None));
         let gate = Arc::new(GateNotifier::new(Arc::new(PoolNotifyHost {
@@ -528,10 +530,10 @@ impl TaskPool {
             foreground: Arc::clone(&foreground),
             shutting_down: Arc::clone(&shutting_down),
             omp: Arc::clone(&omp),
-            tsp_mirrors: Arc::new(Mutex::new(HashSet::new())),
             gate,
             resolve_session_file,
             pruning: AtomicBool::new(false),
+            tasks_load_error,
             self_weak: OnceLock::new(),
         });
         let _ = pool.self_weak.set(Arc::downgrade(&pool));
@@ -541,7 +543,6 @@ impl TaskPool {
     fn host(&self) -> Arc<dyn RunnerHost> {
         Arc::new(PoolHost {
             app: self.app.clone(),
-            tsp_mirrors: Arc::clone(&self.tsp_mirrors),
             registry: Arc::clone(&self.registry),
             foreground: Arc::clone(&self.foreground),
             shutting_down: Arc::clone(&self.shutting_down),
@@ -557,7 +558,6 @@ impl TaskPool {
     fn temporary_host(&self, record: TaskRecord) -> Arc<dyn RunnerHost> {
         Arc::new(PoolHost {
             app: self.app.clone(),
-            tsp_mirrors: Arc::new(Mutex::new(HashSet::new())),
             registry: Arc::clone(&self.registry),
             foreground: Arc::clone(&self.foreground),
             shutting_down: Arc::clone(&self.shutting_down),
@@ -567,6 +567,11 @@ impl TaskPool {
             pool: self.self_weak.get().cloned().unwrap_or_else(Weak::new),
             temporary: Some(Arc::new(Mutex::new(record))),
         })
+    }
+
+    /// tasks.json 载入失败的原因；启动时弹给用户，写操作会返回同一条错。
+    pub fn tasks_load_error(&self) -> Option<&str> {
+        self.tasks_load_error.as_deref()
     }
 
     /// 载入 tasks.json：换掉误存的控制台标题，为未归档的任务建（还没有进程的）运行时；启动清理。
@@ -779,6 +784,10 @@ impl TaskPool {
             .ok_or_else(|| format!("task {id} refers to unknown project"))?;
         crate::features::terminal::close_task_terminal(id);
         runner.close();
+        // worktree（或它的子目录）里起过项目 rpc-ui 的话，它的 cwd 占着目录：先关掉再删（同参考版 worktreeOps.remove）。
+        if let Some(state) = self.app.try_state::<AppState>() {
+            state.service.close_under(Path::new(&worktree_path));
+        }
         crate::features::git::worktree::remove_worktree(&project.path, &worktree_path, &branch)?;
         self.registry.lock().update_task(
             id,
@@ -893,7 +902,6 @@ impl TaskPool {
             runner.dispose();
         }
         self.registry.lock().remove_task(id)?;
-        self.tsp_mirrors.lock().remove(id);
         if self.foreground.lock().as_deref() == Some(id) {
             *self.foreground.lock() = None;
         }
@@ -1045,7 +1053,6 @@ impl TaskPool {
         runner.dispose();
         runner.set_archived(true)?;
         self.runners.lock().remove(id);
-        self.tsp_mirrors.lock().remove(id);
         if self.foreground.lock().as_deref() == Some(id) {
             *self.foreground.lock() = None;
         }
@@ -1065,31 +1072,18 @@ impl TaskPool {
             .ok_or_else(|| format!("unknown task {id}"))?;
         let runner = self.runners.lock().get(id).cloned();
         let live = runner.filter(|runner| runner.has_process_or_starting());
-        let state = self
-            .app
-            .try_state::<AppState>()
-            .ok_or_else(|| "app state is not available".to_string())?;
-        let agent_dir = crate::features::omp_config::agent_dir(&state);
         if let Some(file) = record.session_file.clone() {
             if !session_file_missing(&file) {
-                let session_id = crate::features::history::session_header::read_session_header(
-                    Path::new(&file),
-                )?
-                .map(|header| header.id)
-                .unwrap_or_default();
-                crate::features::history::mutations::delete_session_file(
-                    Path::new(&file),
-                    &agent_dir,
-                    &session_id,
-                    |file| match &live {
+                crate::features::history::mutations::delete_session_file(Path::new(&file), |file| {
+                    match &live {
                         Some(runner) => runner.delete_session(&file.to_string_lossy()),
                         None => self.delete_with_temporary_process(
                             file,
                             Some(&record),
                             record.cwd.as_deref(),
                         ),
-                    },
-                )?;
+                    }
+                })?;
             }
         }
         self.remove_task(id)
@@ -1103,21 +1097,10 @@ impl TaskPool {
         if session_file_missing(session_file) {
             return Ok(());
         }
-        let state = self
-            .app
-            .try_state::<AppState>()
-            .ok_or_else(|| "app state is not available".to_string())?;
-        let agent_dir = crate::features::omp_config::agent_dir(&state);
         let file = Path::new(session_file);
-        let session_id = crate::features::history::session_header::read_session_header(file)?
-            .map(|header| header.id)
-            .unwrap_or_default();
-        crate::features::history::mutations::delete_session_file(
-            file,
-            &agent_dir,
-            &session_id,
-            |file| self.delete_with_temporary_process(file, None, Some(cwd)),
-        )
+        crate::features::history::mutations::delete_session_file(file, |file| {
+            self.delete_with_temporary_process(file, None, Some(cwd))
+        })
     }
 
     /// 没有进程的会话：先问 `omp session lease`（占着就拒绝），再起一个临时 omp `--resume` 发 `/delete`；不进任务表。
@@ -1196,16 +1179,24 @@ impl TaskPool {
     }
 
     pub fn get_tsp_snapshot(&self, id: &str) -> Result<Value, String> {
-        self.tsp_mirrors.lock().insert(id.to_string());
+        if let Some(feed) = crate::tasks::feed::tsp_feed() {
+            feed.mirror(id);
+        }
         Ok(self.runner(id)?.tsp_snapshot())
     }
 
     pub fn release_tsp_document(&self, id: &str) {
-        self.tsp_mirrors.lock().remove(id);
+        if let Some(feed) = crate::tasks::feed::tsp_feed() {
+            feed.release(id);
+        }
     }
 
     pub fn get_tsp_seq(&self, id: &str) -> Result<Value, String> {
-        Ok(json!(self.runner(id)?.tsp_seq()))
+        let seq = self.runner(id)?.tsp_seq();
+        let delivered = crate::tasks::feed::tsp_feed()
+            .map(|feed| feed.delivered(id, seq))
+            .unwrap_or(seq);
+        Ok(json!(delivered))
     }
 
     pub fn get_tsp_blob(&self, id: &str, blob_id: &str) -> Result<Value, String> {
@@ -1388,9 +1379,44 @@ impl TaskPool {
     pub fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
         let runners: Vec<Arc<TspRunner>> = self.runners.lock().values().cloned().collect();
-        for runner in runners {
-            runner.dispose();
+        if runners.is_empty() {
+            return;
         }
+        // 并行收尾：一个任务卡在启动 / omp 不响应，不该让其它任务和退出一起等；总时长有上限，剩下的交给 Job Object。
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending = runners.len();
+        for runner in runners {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                runner.dispose();
+                let _ = tx.send(());
+            });
+        }
+        drop(tx);
+        let deadline = std::time::Instant::now() + Duration::from_secs(SHUTDOWN_DEADLINE_SECS);
+        let mut left = pending;
+        while left > 0 {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                log::warn!("shutdown: {left} task(s) are still closing; their processes are left to the Job Object");
+                break;
+            }
+            match rx.recv_timeout(remaining) {
+                Ok(()) => left -= 1,
+                Err(_) => {
+                    log::warn!("shutdown: {left} task(s) did not finish closing in time");
+                    break;
+                }
+            }
+        }
+    }
+
+    /// 安装更新失败后恢复进程管理：任务记录还在，但 runner 已经 dispose（不能再用）；按记录重建一遍。
+    pub fn revive_after_failed_shutdown(self: &Arc<Self>) {
+        self.shutting_down.store(false, Ordering::SeqCst);
+        self.runners.lock().clear();
+        *self.foreground.lock() = None;
+        self.init();
     }
 
     pub fn session_file_of(&self, id: &str) -> Result<Option<String>, String> {
@@ -1402,31 +1428,42 @@ impl TaskPool {
         Ok(record.session_file)
     }
 
-    /// 给会话树里的条目打标签：活进程优先走 omp 的 `/tree`，没有进程时才往会话文件末尾追加。
+    /// 给会话树里的条目打标签：必须由 omp 的 `/tree` 完成（studio 不直接改会话文件）；没有活进程时拒绝。
     pub fn label_tree_entry(
         &self,
         task_id: &str,
         entry_id: &str,
         label: Option<&str>,
     ) -> Result<(), String> {
-        let record = self
+        let _record = self
             .registry
             .lock()
             .find_task(task_id)
             .ok_or_else(|| "任务不存在".to_string())?;
-        if let Some(runner) = self.runners.lock().get(task_id).cloned() {
-            if runner.has_process_or_starting() {
-                return runner.label_entry(entry_id, label);
-            }
+        let runner = self
+            .runners
+            .lock()
+            .get(task_id)
+            .cloned()
+            .ok_or_else(|| "这个任务已经归档，先重新打开它再改标签".to_string())?;
+        if !runner.has_process_or_starting() {
+            return Err("这个任务没有在跑的 omp 会话，先打开它再改标签".to_string());
         }
-        let file = record
-            .session_file
-            .ok_or_else(|| "这个任务还没有会话文件".to_string())?;
-        crate::features::history::mutations::append_label_entry(Path::new(&file), entry_id, label)
+        runner.label_entry(entry_id, label)
     }
 }
 
 pub fn emit_task_removed(app: &AppHandle, id: &str) {
+    // 任务移除的统一收尾（Electron 版 runtime.ts 的 taskRemoved 回调）：草稿和导出记录不能跟着记录一起留下。
+    if let Some(feed) = crate::tasks::feed::tsp_feed() {
+        feed.release(id);
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        state.exports.lock().remove(id);
+        if let Err(error) = state.drafts.forget(id) {
+            log::warn!("forget draft of {id} failed: {error}");
+        }
+    }
     crate::pet::on_task_removed(app, id);
     let _ = app.emit("studio:event:taskRemoved", id);
 }
@@ -1515,16 +1552,21 @@ impl TaskPool {
         title: Option<&str>,
         modified_at: i64,
     ) -> Result<Value, String> {
-        let project = self.ensure_project(cwd)?;
-        let existing = self.registry.lock().find_task_by_session_file(session_file);
-        if let Some(existing) = existing {
+        if let Some(existing) = self.registry.lock().find_task_by_session_file(session_file) {
             if let Some(runner) = self.runners.lock().get(&existing.id).cloned() {
                 return Ok(runner.state_json());
             }
-            let record = self.registry.lock().update_task(
-                &existing.id,
-                json!({ "archived": false, "projectId": project.id }),
-            )?;
+            // 任务还挂着原项目就保持归属：worktree 里、`/move` 过的会话不该被挂到会话文件所在目录的项目上。
+            // 原项目记录没了（用户删掉了项目）才按参考规则回退到 cwd 对应的项目。
+            let project = match self.registry.lock().find_project(&existing.project_id) {
+                Some(own) => self.ensure_project(&own.path)?,
+                None => self.ensure_project(cwd)?,
+            };
+            let mut patch = json!({ "archived": false });
+            if project.id != existing.project_id {
+                patch["projectId"] = json!(project.id);
+            }
+            let record = self.registry.lock().update_task(&existing.id, patch)?;
             let runner = TspRunner::new(record, project, self.host());
             self.runners
                 .lock()
@@ -1534,7 +1576,12 @@ impl TaskPool {
             // 已归档的任务恢复成未归档：不主动起进程（渲染进程打开任务时 openTask 会起），和参考版一致。
             return Ok(state);
         }
-        std::fs::metadata(cwd).map_err(|error| format!("project directory is missing: {error}"))?;
+        let info = std::fs::metadata(cwd)
+            .map_err(|error| format!("project directory is missing: {error}"))?;
+        if !info.is_dir() {
+            return Err("project directory is missing".into());
+        }
+        let project = self.ensure_project(cwd)?;
         let mut fields = Map::new();
         fields.insert("projectId".into(), json!(project.id));
         fields.insert("sessionFile".into(), json!(session_file));
@@ -1578,7 +1625,11 @@ impl TaskPool {
             }
             return Ok(());
         }
-        let project = self.ensure_project(cwd)?;
+        // 任务记录要挂在项目上：会话的目录还不是项目就加进来；已是隐藏项目时保持隐藏（归档不该把同目录的其它会话一起显示出来）。
+        let project = match self.registry.lock().find_project_by_path(cwd) {
+            Some(project) => project,
+            None => self.ensure_project(cwd)?,
+        };
         let mut fields = Map::new();
         fields.insert("projectId".into(), json!(project.id));
         fields.insert("sessionFile".into(), json!(session_file));

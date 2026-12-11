@@ -94,6 +94,30 @@
 - 渲染层原样移植上游 34 个文件（agents 面板 / 时间线 / 记录合并、Chat Graph 画布 / 卡片 / 悬浮、侧栏行与菜单、会话树面板与分叉动作、压缩前历史 store、workflow 面板、Markdown 路径 / 代码块、宠物精灵、任务 store、i18n、path-links、project-chat-graph-layout、agent-hub / agent-timeline），并补 5 组前端单测（85 例）。
 - 打包：Vite `cssMinify: "esbuild"`（避免 lightningcss 合并 `animation-timeline`），随上游加入 `esbuild` 依赖；宠物精灵图按资源输出。
 
+## 2026-12-12 对齐 d735985f（第四轮）
+
+参考 worktree 固定在 `d735985f`，Tauri 基线 `e9723ff`。本轮按计划从 P0 数据完整性开始，逐项对照参考源码修偏差（不是逐行等价的证明）：
+
+- **任务表严格加载**（`tasks/registry.rs`）：坏 JSON / 版本不支持 / 缺数组 / 单条记录解不出都返回错误，不再当空表；启动时弹原生对话框，任务表进入只读（写盘返回同一条错），原文件不被覆盖；老记录补 `worktree*` 默认值、丢掉 `engine`/`keepAlive`；`pathKey` 改成词法解析 + Windows Unicode 小写（不再 canonicalize，已删除的会话文件也能对上记录）。
+- **草稿 / 输入历史**：写盘串行化（读-改-写不交错），坏文件报错而不是覆盖；任务移除时统一清掉草稿和导出记录（`emit_task_removed`）。
+- **TSP 传输**：`getTspBlob` 在 bridge 还原 `{mime, bytes: Uint8Array}`；批次里的 blob 消息只带小写 id；窗口隐藏 / 最小时压住批次，窗口出来后按序号缺口补空批次重拉快照（`tasks/feed.rs`）；`getTspSeq` 在压着时返回压下前最后一条；退出边界由会话线程一次交付最终文档 / blob / 序号，`capture_final` 不再在退出回调里向自己的会话发命令；进程代数丢弃旧进程的批次和退出回调。
+- **历史会话菜单**：`Sidebar.tsx`、`TaskRow.tsx`、`use-sidebar-menus.tsx` 与参考版一致（⋯ 和右键都经 `resumeSession` 恢复成任务后展开完整菜单）；`resumeSession` 先查已有记录并保持原项目归属，只有原项目记录没了才回退到 cwd；归档会话不再把隐藏项目显示出来。
+- **会话写边界**：标签只经 omp 的 `/tree`（没有活进程就报错）；删除会话不再改 `session-pins.json`，studio 不再追加 JSONL 标签条目。
+- **退出 / 托盘 / 更新**：`begin_shutdown` 同步置 `shutting_down`；任务池并行 dispose（总上限 8s）；`TspRunner::close` 限时等 `start_lock`、启动线程建好进程后复查 `disposed`；强杀时不再握着 `child` 锁等待；OAuth 登录随退出取消；更新安装失败重建 runner；托盘只缓存成功应用的菜单签名。
+- **Workflow**：控制台会话 id 用会话头的前缀读取（首行是标题槽的真实会话也能拿到 id）；触发设置的嵌套块按插件语义顶层替换；时长回退用 `updatedAt - startedAt`。
+- **omp 发现**：PATH 上没有 omp 但自管副本可用时直接用，不再误报"缺失"。
+- **Git**：丢弃 worktree 前关掉占着目录的项目服务；父进程退出后最多等 2s 收 stdout/stderr，继承管道的孙进程不再拖住 git 命令和退出链。
+
+## 本轮实测
+
+- `cargo check`、`cargo test --lib`（418）、`npm run typecheck`、`npm test`（6 文件 88 例）、`npm run build` 全通过。
+- 隔离冒烟（release exe，`STUDIO_USER_DATA` + `PI_CODING_AGENT_DIR` 指到 `%TEMP%`，WebView2 profile 跟着 userData）：
+  - 日志确认归属：`starting, userData=…\Temp\omp-studio-smoke-…\user-data`，进程 PID 与其子孙可对上。
+  - 主窗口可见后发 `WM_CLOSE`（= 点 ×）：窗口隐藏、进程仍活；再启动第二个实例触发 single-instance 的 `show_main`（和托盘"打开"同一条路径），窗口重新显示、第二个实例退出。
+  - WebView2 `--user-data-dir` 落在隔离的 `user-data\webview2\EBWebView`（此前会共用 `%LOCALAPPDATA%` 的 profile）。
+- 真实 omp prompt（同一隔离实例，CDP 驱动真实 WebView2）：`ensureChatsProject` → `createTask` → `sendPrompt("Reply with exactly: OK")`；状态 `starting/running → idle`，`lastTurn.status = completed`，收到 7 个 `tspBatch`，快照文档里能读到 `OK`，会话文件写在隔离 agent 目录。
+- 没做：托盘图标的原生点击。当前是所有者正在使用的交互桌面，托盘里同时有 Electron 版图标，自动化点击有误退所有者应用的风险；按计划应在独立交互会话 / 测试 VM 里补。
+
 ## 仍未接 / 未验证
 
 - **macOS / Linux**：Windows 上编译、真实 omp 和界面冒烟通过；macOS / Linux 的 cfg 分支已保留，但没有真机验证。原生 CDP 目前只有 Windows WebView2 实现。
@@ -110,6 +134,6 @@
 
 ## 测试和成本
 
-- `cargo test --lib`：**387 个测试**；`cargo check --tests`、`npm run typecheck`、`npm run build` 通过；`npm test`：**5 个文件 85 个用例**（agent-model / agents-history / tsp-agent-hub / tsp-agent-timeline / path-links）。
+- `cargo test --lib`：**418 个测试**；`cargo check --tests`、`npm run typecheck`、`npm run build` 通过；`npm test`：**5 个文件 85 个用例**（agent-model / agents-history / tsp-agent-hub / tsp-agent-timeline / path-links）。
 - 真实 omp 冒烟（DeepSeek V4.1 Flash，短文本，隔离 `STUDIO_USER_DATA`，omp 19.4.8 用户安装）：上一轮已验证普通问答 / `followUp`（`/queue`）/ 图片发送 / stop 取回排队并恢复 / 提示词增强 `promptEnhanceStream` / `/tree` 回溯 / 浏览器面板导航与隐藏重建 / 任务经 omp `/delete` 删除并移除会话文件；本轮验证 before-user / after-answer 裁剪分叉（新文件只含 `root → 分叉点` 父链、标题槽 255B、分叉头字段、原文件前缀不变）、`--resume` 后继续对话、原会话就地回溯。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。

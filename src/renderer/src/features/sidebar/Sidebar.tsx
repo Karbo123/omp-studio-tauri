@@ -5,7 +5,7 @@ import { reportError } from "../../ui/errors.ts";
 import { publishVisibleTaskIds } from "./visible-order-store.ts";
 import { onStudioCommand } from "../palette/studio-command.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ProjectId, SessionSummary, TaskId, TaskState } from "../../../../shared/ipc.ts";
+import type { ProjectId, TaskId, TaskState } from "../../../../shared/ipc.ts";
 import { defaultSidebarFilesShare, setFolderOrder, setHistoryOrder, useShellValue } from "../../app/shell-store.ts";
 import { useLocale, useT } from "../../i18n/use-t.ts";
 import { shortcutLabel } from "../../app/platform-keys.ts";
@@ -206,19 +206,6 @@ export function Sidebar() {
     openChatGraph(cwd, project === undefined ? task.title : labelOf(project.id) || project.name, { taskId: task.id });
   };
 
-  /** 历史会话行的 Chat Graph：同一条会话行也属于某个项目，用项目的图并让这条会话占 lane 0。 */
-  const openSessionGraph = (session: SessionSummary) => {
-    const project =
-      session.projectId === null
-        ? undefined
-        : projectsState.list.find((candidate) => candidate.id === session.projectId);
-    const cwd = session.cwd !== "" ? session.cwd : (project?.path ?? "");
-    if (cwd === "") return;
-    openChatGraph(cwd, project === undefined ? (session.title ?? session.cwd) : labelOf(project.id) || project.name, {
-      sessionId: session.id,
-    });
-  };
-
   // 搜索时忽略折叠，匹配的行都要看得见；否则用户点过的优先，没点过的看有没有选中/在跑/等你确认的任务。
   const isOpen = useCallback(
     (folder: SidebarFolder) => searching || (openOverride[folder.key] ?? defaultOpen(folder, selectedTaskId)),
@@ -249,7 +236,6 @@ export function Sidebar() {
     selectedTaskId,
     onRename: (task) => setRenamingId(task.id),
     onOpenChatGraph: openTaskGraph,
-    onOpenChatGraphSession: openSessionGraph,
   });
 
   // 行的回调：一份稳定的对象（只在语言变了时换新），回调里读最新的选中任务和菜单，任务行的 memo 才有用。

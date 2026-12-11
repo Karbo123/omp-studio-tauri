@@ -1,9 +1,10 @@
 // 输入历史的落盘（userData/input-history.json）：按项目分开，每个项目最多 200 条，只存文字。
 // 规则和 shared/input-history.ts 的 pushEntry 一致：空的、太长的、和上一条相同的不记。
+// 写盘串行化（和 Electron 版 input-history-store.ts 的 #writing 链一致），坏文件报错而不是当空表覆盖。
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
+use parking_lot::Mutex;
 use serde_json::Value;
 
 pub const MAX_HISTORY: usize = 200;
@@ -12,6 +13,8 @@ const MAX_PROJECTS: usize = 200;
 
 pub struct InputHistoryStore {
     file: PathBuf,
+    /// 串行化"读 → 改 → 写"：两个任务同时记一条时不会丢掉其中一个。
+    writing: Mutex<()>,
     cache: Mutex<Option<BTreeMap<String, Vec<String>>>>,
 }
 
@@ -19,37 +22,41 @@ impl InputHistoryStore {
     pub fn new(file: PathBuf) -> Self {
         Self {
             file,
+            writing: Mutex::new(()),
             cache: Mutex::new(None),
         }
     }
 
+    /// 只有文件不存在才是"还没有历史"；其它错误（忙、JSON 损坏…）抛给调用方，免得下一次保存把原文件覆盖成空的。
     fn load(&self) -> Result<BTreeMap<String, Vec<String>>, String> {
-        let mut guard = self
-            .cache
-            .lock()
-            .map_err(|_| "history lock poisoned".to_string())?;
+        let mut guard = self.cache.lock();
         if let Some(cache) = guard.as_ref() {
             return Ok(cache.clone());
         }
         let cache = match std::fs::read_to_string(&self.file) {
-            Ok(text) => match serde_json::from_str::<Value>(&text) {
-                Ok(Value::Object(record)) => record
+            Ok(text) => {
+                let value: Value = serde_json::from_str(&text)
+                    .map_err(|error| format!("input-history.json 不是合法 JSON: {error}"))?;
+                let Value::Object(record) = value else {
+                    return Err("input-history.json 不是对象".into());
+                };
+                record
                     .into_iter()
                     .filter_map(|(project, list)| {
                         let list = list.as_array()?;
                         if !list.iter().all(Value::is_string) {
                             return None;
                         }
+                        // 老文件可能超过上限：载入时只留最近的 MAX_HISTORY 条（Electron 版同样 slice）。
                         let entries: Vec<String> = list
                             .iter()
                             .filter_map(Value::as_str)
                             .map(str::to_owned)
                             .collect();
-                        Some((project, entries))
+                        Some((project, entries[entries.len().saturating_sub(MAX_HISTORY)..].to_vec()))
                     })
-                    .collect(),
-                _ => BTreeMap::new(),
-            },
+                    .collect()
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => return Err(format!("读取 input-history.json 失败: {error}")),
         };
@@ -66,6 +73,7 @@ impl InputHistoryStore {
         if trimmed.is_empty() || trimmed.chars().count() > MAX_HISTORY_CHARS {
             return Ok(());
         }
+        let _writing = self.writing.lock();
         let mut projects = self.load()?;
         let before = projects.get(project_id).cloned().unwrap_or_default();
         if before.last().map(String::as_str) == Some(trimmed) {
@@ -87,9 +95,83 @@ impl InputHistoryStore {
         let value: Value = serde_json::to_value(&projects).map_err(|error| error.to_string())?;
         crate::settings::write_json_atomic(&self.file, &value)
             .map_err(|error| error.to_string())?;
-        if let Ok(mut guard) = self.cache.lock() {
-            *guard = Some(projects);
-        }
+        *self.cache.lock() = Some(projects);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_store() -> (InputHistoryStore, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("omp-studio-history-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = InputHistoryStore::new(dir.join("input-history.json"));
+        (store, dir)
+    }
+
+    #[test]
+    fn records_dedupe_last_and_skip_blank() {
+        let (store, dir) = temp_store();
+        store.record("p", "  one  ").unwrap();
+        store.record("p", "one").unwrap();
+        store.record("p", "   ").unwrap();
+        store.record("p", "two").unwrap();
+        store.record("p", "one").unwrap();
+        assert_eq!(store.get("p").unwrap(), vec!["one", "two", "one"]);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn concurrent_records_keep_both_projects() {
+        let (store, dir) = temp_store();
+        let store = std::sync::Arc::new(store);
+        let mut handles = Vec::new();
+        for index in 0..6 {
+            let store = std::sync::Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                store
+                    .record(&format!("project-{index}"), "hello")
+                    .unwrap();
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let reopened = InputHistoryStore::new(dir.join("input-history.json"));
+        for index in 0..6 {
+            assert_eq!(
+                reopened.get(&format!("project-{index}")).unwrap(),
+                vec!["hello"]
+            );
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn corrupt_file_is_reported_and_never_overwritten() {
+        let (_, dir) = temp_store();
+        let file = dir.join("input-history.json");
+        std::fs::write(&file, "[]").unwrap();
+        let store = InputHistoryStore::new(file.clone());
+        assert!(store.get("p").is_err());
+        assert!(store.record("p", "text").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn load_trims_oversized_project_lists() {
+        let (_, dir) = temp_store();
+        let file = dir.join("input-history.json");
+        let entries: Vec<String> = (0..(MAX_HISTORY + 25)).map(|i| i.to_string()).collect();
+        std::fs::write(&file, serde_json::json!({ "p": entries }).to_string()).unwrap();
+        let store = InputHistoryStore::new(file);
+        let loaded = store.get("p").unwrap();
+        assert_eq!(loaded.len(), MAX_HISTORY);
+        assert_eq!(loaded.first().unwrap(), "25");
+        std::fs::remove_dir_all(dir).ok();
     }
 }

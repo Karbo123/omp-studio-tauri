@@ -1,16 +1,13 @@
 // 任务行、历史会话行和项目头的菜单内容与动作（spec §4.2、§4.3）。返回要渲染的菜单元素和打开函数。
 // 任务菜单和顶栏 ⋯ 是同一份（task-menu.tsx）。
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import type { Project, SessionSummary, TaskId, TaskState } from "../../../../shared/ipc.ts";
-import { sessionTitle } from "../../../../shared/ui/sidebar-model.ts";
-import { Branch, ChatGraph, Close, Folder, Trash } from "../../icons.tsx";
+import { Branch, Close, Folder } from "../../icons.tsx";
 import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
 import { cleanupOrphans } from "../git/git-actions.ts";
 import { refreshProjects } from "./projects-store.ts";
 import { attempt, buildTaskMenu } from "./task-menu.tsx";
-import { confirmDelete } from "./delete-session.tsx";
-import { ArchiveIcon } from "./icons.tsx";
 import { isTaskPinned, refreshHistorySessions } from "./use-history-sessions.ts";
 
 interface OpenMenu {
@@ -25,17 +22,9 @@ interface MenusOptions {
   onRename(task: TaskState): void;
   /** 从任务菜单打开项目级 Chat Graph。 */
   onOpenChatGraph(task: TaskState): void;
-  /** 从历史会话菜单打开项目级 Chat Graph。 */
-  onOpenChatGraphSession(session: SessionSummary): void;
 }
 
-export function useSidebarMenus({
-  t,
-  selectedTaskId,
-  onRename,
-  onOpenChatGraph,
-  onOpenChatGraphSession,
-}: MenusOptions): {
+export function useSidebarMenus({ t, selectedTaskId, onRename, onOpenChatGraph }: MenusOptions): {
   menu: ReactNode;
   openTaskMenu(task: TaskState, anchor: MenuAnchor): void;
   openSessionMenu(session: SessionSummary, anchor: MenuAnchor): void;
@@ -58,46 +47,24 @@ export function useSidebarMenus({
       }),
     });
 
-  // 历史会话（终端里开的、归档过的任务的）：没归档的可以归档；都可以删除（删除确认框，经 omp 的 `/delete`）。
-  // 归档了的从"已归档"点开就恢复,菜单里只有 Chat Graph 和删除。
+  const resuming = useRef(new Set<string>());
+
+  // 历史会话/归档行没有任务 id。要显示与任务行相同的完整菜单，先把会话恢复成任务；
+  // 恢复是幂等的（已有任务会直接复用），菜单里的重命名、重开、会话树、请求记录等都依赖任务。
   const openSessionMenu = (session: SessionSummary, anchor: MenuAnchor) => {
-    const graph: MenuEntry = {
-      id: "chatGraph",
-      label: t("sidebar.chatGraph"),
-      icon: <ChatGraph />,
-      testId: "session-menu-chat-graph",
-      onSelect: () => onOpenChatGraphSession(session),
-    };
-    const remove: MenuEntry = {
-      id: "delete",
-      label: t("task.delete"),
-      icon: <Trash />,
-      tone: "danger",
-      testId: "session-menu-delete",
-      onSelect: () => confirmDelete({ kind: "session", sessionId: session.id, title: sessionTitle(session) ?? "" }),
-    };
-    setOpen({
-      anchor,
-      label: t("task.more"),
-      items: session.archived
-        ? [graph, { kind: "separator", id: "sep-graph" }, remove]
-        : [
-            graph,
-            { kind: "separator", id: "sep-graph" },
-            {
-              id: "archive",
-              label: t("task.archive"),
-              icon: <ArchiveIcon />,
-              onSelect: () =>
-                void attempt(t, async () => {
-                  await window.studio.archiveSession(session.id);
-                  await refreshProjects();
-                  refreshHistorySessions();
-                }),
-            },
-            { kind: "separator", id: "sep-delete" },
-            remove,
-          ],
+    if (resuming.current.has(session.id)) return;
+    resuming.current.add(session.id);
+    void attempt(t, async () => {
+      try {
+        const task = await window.studio.resumeSession(session.id);
+        refreshHistorySessions();
+        void attempt(t, async () => {
+          await refreshProjects();
+        });
+        openTaskMenu(task, anchor);
+      } finally {
+        resuming.current.delete(session.id);
+      }
     });
   };
 

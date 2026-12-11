@@ -14,7 +14,7 @@ use parking_lot::Mutex as PMutex;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde_json::{json, Value};
 
-use super::document::{ApplyResult, DocMessage, DocumentSnapshot, TspDocument};
+use super::document::{ApplyResult, DocBlob, DocMessage, DocumentSnapshot, TspDocument};
 use super::osc7::cwd_from_file_uri;
 use super::parser::{TspStreamEvent, TspStreamParser};
 use super::run_status::RunStatusMessage;
@@ -165,6 +165,16 @@ pub struct TspSession {
     exited: Arc<AtomicBool>,
     exit_info: Arc<Mutex<Option<TspSessionExit>>>,
     closing: Arc<AtomicBool>,
+    /// 会话线程在退出边界一次交付的最后一帧（不再走命令通道：那时会话线程已经不在收命令）。
+    final_delivery: Mutex<Option<FinalDelivery>>,
+}
+
+/// 退出边界交付的最后一帧：序号、文档和它引用的 blob 字节。
+#[derive(Clone)]
+pub struct FinalDelivery {
+    pub seq: u64,
+    pub document: DocumentSnapshot,
+    pub blobs: HashMap<String, DocBlob>,
 }
 
 impl TspSession {
@@ -278,6 +288,7 @@ impl TspSession {
             exited: Arc::clone(&exited),
             exit_info: Arc::clone(&exit_info),
             closing: Arc::clone(&closing),
+            final_delivery: Mutex::new(None),
         });
 
         let session_thread = Arc::clone(&session);
@@ -401,6 +412,14 @@ impl TspSession {
 
     pub fn exit_info(&self) -> Option<TspSessionExit> {
         self.exit_info.lock().ok().and_then(|info| info.clone())
+    }
+
+    /// 会话线程在退出边界交付的最后一帧；还没退出（或已经取过）时为 None。
+    pub fn take_final(&self) -> Option<FinalDelivery> {
+        self.final_delivery
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 
     /// 结束进程树并等它退出。可重复调用。
@@ -903,11 +922,14 @@ impl SessionInner {
             std::thread::sleep(Duration::from_millis(20));
         }
         if !self.session.has_exited() {
-            let mut child = self
-                .child
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            let _ = child.kill();
+            // 只在 kill 的那一刻握住 child：监视线程要靠它 try_wait 才能算出进程已退出。
+            {
+                let mut child = self
+                    .child
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                let _ = child.kill();
+            }
             let grace = Instant::now() + Duration::from_millis(KILL_GRACE_MS);
             while Instant::now() < grace && !self.session.has_exited() {
                 std::thread::sleep(Duration::from_millis(20));
@@ -929,6 +951,20 @@ impl SessionInner {
         self.exitReported = true;
         self.hasExited = true;
         self.flush();
+        // 先把最后一帧交给 runner，再走退出回调：回调里再向这个会话发命令只会超时（会话线程就是自己）。
+        let document = self.doc.snapshot();
+        let blobs: HashMap<String, DocBlob> = document
+            .blob_ids
+            .iter()
+            .filter_map(|id| self.doc.blob(id).cloned().map(|blob| (id.clone(), blob)))
+            .collect();
+        if let Ok(mut slot) = self.session.final_delivery.lock() {
+            *slot = Some(FinalDelivery {
+                seq: self.seq,
+                document,
+                blobs,
+            });
+        }
         let mut exit = self.session.exit_info().unwrap_or(TspSessionExit {
             exit_code: None,
             signal: None,

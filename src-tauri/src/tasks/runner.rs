@@ -370,6 +370,8 @@ pub struct TspRunner {
     session: Mutex<Option<Arc<TspSession>>>,
     final_snapshot: Mutex<Option<FinalSnapshot>>,
     seq_base: AtomicU64,
+    /// 进程代数：每次启动 / 关闭都加一；旧进程的批次和退出回调按代数丢弃。
+    generation: AtomicU64,
     last_active: AtomicI64,
     run_started_at: AtomicI64,
     stop_requested: AtomicBool,
@@ -560,6 +562,7 @@ impl TspRunner {
             session: Mutex::new(None),
             final_snapshot: Mutex::new(None),
             seq_base: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
             last_active: AtomicI64::new(last_active),
             run_started_at: AtomicI64::new(0),
             stop_requested: AtomicBool::new(false),
@@ -1080,12 +1083,17 @@ impl TspRunner {
         self.revival.reset();
         self.reset_btw();
         let (dark, reduce_motion) = self.host.appearance();
+        // 进程代数：旧进程的批次 / 退出回调不能改到新进程的状态（restart、关闭后立刻重开）。
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let weak: Weak<Self> = Arc::downgrade(self);
         let callbacks = TspSessionCallbacks {
             on_batch: {
                 let weak = weak.clone();
                 Box::new(move |batch| {
                     if let Some(runner) = weak.upgrade() {
+                        if runner.generation.load(Ordering::SeqCst) != generation {
+                            return;
+                        }
                         runner.handle_batch(batch);
                     }
                 })
@@ -1094,6 +1102,9 @@ impl TspRunner {
                 let weak = weak.clone();
                 Box::new(move |exit| {
                     if let Some(runner) = weak.upgrade() {
+                        if runner.generation.load(Ordering::SeqCst) != generation {
+                            return;
+                        }
                         runner.handle_exit(exit);
                     }
                 })
@@ -1166,6 +1177,11 @@ impl TspRunner {
         };
 
         // 先记下会话（退出回调据此处理），再等握手。
+        if self.disposed.load(Ordering::SeqCst) {
+            // close()/dispose() 在起进程期间跑过：它拿不到这个刚建好的会话，这里自己收掉。
+            session.close(Duration::from_secs(5));
+            return Err("task was removed".into());
+        }
         *self.final_snapshot.lock() = None;
         *self.session.lock() = Some(session.clone());
         if let Err(message) = session.ready() {
@@ -1221,10 +1237,21 @@ impl TspRunner {
     }
 
     pub fn close(&self) {
-        let _guard = self.start_lock.lock();
-        self.capture_final();
-        if let Some(snapshot) = self.final_snapshot.lock().as_ref() {
-            self.seq_base.store(snapshot.seq + 1, Ordering::SeqCst);
+        // 作废这个进程的批次和退出回调：close 自己会把状态落到 stopped；旧退出回调只会在新进程上捣乱。
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        // 启动进行中（omp 启动默认值闸门、握手）时不能无限等 start_lock：退出和关标签要在几秒内完成。
+        // 拿不到就跳过最终快照；dispose 已先置 disposed，启动线程会把刚建好的会话自己收掉。
+        match self.start_lock.try_lock_for(Duration::from_secs(3)) {
+            Some(_guard) => {
+                self.capture_final();
+                if let Some(snapshot) = self.final_snapshot.lock().as_ref() {
+                    self.seq_base.store(snapshot.seq + 1, Ordering::SeqCst);
+                }
+            }
+            None => log::warn!(
+                "task {} is still starting; closing without the final snapshot",
+                self.id
+            ),
         }
         let session = self.session.lock().take();
         if let Some(session) = session {
@@ -1257,6 +1284,15 @@ impl TspRunner {
         let Some(session) = session else {
             return;
         };
+        // 退出边界会话线程已经把最后一帧交进来了：直接收。绝不能在退出回调里再向它发命令——会话线程就是回调自己，只会等满超时。
+        if let Some(delivery) = session.take_final() {
+            *self.final_snapshot.lock() = Some(FinalSnapshot {
+                seq: self.seq_base.load(Ordering::SeqCst) + delivery.seq,
+                document: delivery.document,
+                blobs: delivery.blobs,
+            });
+            return;
+        }
         let Ok((seq, document)) = session.snapshot() else {
             return;
         };

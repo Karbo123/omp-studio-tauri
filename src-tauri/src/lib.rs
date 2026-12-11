@@ -65,6 +65,8 @@ pub fn run() {
             let is_packaged = !cfg!(debug_assertions);
             let state = AppState::new(paths, app.package_info().version.to_string(), is_packaged);
             app.manage(state);
+            // TSP 批次推给渲染进程前先过推送门控（镜像登记、窗口藏着时压着）；池和登录会话共用这一份。
+            crate::tasks::feed::init(app.handle());
 
             // tauri.conf.json 里的主窗口是 create:false：这里建，才能挂导航 / 新窗口钩子。
             let window = create_main_window(app.handle())?;
@@ -91,6 +93,15 @@ pub fn run() {
             );
             let _ = state.pool.set(std::sync::Arc::clone(&pool));
             pool.init();
+            if let Some(error) = pool.tasks_load_error() {
+                use tauri_plugin_dialog::DialogExt;
+                app.dialog()
+                    .message(format!(
+                        "任务列表 tasks.json 读取失败，原文件没有被改动。\n\n{error}\n\n修好或备份该文件后重启 omp-studio。"
+                    ))
+                    .title("omp-studio")
+                    .show(|_| {});
+            }
             let commands_handle = app.handle().clone();
             state
                 .service
@@ -190,6 +201,9 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                     if window.label() == "main" {
+                        if let Some(feed) = crate::tasks::feed::tsp_feed() {
+                            feed.sync_hidden();
+                        }
                         announce_tray(app);
                     }
                 }
@@ -256,7 +270,15 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     let nav_app = app.clone();
     let new_window_app = app.clone();
     let load_app = app.clone();
-    WebviewWindowBuilder::from_config(app, &config)?
+    let builder = WebviewWindowBuilder::from_config(app, &config)?;
+    // 测试 / 多开隔离：WebView2 的 profile 默认在 %LOCALAPPDATA%，不受 STUDIO_USER_DATA 影响；
+    // 不同数据目录的实例共用一个 profile 会互相踩缓存，这里跟着 userData 走。
+    #[cfg(windows)]
+    let builder = match std::env::var_os("STUDIO_USER_DATA") {
+        Some(_) => builder.data_directory(app.state::<AppState>().paths.user_data.join("webview2")),
+        None => builder,
+    };
+    builder
         .on_navigation(move |url| {
             if is_app_url(&nav_app, url) {
                 return true;
@@ -275,6 +297,11 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         .on_page_load(move |_window, payload| {
             if payload.event() == PageLoadEvent::Started {
                 release_previews(&load_app);
+                // 渲染进程换了（重载）：它的镜像全都没了，压着的批次也算过期。
+                if let Some(feed) = crate::tasks::feed::tsp_feed() {
+                    feed.reset();
+                    feed.sync_hidden();
+                }
             }
         })
         .build()
@@ -315,6 +342,9 @@ fn show_main(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+    if let Some(feed) = crate::tasks::feed::tsp_feed() {
+        feed.sync_hidden();
     }
 }
 
@@ -472,13 +502,12 @@ fn refresh_tray(app: &AppHandle) {
     labels.push(quit_label.to_string());
     let signature = format!("{tooltip}\n{}", labels.join("\n"));
     {
-        let mut last = TRAY_SIGNATURE
+        let last = TRAY_SIGNATURE
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         if *last == signature {
             return;
         }
-        *last = signature;
     }
     let build = || -> Result<Menu<tauri::Wry>, String> {
         let open = MenuItem::with_id(app, "tray-open", open_label, true, None::<&str>)
@@ -507,12 +536,18 @@ fn refresh_tray(app: &AppHandle) {
     };
     match build() {
         Ok(menu) => {
+            // 先换菜单再换提示并记签名：换菜单失败时下一次刷新还会重试（只缓存真的应用上的那一份）。
             if let Err(error) = tray.set_menu(Some(menu)) {
                 log::warn!("setting the tray menu failed: {error}");
+                return;
             }
-            if let Err(error) = tray.set_tooltip(Some(tooltip)) {
+            if let Err(error) = tray.set_tooltip(Some(&tooltip)) {
                 log::warn!("setting the tray tooltip failed: {error}");
             }
+            let mut last = TRAY_SIGNATURE
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            *last = signature;
         }
         Err(error) => log::warn!("building the tray menu failed: {error}"),
     }
@@ -660,6 +695,10 @@ fn begin_shutdown(app: &AppHandle) {
     if SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
         return;
     }
+    // 收尾线程起来之前用户还可能点开任务：这里先同步挡住新的受管进程启动。
+    if let Some(state) = app.try_state::<AppState>() {
+        state.shutting_down.store(true, Ordering::SeqCst);
+    }
     let handle = app.clone();
     std::thread::spawn(move || {
         run_shutdown(&handle);
@@ -678,6 +717,7 @@ fn run_shutdown(app: &AppHandle) {
     }
     crate::features::browser::close_all();
     crate::mcp_reauth::cancel(&state);
+    crate::login::cancel(&state);
     crate::features::prompt_enhance::cancel_all(&state);
     pet::shutdown(app);
     crate::terminal_login::cancel_terminal_login(&state);

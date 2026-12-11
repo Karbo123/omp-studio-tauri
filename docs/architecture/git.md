@@ -67,6 +67,7 @@
 - **坑 2：它会在 omp 的会话目录里留一个会话文件**（`<agentDir>/sessions/<cwd 编码>/…jsonl`，第一条消息以 `Propose conventional commit for staged changes.` 开头；终端里跑 `omp commit` 也一样）。**studio 不删它**：删 omp 的会话文件属于修改 `~/.omp`（[omp-boundaries.md](omp-boundaries.md)），所以历史里可能看到它，和终端版一致。
 - 智能体出错时 omp 回退到只看 numstat 的确定性信息（如 `chore: update a.txt`），**退出码 1** 但 stdout 里仍有 `Generated commit message:`。我们把非 0 退出一律当失败（toast 带 stderr 里的 `Agent error: …`），不把没经过模型的占位信息填给用户。
 - 实现：`spawn` 参数数组，不经 shell，cwd = 仓库根，环境 = 进程环境 + 存的 API key（和任务进程同一份）+ 自管 omp 的 PATH 前置；超时 `GENERATE_TIMEOUT_MS`；`AbortSignal` 结束整个进程树。每个任务同时只有一次（`generating` 表按 taskId 存 `AbortController`），`cancelCommitMessage` 取消它。真实模型约 8–10 秒。
+  - Tauri 的 `features/git/exec.rs` 在父进程退出后最多再等 2s 收 stdout/stderr（`PIPE_DRAIN_TIMEOUT`）：git 钩子、setup 脚本里 `start` 的后台进程会继承管道，不设上限时 join 读线程能等到那些孙进程结束，git 命令和退出链一起卡住。超时后用已经读到的输出，并记一条 WARN。
 - 未打包时 `STUDIO_TEST_COMMIT_OMP`（JSON `{command, args}`）顶替真实 omp。
 
 ### Amend（`commitGit(…, amend)`，`getLastCommit`）

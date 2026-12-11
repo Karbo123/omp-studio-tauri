@@ -86,13 +86,10 @@ pub fn dispatch(
         "windowReady" => app::window_ready(app),
 
         // ── 启动数据 ──
+        // getModelDefaults / getModelRoles / getApprovalMode / getModelPerf / getOmpKeybindings 由
+        // features::omp_config::dispatch 先接走（这里不再留返回假数据的兜底）。
         "getStartupSnapshot" => Ok(app::get_startup_snapshot()),
         "getDefaultModel" => Ok(app::get_default_model(state)),
-        "getModelDefaults" => Ok(app::get_model_defaults()),
-        "getModelRoles" => Ok(serde_json::json!({})),
-        "getApprovalMode" => Ok(app::get_approval_mode()),
-        "getModelPerf" => Ok(serde_json::json!({})),
-        "getOmpKeybindings" => Ok(serde_json::json!([])),
         "getUpdateState" => Ok(app::get_update_state(state)),
         "installOmp" => {
             crate::features::omp_manager::install_omp(app, state)?;
@@ -316,7 +313,12 @@ pub fn dispatch(
         }
         "releaseTspDocument" => {
             let task_id = arg::task_id(&at(args, 0))?;
-            pool(state)?.release_tsp_document(&task_id);
+            if let Some(feed) = crate::tasks::feed::tsp_feed() {
+                feed.release(&task_id);
+            }
+            if task_id != crate::terminal_login::LOGIN_TASK_ID {
+                pool(state)?.release_tsp_document(&task_id);
+            }
             Ok(Value::Null)
         }
         "placeBrowser" => {
@@ -342,6 +344,9 @@ pub fn dispatch(
         "getTspSnapshot" => {
             let task_id = arg::task_id(&at(args, 0))?;
             if task_id == crate::terminal_login::LOGIN_TASK_ID {
+                if let Some(feed) = crate::tasks::feed::tsp_feed() {
+                    feed.mirror(&task_id);
+                }
                 match state.terminal_login.lock().clone() {
                     Some(login) => Ok(login.snapshot()),
                     None => Ok(
@@ -355,12 +360,16 @@ pub fn dispatch(
         "getTspSeq" => {
             let task_id = arg::task_id(&at(args, 0))?;
             if task_id == crate::terminal_login::LOGIN_TASK_ID {
-                Ok(json!(state
+                let seq = state
                     .terminal_login
                     .lock()
                     .as_ref()
                     .map(|login| login.seq())
-                    .unwrap_or(0)))
+                    .unwrap_or(0);
+                let delivered = crate::tasks::feed::tsp_feed()
+                    .map(|feed| feed.delivered(&task_id, seq))
+                    .unwrap_or(seq);
+                Ok(json!(delivered))
             } else {
                 pool(state)?.get_tsp_seq(&task_id)
             }

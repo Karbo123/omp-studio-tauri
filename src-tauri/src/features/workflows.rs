@@ -195,15 +195,18 @@ fn workflows_available(state: &AppState, task: &Value) -> Result<Value, String> 
     Ok(json!(false))
 }
 
+/// 会话 id：和会话信息对话框用同一个读取器（只读文件前缀、跳过 256 字节标题槽那一行）。
 fn session_id(file: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(file).ok()?;
-    let first = text.lines().next()?;
-    let value: Value = serde_json::from_str(first).ok()?;
-    value
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map(ToString::to_string)
+    match crate::features::history::session_header::read_session_header(file) {
+        Ok(header) => header.map(|header| header.id),
+        Err(error) => {
+            log::warn!(
+                "reading the session header of {} failed: {error}",
+                file.display()
+            );
+            None
+        }
+    }
 }
 
 /// web console 文件名里的会话 id：只留 `[A-Za-z0-9._-]`，最长 128，空时用 `session`（和插件一致）。
@@ -294,13 +297,24 @@ fn web_console(state: &AppState, task: &Value) -> Result<Value, String> {
 // ---------- 触发设置 ----------
 
 #[derive(Default, Clone)]
+struct HeuristicBlock {
+    min_chars: Option<u64>,
+}
+
+#[derive(Default, Clone)]
+struct SemanticBlock {
+    model: Option<Option<String>>,
+    threshold: Option<f64>,
+}
+
+#[derive(Default, Clone)]
 struct TriggerFile {
     enabled: Option<bool>,
     mode: Option<String>,
     words: Option<Vec<String>>,
-    heuristic_min_chars: Option<u64>,
-    semantic_model: Option<Option<String>>,
-    semantic_threshold: Option<f64>,
+    /// 整块替换：项目文件里有这个块就盖掉全局那份（插件是 `{...global, ...project}`）。
+    heuristic: Option<HeuristicBlock>,
+    semantic: Option<SemanticBlock>,
 }
 
 fn finite(value: Option<&Value>) -> Option<f64> {
@@ -330,6 +344,7 @@ fn normalize_words(value: Option<&Value>) -> Vec<String> {
     words
 }
 
+/// 一个文件里认得出的字段；嵌套块整体记录（`Some` = 这个文件写了这个块，哪怕只有一个子字段）。
 fn normalize_file(raw: Option<&Value>) -> TriggerFile {
     let Some(record) = raw.and_then(Value::as_object) else {
         return TriggerFile::default();
@@ -351,12 +366,17 @@ fn normalize_file(raw: Option<&Value>) -> TriggerFile {
         }
     }
     if let Some(heuristic) = record.get("heuristicTrigger").and_then(Value::as_object) {
-        out.heuristic_min_chars =
+        let mut block = HeuristicBlock::default();
+        block.min_chars =
             finite(heuristic.get("minChars")).map(|value| value.floor().clamp(1.0, 2000.0) as u64);
+        if block.min_chars.is_some() {
+            out.heuristic = Some(block);
+        }
     }
     if let Some(semantic) = record.get("semanticTrigger").and_then(Value::as_object) {
+        let mut block = SemanticBlock::default();
         if let Some(model) = semantic.get("model") {
-            out.semantic_model = Some(if model.is_null() {
+            block.model = Some(if model.is_null() {
                 None
             } else {
                 model
@@ -365,23 +385,28 @@ fn normalize_file(raw: Option<&Value>) -> TriggerFile {
                     .filter(|text| !text.is_empty())
             });
         }
-        out.semantic_threshold =
-            finite(semantic.get("threshold")).map(|value| value.clamp(0.1, 0.95));
+        block.threshold = finite(semantic.get("threshold")).map(|value| value.clamp(0.1, 0.95));
+        if block.model.is_some() || block.threshold.is_some() {
+            out.semantic = Some(block);
+        }
     }
     out
 }
 
+/// 全局 + 项目：顶层键整个替换（项目写了就盖掉全局，包括嵌套块），插件就是 `{...global, ...project}`。
 fn merge(global: TriggerFile, project: TriggerFile) -> Value {
     fn pick<T>(project: Option<T>, global: Option<T>) -> Option<T> {
         project.or(global)
     }
+    let heuristic = pick(project.heuristic.clone(), global.heuristic.clone());
+    let semantic = pick(project.semantic.clone(), global.semantic.clone());
     json!({
         "enabled": pick(project.enabled, global.enabled).unwrap_or(true),
         "mode": pick(project.mode, global.mode).unwrap_or_else(|| "keyword".into()),
         "words": pick(project.words, global.words).unwrap_or_else(|| DEFAULT_WORDS.iter().map(|word| word.to_string()).collect()),
-        "semanticModel": project.semantic_model.or(global.semantic_model).flatten(),
-        "semanticThreshold": pick(project.semantic_threshold, global.semantic_threshold).unwrap_or(DEFAULT_SEMANTIC_THRESHOLD),
-        "heuristicMinChars": pick(project.heuristic_min_chars, global.heuristic_min_chars).unwrap_or(DEFAULT_HEURISTIC_MIN_CHARS),
+        "semanticModel": semantic.as_ref().and_then(|block| block.model.clone()).flatten(),
+        "semanticThreshold": semantic.as_ref().and_then(|block| block.threshold).unwrap_or(DEFAULT_SEMANTIC_THRESHOLD),
+        "heuristicMinChars": heuristic.as_ref().and_then(|block| block.min_chars).unwrap_or(DEFAULT_HEURISTIC_MIN_CHARS),
     })
 }
 
@@ -1219,11 +1244,11 @@ fn run_view(value: &Value) -> Option<Value> {
     let updated_at = text(value.get("updatedAt")).unwrap_or_else(|| started_at.clone());
     let completed_at = text(value.get("completedAt"));
     let duration_ms = number(value.get("durationMs")).or_else(|| {
-        let completed = completed_at.as_deref()?;
+        // 和 shared/workflows.ts 一致：没有 durationMs 时用 updatedAt - startedAt（不是 completedAt）。
         let start = chrono::DateTime::parse_from_rfc3339(&started_at)
             .ok()?
             .timestamp_millis();
-        let end = chrono::DateTime::parse_from_rfc3339(completed)
+        let end = chrono::DateTime::parse_from_rfc3339(&updated_at)
             .ok()?
             .timestamp_millis();
         Some((end - start).max(0) as f64)
@@ -1583,5 +1608,51 @@ mod run_tests {
         assert!(state.stale_skips.is_empty());
         drop(sessions);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn session_id_reads_past_the_title_slot() {
+        let dir = scratch();
+        let file = dir.join("title-first.jsonl");
+        std::fs::write(
+            &file,
+            format!(
+                "{{\"type\":\"title\",\"v\":1,\"title\":\"\",\"pad\":\"\"}}\n{}",
+                session_line("01a1696b-1d2c-73af-bcda-19c01b3c44e3", "C:/work/project", None)
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            session_id(&file).as_deref(),
+            Some("01a1696b-1d2c-73af-bcda-19c01b3c44e3")
+        );
+        std::fs::write(&file, "{\"type\":\"title\"}\n").unwrap();
+        assert!(session_id(&file).is_none());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn project_semantic_block_replaces_the_global_one() {
+        let global = normalize_file(Some(
+            &json!({"semanticTrigger": {"model": "m", "threshold": 0.5}}),
+        ));
+        let project = normalize_file(Some(&json!({"semanticTrigger": {"threshold": 0.7}})));
+        let merged = merge(global, project);
+        assert!(merged["semanticModel"].is_null());
+        assert_eq!(merged["semanticThreshold"], 0.7);
+    }
+
+    #[test]
+    fn project_without_a_block_keeps_the_global_one() {
+        let global = normalize_file(Some(&json!({
+            "semanticTrigger": {"model": "m", "threshold": 0.5},
+            "keywordTriggerEnabled": false,
+        })));
+        let project = normalize_file(Some(&json!({"triggerMode": "hybrid"})));
+        let merged = merge(global, project);
+        assert_eq!(merged["semanticModel"], "m");
+        assert_eq!(merged["semanticThreshold"], 0.5);
+        assert_eq!(merged["enabled"], false);
+        assert_eq!(merged["mode"], "hybrid");
     }
 }
