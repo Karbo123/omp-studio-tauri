@@ -50,7 +50,7 @@
 | 客户端账号扩展部署 | `src-tauri/src/features/client_accounts.rs`、`resources/studio-accounts/` | 临时目录单测；release 启动后 `~/.omp/extensions/studio-accounts/` 文件齐全 |
 | 任务删除（带会话文件） | `src-tauri/src/tsp/commands.rs`、`tasks/pool.rs` | 真实 omp 发 prompt 产生会话文件，`/delete` 后文件不存在、任务移除 |
 | 诊断导出、窗口主题、系统语言 | `src-tauri/src/features/diagnostics.rs`、`commands/app.rs`、`state.rs` | 编译和界面调用路径；`GetUserDefaultLocaleName` + 日志脱敏单测 |
-| 最近更新（What's New / studioReleaseNotes） | `src-tauri/src/features/whats_new.rs`、`commands/app.rs` | 单测；仓库内嵌 CHANGELOG（0.13.4），应用版本 0.13.6，故当前版本节为 null |
+| 最近更新（What's New / studioReleaseNotes） | `src-tauri/src/features/whats_new.rs`、`commands/app.rs` | 单测；仓库内嵌 CHANGELOG（0.13.4），应用版本 0.13.7，故当前版本节为 null |
 
 ## 2026-12-11 整轮对齐（第二轮）
 
@@ -102,7 +102,7 @@
 - **系统通知点击聚焦**：`tauri-plugin-notification` 没有点击回调，Windows 通知只负责弹出；`focusTask` 事件本身已接。
 - **CDP 子帧 / worker 的主动事件**：WebView2 的事件回调不带 session id，主动事件只能标页面 session；命令回复仍回显请求里的 sessionId。
 - **HDiffPatch 的 zstd 压缩补丁**：没有 zstd 依赖，解析后回退整包下载；未压缩（`compressType` 为空）的补丁完整应用。
-- **更新日志内容**：内嵌的 `CHANGELOG.md` / `CHANGELOG.en.md` 来自固定 worktree（最新 0.13.4），应用版本 0.13.6；补上当前版本条目之前，`getAppInfo.releaseNotes` / `whatsNew` 为 null。
+- **更新日志内容**：内嵌的 `CHANGELOG.md` / `CHANGELOG.en.md` 来自固定 worktree（最新 0.13.4），应用版本 0.13.7；补上当前版本条目之前，`getAppInfo.releaseNotes` / `whatsNew` 为 null。
 - **`saveApiKey` 的畸形 `.env` 行**：按计划回退 `omp auth import`；pinned Electron 在“这一行不能安全重写”时直接报错，这是有意保留的计划差异。
 - **宠物语音 / 目标完成通知 / 门通知**：代码路径和单测齐全；没有为每个弹窗做真机截图。
 - **子代理面板 / revival / workflow watch 的新行为**：单测覆盖候选会话文件回退、idle 5s 退避、id 形态 `parentSession`、终态 5 分钟跳过；没有在真实 omp 里制造后台子代理和 workflow run 做端到端回放。
