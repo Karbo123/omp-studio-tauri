@@ -225,12 +225,32 @@ pub fn get_change_stats(cwd: &str) -> Result<Vec<GitChangeStat>, String> {
         &String::from_utf8_lossy(&unstaged),
         "unstaged",
     ));
-    for file in status
+    // 参考版 untracked.ts 用 32 路并发数行；分块保持 status 里的顺序，出错按原顺序抛出。
+    let untracked: Vec<_> = status
         .files
         .iter()
         .filter(|file| file.unstaged == Some(GitChangeKind::Untracked))
-    {
-        if let Some(stat) = untracked_stat(&root, &file.path)? {
+        .collect();
+    let chunk = untracked.len().div_ceil(32).max(1);
+    let root_ref = root.as_str();
+    let counted = std::thread::scope(|scope| {
+        let handles: Vec<_> = untracked
+            .chunks(chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .map(|file| untracked_stat(root_ref, &file.path))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("untracked stat reader"))
+            .collect::<Vec<_>>()
+    });
+    for stat in counted {
+        if let Some(stat) = stat? {
             stats.push(stat);
         }
     }
