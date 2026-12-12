@@ -338,6 +338,7 @@ impl ServiceClient {
 
     /// 关掉 `root` 及其子目录里的项目进程：删 worktree 之前调用（Windows 上进程的 cwd 占着目录删不掉）。
     pub fn close_under(&self, root: &Path) {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let root_key = crate::tasks::pool::path_key_of(&root.to_string_lossy());
         let mut projects = self.inner.projects.lock();
         projects.retain(|entry| {
