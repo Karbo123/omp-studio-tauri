@@ -35,7 +35,7 @@ pub fn proxy_for(url: &str) -> Option<String> {
     // PAC 优先：AutoConfigURL 存在时由 WinHTTP 执行脚本，ProxyEnable / ProxyServer 可能是空的。
     if let Ok(script) = key.get_value::<String, _>("AutoConfigURL") {
         if !script.trim().is_empty() {
-            match pac_proxy_for(&script, url) {
+            match pac_proxy_for(script.trim(), url) {
                 Ok(proxy) => return proxy,
                 Err(error) => log::debug!("PAC proxy resolution failed: {error}"),
             }
