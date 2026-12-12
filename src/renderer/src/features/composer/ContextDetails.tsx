@@ -1,8 +1,9 @@
 // /context 浮层左侧的详情：按类型（六类）和按顺序（omp 报告里的真实顺序）两个页签。
 // 列表在第一次打开详情时现读（readTspContextDetail）；free / buffer 和 omp 的工具分项不列。
-// 每条内容只占一行：换行显示成 ↵，超出省略；复制用单独的按钮，不再把整行做成点击目标。
+// 分类页签是手风琴（同一时刻只展开一类）；顺序页签按原始类别分段。每条内容只占一行：
+// 换行显示成 ↵，超出省略；复制用单独的按钮，不再把整行做成点击目标。
 import { useState } from "react";
-import type { ContextDetail, ContextDetailEntry } from "../../../../shared/ipc.ts";
+import type { ContextDetail, ContextDetailEntry, ContextReportRow } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { ChevronDown, ChevronRight, Close } from "../../icons.tsx";
 import { CopyGlyph, useCopy } from "../../ui/CopyGlyph.tsx";
@@ -43,22 +44,16 @@ function CopyEntryButton({
   );
 }
 
-/** 分类页签里的一条 / 顺序页签里的一条；两者共用同一套单行排版，顺序页签多一个类别色点。 */
+/** 两个页签共用的单行条目：标签 + 一行正文 + 复制按钮。 */
 function EntryRow({
   entry,
   copiedKey,
   rowKey,
-  group,
-  groupLabel,
   onCopy,
 }: {
   entry: ContextDetailEntry;
   copiedKey: string | null;
   rowKey: string;
-  /** 顺序页签的类别色点；分类页签为 null（父级已经给了颜色）。 */
-  group: string | null;
-  /** 色点的悬停说明；分类页签不需要。 */
-  groupLabel?: string;
   onCopy(key: string, entry: ContextDetailEntry): void;
 }) {
   const t = useT();
@@ -67,14 +62,6 @@ function EntryRow({
   const flat = contextPreview(entry.text, entry.label);
   return (
     <div className="ctx-entry-row" data-testid="context-detail-entry" data-copied={copied || undefined}>
-      {group !== null && (
-        <span
-          className="ctx-order-dot"
-          data-part={group}
-          title={groupLabel}
-          aria-hidden="true"
-        />
-      )}
       <span className="ctx-entry-label" title={entry.label}>
         {compact}
       </span>
@@ -103,17 +90,11 @@ export function ContextDetails({
 }) {
   const t = useT();
   const [tab, setTab] = useState<Tab>("groups");
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  // 手风琴：同一时刻最多一个分类展开。
+  const [expanded, setExpanded] = useState<string | null>(null);
   // 复制反馈跟着具体条目走：同一时刻只有一个条目显示对勾。
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const { copy } = useCopy();
-  const toggle = (key: string) =>
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
   const copyEntry = (key: string, entry: ContextDetailEntry) => {
     // 用户正在划词复制局部内容时不动剪贴板。
     if ((window.getSelection()?.toString() ?? "") !== "") return;
@@ -129,25 +110,37 @@ export function ContextDetails({
       : groupContextRows(detail.report.rows).filter((row) => row.key !== "free" && row.key !== "buffer");
   const grouped = detail === null ? [] : groupContextDetail(detail.categories);
   const entriesByKey = new Map(grouped.map((category) => [category.key, category.entries] as const));
+  // 六类分组会合并 omp 的原始类别；把原始行按组留下来，展开时在组头下显示完整类型。
+  const rawByGroup = new Map<string, ContextReportRow[]>();
+  for (const row of detail?.report.rows ?? []) {
+    if (row.key === "free" || row.key === "buffer" || isContextBreakdownKey(row.key)) continue;
+    const key = contextGroupOf(row.key) ?? row.key;
+    const list = rawByGroup.get(key);
+    if (list === undefined) rawByGroup.set(key, [row]);
+    else list.push(row);
+  }
   // 顺序页签用 Rust 返回的原始分类顺序（system prompt → 工具 → 消息 → 工具结果……），
-  // 不经过六类合并，保留 omp 在 /context 里的真实排列。
-  const ordered: { key: string; group: string | null; label: string; entry: ContextDetailEntry }[] = [];
-  for (const category of detail?.categories ?? []) {
-    if (isContextBreakdownKey(category.key)) continue;
+  // 每个原始类别一段；不经过六类合并，所有有内容的类别都会出现。
+  const sections = (detail?.categories ?? []).flatMap((category) => {
+    if (isContextBreakdownKey(category.key) || category.entries.length === 0) return [];
     const group = contextGroupOf(category.key);
-    for (const [index, entry] of category.entries.entries()) {
-      ordered.push({
-        key: `${category.key}-${index}`,
+    return [
+      {
+        key: category.key,
         group,
         label: contextPartLabel(t, {
-          key: group ?? category.key,
+          key: category.key,
           label: category.label,
           tokens: category.tokens,
         }),
-        entry,
-      });
-    }
-  }
+        tokens: category.tokens,
+        entries: category.entries.map((entry, index) => ({
+          key: `${category.key}-${index}`,
+          entry,
+        })),
+      },
+    ];
+  });
   const tabs = [
     { id: "groups" as const, label: t("composer.context.tabGroups") },
     { id: "order" as const, label: t("composer.context.tabOrder") },
@@ -186,8 +179,10 @@ export function ContextDetails({
       {detail !== null && tab === "groups" && (
         <div className="ctx-detail-list" {...tabPanelProps("context-detail", "groups")}>
           {rows.map((row) => {
-            const open = expanded.has(row.key);
+            const open = expanded === row.key;
             const entries = entriesByKey.get(row.key) ?? [];
+            const raws = rawByGroup.get(row.key) ?? [];
+            const showSubtypes = raws.length > 1 || (raws.length === 1 && raws[0]?.key !== row.key);
             return (
               <div key={row.key} className="ctx-detail-cat" data-group={row.key}>
                 <button
@@ -195,13 +190,25 @@ export function ContextDetails({
                   className="ctx-detail-toggle"
                   aria-expanded={open}
                   data-testid="context-detail-category"
-                  onClick={() => toggle(row.key)}
+                  onClick={() =>
+                    setExpanded((current) => (current === row.key ? null : row.key))
+                  }
                 >
                   <span className="ctx-swatch" data-part={row.key} aria-hidden="true" />
                   <span className="ctx-detail-name">{contextPartLabel(t, row)}</span>
                   <span className="ctx-detail-tokens">{formatCount(row.tokens)}</span>
                   {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                 </button>
+                {showSubtypes && (
+                  <div className="ctx-detail-sub" data-testid="context-detail-subtypes">
+                    {raws.map((raw) => (
+                      <span key={raw.key} className="ctx-detail-subitem">
+                        {contextPartLabel(t, raw)}
+                        <span className="ctx-detail-subtokens">{formatCount(raw.tokens)}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {open && (
                   <div className="ctx-detail-body">
                     {entries.length === 0 ? (
@@ -215,7 +222,6 @@ export function ContextDetails({
                             rowKey={key}
                             entry={entry}
                             copiedKey={copiedKey}
-                            group={null}
                             onCopy={copyEntry}
                           />
                         );
@@ -230,20 +236,26 @@ export function ContextDetails({
       )}
       {detail !== null && tab === "order" && (
         <div className="ctx-detail-list ctx-order-list" {...tabPanelProps("context-detail", "order")}>
-          {ordered.length === 0 ? (
+          {sections.length === 0 ? (
             <p className="ctx-note">{t("composer.context.noContent")}</p>
           ) : (
-            ordered.map(({ key, group, label, entry }) => (
-              <div key={key} className="ctx-order-group">
-                <EntryRow
-                  rowKey={key}
-                  entry={entry}
-                  copiedKey={copiedKey}
-                  group={group}
-                  groupLabel={label}
-                  onCopy={copyEntry}
-                />
-              </div>
+            sections.map((section) => (
+              <section key={section.key} className="ctx-order-section" data-testid="context-order-section">
+                <div className="ctx-order-head">
+                  <span className="ctx-order-dot" data-part={section.group ?? undefined} aria-hidden="true" />
+                  <span className="ctx-order-title">{section.label}</span>
+                  <span className="ctx-order-tokens">{formatCount(section.tokens)}</span>
+                </div>
+                {section.entries.map(({ key, entry }) => (
+                  <EntryRow
+                    key={key}
+                    rowKey={key}
+                    entry={entry}
+                    copiedKey={copiedKey}
+                    onCopy={copyEntry}
+                  />
+                ))}
+              </section>
             ))
           )}
         </div>

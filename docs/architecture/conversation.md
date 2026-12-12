@@ -108,6 +108,8 @@
 - 详情面板（`readTspContextDetail`，`ContextDetails`）：报告里每个有 token 的分类都重新打开一次 `/context`、activate 后读条目再关掉，分类之间不复用视图。omp 19.x 连续 Back / activate 太快时会残留上一类的条目或让下一次 activate 丢失；旧实现遇到一次超时就 break，后面的分类全显示"没有可显示的内容"。逐分类独立读取后单一分类失败不再影响其它分类；被终端截断的条目按 `entry-<类别>` id 校验全文，避免把上一条全文重复读给下一条。
   - omp 19.x 在 `toolOutput` / `toolCalls` 聚合行后列出每个工具的分项（`toolOutput/tool-0` 等），只是聚合值的拆解、不能 activate；Rust 和 `context-groups.ts` 都跳过，六类视图不重复计 token。
   - 面板两个页签：**分类**按固定六类合并，条目一行（真实换行显示成 `↵`，超出省略，单独的复制按钮复制全文）；**顺序**按 omp 报告的原始顺序（旧 → 新）平铺，类别用色点表示。两个页签共用单行条目排版。
+  - 详情打开后浮层高度固定（640px / 视口上限）：左侧分类再多也只在自己的列表里滚动，右侧会话用量不被撑高。分类是手风琴，同一时刻最多展开一类。
+  - 六类下面是 omp 的原始类型：system prompt / system context、instruction files、skills、built-in / custom tools、user / developer messages、assistant messages、assistant thinking、tool calls、tool output、custom agents；`toolOutput/tool-N` 只是工具结果的分项，折在 tool output 里。顺序页签按这些原始类别分段，六类里每组的分类行也列出原始类型和 token，未知的未来类别按原样追加，不丢弃。
   - 显示层再压前缀：System Block 1 → `#1`；消息前缀收成 `dev` / `user` / `reply` / `think` / `tool`；内置工具正文开头的 `builtin · <builtin:…>`、工具调用 id 和时间戳只在预览里去掉。复制仍用原始全文。
 - 新任务草稿没有 omp 进程：已用 0，只画剩余空间和按压缩设置算的自动压缩预留（`composer/context-rows.ts`）。
 
