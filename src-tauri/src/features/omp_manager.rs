@@ -207,26 +207,35 @@ pub fn fetch_build(from_version: Option<&str>, proxy: Option<&str>) -> Result<Bu
                 .to_string(),
         );
     }
-    let mut builder = ureq::AgentBuilder::new().timeout(Duration::from_secs(30));
+    let explicit = proxy.is_some_and(|proxy| !proxy.trim().is_empty());
     // 设置里的显式代理优先；空着跟随系统代理（参考版是 Chromium 的 mode: system）。
-    if let Some(proxy) = crate::system_proxy::resolve(proxy, &url) {
-        if let Ok(proxy) = ureq::Proxy::new(&proxy) {
+    let resolved = crate::system_proxy::resolve(proxy, &url);
+    let request = |proxy: Option<&str>| -> Result<ureq::Response, String> {
+        let mut builder = ureq::AgentBuilder::new().timeout(Duration::from_secs(30));
+        if let Some(proxy) = proxy.and_then(|proxy| ureq::Proxy::new(proxy).ok()) {
             builder = builder.proxy(proxy);
         }
+        builder
+            .build()
+            .get(&url)
+            .set("Accept", "application/json")
+            .set("User-Agent", "omp-studio")
+            .call()
+            .map_err(|error| match error {
+                ureq::Error::Status(404, _) => {
+                    format!("no omp build is published for {}", target())
+                }
+                ureq::Error::Status(code, _) => format!("build service answered {code}"),
+                other => other.to_string(),
+            })
+    };
+    let mut fetched = request(resolved.as_deref());
+    // 系统代理不通时退回直连（Chromium 的代理回退）；用户显式设置的代理不绕过。
+    if fetched.is_err() && !explicit && resolved.is_some() {
+        log::info!("build service: the system proxy failed, retrying directly");
+        fetched = request(None);
     }
-    let response = builder
-        .build()
-        .get(&url)
-        .set("Accept", "application/json")
-        .set("User-Agent", "omp-studio")
-        .call()
-        .map_err(|error| match error {
-            ureq::Error::Status(404, _) => {
-                format!("no omp build is published for {}", target())
-            }
-            ureq::Error::Status(code, _) => format!("build service answered {code}"),
-            other => other.to_string(),
-        })?;
+    let response = fetched?;
     let value: Value = response.into_json().map_err(|error| error.to_string())?;
     let version = value
         .get("build")
@@ -989,11 +998,30 @@ fn download_verified(
         std::fs::create_dir_all(parent)
             .map_err(|error| InstallError::Install(error.to_string()))?;
     }
-    let response = agent(state, DOWNLOAD_TIMEOUT, url)
-        .build()
-        .get(url)
-        .call()
-        .map_err(|error| InstallError::Download(error.to_string()))?;
+    let no_explicit = state
+        .settings
+        .proxy()
+        .map_or(true, |proxy| proxy.trim().is_empty());
+    let has_system_proxy = crate::system_proxy::resolve(None, url).is_some();
+    let fetch = || {
+        agent(state, DOWNLOAD_TIMEOUT, url)
+            .build()
+            .get(url)
+            .call()
+            .map_err(|error| InstallError::Download(error.to_string()))
+    };
+    let mut response = fetch();
+    // 系统代理不通时退回直连；用户显式设置的代理不绕过。
+    if response.is_err() && no_explicit && has_system_proxy {
+        log::info!("omp download: the system proxy failed, retrying directly");
+        response = ureq::AgentBuilder::new()
+            .timeout(DOWNLOAD_TIMEOUT)
+            .build()
+            .get(url)
+            .call()
+            .map_err(|error| InstallError::Download(error.to_string()));
+    }
+    let response = response?;
     let mut reader = response.into_reader();
     let mut file = std::fs::File::create(&partial)
         .map_err(|error| InstallError::Install(error.to_string()))?;

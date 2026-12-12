@@ -213,36 +213,49 @@ fn http_get(
     }
     config.push_str(&format!("max-time = {}\n", timeout_ms / 1000));
     config.push_str("silent\nshow-error\n");
-    let mut args: Vec<String> = vec![
+    let base_args: Vec<String> = vec![
         "-sS".into(),
         "-K".into(),
         "-".into(),
         "-w".into(),
         "\n__OMP_STUDIO_STATUS__%{http_code}".into(),
     ];
+    let explicit = proxy.is_some_and(|proxy| !proxy.trim().is_empty());
     // 设置里的显式代理（issue #30）优先；空着用 Windows 系统代理。curl 自己认 http/https/socks5。
-    if let Some(proxy) = crate::system_proxy::resolve(proxy, url) {
-        args.push("--proxy".into());
-        args.push(proxy);
-    }
-    let mut spec = crate::process::CommandSpec::new(curl_program(), args);
-    spec.env = super::standard_env();
-    spec.input = Some(config.into_bytes());
-    spec.timeout = Duration::from_millis(timeout_ms + 5000);
-    let output = crate::process::run(spec).map_err(|error| {
-        if error.contains("timed out") {
-            HttpError::Timeout
-        } else {
-            HttpError::Network
+    let resolved = crate::system_proxy::resolve(proxy, url);
+    let run = |proxy: Option<&str>| -> Result<crate::process::CommandOutput, HttpError> {
+        let mut args = base_args.clone();
+        if let Some(proxy) = proxy {
+            args.push("--proxy".into());
+            args.push(proxy.to_string());
         }
-    })?;
-    if output.code != 0 {
-        return Err(if output.code == 28 {
-            HttpError::Timeout
-        } else {
-            HttpError::Network
-        });
+        let mut spec = crate::process::CommandSpec::new(curl_program(), args);
+        spec.env = super::standard_env();
+        spec.input = Some(config.clone().into_bytes());
+        spec.timeout = Duration::from_millis(timeout_ms + 5000);
+        let output = crate::process::run(spec).map_err(|error| {
+            if error.contains("timed out") {
+                HttpError::Timeout
+            } else {
+                HttpError::Network
+            }
+        })?;
+        if output.code != 0 {
+            return Err(if output.code == 28 {
+                HttpError::Timeout
+            } else {
+                HttpError::Network
+            });
+        }
+        Ok(output)
+    };
+    let mut output = run(resolved.as_deref());
+    // 系统代理不通时退回直连；用户显式设置的代理不绕过。
+    if output.is_err() && !explicit && resolved.is_some() {
+        log::info!("model request: the system proxy failed, retrying directly");
+        output = run(None);
     }
+    let output = output?;
     let sentinel = b"\n__OMP_STUDIO_STATUS__";
     let Some(position) = output
         .stdout

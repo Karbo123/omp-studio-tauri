@@ -77,6 +77,23 @@ fn updater_proxy(app: &AppHandle, state: &AppState) -> Option<url::Url> {
         .and_then(|proxy| url::Url::parse(&proxy).ok())
 }
 
+/// 按给定代理检查更新；`None` 为直连。系统代理不通时调用方会再用直连重试一次（Chromium 的代理回退）。
+async fn check_updates(
+    app: &AppHandle,
+    proxy: Option<url::Url>,
+    direct: bool,
+) -> Result<Option<tauri_plugin_updater::Update>, UpdaterError> {
+    let mut builder = app.updater_builder();
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    }
+    // reqwest 默认会自动读系统代理；回退直连时必须显式清掉，否则仍然走同一个代理。
+    if direct {
+        builder = builder.no_proxy();
+    }
+    builder.build()?.check().await
+}
+
 pub fn check(app: &AppHandle, state: &AppState) -> Result<(), String> {
     if !state.is_packaged {
         return Err("updates are disabled: this is a development build".into());
@@ -101,14 +118,16 @@ pub fn check(app: &AppHandle, state: &AppState) -> Result<(), String> {
         let Some(state) = handle.try_state::<AppState>() else {
             return;
         };
-        let result = async {
-            let mut builder = handle.updater_builder();
-            if let Some(proxy) = updater_proxy(&handle, &state) {
-                builder = builder.proxy(proxy);
-            }
-            builder.build()?.check().await
+        let explicit = state
+            .settings
+            .proxy()
+            .is_some_and(|proxy| !proxy.trim().is_empty());
+        let proxy = updater_proxy(&handle, &state);
+        let mut result = check_updates(&handle, proxy.clone(), false).await;
+        if result.is_err() && !explicit && proxy.is_some() {
+            log::info!("update check: the system proxy failed, retrying directly");
+            result = check_updates(&handle, None, true).await;
         }
-        .await;
         match &result {
             Ok(None) | Err(UpdaterError::ReleaseNotFound) => {
                 log::info!("update check: up to date");
@@ -231,15 +250,20 @@ pub fn install(app: &AppHandle, state: &AppState) -> Result<(), String> {
         let Some(state) = handle.try_state::<AppState>() else {
             return;
         };
-        let checked = async {
-            let mut builder = handle.updater_builder();
-            if let Some(proxy) = updater_proxy(&handle, &state) {
-                builder = builder.proxy(proxy);
-            }
-            let updater = builder.build().map_err(|error| error.to_string())?;
-            updater.check().await.map_err(|error| error.to_string())
+        let explicit = state
+            .settings
+            .proxy()
+            .is_some_and(|proxy| !proxy.trim().is_empty());
+        let proxy = updater_proxy(&handle, &state);
+        let mut checked = check_updates(&handle, proxy.clone(), false)
+            .await
+            .map_err(|error| error.to_string());
+        if checked.is_err() && !explicit && proxy.is_some() {
+            log::info!("update install: the system proxy failed, retrying the feed directly");
+            checked = check_updates(&handle, None, true)
+                .await
+                .map_err(|error| error.to_string());
         }
-        .await;
         let update = match checked {
             Ok(Some(update)) if update.version == expected => update,
             Ok(Some(update)) => {
