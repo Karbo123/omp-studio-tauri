@@ -68,14 +68,15 @@ export const omp = {
   openSettings: "Open settings",
   "missing.title": "omp is required",
   "missing.body":
-    "Download the official build from {source} (about {size}); it's added to your user PATH and kept updated.",
-  "missing.bodyNoSize": "Download the official build from {source}; it's added to your user PATH and kept updated.",
+    "Download the official build from {source} (about {size}); it's added to your user PATH and kept updated. Any version works, including older versions already installed.",
+  "missing.bodyNoSize":
+    "Download the official build from {source}; it's added to your user PATH and kept updated. Any version works, including older versions already installed.",
   "missing.bodyStudioOnly":
-    "Download the official build from {source} (about {size}) for omp-studio's own use; it's kept updated.",
+    "Download the official build from {source} (about {size}) for Studio's own use; it's kept updated. Any version works, including older versions already installed.",
   "missing.bodyNoSizeStudioOnly":
-    "Download the official build from {source} for omp-studio's own use; it's kept updated.",
-  "missing.titleVersion": "omp {version} is required",
-  install: "Download and install",
-  recheck: "I've installed it, check again",
+    "Download the official build from {source} for Studio's own use; it's kept updated. Any version works, including older versions already installed.",
+  "missing.titleVersion": "omp is required (latest: {version})",
+  install: "Download and install the latest version",
+  recheck: "I've installed omp, check again",
   cancelDownload: "Cancel download",
 } satisfies Record<keyof typeof zhCN, MessageEntry>;
