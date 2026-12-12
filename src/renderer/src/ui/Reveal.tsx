@@ -2,7 +2,7 @@
 // 用 grid-template-rows 0fr <-> 1fr 的动画（motion.css 的 .reveal），不用量高度；
 // 只在动画进行中裁剪溢出，平时不裁，里面的焦点环和弹层照常显示。
 import { useState, type ReactNode } from "react";
-import { usePresence } from "./presence.ts";
+import { prefersReducedMotion, usePresence } from "./presence.ts";
 
 interface RevealProps {
   open: boolean;
@@ -21,7 +21,9 @@ export function Reveal({ open, children, className, id, testId }: RevealProps) {
     if (!entering) setEntering(true);
     return null;
   }
-  const phase = presence.closing ? "exit" : entering ? "enter" : undefined;
+  // 减少动效时 --dur-base 是 0ms；Chromium 对 0ms 动画不发 animationend，phase 会一直留着，
+  // data-transient-clip 的 overflow: hidden 会把待办浮层这类子元素裁成一条。直接不进入 phase。
+  const phase = prefersReducedMotion() ? undefined : presence.closing ? "exit" : entering ? "enter" : undefined;
   return (
     <div
       id={id}

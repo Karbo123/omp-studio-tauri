@@ -1,11 +1,19 @@
 // 退出动画：open 变 false 后元素先留着放完退出动画再卸载。
 // 用法：const p = usePresence(open); if (!p.mounted) return null; 根元素上展开 {...p.exitProps}。
-// 退出动画由 motion.css 的 [data-closing] 规则给（读 --dur-*-exit 令牌，减少动效时为 0ms，animationend 照样触发）；
-// 万一动画没跑起来（元素被 display:none 等），兜底计时器到点也会卸载，不会卡住。
+// 退出动画由 motion.css 的 [data-closing] 规则给（读 --dur-*-exit 令牌）。减少动效时令牌为 0ms，
+// 但 Chromium 对 0ms 动画可能不发 animationend；这时直接用 0ms 计时器卸载，不等 800ms 兜底。
 import { useCallback, useEffect, useRef, useState, type AnimationEvent } from "react";
 
 /** 比最长的退出动画（右栏 --dur-pane 500ms）宽裕；只在 animationend 没来时才用到。 */
 const exitFallbackMs = 800;
+
+/** OS 减少动效或应用设置（html[data-motion="reduced"]）：0ms 动画不能靠 animationend 收尾。 */
+export function prefersReducedMotion(): boolean {
+  return (
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+    document.documentElement.dataset.motion === "reduced"
+  );
+}
 
 export interface ExitProps {
   "data-closing"?: ExitKind | undefined;
@@ -39,7 +47,10 @@ export function usePresence(open: boolean, kind: ExitKind = "pop"): Presence {
       return;
     }
     if (!mounted) return;
-    const timer = setTimeout(() => setMounted(false), exitFallbackMs);
+    const timer = setTimeout(
+      () => setMounted(false),
+      prefersReducedMotion() ? 0 : exitFallbackMs,
+    );
     return () => clearTimeout(timer);
   }, [open, mounted]);
 
