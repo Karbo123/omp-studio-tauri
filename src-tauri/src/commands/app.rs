@@ -453,12 +453,23 @@ pub fn get_update_state(state: &AppState) -> Value {
     crate::features::update::get(state)
 }
 
-pub fn open_external(app: &AppHandle, value: &Value) -> Result<Value, String> {
+fn external_url(value: &Value) -> Result<String, String> {
     let url = arg::string(value, "url")?;
-    let parsed = url::Url::parse(&url).map_err(|_| "url 不是合法地址".to_string())?;
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("只允许 http/https 链接".into());
+    if url.is_empty() {
+        return Err("url 不能为空".into());
     }
+    if arg::utf16_len(&url) > 8192 {
+        return Err("url 超过 8192 个字符".into());
+    }
+    let parsed = url::Url::parse(&url).map_err(|_| "url 只能是 http 或 https".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("url 只能是 http 或 https".into());
+    }
+    Ok(parsed.to_string())
+}
+
+pub fn open_external(app: &AppHandle, value: &Value) -> Result<Value, String> {
+    let url = external_url(value)?;
     app.opener()
         .open_url(url, None::<&str>)
         .map_err(|error| error.to_string())?;
@@ -611,4 +622,22 @@ pub fn set_show_pre_compaction_history(
     update_settings(app, state, |settings| {
         settings.show_pre_compaction_history = on
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn external_url_is_bounded_and_normalized() {
+        assert_eq!(
+            external_url(&json!("https://example.com")).unwrap(),
+            "https://example.com/"
+        );
+        assert!(external_url(&json!("file:///C:/x")).is_err());
+        assert!(external_url(&json!("")).is_err());
+        assert!(external_url(&json!("https://x/".to_string() + &"a".repeat(8192 - 10))).is_ok());
+        assert!(external_url(&json!("https://x/".to_string() + &"a".repeat(8193 - 10))).is_err());
+    }
 }
