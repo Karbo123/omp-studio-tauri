@@ -13,6 +13,7 @@ pub mod image_paste;
 pub mod login_flow;
 pub mod osc7;
 pub mod parser;
+mod parity_fixtures;
 pub mod run_status;
 pub mod session;
 pub mod session_files;
