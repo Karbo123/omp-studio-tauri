@@ -23,7 +23,7 @@
 
 | 文件 | 差异 | 处理 |
 |---|---|---|
-| `features/sidebar/{Sidebar,TaskRow,use-sidebar-menus}.tsx` | 参考版新增历史会话完整菜单（⋯/右键 → `resumeSession` → 完整任务菜单、Chat Graph） | **已原样对齐**（第四轮） |
+| `ui/{Popover,Reveal,presence}.tsx` / `.ts` | 减少动效时 0ms 动画不发 `animationend`，`Reveal` 阶段与裁剪祖先会把待办浮层裁成一条 | 保留：减少动效时 `Reveal` 直接不进入 phase，`presence` 用 0ms 兜底；真实 Tauri release 32 项待办验收 |
 | `main.tsx`、`pet/main.tsx` | 入口注入 Tauri bridge | 保留（运行环境差异） |
 | `app/{TopBar,app.css,App}.tsx`、`AboutDialog.tsx` | 无边框三键、拖拽区、`backdropUrl` 的 Tauri 地址、运行时信息（Tauri/WebView2/Rust） | 保留（运行环境差异） |
 | `features/omp-setup/{OmpSetupView.tsx,omp-setup.css}` | 可执行自装 omp 直接用，只对脚本形式问安装 | 保留（所有者要求） |
@@ -172,6 +172,13 @@
 - git：新增真实临时仓库测试 `stages_unstages_and_discards_hunks_and_lines`，覆盖 stage / unstage / discard 的单个 hunk 和 hunk 内选中行，逐步用 `git diff` 与工作区内容核对只改了选中的改动。
 - IPC：`sendPrompt` 补 `validate_prompt_input`（参考 `parsePromptInput` 的完整形状校验）；`openExternal` 按 `parseExternalUrl` 补 8192 字符上限与地址规范化；drafts / omp-config / terminal / TaskCommand / goal 的长度上限统一按 UTF-16 码元；各新增边界测试。
 - `cargo test --lib` **479**；`cargo check --tests`、`npm run typecheck` 通过。
+
+### 2026-12-12 第九轮（减少动效下的待办浮层）
+
+- 真实 Tauri release（隔离 `STUDIO_USER_DATA`，WebView2 CDP）建 32 项待办：`prefers-reduced-motion: reduce` 为真，`--dur-base` 为 0ms，Chromium/WebView2 不发 `animationend`；`Reveal` 的 `data-phase="enter"` 永久保留，`.reveal-inner` 的 `overflow: hidden` 把浮层裁到 36px 状态行，`--fit-room` 却是正常的 582px，浮层 480.7px 高但中心命中的是对话里的 `tsp-ck-t`。
+- 修复：`Reveal` 在减少动效时直接不进入 phase；`usePresence` 的兜底计时器在减少动效时用 0ms。正常动效路径不变。
+- 修复后同一场景：`phase: null`、`data-transient-clip` 无、`overflow: visible`、浮层 380×480.7、32 项、中心命中 `.todo-item`；截图见会话记录。参考 Electron 包同一 Windows 设置下同样会裁，属于参考实现 bug，Tauri 版按修复后行为保留。
+- `npm run typecheck`、`npm test`（121）、`cargo test --lib`（479）通过；`npm run tauri:build -- --no-bundle` 重建并复测。
 
 已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。
 
