@@ -839,6 +839,8 @@ struct SessionRuns {
     stale_skips: HashMap<String, u32>,
     /// 上一次发布出去的列表；会话文件暂时读不出来时沿用，不发布空列表。
     last: Vec<Value>,
+    /// 最近一次被任务查询的时间：超过上限时按它淘汰最久没用的（参考版是每个 runner 自己的 Map）。
+    last_used: Option<std::time::Instant>,
 }
 
 static SESSIONS: LazyLock<Mutex<HashMap<String, SessionRuns>>> =
@@ -930,9 +932,17 @@ pub fn runs_for(
     let mut state = SESSIONS.lock().remove(file).unwrap_or_default();
     let views = runs_for_session(cwd, file, resolve_session_file, home, agent_dir, &mut state);
     state.last = views.clone();
+    state.last_used = Some(std::time::Instant::now());
     let mut sessions = SESSIONS.lock();
-    if sessions.len() > MAX_SESSION_STATES {
-        sessions.clear();
+    if sessions.len() >= MAX_SESSION_STATES {
+        let mut by_age: Vec<(String, Option<std::time::Instant>)> = sessions
+            .iter()
+            .map(|(key, value)| (key.clone(), value.last_used))
+            .collect();
+        by_age.sort_by_key(|(_, at)| *at);
+        for (key, _) in by_age.into_iter().take(sessions.len() - MAX_SESSION_STATES + 1) {
+            sessions.remove(&key);
+        }
     }
     sessions.insert(file.to_string(), state);
     views
@@ -1148,7 +1158,15 @@ fn runs_for_session(
         !listed.iter().any(|dir| dir.as_path() == parent) || seen.contains(path)
     });
     if cache.len() > 4096 {
-        cache.clear();
+        // 只淘汰最旧的，不整体清空：清空会让下一轮把所有 run 文件重读一遍。
+        let mut by_age: Vec<(String, u128)> = cache
+            .iter()
+            .map(|(key, value)| (key.clone(), value.mtime_nanos))
+            .collect();
+        by_age.sort_by_key(|(_, mtime)| *mtime);
+        for (key, _) in by_age.into_iter().take(cache.len() - 4096) {
+            cache.remove(&key);
+        }
     }
     let mut views: Vec<Value> = runs.into_values().collect();
     views.sort_by(|a, b| {
