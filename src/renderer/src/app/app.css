@@ -133,13 +133,12 @@ html[data-platform="darwin"] .topbar-left {
   transform: translateY(0.5px);
 }
 
-/* 任务工具（分支、评审、终端）贴任务条右端；竖线把它们和系统三键隔开 */
+/* 任务工具（子代理面板、浏览器、终端）贴任务条右端；前面的弹性空白把整组推到窗口三键左侧。 */
 .topbar-tools {
   display: flex;
   flex: none;
   align-items: center;
   gap: var(--space-0-5);
-  margin-left: auto;
   padding: 0 var(--space-2) 0 var(--space-4);
 }
 
@@ -150,7 +149,7 @@ html[data-platform="darwin"] .topbar-left {
   background: var(--border);
 }
 
-/* 工具区在设置页也保留；没有工具时由这段空白把 Windows 三键推到最右。 */
+/* 任务标签和右侧工具组之间的弹性空白；工具组不存在时也由它把 Windows 三键推到最右。 */
 .topbar-fill {
   flex: 1 1 auto;
   min-width: 0;
