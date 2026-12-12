@@ -57,7 +57,7 @@ impl UserData {
 }
 
 fn instance_key_for(user_data: &std::path::Path) -> String {
-    let user_data = user_data.to_string_lossy();
+    let user_data = crate::tasks::pool::path_key_of(&user_data.to_string_lossy());
     let mut hasher = Sha256::new();
     hasher.update(user_data.as_bytes());
     let digest = hasher.finalize();
