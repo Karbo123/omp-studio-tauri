@@ -105,6 +105,9 @@
   - 正文 `omp.context` 下一个 id 以 `/categories` 结尾的 `list`，每类一个 `item`：id 末段是连字符写法（如 `system-prompt`、`built-in-tools`，最后 `buffer`、`free`），studio 换成驼峰当 key（`builtInTools`），界面按 key 起名、上色。
   - item 的 `label` 是 `[色块 "■ ", 名称]`，`value` 是 `3.1K · 0.3%` 这样的缩写，没有精确数（omp 自己也只显示缩写）。已用取 role `omp.context.used` 的第一段，窗口 = 已用 + 预留 + 剩余。
   - Close 照旧是报告里 role `omp.btn` 的按钮（`actions.click` = `close`）。
+- 详情面板（`readTspContextDetail`，`ContextDetails`）：报告里每个有 token 的分类都重新打开一次 `/context`、activate 后读条目再关掉，分类之间不复用视图。omp 19.x 连续 Back / activate 太快时会残留上一类的条目或让下一次 activate 丢失；旧实现遇到一次超时就 break，后面的分类全显示"没有可显示的内容"。逐分类独立读取后单一分类失败不再影响其它分类；被终端截断的条目按 `entry-<类别>` id 校验全文，避免把上一条全文重复读给下一条。
+  - omp 19.x 在 `toolOutput` / `toolCalls` 聚合行后列出每个工具的分项（`toolOutput/tool-0` 等），只是聚合值的拆解、不能 activate；Rust 和 `context-groups.ts` 都跳过，六类视图不重复计 token。
+  - 面板两个页签：**分类**按固定六类合并，条目一行（真实换行显示成 `↵`，超出省略，单独的复制按钮复制全文）；**顺序**按 omp 报告的原始顺序（旧 → 新）平铺，类别用色点表示。两个页签共用单行条目排版。
 - 新任务草稿没有 omp 进程：已用 0，只画剩余空间和按压缩设置算的自动压缩预留（`composer/context-rows.ts`）。
 
 ## 压缩上下文

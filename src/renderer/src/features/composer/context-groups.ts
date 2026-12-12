@@ -17,6 +17,17 @@ export type ContextGroupKey = (typeof CONTEXT_GROUPS)[number]["key"];
 const GROUP_KEYS = new Set<string>(CONTEXT_GROUPS.map((group) => group.key));
 export const isContextGroupKey = (key: string): key is ContextGroupKey => GROUP_KEYS.has(key);
 
+/** omp 19.x 在 toolOutput / toolCalls 聚合行后列出的每个工具分项；只用于拆解，不单独展示。 */
+export function isContextBreakdownKey(key: string): boolean {
+  const normalized = key.replace(/%2f/gi, "/");
+  return normalized.startsWith("toolOutput/") || normalized.startsWith("toolCalls/");
+}
+
+/** omp 的明细类别 -> 六类视图的 key；不是六类（未来的类别）返回 null。 */
+export function contextGroupOf(key: string): ContextGroupKey | null {
+  return GROUP_OF[key] ?? (isContextGroupKey(key) ? key : null);
+}
+
 /** omp 的明细类别 -> 六类视图的 key；systemContext 是额外的系统提示词块，并进系统提示词。
  * 18.13 的列表把工具 / 消息拆成 builtInTools、customTools、userMessages 等，这里并回系统工具和消息。 */
 const GROUP_OF: Readonly<Record<string, ContextGroupKey>> = {
@@ -43,6 +54,7 @@ const GROUP_OF: Readonly<Record<string, ContextGroupKey>> = {
 export function groupContextRows(rows: readonly ContextReportRow[], includeEmpty = true): ContextReportRow[] {
   const byKey = new Map<string, ContextReportRow>();
   for (const row of rows) {
+    if (isContextBreakdownKey(row.key)) continue;
     const key = GROUP_OF[row.key] ?? row.key;
     const existing = byKey.get(key);
     if (existing !== undefined) {
@@ -65,6 +77,7 @@ export function groupContextDetail(categories: readonly ContextDetailCategory[])
   const grouped: ContextDetailCategory[] = [];
   const byKey = new Map<string, ContextDetailCategory>();
   for (const category of categories) {
+    if (isContextBreakdownKey(category.key)) continue;
     const key = GROUP_OF[category.key] ?? category.key;
     const existing = byKey.get(key);
     if (existing !== undefined) {

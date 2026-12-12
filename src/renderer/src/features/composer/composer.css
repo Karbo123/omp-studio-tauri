@@ -541,71 +541,109 @@ button.usage-context:hover,
 .ctx-detail-body {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2) var(--space-2) calc(var(--space-2) + 18px);
+  gap: 1px;
+  padding: var(--space-1) var(--space-1) var(--space-2) calc(var(--space-2) + 18px);
 }
-.ctx-detail-entry {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-1);
-  margin: calc(-1 * var(--space-1));
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-.ctx-detail-entry:hover,
-.ctx-detail-entry:focus-visible {
-  background: var(--bg-hover);
-  border-color: var(--border);
-}
-.ctx-detail-entry:focus-visible {
-  outline: none;
-}
-.ctx-detail-entry-head {
+/* 分类 / 顺序共用的单行条目：标签和内容都只占一行，换行在数据侧已换成 ↵。 */
+.ctx-entry-row {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-1-5);
+  min-height: 24px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
 }
-.ctx-detail-entry-label {
-  flex: 1;
-  min-width: 0;
+.ctx-entry-row:hover,
+.ctx-entry-row:focus-within {
+  background: var(--bg-hover);
+}
+.ctx-entry-label {
+  flex: 0 0 auto;
+  max-width: 42%;
   overflow: hidden;
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
-  color: var(--ctx-color);
+  color: var(--ctx-color, var(--text-2));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 复制图标平时不占视线，悬停 / 聚焦时才露出来。 */
-.ctx-detail-entry-copy {
-  flex: none;
-  color: var(--text-3);
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-out);
-}
-.ctx-detail-entry:hover .ctx-detail-entry-copy,
-.ctx-detail-entry:focus-visible .ctx-detail-entry-copy,
-.ctx-detail-entry[data-copied] .ctx-detail-entry-copy {
-  opacity: 1;
-}
-.ctx-detail-entry[data-copied] .ctx-detail-entry-copy {
-  color: var(--st-done);
-}
-.ctx-detail-entry pre {
-  max-height: min(36vh, 320px);
-  padding: var(--space-2);
-  margin: 0;
-  overflow-y: auto;
+.ctx-entry-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
-  line-height: var(--lh-xs);
   color: var(--text-2);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  background: var(--bg-raised);
-  border: 1px solid var(--border-subtle);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ctx-entry-copy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: var(--text-3);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
   border-radius: var(--radius-sm);
+  opacity: 0.55;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.ctx-entry-row:hover .ctx-entry-copy,
+.ctx-entry-copy:focus-visible,
+.ctx-entry-copy[data-copied] {
+  opacity: 1;
+}
+.ctx-entry-copy:hover,
+.ctx-entry-copy:focus-visible {
+  color: var(--text);
+}
+.ctx-entry-copy[data-copied] {
+  color: var(--st-done);
+}
+/* 顺序页签：omp /context 的原始排列，每行前面一个类别色点。 */
+.ctx-order-list {
+  gap: 1px;
+}
+.ctx-order-dot {
+  --ctx-color: var(--accent);
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--ctx-color);
+}
+.ctx-order-dot[data-part="systemPrompt"] {
+  --ctx-color: var(--chart-1);
+}
+.ctx-order-dot[data-part="systemTools"] {
+  --ctx-color: var(--chart-2);
+}
+.ctx-order-dot[data-part="memoryFiles"] {
+  --ctx-color: var(--chart-3);
+}
+.ctx-order-dot[data-part="skills"] {
+  --ctx-color: var(--chart-4);
+}
+.ctx-order-dot[data-part="messages"] {
+  --ctx-color: var(--chart-5);
+}
+.ctx-order-dot[data-part="customAgents"] {
+  --ctx-color: var(--chart-6);
+}
+.ctx-detail > .ui-tabs {
+  flex: none;
+  gap: var(--space-4);
+}
+.ctx-detail > .ui-tabs .ui-tab {
+  height: 28px;
+  font-size: var(--fs-xs);
 }
 /* 已用是紫色（--accent）；快满了变成琥珀色（data-high）。
    72px 长、8px 高的小圆角矩形（--radius-xs，不是圆头胶囊），已用紫色；自动压缩触发点之后到末尾是一段斜条纹
