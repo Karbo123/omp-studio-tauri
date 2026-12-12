@@ -1,6 +1,7 @@
 // TSP 文档模型：程序发来的 o / f / t / x / b 按规范应用到一份内存文档上。
 // 和 Electron 版 src/shared/tsp/document.ts 逐条对齐；主进程是权威副本，快照和批次推给渲染进程。
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use indexmap::IndexMap;
 use serde::Serialize;
@@ -44,6 +45,9 @@ pub struct StatusNote {
     pub anchor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<StatusNoteAction>,
+    /// 出现序号：omp 原地换文字时换新号。不序列化，只给主进程的增量读取用（参考版 `#seenNotes` 的 WeakSet）。
+    #[serde(skip)]
+    pub occurrence: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -808,6 +812,7 @@ fn status_notes_in(surface: &DocSurface, ops: &[Value]) -> Vec<StatusNote> {
                         id: known.id.clone(),
                         anchor: known.anchor.clone(),
                         action: None,
+                        occurrence: 0,
                     });
                 }
             }
@@ -851,6 +856,7 @@ fn status_notes_in(surface: &DocSurface, ops: &[Value]) -> Vec<StatusNote> {
                 id: node.id.clone(),
                 anchor: known.anchor.clone(),
                 action,
+                occurrence: 0,
             });
             continue;
         }
@@ -871,17 +877,28 @@ fn status_notes_in(surface: &DocSurface, ops: &[Value]) -> Vec<StatusNote> {
                 Some(siblings[index - 1].clone())
             },
             action,
+            occurrence: 0,
         });
     }
     notes
 }
 
+/// 状态行的出现序号（参考版 `#seenNotes` 的 WeakSet：改文字的那一条算新的）。
+static NOTE_OCCURRENCE: AtomicU64 = AtomicU64::new(1);
+
+fn next_note_occurrence() -> u64 {
+    NOTE_OCCURRENCE.fetch_add(1, Ordering::Relaxed)
+}
+
 fn merge_status_notes(existing: &[StatusNote], added: &[StatusNote]) -> Vec<StatusNote> {
     let mut out = existing.to_vec();
     for note in added {
+        // `status_notes_in` 只给出新增 / 改了文字（或按钮）的那些，所以每一条都是新出现：换新号。
+        let mut note = note.clone();
+        note.occurrence = next_note_occurrence();
         match out.iter().position(|old| old.id == note.id) {
-            Some(index) => out[index] = note.clone(),
-            None => out.push(note.clone()),
+            Some(index) => out[index] = note,
+            None => out.push(note),
         }
     }
     out
@@ -1121,15 +1138,27 @@ mod tests {
         let notes = &doc.surfaces.get("s:1").unwrap().status_notes;
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].anchor.as_deref(), Some("u"));
+        let first = notes[0].occurrence;
+        assert!(first > 0);
+        // 没改文字的 set（ttl 之类）不算新出现：序号不变。
         apply(
             &mut doc,
             DocMessage::Frame(json!({
-                "sf":"s:1","s":2,"ops":[["set","w",{"text":"Thinking blocks: shown"}]]
+                "sf":"s:1","s":2,"ops":[["set","w",{"text":"Fast mode enabled."}]]
+            })),
+        );
+        let notes = &doc.surfaces.get("s:1").unwrap().status_notes;
+        assert_eq!(notes[0].occurrence, first);
+        apply(
+            &mut doc,
+            DocMessage::Frame(json!({
+                "sf":"s:1","s":3,"ops":[["set","w",{"text":"Thinking blocks: shown"}]]
             })),
         );
         let notes = &doc.surfaces.get("s:1").unwrap().status_notes;
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].text, "Thinking blocks: shown");
+        assert_ne!(notes[0].occurrence, first);
     }
 
     #[test]

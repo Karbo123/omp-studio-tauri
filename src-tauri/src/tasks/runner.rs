@@ -1,6 +1,6 @@
 // TSP 任务的运行时：一个任务 = 一个项目目录 + 一个 omp 会话 + （存活时）一个伪终端里的交互式 omp（TspSession）。
 // 状态来自 omp 发来的节点树和 OSC 7501；状态机是 machine.rs。和 Electron 版 src/main/tasks/tsp-runner.ts 对齐。
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
@@ -413,6 +413,8 @@ pub struct TspRunner {
     /// 本会话被 /命令改过的开关值（null = 没动过，界面用配置默认值补）。
     session_toggles: Mutex<Value>,
     seen_toasts: Mutex<Vec<String>>,
+    /// 已读过的状态行出现序号（参考版 `#seenNotes` 的 WeakSet）。
+    seen_notes: Mutex<HashSet<u64>>,
     goal_fact: Mutex<Option<crate::tsp::goal::GoalFact>>,
     goal_record: Mutex<Option<crate::tsp::goal::GoalRecord>>,
     goal: Mutex<Option<Value>>,
@@ -647,6 +649,7 @@ impl TspRunner {
                 "prewalk": Value::Null,
             })),
             seen_toasts: Mutex::new(Vec::new()),
+            seen_notes: Mutex::new(HashSet::new()),
             goal_fact: Mutex::new(None),
             goal_record: Mutex::new(None),
             goal: Mutex::new(None),
@@ -1344,6 +1347,7 @@ impl TspRunner {
             "prewalk": Value::Null,
         });
         self.seen_toasts.lock().clear();
+        self.seen_notes.lock().clear();
         *self.goal_fact.lock() = None;
         *self.goal_record.lock() = None;
         *self.goal.lock() = None;
@@ -1592,13 +1596,23 @@ impl TspRunner {
 
     fn sync_session_toggles(&self, doc: &crate::tsp::document::TspDocument) {
         use crate::tsp::toggles::{fresh_toasts, parse_toggle_toast, ToggleObservation};
+        // 两条路：状态 toast 节点按出现位置比较（参考版 `freshToasts`），状态行按出现序号（参考版 `#seenNotes`）。
         let current = crate::tsp::composer::status_toast_texts(doc);
-        let fresh = {
+        let notes = crate::tsp::composer::status_note_occurrences(doc);
+        let (fresh_texts, fresh_notes) = {
             let mut seen = self.seen_toasts.lock();
-            let fresh = fresh_toasts(&seen, &current);
+            let fresh_texts = fresh_toasts(&seen, &current);
             *seen = current;
-            fresh
+            let mut seen_notes = self.seen_notes.lock();
+            let fresh_notes: Vec<String> = notes
+                .iter()
+                .filter(|(occurrence, _)| !seen_notes.contains(occurrence))
+                .map(|(_, text)| text.clone())
+                .collect();
+            *seen_notes = notes.iter().map(|(occurrence, _)| *occurrence).collect();
+            (fresh_texts, fresh_notes)
         };
+        let fresh: Vec<String> = fresh_notes.into_iter().chain(fresh_texts).collect();
         if fresh.is_empty() {
             return;
         }

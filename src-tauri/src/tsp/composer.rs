@@ -381,7 +381,7 @@ pub fn find_picker(doc: &TspDocument) -> Option<Picker> {
 }
 
 /// layer / main 里 omp 的状态 toast（role `omp.toast*`）的文字；切模型成功时是 "Session-only model: <id>. …"。
-/// 也读 `DocSurface.status_notes`：omp 复用同一个 toast 节点原地换文字，节点下一帧就没了，两条路都读。
+/// 只读节点（和参考版 `statusToastTexts` 一致）；状态行另走 `status_note_occurrences`，按出现序号读新的。
 pub fn status_toast_texts(doc: &TspDocument) -> Vec<String> {
     let mut texts = Vec::new();
     for surface in live_surfaces(doc) {
@@ -394,9 +394,22 @@ pub fn status_toast_texts(doc: &TspDocument) -> Vec<String> {
                 texts.push(plain_text(node));
             }
         }
-        texts.extend(surface.status_notes.iter().map(|note| note.text.clone()));
     }
     texts
+}
+
+/// 文档里状态行的（出现序号, 文字）：`merge_status_notes` 只在新增 / 改文字（或按钮）时换号，
+/// 主进程据此只读新出现的那些（参考版 `#seenNotes` 的 WeakSet）。
+pub fn status_note_occurrences(doc: &TspDocument) -> Vec<(u64, String)> {
+    live_surfaces(doc)
+        .into_iter()
+        .flat_map(|surface| {
+            surface
+                .status_notes
+                .iter()
+                .map(|note| (note.occurrence, note.text.clone()))
+        })
+        .collect()
 }
 
 /// dock 里的 `omp.working` 行正在压缩上下文（有一个 `progress` 子节点）：切模型时 omp 先压缩再换。
