@@ -7,8 +7,8 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -51,14 +51,16 @@ struct ServiceInner {
     slash: Arc<Mutex<SlashCache>>,
 }
 
-/// 一个按目录的 rpc-ui 连接；连接懒启动，请求串行，空闲回收时整个条目从池里移除。
+/// 一个按目录的 rpc-ui 连接；连接懒启动，请求可并发，空闲回收时整个条目从池里移除。
 struct PoolEntry {
     cwd: PathBuf,
     key: String,
     service: bool,
     last_used: Mutex<Instant>,
     busy: AtomicUsize,
-    connection: Mutex<Option<ServiceConnection>>,
+    connection: Mutex<Option<Arc<ServiceConnection>>>,
+    /// 收集应答前帧的请求（内置命令）在连接上串行：`command_output` 帧没有请求 id，并发会串台。
+    frames: Mutex<()>,
 }
 
 impl PoolEntry {
@@ -70,6 +72,7 @@ impl PoolEntry {
             last_used: Mutex::new(Instant::now()),
             busy: AtomicUsize::new(0),
             connection: Mutex::new(None),
+            frames: Mutex::new(()),
         }
     }
 
@@ -92,20 +95,26 @@ impl PoolEntry {
         command: &str,
         params: Value,
         timeout: Duration,
+        collect: bool,
     ) -> Result<(Value, Vec<Value>), String> {
         self.busy.fetch_add(1, Ordering::SeqCst);
         let result = (|| {
-            let mut guard = self.connection.lock();
-            if guard.is_none() {
-                *guard = Some(
-                    ServiceConnection::spawn_at(state, &self.cwd, listener, self.service)
-                        .map_err(RequestFailure::Fatal)?,
-                );
-            }
-            guard
-                .as_mut()
-                .expect("service connection")
-                .request(command, params, timeout)
+            // 只锁建连：连接起来之后请求可以并发（参考版 OmpConnection 的 per-id pending）。
+            let connection = {
+                let mut guard = self.connection.lock();
+                if guard.is_none() {
+                    *guard = Some(Arc::new(
+                        ServiceConnection::spawn_at(state, &self.cwd, listener, self.service)
+                            .map_err(RequestFailure::Fatal)?,
+                    ));
+                }
+                guard
+                    .as_ref()
+                    .expect("service connection")
+                    .clone()
+            };
+            let _frames = if collect { Some(self.frames.lock()) } else { None };
+            connection.request(command, params, timeout, collect)
         })();
         self.busy.fetch_sub(1, Ordering::SeqCst);
         *self.last_used.lock() = Instant::now();
@@ -166,12 +175,14 @@ impl ServiceClient {
     }
 
     pub fn request_at(&self, state: &AppState, cwd: &Path, command: &str) -> Result<Value, String> {
-        self.request_in_dir(state, cwd, command, Value::Null, REQUEST_TIMEOUT)
+        self.request_in_dir_inner(state, cwd, command, Value::Null, REQUEST_TIMEOUT, false)
             .map(|(data, _)| data)
     }
 
     pub fn request(&self, state: &AppState, command: &str, params: Value) -> Result<Value, String> {
-        self.request_with_frames(state, command, params, REQUEST_TIMEOUT)
+        let cwd = service_cwd(state)?;
+        // 普通请求只要自己的应答：其它帧由连接层处理，不塞进这里（可以用并发请求）。
+        self.request_in_dir_inner(state, &cwd, command, params, REQUEST_TIMEOUT, false)
             .map(|(data, _)| data)
     }
 
@@ -184,7 +195,7 @@ impl ServiceClient {
         timeout: Duration,
     ) -> Result<(Value, Vec<Value>), String> {
         let cwd = service_cwd(state)?;
-        self.request_in_dir(state, &cwd, command, params, timeout)
+        self.request_in_dir_inner(state, &cwd, command, params, timeout, true)
     }
 
     /// 在指定目录的服务进程里发请求（项目斜杠命令按任务目录收集）。
@@ -196,9 +207,22 @@ impl ServiceClient {
         params: Value,
         timeout: Duration,
     ) -> Result<(Value, Vec<Value>), String> {
+        // 内置命令在应答前收集 command_output；这种请求在同一连接上串行（帧没有请求 id）。
+        self.request_in_dir_inner(state, cwd, command, params, timeout, true)
+    }
+
+    fn request_in_dir_inner(
+        &self,
+        state: &AppState,
+        cwd: &Path,
+        command: &str,
+        params: Value,
+        timeout: Duration,
+        collect: bool,
+    ) -> Result<(Value, Vec<Value>), String> {
         let entry = self.entry_for(state, cwd)?;
         let listener = self.command_listener(state, cwd);
-        entry.use_connection(state, listener, command, params, timeout)
+        entry.use_connection(state, listener, command, params, timeout, collect)
     }
 
     /// 斜杠菜单的命令列表：按目录缓存，输入指纹没变时不起 omp。`cwd` 为 None = 草稿页（服务进程）。
@@ -341,22 +365,32 @@ fn assign_job(pid: u32) -> Option<Job> {
     crate::tsp::session::assign_to_own_job(pid)
 }
 
+struct PendingRequest {
+    tx: Sender<Result<Value, String>>,
+    /// 把应答之前的其它帧也发给这个请求（内置命令收集 command_output / notice）。
+    collect: bool,
+}
+
 struct ServiceConnection {
-    child: Child,
+    /// `Child` 里的原生句柄不是 Sync，而并发请求要 `Arc<ServiceConnection>`；只在 Drop 里用。
+    child: Mutex<Child>,
     /// studio 被强杀时由系统回收服务进程（正常退出时 Drop 已 taskkill，句柄关闭无影响）。
     #[allow(dead_code)] // 只为持有句柄，Drop 关闭 Job。
-    job: Option<Job>,
+    job: Mutex<Option<Job>>,
     stdin: Arc<Mutex<ChildStdin>>,
-    lines: Receiver<Result<Value, String>>,
+    /// 请求 id → 应答通道；读线程按 id 分发，不同请求互不阻塞。
+    pending: Arc<Mutex<HashMap<String, PendingRequest>>>,
+    /// 握手期间的非应答帧（ready 等）；握手完成后由一个排水线程读掉，避免无界增长。
+    backlog: Mutex<Option<Receiver<Result<Value, String>>>>,
     stderr: Arc<Mutex<String>>,
-    next_id: u64,
-    max_frame_bytes: Option<usize>,
+    next_id: AtomicU64,
+    max_frame_bytes: Mutex<Option<usize>>,
     decoder_limit: Arc<AtomicUsize>,
 }
 
 impl Drop for ServiceConnection {
     fn drop(&mut self) {
-        kill_tree(&mut self.child);
+        kill_tree(self.child.get_mut());
     }
 }
 
@@ -453,13 +487,21 @@ impl ServiceConnection {
             });
         }
         let stdin = Arc::new(Mutex::new(stdin));
-        let (tx, lines) = mpsc::channel();
+        let (backlog_tx, backlog_rx) = mpsc::channel();
+        let pending: Arc<Mutex<HashMap<String, PendingRequest>>> = Arc::new(Mutex::new(HashMap::new()));
         let limit = Arc::new(AtomicUsize::new(DEFAULT_MAX_REASSEMBLED));
         {
             let stdin = Arc::clone(&stdin);
             let limit = Arc::clone(&limit);
             let listener_cwd = cwd.to_path_buf();
+            let pending = Arc::clone(&pending);
             thread::spawn(move || {
+                let report_fatal = |error: String| {
+                    for (_, entry) in pending.lock().drain() {
+                        let _ = entry.tx.send(Err(error.clone()));
+                    }
+                    let _ = backlog_tx.send(Err(error));
+                };
                 let mut reader = BufReader::new(stdout);
                 let mut decoder = FrameDecoder::with_limit(limit);
                 let mut line = String::new();
@@ -467,18 +509,18 @@ impl ServiceConnection {
                     line.clear();
                     match reader.read_line(&mut line) {
                         Ok(0) => {
-                            let _ = tx.send(Err(if decoder.unfinished_chunk() {
+                            report_fatal(if decoder.unfinished_chunk() {
                                 "omp stdout ended inside an rpc_chunk sequence".into()
                             } else {
                                 "omp exited".into()
-                            }));
+                            });
                             break;
                         }
                         Ok(_) => {
                             let text = line.trim_end_matches(['\r', '\n']);
                             match decoder.push_line(text) {
                                 Err(error) => {
-                                    let _ = tx.send(Err(error));
+                                    report_fatal(error);
                                     break;
                                 }
                                 Ok(None) => continue,
@@ -489,28 +531,48 @@ impl ServiceConnection {
                                         &listener_cwd,
                                         &frame,
                                     );
-                                    if tx.send(Ok(frame)).is_err() {
-                                        break;
+                                    if frame.get("type").and_then(Value::as_str) == Some("response")
+                                    {
+                                        let id = frame
+                                            .get("id")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or_default();
+                                        if let Some(entry) = pending.lock().remove(id) {
+                                            let _ = entry.tx.send(Ok(frame));
+                                        } else if backlog_tx.send(Ok(frame)).is_err() {
+                                            break;
+                                        }
+                                    } else {
+                                        // 通知帧：正在收集帧的请求各来一份（内置命令按连接串行）。
+                                        for entry in pending.lock().values() {
+                                            if entry.collect {
+                                                let _ = entry.tx.send(Ok(frame.clone()));
+                                            }
+                                        }
+                                        if backlog_tx.send(Ok(frame)).is_err() {
+                                            break;
+                                        }
                                     }
                                 }
                             }
                         }
                         Err(error) => {
-                            let _ = tx.send(Err(error.to_string()));
+                            report_fatal(error.to_string());
                             break;
                         }
                     }
                 }
             });
         }
-        let mut connection = Self {
-            child,
-            job,
+        let connection = Self {
+            child: Mutex::new(child),
+            job: Mutex::new(job),
             stdin,
-            lines,
+            pending,
+            backlog: Mutex::new(Some(backlog_rx)),
             stderr,
-            next_id: 1,
-            max_frame_bytes: None,
+            next_id: AtomicU64::new(1),
+            max_frame_bytes: Mutex::new(None),
             decoder_limit: Arc::clone(&limit),
         };
         if let Err(error) = connection.wait_ready() {
@@ -535,7 +597,7 @@ impl ServiceConnection {
         Instant::now() + READY_TIMEOUT
     }
 
-    fn wait_ready(&mut self) -> Result<(), String> {
+    fn wait_ready(&self) -> Result<(), String> {
         let deadline = self.handshake_deadline();
         let ready = loop {
             let value = self.next_frame(&deadline)?;
@@ -544,7 +606,7 @@ impl ServiceConnection {
             }
         };
         if let Some(limit) = ready.get("maxFrameBytes").and_then(Value::as_u64) {
-            self.max_frame_bytes = Some(limit as usize);
+            *self.max_frame_bytes.lock() = Some(limit as usize);
         }
         if let Some(limit) = ready
             .get("maxReassembledFrameBytes")
@@ -556,24 +618,36 @@ impl ServiceConnection {
             .get("supportedProtocolVersions")
             .and_then(Value::as_array)
             .is_some_and(|versions| versions.iter().any(|version| version.as_u64() == Some(2)));
-        if !supports_v2 {
-            return Ok(());
+        let result = if supports_v2 {
+            self.request(
+                "negotiate_protocol",
+                json!({ "protocolVersion": 2 }),
+                READY_TIMEOUT,
+                false,
+            )
+            .map(|_| ())
+            .map_err(|error| error.into_message())
+        } else {
+            Ok(())
+        };
+        // 握手完的其它帧没人再读：交给一个排水线程，避免 backlog 无界增长。
+        if let Some(backlog) = self.backlog.lock().take() {
+            thread::spawn(move || while backlog.recv().is_ok() {});
         }
-        self.request(
-            "negotiate_protocol",
-            json!({ "protocolVersion": 2 }),
-            READY_TIMEOUT,
-        )
-        .map(|_| ())
-        .map_err(|error| error.into_message())
+        result
     }
 
-    fn next_frame(&mut self, deadline: &Instant) -> Result<Value, String> {
+    fn next_frame(&self, deadline: &Instant) -> Result<Value, String> {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err("omp did not become ready".into());
         }
-        match self.lines.recv_timeout(remaining) {
+        // 握手里的帧都进 backlog（此时还没有 pending 请求）。
+        let guard = self.backlog.lock();
+        let Some(receiver) = guard.as_ref() else {
+            return Err("service connection is already handshaken".into());
+        };
+        match receiver.recv_timeout(remaining) {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => Err(error),
             Err(RecvTimeoutError::Timeout) => Err("omp did not become ready".into()),
@@ -582,13 +656,13 @@ impl ServiceConnection {
     }
 
     fn request(
-        &mut self,
+        &self,
         command: &str,
         params: Value,
         timeout: Duration,
+        collect: bool,
     ) -> Result<(Value, Vec<Value>), RequestFailure> {
-        let id = format!("req-{}", self.next_id);
-        self.next_id += 1;
+        let id = format!("req-{}", self.next_id.fetch_add(1, Ordering::SeqCst));
         let mut frame = match params {
             Value::Null => Map::new(),
             Value::Object(map) => map,
@@ -602,7 +676,7 @@ impl ServiceConnection {
         frame.insert("type".into(), Value::String(command.to_string()));
         let line = serde_json::to_string(&Value::Object(frame))
             .map_err(|error| RequestFailure::Command(error.to_string()))?;
-        if let Some(limit) = self.max_frame_bytes {
+        if let Some(limit) = *self.max_frame_bytes.lock() {
             if line.len() + 1 > limit {
                 return Err(RequestFailure::Command(format!(
                     "frame is {} bytes, larger than the {limit}-byte frame limit",
@@ -610,24 +684,32 @@ impl ServiceConnection {
                 )));
             }
         }
+        let (tx, rx) = mpsc::channel();
+        self.pending
+            .lock()
+            .insert(id.clone(), PendingRequest { tx, collect });
         {
             let mut stdin = self.stdin.lock();
-            stdin
+            if let Err(error) = stdin
                 .write_all(line.as_bytes())
                 .and_then(|_| stdin.write_all(b"\n"))
                 .and_then(|_| stdin.flush())
-                .map_err(|error| RequestFailure::Fatal(error.to_string()))?;
+            {
+                self.pending.lock().remove(&id);
+                return Err(RequestFailure::Fatal(error.to_string()));
+            }
         }
         let deadline = Instant::now() + timeout;
         let mut frames = Vec::new();
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                self.pending.lock().remove(&id);
                 return Err(RequestFailure::Fatal(format!(
                     "omp did not answer {command} in time"
                 )));
             }
-            let value = match self.lines.recv_timeout(remaining) {
+            let value = match rx.recv_timeout(remaining) {
                 Ok(Ok(value)) => value,
                 Ok(Err(error)) => {
                     return Err(RequestFailure::Fatal(format!(
@@ -636,12 +718,14 @@ impl ServiceConnection {
                     )))
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    self.pending.lock().remove(&id);
                     return Err(RequestFailure::Fatal(format!(
                         "omp did not answer {command} in time"
-                    )))
+                    )));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(RequestFailure::Fatal("omp exited".into()))
+                    self.pending.lock().remove(&id);
+                    return Err(RequestFailure::Fatal("omp exited".into()));
                 }
             };
             match value
