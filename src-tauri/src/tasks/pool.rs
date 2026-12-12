@@ -155,6 +155,11 @@ impl RunnerHost for PoolHost {
             .unwrap_or_default()
     }
 
+    fn known_models(&self) -> Vec<Value> {
+        // 参考版 `knownModels: () => startupCache().models()`：活目录没读到时按上次缓存的认模型。
+        crate::startup_cache::cached_models()
+    }
+
     fn new_task_defaults(&self, project: &Project) -> Option<NewTaskDefaults> {
         let state = self.app.try_state::<AppState>()?;
         let defaults = crate::features::omp_config::model_roles::read_model_defaults(

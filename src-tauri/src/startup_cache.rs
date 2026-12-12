@@ -128,6 +128,13 @@ impl StartupCache {
             .map(|_| inner.data["models"].clone())
     }
 
+    /// 上次缓存的模型目录，不看输入指纹：活的目录还没读到时显示用的回退（参考版 `startupCache().models()`）。
+    fn cached_models(&self) -> Option<Vec<Value>> {
+        let mut inner = self.inner.lock();
+        self.ensure_loaded(&mut inner);
+        inner.data.get("models").and_then(Value::as_array).cloned()
+    }
+
     /// 外层 None = 指纹不匹配要现读；Some(None) = 当时 omp 没有可用模型；Some(Some(v)) = 有值。
     fn fresh_default_model(&self, stamp: &str) -> Option<Option<Value>> {
         let mut inner = self.inner.lock();
@@ -347,6 +354,14 @@ pub fn fresh_models(stamp: &str) -> Option<Value> {
     CACHE.get().and_then(|cache| cache.fresh_models(stamp))
 }
 
+/// 上次缓存的模型目录（不看指纹）：任务刚起来、活目录还没读到时认模型用。
+pub fn cached_models() -> Vec<Value> {
+    CACHE
+        .get()
+        .and_then(|cache| cache.cached_models())
+        .unwrap_or_default()
+}
+
 pub fn fresh_default_model(stamp: &str) -> Option<Option<Value>> {
     CACHE
         .get()
@@ -444,6 +459,8 @@ mod tests {
         let generation = cache.catalog_generation();
         cache.set_catalog("models", json!([{ "id": "m" }]), "s1", generation);
         cache.set_catalog("defaultModel", json!({ "key": "m" }), "s1", generation);
+        let cached = Some(vec![json!({ "id": "m" })]);
+        assert_eq!(cache.cached_models(), cached);
         assert!(cache.fresh_models("s1").is_some());
         assert!(cache.fresh_models("s2").is_none());
         assert_eq!(
@@ -453,12 +470,16 @@ mod tests {
         cache.forget_catalog();
         assert!(cache.fresh_models("s1").is_none());
         assert!(cache.fresh_default_model("s1").is_none());
+        // 指纹丢了值还留着：known_models 的显示回退不看指纹。
+        assert_eq!(cache.cached_models(), cached);
         // 作废前开始的读（旧 generation）不再写
         let stale = cache.catalog_generation().wrapping_sub(1);
         cache.set_catalog("models", json!([{ "id": "late" }]), "s1", stale);
         assert!(cache.fresh_models("s1").is_none());
+        assert_eq!(cache.cached_models(), cached);
         let reopened = StartupCache::new(dir.join("startup-cache.json"));
         assert!(reopened.fresh_models("s1").is_none());
+        assert_eq!(reopened.cached_models(), cached);
         std::fs::remove_dir_all(dir).ok();
     }
 
