@@ -2,7 +2,7 @@
 // 等登录结束就关进程。取消 = 结束进程。
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -13,11 +13,14 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::events;
+use crate::service::FrameDecoder;
 use crate::state::AppState;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 /// omp 等浏览器回调 5 分钟；多等一会儿，它超时会自己报错，这里只兜它不说话的情况。
 const REAUTH_TIMEOUT: Duration = Duration::from_secs(6 * 60);
+/// 协议 v2 重组上限的默认值（`ready.maxReassembledFrameBytes` 没声明时）。
+const DEFAULT_MAX_REASSEMBLED: usize = 64 * 1024 * 1024;
 
 #[cfg(windows)]
 type Job = crate::tsp::session::JobHandle;
@@ -153,6 +156,47 @@ fn valid_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+/// 读下一条逻辑帧（`rpc_chunk` 序列由解码器重组）；EOF 返回哨兵 "omp exited"。
+fn next_frame<R: BufRead>(
+    reader: &mut R,
+    decoder: &mut FrameDecoder,
+    line: &mut String,
+) -> Result<Value, String> {
+    loop {
+        line.clear();
+        if reader.read_line(line).unwrap_or(0) == 0 {
+            return Err("omp exited".into());
+        }
+        let text = line.trim_end_matches(['\r', '\n']);
+        match decoder.push_line(text)? {
+            Some(value) => return Ok(value),
+            None => continue,
+        }
+    }
+}
+
+/// 连接层对不该由调用方处理的交互请求一律回 cancelled（和 service 连接、参考版一致）。
+fn reply_cancelled(stdin: &mut ChildStdin, value: &Value) {
+    if value.get("type").and_then(Value::as_str) != Some("extension_ui_request") {
+        return;
+    }
+    let id = value.get("id").and_then(Value::as_str).unwrap_or_default();
+    if id.is_empty() {
+        return;
+    }
+    let _ = write_frame(
+        stdin,
+        &json!({ "type": "extension_ui_response", "id": id, "cancelled": true }),
+    );
+}
+
+fn supports_protocol_v2(ready: &Value) -> bool {
+    ready
+        .get("supportedProtocolVersions")
+        .and_then(Value::as_array)
+        .is_some_and(|versions| versions.iter().any(|version| version.as_u64() == Some(2)))
+}
+
 fn write_frame(stdin: &mut ChildStdin, frame: &Value) -> std::io::Result<()> {
     let line = serde_json::to_string(frame).unwrap_or_default();
     stdin.write_all(line.as_bytes())?;
@@ -170,19 +214,75 @@ fn run(
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     let deadline = Instant::now() + READY_TIMEOUT;
-    loop {
-        line.clear();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            return json!({ "kind": "failed", "message": "omp exited before the MCP login started" });
-        }
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if value.get("type").and_then(Value::as_str) == Some("ready") {
-            break;
-        }
+    let decoder_limit = Arc::new(AtomicUsize::new(DEFAULT_MAX_REASSEMBLED));
+    let mut decoder = FrameDecoder::with_limit(Arc::clone(&decoder_limit));
+    let ready = loop {
         if Instant::now() > deadline {
             return json!({ "kind": "failed", "message": "omp did not become ready" });
+        }
+        let value = match next_frame(&mut reader, &mut decoder, &mut line) {
+            Ok(value) => value,
+            Err(error) if error == "omp exited" => {
+                return json!({ "kind": "failed", "message": "omp exited before the MCP login started" })
+            }
+            Err(error) => return json!({ "kind": "failed", "message": error }),
+        };
+        if value.get("type").and_then(Value::as_str) == Some("ready") {
+            break value;
+        }
+        // 连接层替调用方回绝不用的交互请求；登录窗只看 open_url，其余一律 cancelled。
+        reply_cancelled(&mut stdin, &value);
+    };
+    // 和支持 v2 的 omp 协商协议（rpc_chunk 由 FrameDecoder 重组），和 service 连接一致。
+    if supports_protocol_v2(&ready) {
+        if write_frame(
+            &mut stdin,
+            &json!({
+                "id": "negotiate",
+                "type": "negotiate_protocol",
+                "protocolVersion": 2,
+            }),
+        )
+        .is_err()
+        {
+            return json!({ "kind": "failed", "message": "failed to negotiate the protocol with omp" });
+        }
+        loop {
+            if Instant::now() > deadline {
+                return json!({ "kind": "failed", "message": "omp did not become ready" });
+            }
+            let value = match next_frame(&mut reader, &mut decoder, &mut line) {
+                Ok(value) => value,
+                Err(error) if error == "omp exited" => {
+                    return json!({ "kind": "failed", "message": "omp exited before the MCP login started" })
+                }
+                Err(error) => return json!({ "kind": "failed", "message": error }),
+            };
+            if value.get("type").and_then(Value::as_str) == Some("response")
+                && value.get("id").and_then(Value::as_str) == Some("negotiate")
+            {
+                if value
+                    .get("success")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                return json!({
+                    "kind": "failed",
+                    "message": value
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("omp rejected the protocol negotiation"),
+                });
+            }
+            reply_cancelled(&mut stdin, &value);
+        }
+        if let Some(limit) = ready
+            .get("maxReassembledFrameBytes")
+            .and_then(Value::as_u64)
+        {
+            decoder_limit.store(limit as usize, Ordering::SeqCst);
         }
     }
     if write_frame(
@@ -196,16 +296,16 @@ fn run(
     let mut output = Vec::new();
     let mut failures = Vec::new();
     loop {
-        line.clear();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            return if reauth.cancelled.load(Ordering::SeqCst) {
-                json!({ "kind": "cancelled" })
-            } else {
-                json!({ "kind": "failed", "message": "omp exited during the MCP login" })
-            };
-        }
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
-            continue;
+        let value = match next_frame(&mut reader, &mut decoder, &mut line) {
+            Ok(value) => value,
+            Err(error) if error == "omp exited" => {
+                return if reauth.cancelled.load(Ordering::SeqCst) {
+                    json!({ "kind": "cancelled" })
+                } else {
+                    json!({ "kind": "failed", "message": "omp exited during the MCP login" })
+                };
+            }
+            Err(error) => return json!({ "kind": "failed", "message": error }),
         };
         match value
             .get("type")
@@ -342,4 +442,72 @@ fn classify_reauth(text: &str) -> ReauthLine {
         return ReauthLine::Progress(None);
     }
     ReauthLine::Failed(message.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+    use std::io::Cursor;
+
+    fn frame_lines(frames: &[Value]) -> String {
+        frames
+            .iter()
+            .map(|frame| format!("{}\n", serde_json::to_string(frame).unwrap()))
+            .collect()
+    }
+
+    fn chunked(payload: &str, parts: usize) -> Vec<Value> {
+        let bytes = payload.as_bytes();
+        let mut frames = Vec::new();
+        for index in 0..parts {
+            let start = bytes.len() * index / parts;
+            let end = bytes.len() * (index + 1) / parts;
+            frames.push(json!({
+                "type": "rpc_chunk",
+                "chunkId": "c1",
+                "index": index,
+                "count": parts,
+                "byteLength": bytes.len(),
+                "data": base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]),
+            }));
+        }
+        frames
+    }
+
+    #[test]
+    fn reassembles_rpc_chunk_frames() {
+        let payload = json!({ "type": "command_output", "text": "/mcp reauth 成功" }).to_string();
+        let mut frames = vec![json!({
+            "type": "ready",
+            "supportedProtocolVersions": [1, 2],
+            "maxReassembledFrameBytes": 1024,
+        })];
+        frames.extend(chunked(&payload, 3));
+        let text = frame_lines(&frames);
+        let mut reader = Cursor::new(text.into_bytes());
+        let mut decoder = FrameDecoder::new(DEFAULT_MAX_REASSEMBLED);
+        let mut line = String::new();
+        let ready = next_frame(&mut reader, &mut decoder, &mut line).unwrap();
+        assert_eq!(ready["type"], json!("ready"));
+        assert!(supports_protocol_v2(&ready));
+        let reassembled = next_frame(&mut reader, &mut decoder, &mut line).unwrap();
+        assert_eq!(reassembled["type"], json!("command_output"));
+        assert_eq!(reassembled["text"], json!("/mcp reauth 成功"));
+        assert_eq!(
+            next_frame(&mut reader, &mut decoder, &mut line).unwrap_err(),
+            "omp exited"
+        );
+    }
+
+    #[test]
+    fn v2_is_only_supported_when_declared() {
+        assert!(!supports_protocol_v2(&json!({ "type": "ready" })));
+        assert!(!supports_protocol_v2(
+            &json!({ "supportedProtocolVersions": [1] })
+        ));
+        assert!(supports_protocol_v2(
+            &json!({ "supportedProtocolVersions": [1, 2] })
+        ));
+    }
 }

@@ -45,6 +45,7 @@ export const integrations = {
   "mcp.token.remove": "去掉",
   "mcp.token.none": "不设置",
   "mcp.err.not-found": "配置文件里找不到这个服务器",
+  "mcp.err.read-failed": "配置文件读不了（权限、I/O 或编码问题），没有写入",
   "mcp.err.bad-json": "配置文件不是合法的 JSON，没有写入",
   "mcp.err.unsupported": "这一项的写法表单管不了，只能在配置文件里改",
   "mcp.err.kind-mismatch": "不能在本地命令和远程之间切换",

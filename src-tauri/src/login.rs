@@ -24,6 +24,15 @@ const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const STDERR_TAIL: usize = 16 * 1024;
 const PLACEHOLDER_MODEL: &str = "anthropic/claude-sonnet-4-5";
 
+#[cfg(windows)]
+type Job = crate::tsp::session::JobHandle;
+#[cfg(not(windows))]
+type Job = ();
+
+fn assign_job(pid: u32) -> Option<Job> {
+    crate::tsp::session::assign_to_own_job(pid)
+}
+
 pub struct LoginSession {
     provider: String,
     token: u64,
@@ -43,6 +52,9 @@ struct LoginProcess {
     frames: Receiver<Result<Value, String>>,
     stderr: Arc<Mutex<String>>,
     child: Arc<Mutex<Child>>,
+    /// 登录进程的 Job 句柄：studio 被强杀时由系统回收整棵树。
+    #[allow(dead_code)] // 只为持有句柄，Drop 关闭 Job。
+    job: Option<Job>,
 }
 
 enum StartError {
@@ -199,6 +211,12 @@ fn open_login_process(
     let mut child = command
         .spawn()
         .map_err(|error| StartError::Failed(error.to_string()))?;
+    // 和起进程同一个同步段：主进程被强杀时由 Job Object 回收整棵树。
+    let job = assign_job(child.id());
+    #[cfg(windows)]
+    if job.is_none() {
+        log::warn!("login: could not assign omp to the job object");
+    }
     let stdin = child
         .stdin
         .take()
@@ -293,6 +311,7 @@ fn open_login_process(
         frames,
         stderr,
         child,
+        job,
     };
     match handshake(app, &mut process) {
         Ok(()) => Ok(process),

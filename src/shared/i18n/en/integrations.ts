@@ -46,6 +46,7 @@ export const integrations = {
   "mcp.token.remove": "Remove",
   "mcp.token.none": "Not set",
   "mcp.err.not-found": "This server is not in the config file",
+  "mcp.err.read-failed": "The config file could not be read (permissions, I/O or encoding); nothing was written",
   "mcp.err.bad-json": "The config file is not valid JSON; nothing was written",
   "mcp.err.unsupported": "This entry has a shape the form can't edit; change it in the config file",
   "mcp.err.kind-mismatch": "Can't switch between a local command and a remote server",

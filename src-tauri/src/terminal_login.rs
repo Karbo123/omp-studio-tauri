@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
@@ -43,6 +43,13 @@ pub struct TerminalLogin {
     seq_base: u64,
     last_seq: AtomicU64,
     grace_started: AtomicBool,
+    /// 进程关掉、序号记账完成后置位：新的登录要等旧的真正结束才能开始。
+    done: Mutex<bool>,
+    done_cv: Condvar,
+    /// 启动尝试是否已经落定（得到进程或失败）。取消可能发生在 TspSession::start 进行中，
+    /// 收尾要等它落定才取得到临时进程，和参考版的 `#starting` 一致。
+    settled: Mutex<bool>,
+    settled_cv: Condvar,
 }
 
 impl TerminalLogin {
@@ -57,6 +64,10 @@ impl TerminalLogin {
             seq_base,
             last_seq: AtomicU64::new(0),
             grace_started: AtomicBool::new(false),
+            done: Mutex::new(false),
+            done_cv: Condvar::new(),
+            settled: Mutex::new(true),
+            settled_cv: Condvar::new(),
         })
     }
 
@@ -114,26 +125,64 @@ impl TerminalLogin {
         }
     }
 
-    pub fn finish(&self, ok: bool, message: String) {
+    fn mark_unsettled(&self) {
+        *self.settled.lock() = false;
+    }
+
+    fn mark_settled(&self) {
+        *self.settled.lock() = true;
+        self.settled_cv.notify_all();
+    }
+
+    fn await_settled(&self) {
+        let mut settled = self.settled.lock();
+        while !*settled {
+            self.settled_cv.wait(&mut settled);
+        }
+    }
+
+    pub fn finish(self: &Arc<Self>, ok: bool, message: String) {
         if self.finishing.swap(true, Ordering::SeqCst) {
             return;
         }
-        let session = self.session.lock().take();
-        if let Some(session) = session.as_ref() {
-            self.last_seq.store(
-                session.snapshot().map(|(seq, _)| seq).unwrap_or(0),
-                Ordering::SeqCst,
-            );
-        }
         let outcome = self.outcome.lock().take();
+        let this = Arc::clone(self);
         thread::spawn(move || {
+            // 启动还在进行时（TspSession::start 会阻塞一会儿）先等它落定，才拿得到要关的临时进程。
+            this.await_settled();
+            let session = this.session.lock().take();
+            let last_seq = session
+                .as_ref()
+                .and_then(|session| session.snapshot().ok())
+                .map(|(seq, _)| seq)
+                .unwrap_or(0);
+            this.last_seq.store(last_seq, Ordering::SeqCst);
             if let Some(session) = session {
                 session.close(Duration::from_secs(5));
             }
+            // 进程关掉了：序号往后让一格，下一个进程的批次必然比任何旧镜像新。
+            // 记账在 wait_done 之前完成，两次登录的批次不会重叠。
+            SEQ_BASE.fetch_max(this.seq_base + last_seq + 1, Ordering::SeqCst);
+            *this.done.lock() = true;
+            this.done_cv.notify_all();
             if let Some(sender) = outcome {
                 let _ = sender.send(LoginOutcome { ok, message });
             }
         });
+    }
+
+    /// 等这次登录的临时 omp 真正关掉、序号记账完成；已结束的立即返回。
+    /// 正常情况下 close 最多 5 秒；这里再加一道上限，避免收尾线程异常时把取消/退出挂住。
+    fn wait_done(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut done = self.done.lock();
+        while !*done {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            self.done_cv.wait_for(&mut done, remaining);
+        }
     }
 
     pub fn snapshot(&self) -> Value {
@@ -232,15 +281,67 @@ pub fn start_terminal_login(
     if !known {
         return Err("unknown login provider".into());
     }
-    cancel_terminal_login(state);
+    // 同一时间只有一个登录：先让旧的临时 omp 真正关掉（进程结束、序号记账完成），再占新槽。
+    // 占槽和检查在同一把锁里，两个并发的 start 不会都通过检查。
+    let (login, rx) = loop {
+        let mut slot = state.terminal_login.lock();
+        if let Some(active) = slot.as_ref().cloned() {
+            drop(slot);
+            active.finish(false, LOGIN_CANCELLED.into());
+            active.wait_done();
+            let mut slot = state.terminal_login.lock();
+            if slot
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &active))
+            {
+                *slot = None;
+            }
+            continue;
+        }
+        let seq_base = SEQ_BASE.load(Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel();
+        let login = TerminalLogin::new(provider.clone(), tx, seq_base);
+        login.mark_unsettled();
+        *slot = Some(Arc::clone(&login));
+        break (login, rx);
+    };
+    let clear_slot = |state: &AppState| {
+        let mut slot = state.terminal_login.lock();
+        if slot
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &login))
+        {
+            *slot = None;
+        }
+    };
     // 第一个任务的 omp 要等启动默认（关首次引导）写完，最多 15 秒；登录进程同理。
     crate::features::omp_config::await_startup_defaults(Duration::from_secs(15));
-    let ready = crate::features::omp_config::wait_omp_ready(state)?;
+    let ready = match crate::features::omp_config::wait_omp_ready(state) {
+        Ok(ready) => ready,
+        Err(error) => {
+            login.finish(false, error.clone());
+            login.mark_settled();
+            clear_slot(state);
+            return Err(error);
+        }
+    };
     let cwd = state.paths.user_data.join("login-cwd");
-    std::fs::create_dir_all(&cwd).map_err(|error| error.to_string())?;
-    let seq_base = SEQ_BASE.load(Ordering::SeqCst);
-    let (tx, rx) = mpsc::channel();
-    let login = TerminalLogin::new(provider.clone(), tx, seq_base);
+    if let Err(error) = std::fs::create_dir_all(&cwd) {
+        let message = error.to_string();
+        login.finish(false, message.clone());
+        login.mark_settled();
+        clear_slot(state);
+        return Err(message);
+    }
+    // 在启动期间被取消（或退出应用）：不起了，finish 已经把结果送进 rx。
+    if login.finished() {
+        clear_slot(state);
+        login.mark_settled();
+        return Ok(rx.recv().unwrap_or(LoginOutcome {
+            ok: false,
+            message: LOGIN_CANCELLED.into(),
+        }));
+    }
     let weak = Arc::downgrade(&login);
     let batch_weak = Arc::downgrade(&login);
     let callbacks = TspSessionCallbacks {
@@ -321,11 +422,27 @@ pub fn start_terminal_login(
         Ok(session) => session,
         Err(error) => {
             login.finish(false, error.clone());
+            login.mark_settled();
+            clear_slot(state);
             return Err(error);
         }
     };
-    *login.session.lock() = Some(Arc::clone(&session));
-    *state.terminal_login.lock() = Some(Arc::clone(&login));
+    {
+        // 和 finish 抢同一把锁：先占位 finish 会取走并关掉它；先看到 finishing 就自己关。
+        let mut slot = login.session.lock();
+        if login.finished() {
+            drop(slot);
+            session.close(Duration::from_secs(5));
+            clear_slot(state);
+            login.mark_settled();
+            return Ok(rx.recv().unwrap_or(LoginOutcome {
+                ok: false,
+                message: LOGIN_CANCELLED.into(),
+            }));
+        }
+        *slot = Some(Arc::clone(&session));
+    }
+    login.mark_settled();
     // 输入框多久还没就绪就放弃（首次运行引导没关掉时它永远不会就绪）。
     {
         let weak = Arc::downgrade(&login);
@@ -352,26 +469,51 @@ pub fn start_terminal_login(
         ok: false,
         message: LOGIN_CANCELLED.into(),
     });
-    {
-        let mut slot = state.terminal_login.lock();
-        if slot
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, &login))
-        {
-            *slot = None;
-        }
-    }
-    // 进程关掉了：序号往后让一格，下一个进程的批次必然比任何旧镜像新。
-    let last_seq = login
-        .last_seq
-        .load(Ordering::SeqCst)
-        .max(login.seq() - seq_base);
-    SEQ_BASE.store(seq_base + last_seq + 1, Ordering::SeqCst);
+    clear_slot(state);
     Ok(outcome)
 }
 
 pub fn cancel_terminal_login(state: &AppState) {
     if let Some(login) = state.terminal_login.lock().as_ref().cloned() {
         login.finish(false, LOGIN_CANCELLED.into());
+        // 和参考版一样，cancel 返回时临时 omp 已经关掉。
+        login.wait_done();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finish_waits_for_an_in_flight_spawn() {
+        let (tx, rx) = mpsc::channel();
+        let login = TerminalLogin::new("provider".into(), tx, SEQ_BASE.load(Ordering::SeqCst));
+        login.mark_unsettled();
+        login.finish(false, LOGIN_CANCELLED.into());
+        // 启动还没落定：不能报告结果（否则新的登录会拿到一个还在启动的旧进程）。
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        login.mark_settled();
+        let outcome = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!outcome.ok);
+        assert_eq!(outcome.message, LOGIN_CANCELLED);
+        login.wait_done();
+    }
+
+    #[test]
+    fn finish_reports_only_once_and_accounts_the_seq() {
+        let start = SEQ_BASE.load(Ordering::SeqCst);
+        let (tx, rx) = mpsc::channel();
+        let login = TerminalLogin::new("provider".into(), tx, start);
+        login.mark_unsettled();
+        login.mark_settled();
+        login.finish(false, LOGIN_CANCELLED.into());
+        login.finish(true, String::new());
+        let outcome = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!outcome.ok);
+        // 第二次 finish 不再发结果。
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        login.wait_done();
+        assert!(SEQ_BASE.load(Ordering::SeqCst) >= start + 1);
     }
 }

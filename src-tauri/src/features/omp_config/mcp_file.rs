@@ -403,7 +403,8 @@ fn load(file: &Path, name: &str) -> Result<(Document, J), &'static str> {
     let raw = match std::fs::read_to_string(file) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err("not-found"),
-        Err(_) => return Err("not-found"),
+        // 权限、损坏的 UTF-8、I/O 错误都不是"文件不存在"：给一个稳定的独立错误码，别让调用方当成缺文件。
+        Err(_) => return Err("read-failed"),
     };
     let doc = parse_document(&raw).ok_or("bad-json")?;
     if reorders_keys(&doc.root) {
@@ -830,6 +831,38 @@ mod tests {
         assert!(written.starts_with('\u{feff}'));
         assert!(written.contains("\r\n"));
         assert!(!written.contains("\"args\""));
+    }
+
+    #[test]
+    fn distinguishes_missing_from_unreadable() {
+        let missing =
+            std::env::temp_dir().join(format!("omp-mcp-missing-{}", uuid::Uuid::new_v4()));
+        assert_eq!(
+            read_mcp_server(&missing, "a", "user")["code"],
+            json!("not-found")
+        );
+        // 无效 UTF-8：文件存在但读不出来，不能当成 not-found。
+        let file = std::env::temp_dir().join(format!("omp-mcp-bytes-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&file, [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(
+            read_mcp_server(&file, "a", "user")["code"],
+            json!("read-failed")
+        );
+        let input = McpEditInput {
+            name: "a".into(),
+            scope: "user".into(),
+            transport: "stdio".into(),
+            command: "x".into(),
+            args: Vec::new(),
+            url: String::new(),
+            token: McpTokenInput::Keep,
+        };
+        assert_eq!(
+            save_mcp_server(&file, &input).unwrap()["code"],
+            json!("read-failed")
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), vec![0xff, 0xfe, 0x00]);
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

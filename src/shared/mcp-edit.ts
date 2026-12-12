@@ -40,6 +40,8 @@ export interface McpEditInput {
 export type McpEditErrorCode =
   /** 文件不存在，或里面没有这个服务器。 */
   | "not-found"
+  /** 文件存在但读不了（权限、I/O、非 UTF-8）：不写。 */
+  | "read-failed"
   /** 文件不是合法 JSON（或顶层不是对象）：不写。 */
   | "bad-json"
   /** 这一项的形状表单管不了（命令不是字符串、参数含换行等）：只能在文件里改。 */
