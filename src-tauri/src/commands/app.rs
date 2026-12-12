@@ -629,7 +629,11 @@ pub fn edit_field(app: &AppHandle, command: &Value) -> Result<Value, String> {
     };
     #[cfg(windows)]
     {
-        let _ = app;
+        // SendInput 发给前台窗口；菜单回调里先把主窗口拉到前台，避免命令落到别的应用上。
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_focus();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
         send_edit_chord(vk)?;
     }
     #[cfg(not(windows))]
