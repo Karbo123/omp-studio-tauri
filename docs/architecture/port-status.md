@@ -71,7 +71,7 @@
 - `/tree`：`layout == "tree"` 识别、`all` + `filter` 回退、`Summarize branch?`（选 `0`）、失败必发 Esc、1500ms settle、`atFileLeaf` 跳过非消息条目。
 - leafOverride：runner 记录、pool 按 pathKey 暴露，会话树 / 压缩前历史 / 聊天图 / fork 全部读取。
 - git：Windows `cmd.exe /d /s /c` 双层引号；setup 输出改保留尾部；repo hash 用 SHA-1；未跟踪路径越界校验；PR URL 只剥 authority 的 `@`、拒绝 `owner//repo`、大小写不敏感 `.git/`。
-- workflows：project key 改词法 `path.resolve`（去掉 `\\?\`）、runView 的 history / duration / 未知状态 / token 回退 / 图去重、半写 JSON 保留上次快照、runner 每秒轮询 run 记录（不依赖 TSP 帧）、`restartable` 排除运行中的 workflow / btw、在跑的 workflow 计入任务标签 / 侧栏状态点 / 托盘 / 任务栏进度的“运行中”、设置单复数同步、Web 控制台支持 `~/.pi` 和归档任务；2026-12-12 审计后补：构造时立即首查、start / exit 不再清空 workflows、stopped / error 不再被磁盘上的 running 记录拉回“运行中”、`restartable` 补进程检查、触发设置的 minActionSignals / 非字符串 model / UTF-16 长度、macOS 控制台改用 `kill(0)` 判活、删掉两条不可达兜底。
+- workflows：project key 改词法 `path.resolve`（去掉 `\\?\`）、runView 的 history / duration / 未知状态 / token 回退 / 图去重、半写 JSON 保留上次快照、runner 每秒轮询 run 记录（不依赖 TSP 帧）、`restartable` 排除运行中的 workflow / btw、在跑的 workflow 计入任务标签 / 侧栏状态点 / 托盘 / 任务栏进度的“运行中”、设置单复数同步、Web 控制台支持 `~/.pi` 和归档任务；2026-12-12 审计后补：构造时立即首查、start / exit 不再清空 workflows、stopped / error 不再被磁盘上的 running 记录拉回“运行中”、`restartable` 补进程检查、触发设置的 minActionSignals / 非字符串 model / UTF-16 长度、macOS 控制台改用 `kill(0)` 判活、删掉两条不可达兜底、Web 控制台在 pid 判活后再探 150ms 回环端口（PID 复用 / 服务已关时不显示旧地址）。
 - 服务 / 登录：protocol v2 + rpc_chunk、普通 `success:false` 不杀进程、按目录小连接池、`serviceHasNoModel`、占槽防并发、真实超时杀进程。
 - 启动默认值闸门：omp 就绪后写一次，TSP 起进程前最多等 15s；空 / 纯注释 `config.yml` 不算显式设置；`goal.continuationModes` 追加 `"rpc"`；写完发 `ompConfigChanged`。
 - 代理：只给 omp_manager / fetch_models / updater，不再注入 omp 子进程。

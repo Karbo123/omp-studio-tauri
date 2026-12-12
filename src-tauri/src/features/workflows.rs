@@ -1,6 +1,7 @@
 // omp-dynamic-workflows 的面板入口、Web 控制台和触发设置。
 // 只读插件的登记文件；设置与插件共用 ~/.omp/workflows/settings.json 和项目覆盖文件。
 use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -257,6 +258,32 @@ fn process_alive(pid: i64) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+/// Web 控制台是 omp 插件在任务进程里起的临时 HTTP 服务；任务退出后端口就关了，
+/// Windows 又会复用 PID，只判断 pid 会把旧地址当成活的。回环地址再探一次端口。
+fn console_reachable(url: &url::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .map(|address| address.is_loopback())
+            .unwrap_or(false);
+    if !loopback {
+        return true;
+    }
+    let Some(port) = url.port_or_known_default() else {
+        return false;
+    };
+    let Ok(addresses) = (host, port).to_socket_addrs() else {
+        return false;
+    };
+    addresses.into_iter().any(|address| {
+        TcpStream::connect_timeout(&address, Duration::from_millis(150)).is_ok()
+    })
+}
+
 fn web_console(state: &AppState, task: &Value) -> Result<Value, String> {
     let id = task_id(task)?;
     let Some(file) = pool(state)?.session_file_of(&id)? else {
@@ -296,6 +323,9 @@ fn web_console(state: &AppState, task: &Value) -> Result<Value, String> {
             Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => parsed,
             _ => continue,
         };
+        if !console_reachable(&parsed) {
+            continue;
+        }
         return Ok(json!(parsed.to_string()));
     }
     Ok(Value::Null)
@@ -645,6 +675,22 @@ pub fn task_running_for_shell(task: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn console_probe_requires_a_listening_loopback_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = url::Url::parse(&format!("http://127.0.0.1:{port}/?token=x")).unwrap();
+        assert!(console_reachable(&url));
+        drop(listener);
+        assert!(!console_reachable(&url));
+    }
+
+    #[test]
+    fn console_probe_leaves_non_loopback_urls_alone() {
+        let url = url::Url::parse("https://example.com/").unwrap();
+        assert!(console_reachable(&url));
+    }
 
     #[test]
     fn running_workflow_counts_as_task_running() {
