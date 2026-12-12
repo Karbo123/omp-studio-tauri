@@ -40,7 +40,7 @@ fn parse_string(value: &Value, name: &str, max_chars: usize) -> Result<String, S
     let text = value
         .as_str()
         .ok_or_else(|| format!("{name} 必须是字符串"))?;
-    if text.chars().count() > max_chars {
+    if crate::commands::arg::utf16_len(text) > max_chars {
         return Err(format!("{name} 超过 {max_chars} 个字符"));
     }
     if text.is_empty() {
@@ -78,7 +78,7 @@ fn parse_label(value: &Value) -> Result<Option<String>, String> {
     match value {
         Value::Null => Ok(None),
         Value::String(text) => {
-            if text.chars().count() > 200 {
+            if crate::commands::arg::utf16_len(text) > 200 {
                 return Err("label 超过 200 个字符".to_string());
             }
             let text = text.trim();
@@ -643,7 +643,10 @@ fn get_tsp_subagent_record(
     name: &Value,
 ) -> Result<Value, String> {
     let task_id = parse_string(task_id, "taskId", 200)?;
-    let name = parse_string(name, "name", 200)?;
+    let name = parse_string(name, "name", 128)?;
+    if !crate::tsp::subagent_revival::is_agent_name(&name) {
+        return Err("name 不是合法的子代理名".into());
+    }
     let files = pool(state)?.runner(&task_id)?.candidate_session_files();
     Ok(subagent::record(&files, &name))
 }

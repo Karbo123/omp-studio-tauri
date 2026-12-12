@@ -80,7 +80,7 @@ pub fn scan_revival(state: RevivalState, lines: &str) -> RevivalState {
 
 // ───── 子代理记录文件路径（subagent-file.ts 的 subagentPaths） ─────
 
-fn is_agent_name(name: &str) -> bool {
+pub(crate) fn is_agent_name(name: &str) -> bool {
     let bytes = name.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 128

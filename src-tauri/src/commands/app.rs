@@ -280,6 +280,35 @@ pub fn set_prompt_enhance_settings(
     value: &Value,
 ) -> Result<Value, String> {
     let patch = value.as_object().ok_or("promptEnhance 必须是对象")?;
+    // 参考版 parseSettingsPatch：给的字段逐个校验形状与上限（不是截断），错误原文抛给界面。
+    if let Some(style) = patch.get("style") {
+        let style = style
+            .as_str()
+            .ok_or_else(|| "promptEnhance.style 必须是字符串".to_string())?;
+        if !PROMPT_ENHANCE_STYLES.contains(&style) {
+            return Err(format!(
+                "promptEnhance.style 必须是 {} 之一",
+                PROMPT_ENHANCE_STYLES.join(" | ")
+            ));
+        }
+    }
+    if let Some(text) = patch.get("customInstruction") {
+        let text = text
+            .as_str()
+            .ok_or_else(|| "promptEnhance.customInstruction 必须是字符串".to_string())?;
+        if crate::commands::arg::utf16_len(text) > PROMPT_ENHANCE_CUSTOM_MAX_CHARS {
+            return Err(format!(
+                "promptEnhance.customInstruction 超过 {PROMPT_ENHANCE_CUSTOM_MAX_CHARS} 个字符"
+            ));
+        }
+    }
+    for field in ["includeHistory", "includeGit"] {
+        if let Some(value) = patch.get(field) {
+            if !value.is_boolean() {
+                return Err(format!("promptEnhance.{field} 必须是布尔值"));
+            }
+        }
+    }
     update_settings(app, state, |settings| {
         let target = &mut settings.prompt_enhance;
         if let Some(style) = patch.get("style").and_then(Value::as_str) {
@@ -288,8 +317,7 @@ pub fn set_prompt_enhance_settings(
             }
         }
         if let Some(text) = patch.get("customInstruction").and_then(Value::as_str) {
-            target.custom_instruction =
-                text.chars().take(PROMPT_ENHANCE_CUSTOM_MAX_CHARS).collect();
+            target.custom_instruction = text.to_string();
         }
         if let Some(on) = patch.get("includeHistory").and_then(Value::as_bool) {
             target.include_history = on;
@@ -346,7 +374,7 @@ pub fn set_shell_state(state: &AppState, value: &Value) -> Result<Value, String>
         let mut order = Vec::new();
         for (index, item) in list.iter().enumerate() {
             let key = arg::string(item, &format!("folderOrder[{index}]"))?;
-            if key.is_empty() || key.len() > 4096 {
+            if key.is_empty() || arg::utf16_len(&key) > 4096 {
                 return Err("folderOrder 里有空项或过长项".into());
             }
             if order.contains(&key) {

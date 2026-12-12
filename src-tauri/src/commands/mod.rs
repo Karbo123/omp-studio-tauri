@@ -71,7 +71,7 @@ fn validate_tsp_event(event: &Value) -> Result<(), String> {
         if sf.is_empty() {
             return Err("event.sf 不能为空".into());
         }
-        if sf.chars().count() > 200 {
+        if arg::utf16_len(sf) > 200 {
             return Err("event.sf 超过 200 个字符".into());
         }
     }
@@ -95,7 +95,7 @@ fn validate_create_task_input(input: &Value) -> Result<(), String> {
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| "model.provider 不能为空".to_string())?;
-        if provider.chars().count() > 200 {
+        if arg::utf16_len(provider) > 200 {
             return Err("model.provider 超过 200 个字符".into());
         }
         let model_id = model
@@ -103,7 +103,7 @@ fn validate_create_task_input(input: &Value) -> Result<(), String> {
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| "model.modelId 不能为空".to_string())?;
-        if model_id.chars().count() > 500 {
+        if arg::utf16_len(model_id) > 500 {
             return Err("model.modelId 超过 500 个字符".into());
         }
     }
@@ -392,7 +392,7 @@ pub fn dispatch(
             if title.is_empty() {
                 return Err("title 不能为空".into());
             }
-            if title.chars().count() > 200 {
+            if arg::utf16_len(&title) > 200 {
                 return Err("title 超过 200 个字符".into());
             }
             pool(state)?.rename_task(&task_id, &title)?;
@@ -519,7 +519,7 @@ pub fn dispatch(
             if data.is_empty() {
                 return Err("data 不能为空".into());
             }
-            if data.chars().count() > 1_000_000 {
+            if arg::utf16_len(&data) > 1_000_000 {
                 return Err("data 超过 1000000 个字符".into());
             }
             if task_id == crate::terminal_login::LOGIN_TASK_ID {
@@ -579,29 +579,35 @@ pub fn dispatch(
         }
         "focusTspSubagent" => {
             let task_id = arg::task_id(&at(args, 0))?;
-            let name = arg::string(&at(args, 1), "name")?;
+            let name = arg::agent_name(&at(args, 1))?;
             pool(state)?.focus_subagent(&task_id, &name)?;
             Ok(Value::Null)
         }
         "steerTspSubagent" => {
             let task_id = arg::task_id(&at(args, 0))?;
-            let name = arg::string(&at(args, 1), "name")?;
+            let name = arg::agent_name(&at(args, 1))?;
             let text = arg::string(&at(args, 2), "text")?;
-            if text.chars().count() > 20_000 {
-                return Err("text is too long".into());
+            if text.is_empty() {
+                return Err("text 不能为空".into());
+            }
+            if arg::utf16_len(&text) > 20_000 {
+                return Err("text 超过 20000 个字符".into());
+            }
+            if text.trim().is_empty() {
+                return Err("text 不能为空".into());
             }
             pool(state)?.steer_subagent(&task_id, &name, &text)?;
             Ok(Value::Null)
         }
         "killTspSubagent" => {
             let task_id = arg::task_id(&at(args, 0))?;
-            let name = arg::string(&at(args, 1), "name")?;
+            let name = arg::agent_name(&at(args, 1))?;
             pool(state)?.kill_subagent(&task_id, &name)?;
             Ok(Value::Null)
         }
         "reviveTspSubagent" => {
             let task_id = arg::task_id(&at(args, 0))?;
-            let name = arg::string(&at(args, 1), "name")?;
+            let name = arg::agent_name(&at(args, 1))?;
             pool(state)?.revive_subagent(&task_id, &name)?;
             Ok(Value::Null)
         }
@@ -720,7 +726,7 @@ pub fn dispatch(
         )),
         "setTavilyBackupKeys" => {
             let keys = arg::string(&at(args, 0), "keys")?;
-            if keys.chars().count() > 4096 {
+            if arg::utf16_len(&keys) > 4096 {
                 return Err("keys 超过 4096 个字符".into());
             }
             Ok(json!(crate::features::tavily::set_backup_keys(
@@ -876,14 +882,14 @@ fn save_api_key(state: &AppState, provider_id: &Value, key: &Value) -> Result<Va
     if provider.is_empty() {
         return Err("providerId 不能为空".into());
     }
-    if provider.chars().count() > 200 {
+    if arg::utf16_len(&provider) > 200 {
         return Err("providerId 超过 200 个字符".into());
     }
     let key = arg::string(key, "key")?;
     if key.is_empty() {
         return Err("key 不能为空".into());
     }
-    if key.chars().count() > 4096 {
+    if arg::utf16_len(&key) > 4096 {
         return Err("key 超过 4096 个字符".into());
     }
     crate::features::omp_config::env_file::save_api_key(state, &provider, &key)?;

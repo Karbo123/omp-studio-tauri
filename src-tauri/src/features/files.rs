@@ -64,7 +64,7 @@ fn string_arg(value: &Value, field: &str, max: usize) -> Result<String, String> 
     let text = value
         .as_str()
         .ok_or_else(|| format!("{field} must be a string"))?;
-    if text.len() > max {
+    if crate::commands::arg::utf16_len(text) > max {
         return Err(format!("{field} is too long"));
     }
     if text.contains('\0') {
