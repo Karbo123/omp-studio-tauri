@@ -155,4 +155,6 @@
 - 真实 omp 冒烟（DeepSeek V4.1 Flash，短文本，隔离 `STUDIO_USER_DATA`，omp 19.4.8 用户安装）：上一轮已验证普通问答 / `followUp`（`/queue`）/ 图片发送 / stop 取回排队并恢复 / 提示词增强 `promptEnhanceStream` / `/tree` 回溯 / 浏览器面板导航与隐藏重建 / 任务经 omp `/delete` 删除并移除会话文件；本轮验证 before-user / after-answer 裁剪分叉（新文件只含 `root → 分叉点` 父链、标题槽 255B、分叉头字段、原文件前缀不变）、`--resume` 后继续对话、原会话就地回溯。
 - 视觉检查：开发窗口 + WebView2 CDP 截图；文件树、预览、终端、模型胶囊、窗口三键都实际操作过。
 - 2026-12-12 待办浮层（真实 Tauri release + 隔离 `STUDIO_USER_DATA` + WebView2 CDP）：32 项待办，减少动效下修复前 `data-phase="enter"` 永久保留、`.reveal-inner` 裁剪到 36px（`--fit-room` 正常 582px）；`Reveal` 在减少动效时不进入 phase、`presence` 0ms 兜底后，浮层 380×480.7、32 项全在、中心命中 `.todo-item`。任务与临时会话已删，应用已关。
-- 2026-12-12 PNG/SVG 预览（真实 WebView2，隔离实例，无任务）：`readPreviewFile` 返回 PNG `kind=image`，`studio-preview.localhost` 位图在页面里 `naturalWidth×Height = 1×1` 解码成功；SVG 以 `data:image/svg+xml` 解码为 40×20。登录终端取图、隐藏重开末帧和按行 git UI 点击仍未验。
+- 2026-12-12 PNG/SVG 预览（真实 WebView2，隔离实例，无任务）：`readPreviewFile` 返回 PNG `kind=image`，`studio-preview.localhost` 位图在页面里 `naturalWidth×Height = 1×1` 解码成功；SVG 以 `data:image/svg+xml` 解码为 40×20。
+- 2026-12-12 行级 git（真实 WebView2，临时仓库）：`Ctrl+Shift+D` 打开评审，`lines.txt` 的 `-two/+AAA` 两行点选后 `lines-stage`，`git diff --cached` 只有 `-two/+AAA`，未暂存只剩 `-three/+BBB`；评审分组同步变成 staged 1 / unstaged 1。
+- 2026-12-12 隐藏重开末帧（真实 Tauri release）：发送 1–50 + DONE 的流式提示后立即点关闭隐藏窗口；任务在后台完成，隐藏期间正文未渲染；用第二实例触发 `show_main` 恢复后，完整答案（含 DONE）出现，`lastTurn.status=completed`。任务/临时会话已删，应用已关。登录终端取图仍未验。

@@ -190,6 +190,6 @@
 - 真机：历史/归档行点击后使用恢复返回的任务 ID 的完整菜单；恢复失败可重试、重复点击、原选中任务与 worktree 不变。
   - **已验收**（2026-12-12，真实 WebView2 DOM 点击）：归档后点会话行 ⋯ 触发 `resumeSession`（复用归档记录的任务 id、未产生第二条）并弹出 15 项完整菜单；再次点击仍是 1 条任务。恢复失败的 toast / 重试未模拟（不给真实会话制造损坏）。
   - 已用 CDP 直接调 IPC 验证恢复合同（同一任务 id、项目 / 创建时间 / 会话文件不变、只有一条记录、两次恢复一致）。
-- 真实 WebView2：PNG/SVG 预览**已验收**（2026-12-12，隔离 release：PNG 经 `studio-preview.localhost` 解码 1×1、SVG data URL 解码 40×20）；登录终端取图、隐藏后重开不丢末帧、按行 git UI 点击仍未验。
+- 真实 WebView2：PNG/SVG 预览**已验收**（2026-12-12，隔离 release：PNG 经 `studio-preview.localhost` 解码 1×1、SVG data URL 解码 40×20）；按行 git UI **已验收**（真实临时仓库，选中 `-two/+AAA` 后 `git diff --cached` 只有这两行）；隐藏后重开末帧**已验收**（流式答案在隐藏期间不渲染，第二实例 `show_main` 后完整出现）。登录终端取图仍未验。
 - 真实 omp：隔离 `STUDIO_USER_DATA` 发一条 `local/deepseek-v4.1-flash` 短 prompt，看到事件流完成（`/btw` 单独报告）。—— 已完成一轮（见 `port-status.md`「本轮实测」）。
 - IPC 校验首轮对表已完成（见上）；剩余：UTF-16 / bytes 边界与未逐一列出的命令。按行 git 已由真实临时仓库测试覆盖；OAuth / 自动更新安装 / macOS / Linux / 通知激活按实测条件记录。
