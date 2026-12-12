@@ -508,14 +508,19 @@ fn handle_ui(
             let Some(url) = frame.get("url").and_then(Value::as_str) else {
                 return;
             };
+            // 参考版 parseExternalUrl：≤8192 个 UTF-16 码元、只放行 http/https，并用解析后的规范写法打开、推给界面。
+            if crate::commands::arg::utf16_len(url) > 8192 {
+                return;
+            }
             let Ok(parsed) = url::Url::parse(url) else {
                 return;
             };
             if !matches!(parsed.scheme(), "http" | "https") {
                 return;
             }
-            let _ = open::that(url);
-            let mut payload = json!({ "type": "open_url", "url": url });
+            let normalized = parsed.to_string();
+            let _ = open::that(&normalized);
+            let mut payload = json!({ "type": "open_url", "url": normalized });
             if let Some(launch) = frame.get("launchUrl").and_then(Value::as_str) {
                 payload["launchUrl"] = json!(launch);
             }
@@ -556,12 +561,14 @@ fn handle_ui(
         }
         "cancel" => {
             if let Some(target) = frame.get("targetId").and_then(Value::as_str) {
-                pending.lock().remove(target);
-                events::emit(
-                    app,
-                    "login",
-                    json!({ "type": "input_closed", "inputId": target }),
-                );
+                // 参考版只在 pending 集合里确有这个 input 时才推 input_closed（过期的 cancel 不打扰界面）。
+                if pending.lock().remove(target) {
+                    events::emit(
+                        app,
+                        "login",
+                        json!({ "type": "input_closed", "inputId": target }),
+                    );
+                }
             }
         }
         // 登录窗用不到的交互：立刻回 cancelled，免得 omp 一直等。
