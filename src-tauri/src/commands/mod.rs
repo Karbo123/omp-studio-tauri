@@ -830,16 +830,7 @@ pub fn dispatch(
             state.service.list_slash_commands(state, cwd.as_deref())
         }
 
-        "listTerminalShells" => Ok(serde_json::json!([])),
-        "getLastCommit" => Ok(Value::Null),
-        "getDraftGit" => Ok(Value::Null),
-        "getWorktreeSetupScript" => Ok(Value::Null),
-        "getTaskWorktree" => Ok(Value::Null),
-        "getGitChangeStats" => Ok(serde_json::json!([])),
-        "listDirectory" => Ok(serde_json::json!({ "entries": [], "truncated": false })),
-        "listProjectFiles" => Ok(serde_json::json!([])),
-
-        // ── 其余命令在对应功能移植时接入 ──
+        // 每个契约命令都由上面的功能分发器或本 match 处理；没有返回假数据的兜底。
         other => Err(format!("unknown command: {other}")),
     }
 }
