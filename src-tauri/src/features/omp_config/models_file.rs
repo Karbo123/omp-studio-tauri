@@ -1,8 +1,9 @@
 // 自定义模型：直接读写 omp 的 `models.yml`（仓库所有者同意的例外，见 docs/architecture/omp-boundaries.md）。
 // 规则：语义上只改 `providers.<id>` 这一层；文件在 agent 目录里，models.yml 优先于 models.yaml；只有 models.json 时不写；
 // 原子写、写前留 `.bak`、同进程内串行；key 只进不出；环境变量形式的 key 顺带写 agent 目录的 `.env`。
-// 注意：可用的 YAML 依赖（serde_yaml）没有文档 / 注释 API，写回时按 YAML 重新序列化：键、顺序、未知字段保留，
-// 但注释和原有缩进 / 引号写法会丢失（models-file.ts 用 yaml 的 Document API 保留这些）。
+// 注意：serde_yaml 没有文档 / 注释 API。写回时优先只替换发生变化的 provider 块，文件其余部分的注释、
+// 空行和顺序保留；拼出的文本必须解析回与新文档相同的值才采用，否则整体序列化回退。
+// 被编辑 provider 块内部的注释仍会丢（models-file.ts 用 yaml Document API 连这些也保留）。
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -838,11 +839,193 @@ fn apply_model_overrides(
 }
 
 fn render(doc: &Yaml, original: &str) -> String {
+    if let Some(text) = splice_provider(doc, original) {
+        return text;
+    }
     let mut out = serde_yaml::to_string(doc).unwrap_or_default();
     if original.contains("\r\n") {
         out = out.replace('\n', "\r\n");
     }
     out
+}
+
+/// 只替换发生变化的 provider 块，保留文件其余部分的注释、空行和原始顺序。
+/// 拼出来的文本必须能用 serde_yaml 解析回与 `doc` 相同的值，否则回退整体序列化。
+fn splice_provider(doc: &Yaml, original: &str) -> Option<String> {
+    if original.trim().is_empty() {
+        return None;
+    }
+    let before: Yaml = serde_yaml::from_str(original).ok()?;
+    if before == *doc {
+        return Some(original.to_string());
+    }
+    let before_providers = providers_of(&before)?;
+    let after_providers = providers_of(doc)?;
+    let mut ids: Vec<String> = before_providers
+        .keys()
+        .chain(after_providers.keys())
+        .filter_map(|key| key.as_str().map(str::to_string))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    let mut changed: Option<(String, Option<Yaml>)> = None;
+    for id in ids {
+        let old = before_providers.get(id.as_str());
+        let new = after_providers.get(id.as_str());
+        if old != new {
+            if changed.is_some() {
+                return None;
+            }
+            changed = Some((id, new.cloned()));
+        }
+    }
+    let (id, value) = changed?;
+    let text = patch_provider_text(original, &id, value.as_ref())?;
+    let parsed: Yaml = serde_yaml::from_str(&text).ok()?;
+    (parsed == *doc).then_some(text)
+}
+
+fn providers_of(doc: &Yaml) -> Option<&Mapping> {
+    doc.as_mapping()?.get("providers")?.as_mapping()
+}
+
+fn strip_eol(line: &str) -> &str {
+    line.trim_end_matches(['\r', '\n'])
+}
+
+fn leading_spaces(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+/// `  id:` / `  "id":` / `  'id':` 的键；不解析值。
+fn yaml_key(line: &str) -> Option<&str> {
+    let text = line.trim_start();
+    let end = text.find(':')?;
+    let key = text[..end].trim();
+    let key = key.trim_matches(['"', '\'']);
+    (!key.is_empty()).then_some(key)
+}
+
+fn serialized_provider(id: &str, value: &Yaml, indent: usize) -> Option<String> {
+    let map = value.as_mapping()?;
+    if map.is_empty() {
+        return None;
+    }
+    let mut out = format!("{}{}:\n", " ".repeat(indent), id);
+    for line in serde_yaml::to_string(value).ok()?.lines() {
+        out.push_str(&" ".repeat(indent + 2));
+        out.push_str(line);
+        out.push('\n');
+    }
+    Some(out)
+}
+
+/// 在原文里替换 / 删除 / 插入一个 provider 块；只按行级缩进找块，流式写法或异常结构返回 None。
+fn patch_provider_text(original: &str, id: &str, value: Option<&Yaml>) -> Option<String> {
+    let lines: Vec<&str> = original.split_inclusive('\n').collect();
+    let providers_line = lines
+        .iter()
+        .position(|line| strip_eol(line) == "providers:")?;
+    let newline = if original.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+
+    let mut indent = None;
+    for line in lines.iter().skip(providers_line + 1) {
+        let body = strip_eol(line);
+        if body.trim().is_empty() {
+            continue;
+        }
+        let spaces = leading_spaces(body);
+        if spaces == 0 {
+            break;
+        }
+        if body.trim_start().starts_with('#') {
+            continue;
+        }
+        indent = Some(spaces);
+        break;
+    }
+    let indent = indent.unwrap_or(2);
+
+    let mut start = None;
+    for (index, line) in lines.iter().enumerate().skip(providers_line + 1) {
+        let body = strip_eol(line);
+        if body.trim().is_empty() {
+            continue;
+        }
+        let spaces = leading_spaces(body);
+        if spaces == 0 {
+            break;
+        }
+        if spaces == indent && yaml_key(body) == Some(id) {
+            start = Some(index);
+            break;
+        }
+    }
+
+    let block_end = |start: usize| -> usize {
+        let mut last = start;
+        for (index, line) in lines.iter().enumerate().skip(start + 1) {
+            let body = strip_eol(line);
+            if body.trim().is_empty() {
+                continue;
+            }
+            if leading_spaces(body) <= indent {
+                break;
+            }
+            if !body.trim_start().starts_with('#') {
+                last = index;
+            }
+        }
+        last + 1
+    };
+
+    match (start, value) {
+        (Some(start), Some(value)) => {
+            let end = block_end(start);
+            let block = serialized_provider(id, value, indent)?.replace('\n', newline);
+            Some(format!(
+                "{}{}{}",
+                lines[..start].concat(),
+                block,
+                lines[end..].concat()
+            ))
+        }
+        (Some(start), None) => {
+            let end = block_end(start);
+            Some(format!(
+                "{}{}",
+                lines[..start].concat(),
+                lines[end..].concat()
+            ))
+        }
+        (None, Some(value)) => {
+            let mut insert_at = lines.len();
+            for (index, line) in lines.iter().enumerate().skip(providers_line + 1) {
+                let body = strip_eol(line);
+                if body.trim().is_empty() {
+                    continue;
+                }
+                if leading_spaces(body) == 0 {
+                    insert_at = index;
+                    break;
+                }
+            }
+            let block = serialized_provider(id, value, indent)?.replace('\n', newline);
+            let separator = if insert_at < lines.len() { newline } else { "" };
+            Some(format!(
+                "{}{}{}{}",
+                lines[..insert_at].concat(),
+                block,
+                separator,
+                lines[insert_at..].concat()
+            ))
+        }
+        (None, None) => None,
+    }
 }
 
 fn parse_document(text: Option<&str>) -> Result<Yaml, &'static str> {
@@ -1810,5 +1993,78 @@ providers:
         assert_eq!(second["ok"], json!(true));
         assert!(dir.join("models.yml.bak").is_file());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_comments_outside_the_edited_provider() {
+        let original = "# top\nproviders:\n  a:\n    baseUrl: https://a/v1 # a\n  # keep\n  b:\n    baseUrl: https://b/v1\n# tail\n";
+        let text = remove_provider(Some(original), "a").expect("remove");
+        assert!(text.contains("# top"));
+        assert!(text.contains("# keep"));
+        assert!(text.contains("# tail"));
+        assert!(text.contains("b:"));
+        assert!(!text.contains("https://a/v1"));
+        let parsed: Yaml = serde_yaml::from_str(&text).unwrap();
+        let providers = parsed["providers"].as_mapping().unwrap();
+        assert!(providers.contains_key(&Yaml::String("b".into())));
+        assert!(!providers.contains_key(&Yaml::String("a".into())));
+    }
+
+    #[test]
+    fn keeps_comments_when_editing_a_provider() {
+        let original = "# file\nproviders:\n  # mine\n  mine:\n    baseUrl: https://a/v1\n  other:\n    baseUrl: https://b/v1\n# end\n";
+        let mut input = provider_input("mine");
+        input.base_url = "https://a/v2".into();
+        let text = apply_provider(Some(original), &input, "edit").expect("edit");
+        assert!(text.contains("# file"));
+        assert!(text.contains("# mine"));
+        assert!(text.contains("# end"));
+        assert!(text.contains("https://a/v2"));
+        assert!(text.contains("other:"));
+        let parsed: Yaml = serde_yaml::from_str(&text).unwrap();
+        assert_eq!(
+            parsed["providers"]["mine"]["baseUrl"].as_str(),
+            Some("https://a/v2")
+        );
+        assert!(parsed["providers"]
+            .as_mapping()
+            .unwrap()
+            .contains_key(&Yaml::String("other".into())));
+    }
+
+    #[test]
+    fn keeps_comments_when_adding_a_provider() {
+        let original = "# head\nproviders:\n  a:\n    baseUrl: https://a/v1\n\n# section\nmodelRoles:\n  default: a\n";
+        let text = apply_provider(Some(original), &provider_input("b"), "add").expect("add");
+        assert!(text.contains("# head"));
+        assert!(text.contains("# section"));
+        assert!(text.contains("b:"));
+        let parsed: Yaml = serde_yaml::from_str(&text).unwrap();
+        assert!(parsed["providers"]
+            .as_mapping()
+            .unwrap()
+            .contains_key(&Yaml::String("b".into())));
+        assert_eq!(parsed["modelRoles"]["default"].as_str(), Some("a"));
+    }
+
+    #[test]
+    fn preserves_crlf_when_splicing() {
+        let original = "providers:\r\n  a:\r\n    baseUrl: https://a/v1\r\n  b:\r\n    baseUrl: https://b/v1\r\n";
+        let text = remove_provider(Some(original), "a").expect("remove");
+        assert!(text.contains("\r\n  b:"));
+        assert!(!text.contains("https://a/v1"));
+        let parsed: Yaml = serde_yaml::from_str(&text).unwrap();
+        assert!(parsed["providers"]
+            .as_mapping()
+            .unwrap()
+            .contains_key(&Yaml::String("b".into())));
+    }
+
+    #[test]
+    fn falls_back_for_flow_style_but_stays_valid() {
+        let original = "providers: {a: {baseUrl: 'https://a/v1'}}\n";
+        let text = remove_provider(Some(original), "a").expect("remove");
+        let parsed: Yaml = serde_yaml::from_str(&text).unwrap();
+        assert!(parsed["providers"].as_mapping().unwrap().is_empty());
     }
 }
