@@ -14,6 +14,10 @@ How to write it:
 
 - Dynamic Workflow is now bundled with Studio: enabling it in Settings installs and enables the plugin automatically, with no separate installation; disabling it hides the top-bar entry immediately.
 
+### Fixed
+
+- The top bar keeps the task tool icons in Settings, and the Windows caption buttons stay pinned to the right edge.
+
 ### Changed
 
 - OMP's "managed by omp-studio" wording is now "install a separate copy", making clear that it is a separate copy in Studio's own directory and does not replace the omp already installed on the system; the omp you installed remains the default.
