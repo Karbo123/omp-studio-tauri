@@ -3,7 +3,7 @@
 // 原子写、写前留 `.bak`、同进程内串行；key 只进不出；环境变量形式的 key 顺带写 agent 目录的 `.env`。
 // 注意：serde_yaml 没有文档 / 注释 API。写回时优先只替换发生变化的 provider 块，文件其余部分的注释、
 // 空行和顺序保留；拼出的文本必须解析回与新文档相同的值才采用，否则整体序列化回退。
-// 被编辑 provider 块内部的注释仍会丢（models-file.ts 用 yaml Document API 连这些也保留）。
+// 被编辑 provider 块内部的注释按缩进 / 键锚行搬回（没有 CST，但不会整块丢掉）。
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

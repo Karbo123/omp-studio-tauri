@@ -137,7 +137,7 @@ Tauri：`src-tauri/src/**`。本表按 `find`/`rg` 的实际文件清单生成�
 
 | Electron 文件 | Rust 模块 | 状态 | 备注 |
 |---|---|---|---|
-| `proxy.ts` | `features/omp_manager.rs`、`omp_config/fetch_models.rs`、`features/update.rs` | partial | 只给管理器 / 模型目录 / 更新器；无统一网络层 |
+| `proxy.ts` | `system_proxy.rs`、`features/omp_manager.rs`、`omp_config/fetch_models.rs`、`features/update.rs` | ported | 显式 / 系统 / PAC 按目标 URL 解析；各网络调用点共用 |
 
 ## omp-config/
 
@@ -375,7 +375,7 @@ Tauri：`src-tauri/src/**`。本表按 `find`/`rg` 的实际文件清单生成�
 
 | Electron 文件 | Rust 模块 | 状态 | 备注 |
 |---|---|---|---|
-| `index.ts` | `main.rs`、`lib.rs` | ported | 应用入口 / 单实例 / 初始化 |
+| `index.ts` | `main.rs`、`lib.rs`、`instance_lock.rs` | ported | 应用入口 / 按 userData 的单实例 / 初始化 |
 | `vite-raw.d.ts` | — | n/a | TypeScript 构建类型声明 |
 
 ## 本轮（fixture 回放）新增覆盖

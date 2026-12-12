@@ -1,6 +1,6 @@
 // 应用自己联网用的代理：设置里的显式代理优先；空着跟随 Windows 的系统代理（Internet Settings）。
 // 参考版把 `mode: "system"` 交给 Chromium，这里在 Rust 侧读注册表后显式传给 ureq / curl。
-// PAC（AutoConfigURL）不执行，按直连处理；macOS / Linux 暂不读系统代理。
+// AutoConfigURL（PAC）由 WinHTTP 按目标 URL 执行；macOS / Linux 暂不读系统代理。
 
 /// 显式设置优先；否则按目标 URL 解析系统代理（含 ProxyOverride 绕过）。
 pub fn resolve(explicit: Option<&str>, url: &str) -> Option<String> {

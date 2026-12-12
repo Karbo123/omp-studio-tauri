@@ -16,6 +16,9 @@ How to write it:
 
 ### Fixed
 
+- Windows system proxy now evaluates PAC (AutoConfigURL) scripts, falling back to the static proxy or direct access if the script fails.
+- Editing a custom model provider now preserves whole-line and trailing comments inside that provider block.
+- Restoring a window on mixed-DPI displays now uses the scale of the monitor containing the saved bounds instead of the primary monitor scale.
 - The input context menu now uses native Ctrl+V, so Paste carries images/files and triggers the composer attachment handling just like the keyboard shortcut; Undo, Cut, Copy, and Select All also use native shortcuts.
 - Pressing Esc in an embedded web page in an answer now leaves interactive mode and returns focus to the message.
 - The first terminal output after idle no longer waits an extra 16ms, so keystroke echo and startup output appear sooner; continuous output is still capped at 16ms.
@@ -24,6 +27,7 @@ How to write it:
 
 ### Changed
 
+- The single-instance lock is scoped by STUDIO_USER_DATA: different data roots can run together, while one data root still allows only one instance.
 - OMP's "managed by omp-studio" wording is now "install a separate copy", making clear that it is a separate copy in Studio's own directory and does not replace the omp already installed on the system; the omp you installed remains the default.
 
 ## [0.13.8] - 2026-12-12
