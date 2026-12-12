@@ -401,25 +401,29 @@ impl GateNotifierHost for PoolNotifyHost {
                     .and_then(|pool| pool.registry.lock().find_project(id))
             })
             .map(|project| project.path);
-        let listed = crate::features::omp_config::config_service::config_list(
+        let listed = match crate::features::omp_config::config_service::config_list(
             &state,
             project_path.as_deref(),
-        )
-        .ok();
+        ) {
+            Ok(listed) => listed,
+            Err(error) => {
+                log::warn!("notification settings unavailable, staying silent: {error}");
+                return false;
+            }
+        };
         let key = match kind {
             NotifyKind::Ask => "ask.notify",
             NotifyKind::Completion => "completion.notify",
             NotifyKind::Error => "error.notify",
         };
         let value = listed
-            .as_ref()
-            .and_then(|listed| listed.get(key))
+            .get(key)
             .and_then(|entry| entry.get("value"))
             .and_then(Value::as_str);
         match value {
             Some("on") => true,
             Some("off") => false,
-            // omp 18.12.6 的默认值：ask 开、completion 开、error 关。
+            // 读到配置但没有这个键：用 omp 18.12.6 的默认值（ask / completion 开，error 关）。
             _ => !matches!(kind, NotifyKind::Error),
         }
     }
@@ -468,18 +472,43 @@ impl GateNotifierHost for PoolNotifyHost {
             .unwrap_or_default()
     }
 
-    fn show(&self, title: &str, body: &str, _task_id: &str) {
+    fn show(&self, title: &str, body: &str, task_id: &str) {
+        let id = next_notification_id(task_id);
         if let Err(error) = self
             .app
             .notification()
             .builder()
             .title(title)
             .body(body)
+            .id(id)
             .show()
         {
             log::warn!("showing a system notification failed: {error}");
         }
     }
+}
+
+/// 系统通知 id -> 任务 id：点击回调（lib.rs 注册）按 id 找回任务。
+static NOTIFICATION_TASKS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<i32, String>>,
+> = std::sync::OnceLock::new();
+static NEXT_NOTIFICATION_ID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+
+fn next_notification_id(task_id: &str) -> i32 {
+    let id = NEXT_NOTIFICATION_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let map = NOTIFICATION_TASKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut map = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if map.len() >= 256 {
+        map.clear();
+    }
+    map.insert(id, task_id.to_string());
+    id
+}
+
+pub(crate) fn notification_task(id: i32) -> Option<String> {
+    let map = NOTIFICATION_TASKS.get()?;
+    let map = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.get(&id).cloned()
 }
 
 /// 启动参数里的会话：已有的会话文件用 `--resume`；旧版分叉记录还没有文件时仍用 `--fork`。

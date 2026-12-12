@@ -68,6 +68,8 @@ impl ShellStore {
     /// 只改渲染进程负责的字段；文件里的 bounds / maximized / trayNoticeShown 原样保留。
     pub fn set(&mut self, patch: ShellState) {
         self.value = patch;
+        // window-state.json 同时存窗口位置：两个模块读改写要串行。
+        let _guard = crate::window_state::file_lock().lock();
         let mut file = read_json_file(&self.file).unwrap_or_else(|| json!({}));
         if let Some(record) = file.as_object_mut() {
             record.insert(

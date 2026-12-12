@@ -452,6 +452,7 @@ pub fn window_ready(app: &AppHandle) -> Result<Value, String> {
     if !WINDOW_REVEALED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.show();
+            crate::window_state::apply_pending(&window);
             let _ = window.set_focus();
         }
     }

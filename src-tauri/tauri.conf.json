@@ -14,10 +14,10 @@
       {
         "label": "main",
         "title": "omp-studio",
-        "width": 1440,
-        "height": 900,
-        "minWidth": 960,
-        "minHeight": 640,
+        "width": 1200,
+        "height": 800,
+        "minWidth": 800,
+        "minHeight": 560,
         "center": true,
         "visible": false,
         "decorations": false,
@@ -46,7 +46,7 @@
         "https://github.com/Karbo123/omp-studio-tauri/releases/latest/download/latest.json"
       ],
       "windows": {
-        "installMode": "passive"
+        "installMode": "quiet"
       }
     }
   }

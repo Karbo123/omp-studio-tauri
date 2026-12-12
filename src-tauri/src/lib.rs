@@ -32,7 +32,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewWindowBuilder};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Listener, Manager, RunEvent, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
@@ -68,6 +68,19 @@ pub fn run() {
             app.manage(state);
             // TSP 批次推给渲染进程前先过推送门控（镜像登记、窗口藏着时压着）；池和登录会话共用这一份。
             crate::tasks::feed::init(app.handle());
+            {
+                // 通知点击（tap / 动作）聚焦窗口并切到对应任务；参考版 runtime.ts 的通知 click。
+                let action_app = app.handle().clone();
+                let _ = app.notification().on_action(move |event| {
+                    let task_id = event.notification().and_then(|notification| {
+                        crate::tasks::pool::notification_task(notification.id())
+                    });
+                    show_main(&action_app);
+                    if let Some(task_id) = task_id {
+                        crate::events::emit(&action_app, "focusTask", json!(task_id));
+                    }
+                });
+            }
 
             // tauri.conf.json 里的主窗口是 create:false：这里建，才能挂导航 / 新窗口钩子。
             let window = create_main_window(app.handle())?;
@@ -292,15 +305,8 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         None => builder,
     };
     builder
-        .on_navigation(move |url| {
-            if is_app_url(&nav_app, url) {
-                return true;
-            }
-            if is_web_url(url) {
-                open_external_url(&nav_app, url);
-            }
-            false
-        })
+        .on_navigation(move |url| is_app_url(&nav_app, url))
+        .on_permission_request(|_webview, _kind| PermissionResponse::Deny)
         .on_new_window(move |url, _features| {
             if is_web_url(&url) {
                 open_external_url(&new_window_app, &url);
@@ -318,6 +324,11 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
             }
         })
         .build()
+        .map(|window| {
+            #[cfg(windows)]
+            install_logoff_hook(app, &window);
+            window
+        })
 }
 
 /// 应用自己的页面：打包后是 tauri://localhost（Windows 也认 http://tauri.localhost），开发时认 dev server 的源。
@@ -405,6 +416,8 @@ fn task_title(task: &Value, zh: bool) -> String {
 fn create_tray(app: &mut tauri::App) -> tauri::Result<()> {
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("omp-studio")
+        // 参考版左键只打开窗口，菜单只走右键；Tauri 默认左键也会弹菜单。
+        .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "tray-open" => show_main(app),
             "tray-quit" => begin_shutdown(app),
@@ -424,8 +437,18 @@ fn create_tray(app: &mut tauri::App) -> tauri::Result<()> {
                 show_main(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon().cloned() {
-        tray = tray.icon(icon);
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))
+        .ok()
+        .or_else(|| app.default_window_icon().cloned());
+    if let Some(icon) = icon {
+        #[allow(unused_mut)]
+        let mut tray = tray.icon(icon);
+        #[cfg(target_os = "macos")]
+        {
+            tray = tray.icon_as_template(true);
+        }
+        tray.build(app)?;
+        return Ok(());
     }
     tray.build(app)?;
     Ok(())
@@ -703,6 +726,47 @@ fn mark_tray_notice_shown(user_data: &std::path::Path) {
 
 // ---------- 退出 ----------
 
+/// 系统注销 / 关机：tao 在 WM_ENDSESSION 之后直接 process::exit(0)，既不产生 ExitRequested，
+/// 也不给 Tauri 回调；在主窗口上挂子类过程，先同步跑一遍收尾再放行。
+#[cfg(windows)]
+fn install_logoff_hook(app: &AppHandle, window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+
+    unsafe extern "system" fn subclass(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        data: usize,
+    ) -> LRESULT {
+        const WM_ENDSESSION: u32 = 0x0016;
+        if msg == WM_ENDSESSION && wparam.0 != 0 {
+            // 只跑一次；收尾里会落盘设置和窗口位置。
+            let handle = &*(data as *const AppHandle);
+            if !SHUTDOWN_STARTED.swap(true, Ordering::SeqCst) {
+                if let Some(state) = handle.try_state::<AppState>() {
+                    state.shutting_down.store(true, Ordering::SeqCst);
+                }
+                run_shutdown(handle);
+            }
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    let Ok(raw) = window.hwnd() else {
+        log::warn!("cannot install the logoff hook: the window has no HWND");
+        return;
+    };
+    let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
+    // AppHandle 跟着窗口活到进程结束，指针故意不回收。
+    let data = Box::into_raw(Box::new(app.clone())) as usize;
+    if !unsafe { SetWindowSubclass(hwnd, Some(subclass), 1, data) }.as_bool() {
+        log::warn!("installing the logoff hook failed");
+    }
+}
+
 static SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_FINISHED: AtomicBool = AtomicBool::new(false);
 
@@ -723,7 +787,7 @@ fn begin_shutdown(app: &AppHandle) {
     });
 }
 
-fn run_shutdown(app: &AppHandle) {
+pub(crate) fn run_shutdown(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };

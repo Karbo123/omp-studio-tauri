@@ -39,7 +39,7 @@ function TaskTools() {
 export function TopBar(props: TopBarProps) {
   const t = useT();
   return (
-    <header className="topbar" data-testid="topbar" data-tauri-drag-region>
+    <header className="topbar" data-testid="topbar" data-tauri-drag-region="deep">
       <div className="topbar-left">
         <span className="topbar-brand" data-testid="topbar-brand" data-tauri-drag-region>
           <PixelLogo unit={2} />

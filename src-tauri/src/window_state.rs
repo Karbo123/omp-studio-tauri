@@ -131,10 +131,26 @@ pub fn apply(window: &WebviewWindow, bounds: Option<Bounds>, maximized: bool) {
         let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
         let _ = window.set_size(PhysicalSize::new(bounds.width, bounds.height));
     }
-    if maximized {
+    // maximize() 会立刻显示窗口（tao 走 ShowWindow(SW_MAXIMIZE)），首帧前不能调；
+    // 记下来，等 windowReady 真正要显示时再恢复。
+    PENDING_MAXIMIZE.store(maximized, Ordering::SeqCst);
+}
+
+/// windowReady 显示窗口后恢复上次的最大化状态。
+pub fn apply_pending(window: &WebviewWindow) {
+    if PENDING_MAXIMIZE.swap(false, Ordering::SeqCst) {
         let _ = window.maximize();
     }
 }
+
+/// window-state.json 是窗口位置和外壳状态（侧栏宽度 / 标签 / 颜色）共用的文件：
+/// 两个模块读改写前都要拿这把锁，避免后写的把先写的字段还原。
+pub(crate) fn file_lock() -> &'static Mutex<()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    &LOCK
+}
+
+static PENDING_MAXIMIZE: AtomicBool = AtomicBool::new(false);
 
 fn current_bounds(window: &WebviewWindow) -> Option<Bounds> {
     let position = window.outer_position().ok()?;
@@ -181,6 +197,7 @@ pub fn track(window: &WebviewWindow, force: bool) {
         let result = (tracker.file.clone(), *tracker.last_normal.lock());
         result
     };
+    let _guard = file_lock().lock();
     let mut value = read_json_file(&file).unwrap_or_else(|| json!({}));
     let Some(record) = value.as_object_mut() else {
         return;

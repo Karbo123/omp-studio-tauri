@@ -108,6 +108,9 @@
 | mcp | 替换登录时旧调用无条件清槽；启动不等就绪；保存不串行 | `Arc::ptr_eq` 清槽；`wait_omp_ready`；保存加锁 |
 | workflows | 空 `semanticModel` 写进 settings 是 `""`（插件按 `??` 会当非空 model id）；侧栏收起分叉的 `pinnedItem` 不认后台工作流 | 空串 / 纯空白写 `null`；`pinnedItem` 与 `dotKind` / 关闭守卫同门（`status ∉ {stopped,error}` + `hasRunningWorkflow`） |
 | 退出 | git 子进程 / 一次性命令没有 Job Object（崩溃残留）；更新安装只停任务池和服务 | git 与 `process::run` 的子进程各进 `KILL_ON_JOB_CLOSE` Job；安装前取消登录 / 续权 / 提示词增强 / 终端登录进程 |
+| 外壳 | 托盘左键同时弹菜单；顶层 http(s) 导航会开系统浏览器；托盘用 512px 应用图标；顶栏只有 logo 可拖；首帧前 maximize 显示空窗；默认 1440×900 偏离规格 | 左键只开窗（`show_menu_on_left_click(false)`）、导航只白名单、`icons/tray.png`、`data-tauri-drag-region="deep"`、maximize 推迟到 `windowReady`、1200×800 / 800×560 |
+| 外壳 | 主 WebView 无权限回调；系统注销 / 关机完全绕过退出收尾；更新安装只跑子集；通知点击不聚焦 / 不切任务；通知配置读失败默认开 | 主窗 `on_permission_request` 全 Deny；`WM_ENDSESSION` 子类先同步 `run_shutdown`；更新安装复用 `run_shutdown`（含窗口状态 / 设置 / 浏览器 / 预览）；`on_action` + 通知 id→任务映射 → `show_main` + `focusTask`；读失败静默 |
+| files | `window-state.json` 的窗口位置与外壳状态由两个模块各自读改写，后写覆盖先写 | 共用 `window_state::file_lock` |
 | cache | 模型目录 / 默认模型只写不读，冷启动仍起服务 + `omp models`；`approvalMode` 存成 `{mode,source}` 且记项目值 | 补 `catalogStamp`（studio/omp 版本 + provider key 摘要 + config/models/.env mtime）、`freshModels`/`freshDefaultModel` 与 generation 防晚到覆盖；`getDefaultModel` / `listModels(false)` 命中不起进程；审批只存全局 mode 字符串 |
 | config | 任意配置写入都关服务 / 清缓存，模型键却不主动刷新；自定义模型写入不重载 | 只对 watchedKeys 作废，700ms 防抖现读并 `emit defaultModel`；自定义 provider 写入关服务并重载 |
 | config | 凭证 redacted 时 `hasValue` 判错；`getModelInsights` 读失败整个请求失败 | `hasValue = "value" in json && !redacted`；compaction / perf 分别降级 |
@@ -126,6 +129,7 @@
 - 聊天图逐会话串行读文件（参考版 8 路并发）；删除会话额外 `remove_dir_all(<id> 目录)` 与参考版不同，尚未用真实 omp `/delete` 核对产物目录归属；`getSessionTree` / `getPreCompactionHistory` 允许归档任务（参考版只对已打开任务，属有意的超集）。
 - git 没有参考版的 spawn gate（macOS/Linux 从 Finder / Dock 启动时 PATH 缺 `/opt/homebrew/bin` 等，整个 git 面板报 `git_missing`）——macOS/Linux 接线时补。
 - git untracked 统计串行（参考版 32 并发）；`mergeWorktree` 先列冲突再 abort 的顺序与参考版一致，两边的“diff 失败会跳过 abort”风险尚未修（有意保持对齐，待决定）。`check_repo_path` 的 root 参数未用、`find_repo` 不做路径 normalize，均无用户可见影响。
+- 系统注销钩子（`WM_ENDSESSION` 子类）与托盘左键、通知点击、maximize 时机只做了编译 / 单测级验证；非交互桌面（截图全黑）无法真机点托盘、点 toast、注销复现。CSP 仍为 `null`；预览 / 内嵌 iframe 的帧级导航守卫未接（只拦顶层）；混合 DPI 的 DIP↔物理换算仍是单系数；单实例锁按 bundle id 而非 userData；主窗口销毁后 `show_main` 不重建；首次关窗提示未检查通知能力。
 - omp 构建服务只走显式代理设置，没有系统代理 / PAC 与 `proxyReady` 门（参考版走 Chromium 网络栈）；login / pet / omp_manager / 提示词增强的 omp 子进程没有进 Job Object（崩溃可能残留；service / project rpc-ui / git / 一次性命令已进）；`read_manager` 把非 NotFound 读错当“不是 manager”；`retryOmpSetup` / `installOmp` / `answerTakeover` 的 promise 时序与参考版不同；`set_missing` 持 `OPERATION` 锁做 30s 元数据请求。打包版仍认 `STUDIO_OMP_HOME` / `STUDIO_USER_DATA`（为隔离冒烟保留的有意超集）。
 - 托盘原生点击：2026-12-12 隔离实例能启动（进程、pet 窗口、服务 omp 子进程都在），但桌面截图全黑、UIAutomation 坐标在屏幕外（非交互桌面），点击验收未完成；强制结束该实例后观察到服务 `omp.exe` 残留，据此把服务连接放进 `KILL_ON_JOB_CLOSE` Job 并补了单测。
 - 服务：同一连接的请求仍靠 `use_connection` 持锁串行（长 `prompt` 阻塞其他请求）；`close_service` 延迟到在途请求结束；项目空闲回收与 `use_connection` 有竞态；服务目录 key 未 canonicalize。
