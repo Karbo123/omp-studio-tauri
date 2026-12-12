@@ -1761,6 +1761,8 @@ fn run_voice_process(
     }
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     let pid = child.id();
+    // 和别的 omp 子进程一样归 studio 的 Job：主进程被强杀时随它退出。
+    let _job = crate::tsp::session::assign_to_own_job(pid);
     register_voice(pid);
     let _guard = VoiceGuard(pid);
     if let Some(mut stdin) = child.stdin.take() {

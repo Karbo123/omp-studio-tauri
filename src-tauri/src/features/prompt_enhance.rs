@@ -1014,6 +1014,8 @@ fn run_streaming(
     let mut child = command
         .spawn()
         .map_err(|error| format!("failed to start omp: {error}"))?;
+    // 和别的 omp 子进程一样归 studio 的 Job：主进程被强杀时随它退出。
+    let _job = crate::tsp::session::assign_to_own_job(child.id());
     if let Some(mut stdin) = child.stdin.take() {
         let input = input.as_bytes().to_vec();
         std::thread::spawn(move || {

@@ -1532,6 +1532,8 @@ fn run_omp_update(path: &str) -> Result<(i32, String), String> {
     let mut child = command
         .spawn()
         .map_err(|error| format!("failed to start {path}: {error}"))?;
+    // 和别的 omp 子进程一样归 studio 的 Job：主进程被强杀时随它退出。
+    let _job = crate::tsp::session::assign_to_own_job(child.id());
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let out_reader = std::thread::spawn(move || {
