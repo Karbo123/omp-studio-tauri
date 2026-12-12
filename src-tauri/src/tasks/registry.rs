@@ -755,6 +755,42 @@ mod tests {
     }
 
     #[test]
+    fn fractional_timestamps_are_accepted_and_normalized() {
+        let (dir, file) = seeded_dir();
+        std::fs::write(
+            &file,
+            json!({
+                "version": 1,
+                "projects": [],
+                "tasks": [{
+                    "id": "t",
+                    "projectId": "p",
+                    "sessionFile": null,
+                    "title": "t",
+                    "createdAt": 1_797_014_965_807i64,
+                    "updatedAt": 1_796_975_885_294.2617f64,
+                    "archived": false,
+                    "model": null,
+                    "thinkingLevel": null
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let registry = TaskRegistry::load(file.clone()).expect("float timestamp should load");
+        let task = registry.find_task("t").unwrap();
+        assert_eq!(task.updated_at, 1_796_975_885_294);
+        registry.save().unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(!saved.contains("1796975885294.2617"), "{saved}");
+        assert_eq!(
+            TaskRegistry::load(file).unwrap().find_task("t").unwrap().updated_at,
+            1_796_975_885_294
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn bad_record_is_reported_not_dropped() {
         let (dir, file) = seeded_dir();
         std::fs::write(
