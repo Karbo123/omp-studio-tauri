@@ -123,11 +123,11 @@
 - git 没有参考版的 spawn gate（macOS/Linux 从 Finder / Dock 启动时 PATH 缺 `/opt/homebrew/bin` 等，整个 git 面板报 `git_missing`）——macOS/Linux 接线时补。untracked 统计已按参考版 32 路并发；`mergeWorktree` 先列冲突再 abort 的顺序与参考版一致，两边的“diff 失败会跳过 abort”风险尚未修（有意保持对齐，待决定）。`check_repo_path` 的 root 参数未用、`find_repo` 不做路径 normalize，均无用户可见影响。
 - 系统注销钩子（`WM_ENDSESSION` 子类）只做了编译级验证，非交互桌面无法真机注销；CSP 仍为 `null`；混合 DPI 的 DIP↔物理换算仍是单系数；单实例锁按 bundle id 而非 userData；通知点击与首次关窗提示的能力判定只做了源码级验证。
 - 浏览器：本轮复跑了面板建页 / 本地页导航 / 刷新 / 停止与状态事件；CDP 多命令并发压测、Puppeteer 与面板同页互操作、隐藏页截图、`browser.cdpUrl` 优先级未复跑（审计代理读完首轮源码后停住）。I 类次级功能同理：代理只读到 Tavily 就停止，宠物 / 增强 / 用量 / 导出 / 诊断 / Tavily / 更新日志按既有单测与真实冒烟收口，未新增发现。
-- omp 构建服务只走显式代理设置，没有系统代理 / PAC 与 `proxyReady` 门（参考版走 Chromium 网络栈）；`read_manager` 把非 NotFound 读错当“不是 manager”；`retryOmpSetup` / `installOmp` / `answerTakeover` 的 promise 时序与参考版不同；`set_missing` 持 `OPERATION` 锁做 30s 元数据请求。打包版仍认 `STUDIO_OMP_HOME` / `STUDIO_USER_DATA`（为隔离冒烟保留的有意超集）。
+- omp 构建服务只走显式代理设置，没有系统代理 / PAC 与 `proxyReady` 门（参考版走 Chromium 网络栈）；`retryOmpSetup` / `installOmp` / `answerTakeover` 的 promise 时序与参考版不同。打包版仍认 `STUDIO_OMP_HOME` / `STUDIO_USER_DATA`（为隔离冒烟保留的有意超集）。
 - 托盘原生点击：2026-12-12 隔离实例能启动（进程、pet 窗口、服务 omp 子进程都在），但桌面截图全黑、UIAutomation 坐标在屏幕外（非交互桌面），点击验收未完成；强制结束该实例后观察到服务 `omp.exe` 残留，据此把服务连接放进 `KILL_ON_JOB_CLOSE` Job 并补了单测。0.13.7 release 复测：启动无 logoff hook 失败日志，强杀主进程后 3 个 `omp.exe` 子进程全部随 Job 退出。2026-12-12 14:30 用户在交互桌面手动点击托盘菜单的「退出」：进程与全部子进程退出，`window-state.json` 在退出时写入（bounds 1200×800 @131,33、sidebarWidth 240）——原生点击退出链通过。
-- 服务：同一连接的请求仍靠 `use_connection` 持锁串行（长 `prompt` 阻塞其他请求）；`close_service` 延迟到在途请求结束；项目空闲回收与 `use_connection` 有竞态；服务目录 key 未 canonicalize。
-- omp-config 仍留：`models.yml` 写入丢注释 / 原始格式；`model_perf` 仍是手写 SQLite reader。
-- 登录 / 终端登录：独立 login 进程让 `startLogin` 慢 1–2s；composer 门未考虑面板 / 提问（URL 规范化、`input_closed` 的 pending 过滤、终端登录 owner 屏障与 seq 计数、login Job、MCP v2 已补）。
+- 服务：请求已按 id 并发分发（长 `prompt` 不再阻塞普通请求；内置命令的 `command_output` 仍在同一连接上串行）；`close_service` 立即摘掉池里的连接、在途请求留在旧进程上跑完后关闭，不等待；项目空闲回收与 `use_connection` 仍有删除/复用交错（持有 Arc 的请求能跑完）；`entry_for` 与 `close_under` 都先 canonicalize。
+- omp-config 仍留：`models.yml` 写入丢注释 / 原始格式。
+- 登录 / 终端登录：独立 login 进程让 `startLogin` 慢 1–2s（composer 门已按 `findMessageTarget` 的 ready 发命令；URL 规范化、`input_closed` 的 pending 过滤、owner 屏障与 seq 计数、login Job、MCP v2 均已补）。
 - 夹具回放：已新增 `src-tauri/src/tsp/parity_fixtures.rs`，回放 task / approval / ask / ask-multi / queue-esc / image-attach / composer-modes / composer-loop 共 11 个用例；剩余参考夹具偏渲染层或已由各自模块测试覆盖（tsp-user-messages、tsp-tool-runs、tsp-todos、tsp-last-answer、btw/goal/picker 子集）。
 
 ### 2026-12-12 第四轮（子代理补漏）
@@ -146,6 +146,15 @@
 - 进程 / 登录：pet / 提示词增强 / omp 更新的子进程补 Job；`open_url` 用规范化 URL、过期 `cancel` 不再推 `input_closed`；`known_models` 回退启动缓存的模型目录。
 - 性能：git 未跟踪行数 32 路并发；workflow watch 的两张表改按 mtime / 最近使用淘汰。
 - `cargo test --lib` **468**；`npm run typecheck`、`npm test`（121）通过。
+
+### 2026-12-12 第六轮（续）
+
+- 服务连接：读线程按应答 id 分发到每请求通道，普通请求不再被长 `prompt` 阻塞；收集帧的请求（内置命令）在同一连接上仍串行；握手帧进 backlog、握手后由排水线程读掉；致命错误广播给所有在途请求。`close_under` 也先 canonicalize。
+- 登录：`/login` 只在 `findMessageTarget` 的 ready（无面板 / 提问挡着）时发送；omp 缺失状态的构建信息请求移到后台，不再占着发现 / 安装的 `OPERATION` 锁。
+- omp 发现：`manager.json` 只有 NotFound 视为未受管，权限 / I/O 读错向上抛（参考版 `readManager`）；不是 JSON / 形状不对仍按未受管处理。
+- `model_perf`：删掉 547 行手写 SQLite B-tree / WAL 读取器，改用已有的 rusqlite 只读连接 + 2s busy timeout（与参考版 `model-perf.ts` 对齐）。
+- 真实 omp 服务冒烟（隔离数据目录）：`runBuiltin({kind:"tools"})` 与 `getDefaultModel` 并发，默认模型 15ms 返回，`listModels` 36 项；强杀应用后 0 个残留 omp。
+- `cargo test --lib` **466**；`npm run typecheck`、`npm test`（121）通过。
 
 已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。
 
