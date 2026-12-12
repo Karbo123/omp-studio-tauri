@@ -837,6 +837,38 @@ pub fn read_session_snapshot(file: &Path) -> Result<SessionFileSnapshot, String>
     })
 }
 
+/// 各模型合计的 token 分项和请求数：TSP 任务的 `sessionUsage`（omp 的 TSP 输入框卡片只给费用，token 和请求数从会话文件补）。
+/// 分项和请求数的范围同 omp（最近一次压缩之后）；`whole_tokens` 是整个会话（当前分支，含压缩前）的 token 合计。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionTotals {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+    pub total: f64,
+    pub requests: u64,
+    pub whole_tokens: f64,
+}
+
+/// 对应 Electron 版 history/session-usage.ts 的 `totalUsage`。
+pub fn total_usage(usage: &SessionModelUsage) -> SessionTotals {
+    let mut totals = SessionTotals::default();
+    for row in &usage.models {
+        totals.input += row.input;
+        totals.output += row.output;
+        totals.cache_read += row.cache_read;
+        totals.cache_write += row.cache_write;
+        totals.total += row.total;
+        totals.requests += row.requests;
+    }
+    totals.whole_tokens = usage
+        .whole
+        .as_ref()
+        .map(|whole| whole.total)
+        .unwrap_or(totals.total);
+    totals
+}
+
 /// 按模型的用量浮层、会话信息用。没有会话文件是空表。
 pub fn read_session_usage(file: Option<&Path>) -> Result<SessionModelUsage, String> {
     let Some(file) = file else {
@@ -976,6 +1008,50 @@ mod tests {
             read_session_snapshot(&file).unwrap().model.as_deref(),
             Some("a/one")
         );
+        std::fs::remove_file(&file).ok();
+    }
+
+    #[test]
+    fn totals_sum_every_model_row_and_fall_back_to_the_window_total() {
+        let file = temp_file("totals.jsonl");
+        let lines = [
+            json!({ "type": "session" }),
+            json!({
+                "type": "message", "id": "a1", "parentId": null,
+                "message": {
+                    "role": "assistant", "provider": "p", "model": "one", "stopReason": "stop",
+                    "usage": {
+                        "input": 10, "output": 5, "cacheRead": 3, "cacheWrite": 2,
+                        "totalTokens": 20, "cost": { "total": 0.5 }
+                    }
+                }
+            }),
+            json!({
+                "type": "model_usage", "id": "m1", "parentId": "a1",
+                "provider": "p", "model": "two",
+                "usage": {
+                    "input": 4, "output": 1, "cacheRead": 0, "cacheWrite": 0,
+                    "totalTokens": 5, "cost": { "total": 0.25 }
+                }
+            }),
+        ];
+        let mut text = String::new();
+        for entry in lines {
+            text.push_str(&line(entry));
+        }
+        std::fs::write(&file, text).unwrap();
+        let usage = read_session_usage(Some(&file)).unwrap();
+        let totals = total_usage(&usage);
+        assert_eq!(totals.input, 14.0);
+        assert_eq!(totals.output, 6.0);
+        assert_eq!(totals.cache_read, 3.0);
+        assert_eq!(totals.cache_write, 2.0);
+        assert_eq!(totals.total, 25.0);
+        assert_eq!(totals.requests, 2);
+        // 没压缩：整个会话就是窗口内的合计。
+        assert_eq!(totals.whole_tokens, 25.0);
+        // 没有会话文件时是空表。
+        assert_eq!(total_usage(&read_session_usage(None).unwrap()), SessionTotals::default());
         std::fs::remove_file(&file).ok();
     }
 }

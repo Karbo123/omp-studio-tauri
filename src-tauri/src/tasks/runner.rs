@@ -26,7 +26,10 @@ use crate::tsp::run_status::{apply_run_status, begin_run, observe_gate, turn_res
 use crate::tsp::session::{
     LaunchSpec, TspSession, TspSessionBatch, TspSessionCallbacks, TspSessionExit, TspSessionOptions,
 };
-use crate::tsp::session_files::{hold_session_file, read_session_snapshot, SessionFileHold};
+use crate::tsp::session_files::{
+    hold_session_file, read_session_snapshot, total_usage, SessionFileHold, SessionFileSnapshot,
+    SessionTotals,
+};
 use crate::tsp::subagent_revival::SubagentRevivalWatch;
 use crate::tsp::task_status::{
     derive_task_status, has_running_work, resolve_task_status, TspStatusInfo, WaitKind,
@@ -274,11 +277,26 @@ pub fn candidate_session_files(record: &TaskRecord, current: Option<&str>) -> Ve
 }
 
 /// 自己占着 omp 输入框（或正在取走文字）的标记；drop 时释放，失败路径也不会漏。
-struct EditorClaim<'a>(&'a AtomicUsize);
+/// 和参考版 `#releaseEditor` 一样，最后一个占用放开后立刻检查 omp 的输入框：
+/// 操作期间出现的预填（如 `/plan`）不会被下一次文档变化补上，得在这里搬走。
+struct EditorClaim(Arc<TspRunner>);
 
-impl Drop for EditorClaim<'_> {
+impl Drop for EditorClaim {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let remaining = self.0.editor_claims.fetch_sub(1, Ordering::SeqCst) - 1;
+        if remaining == 0 {
+            self.0.sync_editor_prefill_now();
+        }
+    }
+}
+
+/// 通用回填取走文字期间挡重复触发；和参考版 `.finally(() => { #takingEditor = false })` 一样，
+/// 读失败、等待超时甚至回调里 panic 时也放开。
+struct TakingEditorReset<'a>(&'a AtomicBool);
+
+impl Drop for TakingEditorReset<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -337,6 +355,10 @@ pub trait RunnerHost: Send + Sync {
     fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String>;
     /// 模型目录（omp models --json），任务状态里的模型名按它换成完整 ModelOption。
     fn model_catalog(&self) -> Vec<Value>;
+    /// 启动缓存里上次的模型目录：活的目录还没读到时按它认模型（参考版 `knownModels`）；默认没有。
+    fn known_models(&self) -> Vec<Value> {
+        Vec::new()
+    }
     /// omp 对这个项目的新任务默认值（任务记录没有模型时用来显示）。
     fn new_task_defaults(&self, _project: &Project) -> Option<NewTaskDefaults> {
         None
@@ -422,6 +444,10 @@ pub struct TspRunner {
     fallback_model: Mutex<Option<String>>,
     /// 会话文件里记的在用订阅账号（TaskState.credentialPins）。
     credential_pins: Mutex<BTreeMap<String, String>>,
+    /// 会话文件里累计的 token 分项和请求数（TaskState.sessionUsage 的 token/requests/wholeTokens）。
+    session_totals: Mutex<Option<SessionTotals>>,
+    /// 会话文件里当前分支上 omp 会选的模型（`provider/model-id`）：重名模型靠它认 provider。
+    session_model: Mutex<Option<(String, String)>>,
     /// 被主代理用 IRC 唤醒、又在跑的子代理（TaskState.revivedSubagents）。
     revival: Arc<SubagentRevivalWatch>,
     /// 子代理开始跑的时刻（TaskState.agentStartedAt）。
@@ -488,52 +514,87 @@ fn model_key(model: &Value) -> Option<(String, String)> {
     ))
 }
 
+/// 目录里没有、又只用来显示时按名字造一个模型（对应参考版 `#resolveModel` 的占位）。
+fn placeholder_model(provider: &str, name: &str) -> Value {
+    json!({
+        "key": { "provider": provider, "modelId": name },
+        "name": name,
+        "contextWindow": null,
+        "reasoning": false,
+        "acceptsImages": false,
+        "maxTokens": null,
+        "thinkingEfforts": null,
+        "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "intelligence": null,
+        "catalogTps": null,
+    })
+}
+
+/// 任务记录里的模型（参考版构造时解析好的 `#model`）：目录里有就用目录里的，没有时按记录的 provider/model-id 造占位。
+fn own_model(record: &TaskRecord, catalog: &[Value]) -> Option<Value> {
+    let key = record.model.as_ref()?;
+    catalog
+        .iter()
+        .find(|model| matches_model_key(model, &key.provider, &key.model_id))
+        .cloned()
+        .or_else(|| Some(placeholder_model(&key.provider, &key.model_id)))
+}
+
+/// omp 输入框卡片上的模型名 → 模型。规则照参考版 `#resolveModel`：
+/// 先按显示的模型名筛目录里的候选，重名时依次取刚选的、会话文件里当前的、任务记录里的，最后取第一个候选；
+/// 目录里没有时按名字造一个只显示用的占位（provider 为空）。
 fn resolve_model(
     record: &TaskRecord,
     composer: Option<&ComposerInfo>,
     catalog: &[Value],
     chosen: Option<&(String, String)>,
+    session_model: Option<&(String, String)>,
 ) -> Option<Value> {
-    // 刚在选择器里选的模型最准：同名模型可能来自不同 provider。
-    if let Some((provider, model_id)) = chosen {
-        if let Some(found) = catalog
-            .iter()
-            .find(|model| matches_model_key(model, provider, model_id))
-        {
-            return Some(found.clone());
-        }
-    }
-    let record_key = record.model.as_ref();
-    if let Some(name) = composer.and_then(|info| info.model_name.as_deref()) {
-        if let Some(record_key) = record_key {
-            if let Some(found) = catalog.iter().find(|model| {
-                matches_model_key(model, &record_key.provider, &record_key.model_id)
-                    && model
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .is_some_and(|catalog_name| {
-                            crate::tsp::composer::shown_name_matches(catalog_name, name)
-                        })
-            }) {
-                return Some(found.clone());
-            }
-        }
-        if let Some(found) = catalog.iter().find(|model| {
+    let Some(name) = composer.and_then(|info| info.model_name.as_deref()) else {
+        return own_model(record, catalog);
+    };
+    let mut candidates: Vec<&Value> = catalog
+        .iter()
+        .filter(|model| {
             model
                 .get("name")
                 .and_then(Value::as_str)
                 .is_some_and(|catalog_name| {
                     crate::tsp::composer::shown_name_matches(catalog_name, name)
                 })
-        }) {
-            return Some(found.clone());
+        })
+        .collect();
+    // 记录里的模型也按显示名参与候选（目录可能比记录的模型旧）。
+    let own = own_model(record, catalog);
+    if let Some(own) = own.as_ref() {
+        let own_name_matches = own
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|catalog_name| crate::tsp::composer::shown_name_matches(catalog_name, name));
+        let own_key = model_key(own);
+        let already = candidates
+            .iter()
+            .any(|candidate| model_key(candidate) == own_key);
+        if own_name_matches && !already {
+            candidates.push(own);
         }
     }
-    let record_key = record_key?;
-    catalog
-        .iter()
-        .find(|model| matches_model_key(model, &record_key.provider, &record_key.model_id))
-        .cloned()
+    let record_key = record
+        .model
+        .as_ref()
+        .map(|key| (key.provider.clone(), key.model_id.clone()));
+    for key in [chosen, session_model, record_key.as_ref()].into_iter().flatten() {
+        if let Some(hit) = candidates
+            .iter()
+            .find(|model| matches_model_key(model, &key.0, &key.1))
+        {
+            return Some((*hit).clone());
+        }
+    }
+    if let Some(first) = candidates.first() {
+        return Some((*first).clone());
+    }
+    Some(placeholder_model("", name))
 }
 
 fn thinking_levels_of(model: &Value) -> Value {
@@ -605,6 +666,8 @@ impl TspRunner {
             terminal_titles: Mutex::new(Vec::new()),
             fallback_model: Mutex::new(None),
             credential_pins: Mutex::new(BTreeMap::new()),
+            session_totals: Mutex::new(None),
+            session_model: Mutex::new(None),
             revival,
             agent_started_at: Mutex::new(json!({})),
             running_work: AtomicBool::new(false),
@@ -749,14 +812,21 @@ impl TspRunner {
         let nodes = self.last_nodes.lock().clone();
         let working = machine.working;
         let composer = self.composer.lock().clone();
-        let catalog = self.catalog.lock().clone();
+        let catalog = self.model_catalog_for_display();
         let chosen = self.chosen_key.lock().clone();
+        let session_model = self.session_model.lock().clone();
         // 输入框卡片上没有模型时，模型的档位/思考强度都不显示，退回任务记录里的值（再退回新任务默认值）。
         let composer_model = composer.as_ref().and_then(|info| {
             info.model_name.as_ref()?;
-            resolve_model(&record, Some(info), &catalog, chosen.as_ref())
+            resolve_model(
+                &record,
+                Some(info),
+                &catalog,
+                chosen.as_ref(),
+                session_model.as_ref(),
+            )
         });
-        let record_model = resolve_model(&record, None, &catalog, None);
+        let record_model = resolve_model(&record, None, &catalog, None, None);
         let new_default = self.new_task_default.lock().clone();
         let model = composer_model.clone().or(record_model).or_else(|| {
             new_default
@@ -794,15 +864,33 @@ impl TspRunner {
             composer.as_ref().and_then(|info| info.context.as_ref()),
             model_window,
         );
+        // 费用、子代理费用、额度是 omp 输入框卡片上的值；token 分项和请求数从会话文件补（参考版 tsp-composer-observer 的
+        // `#sessionUsageFor`）。会话文件还没读到（或读失败）时 token 是 0，`requests`/`wholeTokens` 不带。
+        let totals = self.session_totals.lock().clone();
         let session_usage = composer.as_ref().and_then(|info| {
             let cost = info.cost?;
+            let tokens = totals.as_ref().map_or_else(
+                || json!({ "input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0 }),
+                |totals| {
+                    json!({
+                        "input": totals.input,
+                        "output": totals.output,
+                        "cacheRead": totals.cache_read,
+                        "cacheWrite": totals.cache_write,
+                        "total": totals.total,
+                    })
+                },
+            );
             let mut usage = json!({
-                "tokens": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 },
+                "tokens": tokens,
                 "cost": cost,
                 "subagentCost": info.subagent_cost.unwrap_or(0.0),
                 "premiumRequests": 0,
-                "requests": 0,
             });
+            if let Some(totals) = &totals {
+                usage["requests"] = json!(totals.requests);
+                usage["wholeTokens"] = json!(totals.whole_tokens);
+            }
             if let Some(credits) = &info.ai_credits {
                 usage["aiCredits"] = json!({ "credits": credits.credits, "partial": credits.partial });
             }
@@ -893,14 +981,30 @@ impl TspRunner {
         }
     }
 
+    /// 认模型用的目录：活的目录优先，还没读到时用启动缓存里上次的（参考版 `#resolveModel` 的 knownModels 回退）。
+    fn model_catalog_for_display(&self) -> Vec<Value> {
+        let live = self.catalog.lock().clone();
+        if !live.is_empty() {
+            return live;
+        }
+        self.host.known_models()
+    }
+
     fn resolve_current_model(
         &self,
         record: &TaskRecord,
         composer: Option<&ComposerInfo>,
     ) -> Option<Value> {
-        let catalog = self.catalog.lock();
-        let chosen = self.chosen_key.lock();
-        resolve_model(record, composer, &catalog, chosen.as_ref())
+        let catalog = self.model_catalog_for_display();
+        let chosen = self.chosen_key.lock().clone();
+        let session_model = self.session_model.lock().clone();
+        resolve_model(
+            record,
+            composer,
+            &catalog,
+            chosen.as_ref(),
+            session_model.as_ref(),
+        )
     }
 
     /// 当前模型的档位列表：切思考强度转满一圈看到的优先，其次目录里报的 efforts。
@@ -1420,6 +1524,10 @@ impl TspRunner {
         if facts_changed || todo_changed || composer_changed {
             self.publish();
         }
+        // 一轮结束 / 换模型时卡片上的费用、上下文和模型名会变：马上重读会话文件里的 token 分项和当前模型。
+        if composer_changed {
+            self.refresh_session_meta_now();
+        }
         self.sync_session_toggles(doc);
         self.sync_btw(doc);
         self.sync_goal(doc);
@@ -1740,8 +1848,18 @@ impl TspRunner {
     /// 从会话文件读 omp 的标题、备用模型、订阅账号（增量读取，共用文件读取器）。
     /// 文档每帧都变，最多一秒读一次。
     fn refresh_session_meta(&self) {
-        let now = Instant::now();
-        {
+        self.refresh_session_meta_inner(false);
+    }
+
+    /// 输入框卡片变了（一轮结束 / 切了模型）：不等标题那 1 秒节流，马上读新追加的用量和模型。
+    /// 对应参考版在费用、上下文或模型名变化时调 `#refreshTotals`。
+    fn refresh_session_meta_now(&self) {
+        self.refresh_session_meta_inner(true);
+    }
+
+    fn refresh_session_meta_inner(&self, force: bool) {
+        if !force {
+            let now = Instant::now();
             let mut last = self.title_read_at.lock();
             if last.is_some_and(|last| now.duration_since(last) < Duration::from_secs(1)) {
                 return;
@@ -1762,28 +1880,54 @@ impl TspRunner {
         }
         match read_session_snapshot(Path::new(&file)) {
             Ok(snapshot) => {
-                let mut changed = false;
-                {
-                    let mut fallback = self.fallback_model.lock();
-                    if *fallback != snapshot.fallback {
-                        *fallback = snapshot.fallback;
-                        changed = true;
-                    }
-                }
-                {
-                    let mut pins = self.credential_pins.lock();
-                    if *pins != snapshot.pins {
-                        *pins = snapshot.pins;
-                        changed = true;
-                    }
-                }
-                self.on_session_title(snapshot.title);
+                let changed = self.apply_session_snapshot(snapshot);
                 if changed {
                     self.publish();
                 }
             }
             Err(error) => log::warn!("task {} reading its session file failed: {error}", self.id),
         }
+    }
+
+    /// 会话文件里的备用模型、订阅账号、token 合计和当前模型；变了才返回 true（标题另由 `on_session_title` 发布）。
+    fn apply_session_snapshot(&self, snapshot: SessionFileSnapshot) -> bool {
+        let mut changed = false;
+        {
+            let mut fallback = self.fallback_model.lock();
+            if *fallback != snapshot.fallback {
+                *fallback = snapshot.fallback;
+                changed = true;
+            }
+        }
+        {
+            let mut pins = self.credential_pins.lock();
+            if *pins != snapshot.pins {
+                *pins = snapshot.pins;
+                changed = true;
+            }
+        }
+        let totals = total_usage(&snapshot.usage);
+        {
+            let mut stored = self.session_totals.lock();
+            if stored.as_ref() != Some(&totals) {
+                *stored = Some(totals);
+                changed = true;
+            }
+        }
+        let model = snapshot.model.and_then(|text| {
+            let (provider, model_id) = text.split_once('/')?;
+            (!provider.is_empty() && !model_id.is_empty())
+                .then(|| (provider.to_string(), model_id.to_string()))
+        });
+        {
+            let mut stored = self.session_model.lock();
+            if *stored != model {
+                *stored = model;
+                changed = true;
+            }
+        }
+        self.on_session_title(snapshot.title);
+        changed
     }
 
     /// omp 记在会话文件里的标题：用户改过名（既不是空、也不是临时标题、也不是上次采用的 omp 标题）时不覆盖。
@@ -1902,9 +2046,9 @@ impl TspRunner {
         Ok(())
     }
 
-    fn claim_editor(&self) -> EditorClaim<'_> {
+    fn claim_editor(self: &Arc<Self>) -> EditorClaim {
         self.editor_claims.fetch_add(1, Ordering::SeqCst);
-        EditorClaim(&self.editor_claims)
+        EditorClaim(Arc::clone(self))
     }
 
     fn session_missing(&self) -> bool {
@@ -2496,7 +2640,7 @@ impl TspRunner {
         Ok(detail.map(|detail| serde_json::to_value(detail).unwrap_or(Value::Null)))
     }
 
-    pub fn stop(&self) -> Value {
+    pub fn stop(self: &Arc<Self>) -> Value {
         let empty = json!({
             "steering": [], "followUp": [], "imagesDropped": false,
             "truncated": false, "aborted": true, "backgroundWork": false,
@@ -3400,6 +3544,33 @@ impl TspRunner {
         if foreign_editor_text(doc).is_none() {
             return;
         }
+        self.take_editor_prefill();
+    }
+
+    /// 最后一个界面操作放开输入框后立刻检查（参考版 `#releaseEditor` → `#syncEditorText`）：
+    /// 操作期间 omp 放进来的预填（如 `/plan`）之后不会再有一次文档变化来触发，不能留到下一次。
+    fn sync_editor_prefill_now(self: &Arc<Self>) {
+        if self.btw_driving.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.editor_claims.load(Ordering::SeqCst) > 0
+            || self.taking_editor.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let Some(session) = self.session.lock().clone() else {
+            return;
+        };
+        let Ok(has_text) = session.probe(|doc| foreign_editor_text(doc).is_some()) else {
+            return;
+        };
+        if !has_text {
+            return;
+        }
+        self.take_editor_prefill();
+    }
+
+    fn take_editor_prefill(self: &Arc<Self>) {
         let Some(session) = self.session.lock().clone() else {
             return;
         };
@@ -3412,6 +3583,7 @@ impl TspRunner {
         }
         let runner = Arc::clone(self);
         std::thread::spawn(move || {
+            let _taking = TakingEditorReset(&runner.taking_editor);
             let result = runner.take_editor_text(&session);
             match result {
                 Ok(Some(draft)) => {
@@ -3432,7 +3604,6 @@ impl TspRunner {
                     runner.id
                 ),
             }
-            runner.taking_editor.store(false, Ordering::SeqCst);
         });
     }
 
@@ -3769,5 +3940,200 @@ mod runtime_tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         runner.dispose();
+    }
+
+    fn catalog_model(provider: &str, model_id: &str, name: &str) -> Value {
+        json!({
+            "key": { "provider": provider, "modelId": model_id },
+            "name": name,
+            "contextWindow": 200_000,
+            "reasoning": true,
+            "acceptsImages": false,
+            "maxTokens": null,
+            "thinkingEfforts": ["low", "high"],
+            "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+            "intelligence": null,
+            "catalogTps": null,
+        })
+    }
+
+    fn composer_with_model(name: &str, cost: Option<f64>) -> ComposerInfo {
+        ComposerInfo {
+            model_name: Some(name.to_string()),
+            effort: Some("high".into()),
+            context: None,
+            cost,
+            subagent_cost: None,
+            ai_credits: None,
+            fast: false,
+        }
+    }
+
+    #[test]
+    fn resolve_model_prefers_matching_name_then_chosen_session_then_record() {
+        let mut record = task_record(None);
+        record.model = Some(ModelKey {
+            provider: "a".into(),
+            model_id: "opus-a".into(),
+        });
+        let catalog = vec![
+            catalog_model("a", "opus-a", "Opus 5.5"),
+            catalog_model("b", "opus-b", "Opus 5.5"),
+            catalog_model("c", "sonnet", "Sonnet 5"),
+        ];
+        let composer = composer_with_model("Opus 5.5", None);
+        let key = |provider: &str, model_id: &str| (provider.to_string(), model_id.to_string());
+
+        // 刚选的模型只在同名的候选里生效：选的是另一个模型时不要它。
+        assert_eq!(
+            resolve_model(
+                &record,
+                Some(&composer),
+                &catalog,
+                Some(&key("c", "sonnet")),
+                None,
+            )
+            .unwrap()["key"]["provider"],
+            json!("a")
+        );
+        assert_eq!(
+            resolve_model(
+                &record,
+                Some(&composer),
+                &catalog,
+                Some(&key("b", "opus-b")),
+                None,
+            )
+            .unwrap()["key"]["provider"],
+            json!("b")
+        );
+        // 没刚选的：会话文件里当前的优先，再是任务记录里的。
+        assert_eq!(
+            resolve_model(
+                &record,
+                Some(&composer),
+                &catalog,
+                None,
+                Some(&key("b", "opus-b")),
+            )
+            .unwrap()["key"]["provider"],
+            json!("b")
+        );
+        assert_eq!(
+            resolve_model(&record, Some(&composer), &catalog, None, None).unwrap()["key"]["provider"],
+            json!("a")
+        );
+        // 目录里没有这个显示名：造一个 provider 为空的占位（参考版的行为），不回退到别的模型。
+        let unknown = resolve_model(
+            &record,
+            Some(&composer_with_model("Unknown 9", None)),
+            &catalog,
+            Some(&key("c", "sonnet")),
+            None,
+        )
+        .unwrap();
+        assert_eq!(unknown["name"], json!("Unknown 9"));
+        assert_eq!(unknown["key"]["provider"], json!(""));
+        assert_eq!(unknown["key"]["modelId"], json!("Unknown 9"));
+    }
+
+    #[test]
+    fn record_model_falls_back_to_a_placeholder_without_a_catalog() {
+        let record = task_record(None);
+        let model = resolve_model(&record, None, &[], None, None).unwrap();
+        assert_eq!(model["key"]["provider"], json!("deepseek"));
+        assert_eq!(model["key"]["modelId"], json!("deepseek-v4-flash"));
+        assert_eq!(model["name"], json!("deepseek-v4-flash"));
+    }
+
+    #[test]
+    fn session_usage_merges_composer_cost_with_file_totals() {
+        let runner = make_runner(None);
+        *runner.composer.lock() = Some(ComposerInfo {
+            cost: Some(1.25),
+            subagent_cost: Some(0.5),
+            ai_credits: Some(crate::tsp::composer::AiCredits {
+                credits: 2.0,
+                partial: true,
+            }),
+            ..composer_with_model("m", Some(1.25))
+        });
+        *runner.session_totals.lock() = Some(SessionTotals {
+            input: 10.0,
+            output: 5.0,
+            cache_read: 3.0,
+            cache_write: 2.0,
+            total: 20.0,
+            requests: 4,
+            whole_tokens: 60.0,
+        });
+        let usage = runner.state_json()["sessionUsage"].clone();
+        assert_eq!(usage["tokens"]["input"], json!(10.0));
+        assert_eq!(usage["tokens"]["output"], json!(5.0));
+        assert_eq!(usage["tokens"]["cacheRead"], json!(3.0));
+        assert_eq!(usage["tokens"]["cacheWrite"], json!(2.0));
+        assert_eq!(usage["tokens"]["total"], json!(20.0));
+        assert_eq!(usage["cost"], json!(1.25));
+        assert_eq!(usage["subagentCost"], json!(0.5));
+        assert_eq!(usage["premiumRequests"], json!(0));
+        assert_eq!(usage["requests"], json!(4));
+        assert_eq!(usage["wholeTokens"], json!(60.0));
+        assert_eq!(usage["aiCredits"]["credits"], json!(2.0));
+        assert_eq!(usage["aiCredits"]["partial"], json!(true));
+
+        // 会话文件还没读到：token 是 0，请求数和整段合计不带（参考版只在 totals 有值时带）。
+        let runner = make_runner(None);
+        *runner.composer.lock() = Some(composer_with_model("m", Some(0.5)));
+        let usage = runner.state_json()["sessionUsage"].clone();
+        assert_eq!(usage["tokens"]["input"], json!(0.0));
+        assert_eq!(usage["cost"], json!(0.5));
+        assert!(usage.get("requests").is_none());
+        assert!(usage.get("wholeTokens").is_none());
+        assert!(usage.get("aiCredits").is_none());
+
+        // 输入框卡片上没有费用：不发 sessionUsage（哪怕会话文件里有累计）。
+        let runner = make_runner(None);
+        *runner.composer.lock() = Some(composer_with_model("m", None));
+        *runner.session_totals.lock() = Some(SessionTotals::default());
+        assert_eq!(runner.state_json()["sessionUsage"], Value::Null);
+    }
+
+    #[test]
+    fn session_file_totals_and_current_model_feed_the_state() {
+        let dir = temp_dir("usage-state");
+        let file = dir.join("session.jsonl");
+        let lines = [
+            json!({ "type": "session" }),
+            json!({ "type": "model_change", "id": "m1", "model": "p/one" }),
+            json!({
+                "type": "message", "id": "a1", "parentId": "m1",
+                "message": {
+                    "role": "assistant", "provider": "p", "model": "one", "stopReason": "stop",
+                    "usage": {
+                        "input": 10, "output": 5, "cacheRead": 3, "cacheWrite": 2,
+                        "totalTokens": 20, "cost": { "total": 0.5 }
+                    }
+                }
+            }),
+        ];
+        let mut text = String::new();
+        for entry in lines {
+            text.push_str(&serde_json::to_string(&entry).unwrap());
+            text.push('\n');
+        }
+        std::fs::write(&file, text).unwrap();
+        let runner = make_runner(Some(file.to_string_lossy().into_owned()));
+        *runner.composer.lock() = Some(composer_with_model("one", Some(0.5)));
+        runner.refresh_session_meta_now();
+        let usage = runner.state_json()["sessionUsage"].clone();
+        assert_eq!(usage["tokens"]["total"], json!(20.0));
+        assert_eq!(usage["requests"], json!(1));
+        assert_eq!(usage["wholeTokens"], json!(20.0));
+        assert_eq!(
+            runner.session_model.lock().clone(),
+            Some(("p".to_string(), "one".to_string()))
+        );
+        runner.dispose();
+        std::fs::remove_dir_all(dir).ok();
     }
 }
