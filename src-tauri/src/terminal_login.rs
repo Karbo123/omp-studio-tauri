@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::state::AppState;
-use crate::tsp::composer::find_composer_editor;
+use crate::tsp::composer::{find_message_target, MessageTarget};
 use crate::tsp::document::TspDocument;
 use crate::tsp::login_flow::{derive_login_flow, LoginFlow};
 use crate::tsp::session::{
@@ -83,11 +83,12 @@ impl TerminalLogin {
             return;
         };
         if !self.sent.load(Ordering::SeqCst) {
-            if let Some(editor) = find_composer_editor(document) {
+            // 参考版等 findMessageTarget 的 ready：面板 / 提问开着时不发（否则会打进面板或拒绝提问）。
+            if let MessageTarget::Ready { sf, id, .. } = find_message_target(document) {
                 session.send_event(json!({
                     "ev": "send",
-                    "sf": editor.sf,
-                    "id": editor.id,
+                    "sf": sf,
+                    "id": id,
                     "text": format!("/login {}", self.provider),
                 }));
                 self.sent.store(true, Ordering::SeqCst);
