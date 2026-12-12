@@ -614,21 +614,73 @@ pub fn set_title_bar_dimmed(
     Ok(Value::Null)
 }
 
-/// 输入框右键菜单的编辑命令：WebView2 没有 webContents 的 edit 方法，注入一段只动当前焦点元素的脚本。
+/// 输入框右键菜单的编辑命令。参考版调 Electron 的 webContents.edit 方法；Tauri 没有对应 API，
+/// 这里把菜单项换算成 Ctrl 组合键，经 SendInput 送进当前持有焦点的 WebView2。这样粘贴是原生
+/// paste 事件，输入框的附件（图片 / 文件 / 大段粘贴）处理与按 Ctrl+V 完全一致。
 pub fn edit_field(app: &AppHandle, command: &Value) -> Result<Value, String> {
     let command = arg::string(command, "command")?;
-    let js = match command.as_str() {
-        "undo" => "document.execCommand('undo')".to_string(),
-        "cut" => "document.execCommand('cut')".to_string(),
-        "copy" => "document.execCommand('copy')".to_string(),
-        "selectAll" => "document.execCommand('selectAll')".to_string(),
-        "paste" => "navigator.clipboard.readText().then((text) => { if (text) document.execCommand('insertText', false, text); })".to_string(),
+    let vk = match command.as_str() {
+        "undo" => 0x5A,      // Z
+        "cut" => 0x58,       // X
+        "copy" => 0x43,      // C
+        "paste" => 0x56,     // V
+        "selectAll" => 0x41, // A
         _ => return Err("unknown edit command".into()),
     };
-    if let Some(window) = app.get_webview_window("main") {
-        window.eval(&js).map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    {
+        let _ = app;
+        send_edit_chord(vk)?;
+    }
+    #[cfg(not(windows))]
+    {
+        let js = match command.as_str() {
+            "undo" => "document.execCommand('undo')",
+            "cut" => "document.execCommand('cut')",
+            "copy" => "document.execCommand('copy')",
+            "selectAll" => "document.execCommand('selectAll')",
+            "paste" => "navigator.clipboard.readText().then((text) => { if (text) document.execCommand('insertText', false, text); })",
+            _ => unreachable!(),
+        };
+        if let Some(window) = app.get_webview_window("main") {
+            window.eval(js).map_err(|error| error.to_string())?;
+        }
     }
     Ok(Value::Null)
+}
+
+#[cfg(windows)]
+fn send_edit_chord(key: u16) -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+        VIRTUAL_KEY, VK_CONTROL,
+    };
+
+    fn input(vk: u16, flags: u32) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: 0,
+                    dwFlags: KEYBD_EVENT_FLAGS(flags),
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+    let inputs = [
+        input(VK_CONTROL.0, 0),
+        input(key, 0),
+        input(key, KEYEVENTF_KEYUP.0),
+        input(VK_CONTROL.0, KEYEVENTF_KEYUP.0),
+    ];
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent != inputs.len() as u32 {
+        return Err("sending the edit shortcut failed".into());
+    }
+    Ok(())
 }
 
 pub fn set_show_pre_compaction_history(

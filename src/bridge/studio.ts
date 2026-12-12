@@ -6,7 +6,6 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   eventNames,
   invokeNames,
-  type EditCommand,
   type StudioApi,
   type StudioEventPayloads,
   type TspBlobBytes,
@@ -66,34 +65,6 @@ function ensureEventBridge(name: string): void {
 }
 
 for (const name of Object.keys(eventNames)) ensureEventBridge(name);
-
-/** 输入框右键菜单的编辑命令：Tauri 没有 webContents 的编辑方法，用页面自己的 execCommand。 */
-function editField(command: EditCommand): void {
-  const field = document.activeElement;
-  switch (command) {
-    case "undo":
-    case "cut":
-    case "copy":
-    case "selectAll":
-      document.execCommand(command);
-      return;
-    case "paste": {
-      if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) return;
-      void navigator.clipboard.readText().then((text) => {
-        const start = field.selectionStart ?? field.value.length;
-        const end = field.selectionEnd ?? start;
-        field.setRangeText(text, start, end, "end");
-        field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: text }));
-      });
-      return;
-    }
-  }
-}
-
-api["editField"] = (command: unknown) => {
-  editField(command as EditCommand);
-  return Promise.resolve();
-};
 
 /** getTspBlob：Rust 侧传 blob 的原始字节（base64，`{mime,data}`），契约要的是 `{mime,bytes: Uint8Array}`。 */
 api["getTspBlob"] = async (taskId: unknown, blobId: unknown): Promise<TspBlobBytes | null> => {

@@ -16,6 +16,7 @@ How to write it:
 
 ### Fixed
 
+- The input context menu now uses native Ctrl+V, so Paste carries images/files and triggers the composer attachment handling just like the keyboard shortcut; Undo, Cut, Copy, and Select All also use native shortcuts.
 - Pressing Esc in an embedded web page in an answer now leaves interactive mode and returns focus to the message.
 - The first terminal output after idle no longer waits an extra 16ms, so keystroke echo and startup output appear sooner; continuous output is still capped at 16ms.
 - The top bar keeps the task tool icons in Settings, right-aligned next to the Windows caption buttons; the caption buttons stay at the right edge.

@@ -86,7 +86,7 @@ Tauri：`src-tauri/src/**`。本表按 `find`/`rg` 的实际文件清单生成�
 |---|---|---|---|
 | `account-handlers.ts` | `features/client_accounts.rs`、`commands/mod.rs` | ported | |
 | `agents-handlers.ts` | `tsp/agent_hub.rs`、`tasks/runner.rs` | ported | |
-| `app-handlers.ts` | `commands/app.rs` | ported | |
+| `app-handlers.ts` | `commands/app.rs` | ported | `editField` 走 SendInput 的 Ctrl 组合键，右键粘贴是原生 paste 事件 |
 | `browser-handlers.ts` | `features/browser.rs` | ported | |
 | `btw-handlers.ts` | `tsp/btw.rs` | ported | |
 | `command-handlers.ts` | `tsp/commands.rs` | ported | |
