@@ -4,12 +4,17 @@
 // 不能拿它们当叶子。树、回溯、标签只读用户消息、压缩点、分支摘要、标签条目的内容：其余条目（助手消息、工具结果）
 // 只留 type / id / parentId（助手消息再留 message.role 和正常文本块），缓存住的条目不占几十 MB。
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::session_file::read_session_text;
+use super::session_file::{read_session_text, MAX_SESSION_FILE_BYTES};
 
 const MAX_TEXT_CHARS: usize = 200;
 
@@ -379,6 +384,19 @@ impl EntriesAccumulator {
         self.pending_invalid = true;
     }
 
+    fn reset(&mut self) {
+        self.entries.clear();
+        self.pending_invalid = false;
+        self.corrupt = false;
+    }
+
+    fn result(&self) -> Result<Vec<SessionEntry>, String> {
+        if self.corrupt {
+            return Err("session file has a line that is not valid JSON before its end".into());
+        }
+        Ok(self.entries.clone())
+    }
+
     fn into_entries(self) -> Result<Vec<SessionEntry>, String> {
         if self.corrupt {
             return Err("session file has a line that is not valid JSON before its end".into());
@@ -406,12 +424,125 @@ pub fn parse_session_entries(text: &str) -> Result<Vec<SessionEntry>, String> {
     accumulator.into_entries()
 }
 
+/// 增量读取器：只读上次读到的位置之后追加的完整行（参考版 session-file-reader.ts）。
+/// 文件变短、或上次位置前的 64 字节变了（标题槽重写）就清空重读。
+struct ReaderState {
+    /// 最后一个已消费的 `\n` 之后的字节位置。
+    offset: u64,
+    /// `offset` 之前的最后 ANCHOR_BYTES 字节。
+    anchor: Vec<u8>,
+    accumulator: EntriesAccumulator,
+    last_used: u64,
+}
+
+const ANCHOR_BYTES: usize = 64;
+const READER_CACHE_MAX: usize = 16;
+
+static READERS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<ReaderState>>>>> = OnceLock::new();
+static READER_CLOCK: AtomicU64 = AtomicU64::new(0);
+
+fn reader_state(file: &Path) -> Arc<Mutex<ReaderState>> {
+    let readers = READERS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut readers = readers.lock();
+    if let Some(existing) = readers.get(file) {
+        return existing.clone();
+    }
+    if readers.len() >= READER_CACHE_MAX {
+        if let Some(oldest) = readers
+            .iter()
+            .min_by_key(|(_, state)| state.lock().last_used)
+            .map(|(path, _)| path.clone())
+        {
+            readers.remove(&oldest);
+        }
+    }
+    let state = Arc::new(Mutex::new(ReaderState {
+        offset: 0,
+        anchor: Vec::new(),
+        accumulator: EntriesAccumulator::default(),
+        last_used: READER_CLOCK.fetch_add(1, Ordering::Relaxed),
+    }));
+    readers.insert(file.to_path_buf(), state.clone());
+    state
+}
+
+fn appended_anchor(previous: &[u8], complete: &[u8]) -> Vec<u8> {
+    if complete.len() >= ANCHOR_BYTES {
+        return complete[complete.len() - ANCHOR_BYTES..].to_vec();
+    }
+    let keep = ANCHOR_BYTES.saturating_sub(complete.len());
+    let mut anchor = Vec::with_capacity(ANCHOR_BYTES);
+    anchor.extend_from_slice(&previous[previous.len().saturating_sub(keep)..]);
+    anchor.extend_from_slice(complete);
+    anchor
+}
+
 /// 读会话文件的条目（只读）。文件还不存在时为空。
 pub fn read_session_entries(file: &Path) -> Result<Vec<SessionEntry>, String> {
-    let Some(text) = read_session_text(file)? else {
-        return Ok(Vec::new());
+    let metadata = match std::fs::metadata(file) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("reading {} failed: {error}", file.display())),
     };
-    parse_session_entries(&text)
+    let len = metadata.len();
+    if len > MAX_SESSION_FILE_BYTES {
+        return Err(format!("session file is too large to read ({len} bytes)"));
+    }
+    let state = reader_state(file);
+    let mut state = state.lock();
+    state.last_used = READER_CLOCK.fetch_add(1, Ordering::Relaxed);
+    if len < state.offset {
+        state.accumulator.reset();
+        state.offset = 0;
+        state.anchor.clear();
+    }
+    if len > state.offset || state.offset > 0 {
+        let mut handle = File::open(file)
+            .map_err(|error| format!("reading {} failed: {error}", file.display()))?;
+        // 文件被重写（标题槽原地更新、恢复旧文件等）：上次位置前的字节变了就从头读；长度没变也要查。
+        if state.offset > 0 {
+            let mut before = vec![0u8; state.anchor.len()];
+            handle
+                .seek(SeekFrom::Start(state.offset - state.anchor.len() as u64))
+                .and_then(|_| handle.read_exact(&mut before))
+                .map_err(|error| format!("reading {} failed: {error}", file.display()))?;
+            if before != state.anchor {
+                state.accumulator.reset();
+                state.offset = 0;
+                state.anchor.clear();
+            }
+        }
+        if len > state.offset {
+            handle
+                .seek(SeekFrom::Start(state.offset))
+                .map_err(|error| format!("reading {} failed: {error}", file.display()))?;
+            let mut bytes = Vec::with_capacity((len - state.offset) as usize);
+            handle
+                .read_to_end(&mut bytes)
+                .map_err(|error| format!("reading {} failed: {error}", file.display()))?;
+            // 只消费到最后一个 `\n`：omp 正在写的最后一行留到下次。
+            if let Some(last_newline) = bytes.iter().rposition(|byte| *byte == b'\n') {
+                let complete = &bytes[..=last_newline];
+                let text = String::from_utf8_lossy(complete);
+                for line in text.split('\n') {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    match serde_json::from_str::<Value>(line) {
+                        Ok(value) => {
+                            if let Some(entry) = value.as_object() {
+                                state.accumulator.entry(entry);
+                            }
+                        }
+                        Err(_) => state.accumulator.invalid(),
+                    }
+                }
+                state.anchor = appended_anchor(&state.anchor, complete);
+                state.offset += (last_newline + 1) as u64;
+            }
+        }
+    }
+    state.accumulator.result()
 }
 
 /// 文件的叶子：最后一个消息 / compaction / 标签 / 分支摘要（有 override 且文件还没往下长时用它）。
@@ -941,6 +1072,50 @@ mod tests {
     const COMPACTED: &str = include_str!("../../../../fixtures/omp-session/compacted.jsonl");
     const LABELED: &str = include_str!("../../../../fixtures/omp-session/labeled.jsonl");
     const SUMMARIZED: &str = include_str!("../../../../fixtures/omp-session/summarized.jsonl");
+
+    #[test]
+    fn reads_appended_lines_incrementally() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("omp-session-reader-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.jsonl");
+        let entry = |id: &str| {
+            format!(
+                "{{\"type\":\"message\",\"id\":\"{id}\",\"parentId\":null,\"message\":{{\"role\":\"user\",\"content\":\"{id}\"}}}}\n"
+            )
+        };
+        std::fs::write(&file, entry("a")).unwrap();
+        assert_eq!(read_session_entries(&file).unwrap().len(), 1);
+
+        let mut handle = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        handle.write_all(entry("b").as_bytes()).unwrap();
+        handle.flush().unwrap();
+        let entries = read_session_entries(&file).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].id, "b");
+
+        // 最后一行还没写完：先不算，补上换行后才读进来。
+        handle
+            .write_all(b"{\"type\":\"message\",\"id\":\"c\"")
+            .unwrap();
+        handle.flush().unwrap();
+        assert_eq!(read_session_entries(&file).unwrap().len(), 2);
+        handle
+            .write_all(b",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":\"c\"}}\n")
+            .unwrap();
+        handle.flush().unwrap();
+        let entries = read_session_entries(&file).unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[2].id, "c");
+
+        // 文件被重写（变短）：清空重读。
+        drop(handle);
+        std::fs::write(&file, entry("z")).unwrap();
+        let entries = read_session_entries(&file).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "z");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn linear_fixture_is_one_unindented_chain() {
