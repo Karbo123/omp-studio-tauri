@@ -16,10 +16,10 @@ Tauri：`src-tauri/src/**`。本表按 `find`/`rg` 的实际文件清单生成�
 |---|---|---|---|
 | `address.ts` | `features/browser.rs` | ported | 地址栏 / 历史解析 |
 | `browser-manager.ts` | `features/browser.rs` | ported | 面板生命周期 |
-| `cdp-bridge.ts` | `features/browser_cdp.rs` | partial | 命令串行等待，页面事件期间不能收命令（计划 P1） |
-| `cdp-server.ts` | `features/browser_cdp.rs` | partial | 同一已知并发缺口；Origin 拒绝已对齐 |
+| `cdp-bridge.ts` | `features/browser_cdp.rs` | ported | 每条 WebSocket 命令独立线程；等页面事件时仍可收命令 |
+| `cdp-server.ts` | `features/browser_cdp.rs` | ported | Origin 拒绝、单页脚本、sessionId 回显 |
 | `runtime.ts` | `features/browser.rs` | ported | 原生子 WebView 运行时 |
-| `websocket.ts` | `features/browser_cdp.rs` | partial | 会话 / 事件回显路径部分移植 |
+| `websocket.ts` | `features/browser_cdp.rs` | ported | 分片、Ping、二进制帧和写串行 |
 
 ## client-accounts/
 
@@ -114,7 +114,7 @@ Tauri：`src-tauri/src/**`。本表按 `find`/`rg` 的实际文件清单生成�
 | `terminal-handlers.ts` | `features/terminal.rs` | ported | |
 | `update-handlers.ts` | `features/update.rs` | ported | 安装未在本机点过 |
 | `usage-handlers.ts` | `features/usage.rs` | ported | |
-| `validate.ts` | `commands/arg.rs`、`commands/mod.rs` | partial | UTF-16 / bytes 极限边界仍在清单（P1） |
+| `validate.ts` | `commands/arg.rs`、`commands/mod.rs` | ported | 命令入口按 UTF-16 / bytes 边界和参考错误文本校验 |
 | `workspace-dirs-handlers.ts` | `tasks/pool.rs`、`features/files.rs` | needs review | 没有独立 workspace-dirs 模块 |
 
 ## log/
