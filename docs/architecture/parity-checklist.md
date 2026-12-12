@@ -118,10 +118,7 @@
 
 仍未对齐（P1，后续按此清单做）：
 
-- `sessionUsage.tokens` / `requests` 仍是 0：参考版在费用 / 上下文 / 模型变化时异步重读会话文件（`#refreshTotals`）；Rust 需要同样的缓存与失效触发。
 - 状态 toast 的出现判定：参考版按 `StatusNote` 对象身份（WeakSet）认新；Rust 按文字比对 `status_notes`，重复的同文 toast 可能误判。修法：给每条 note 一个内部 occurrence id（不进快照），命令等待器按 id 增量匹配。
-- `EditorClaim::drop` 不重新跑 `sync_editor_prefill`：占用期间 omp 预填的文字可能留到下一帧。
-- `resolve_model`：没有 `shown_name_matches` 校验、目录缺模型时没有占位显示、`/model` 切换后不持久化。
 - 少数校验器用 `str::len()` / `chars()` 代替 UTF-16 计数；`sendTspKeys` 上限是 1e6 字符。错误边界与 Electron 差少量字符。
 - 工作流 watch 的跨任务缓存 `RUN_FILES` / `SESSIONS` 到上限时整体 clear（参考版是每个 runner 自己的 Map）：只多读几次文件，不影响正确性，后续改 LRU；Web 控制台 pid 只认整数（参考版 `Number.isInteger` 同样拒绝浮点）。
 - 历史索引只在内存（参考版持久化 `userData\session-index.json`，带 store 版本 + app 版本戳）：每次冷启动仍要全量列目录、stat、读文件。P1。
@@ -129,14 +126,22 @@
 - 聊天图逐会话串行读文件（参考版 8 路并发）；删除会话额外 `remove_dir_all(<id> 目录)` 与参考版不同，尚未用真实 omp `/delete` 核对产物目录归属；`getSessionTree` / `getPreCompactionHistory` 允许归档任务（参考版只对已打开任务，属有意的超集）。
 - git 没有参考版的 spawn gate（macOS/Linux 从 Finder / Dock 启动时 PATH 缺 `/opt/homebrew/bin` 等，整个 git 面板报 `git_missing`）——macOS/Linux 接线时补。
 - git untracked 统计串行（参考版 32 并发）；`mergeWorktree` 先列冲突再 abort 的顺序与参考版一致，两边的“diff 失败会跳过 abort”风险尚未修（有意保持对齐，待决定）。`check_repo_path` 的 root 参数未用、`find_repo` 不做路径 normalize，均无用户可见影响。
-- 系统注销钩子（`WM_ENDSESSION` 子类）与托盘左键、通知点击、maximize 时机只做了编译 / 单测级验证；非交互桌面（截图全黑）无法真机点托盘、点 toast、注销复现。CSP 仍为 `null`；预览 / 内嵌 iframe 的帧级导航守卫未接（只拦顶层）；混合 DPI 的 DIP↔物理换算仍是单系数；单实例锁按 bundle id 而非 userData；主窗口销毁后 `show_main` 不重建；首次关窗提示未检查通知能力。
+- 系统注销钩子（`WM_ENDSESSION` 子类）只做了编译级验证，非交互桌面无法真机注销；CSP 仍为 `null`；混合 DPI 的 DIP↔物理换算仍是单系数；单实例锁按 bundle id 而非 userData；通知点击与首次关窗提示的能力判定只做了源码级验证。
 - 浏览器：本轮复跑了面板建页 / 本地页导航 / 刷新 / 停止与状态事件；CDP 多命令并发压测、Puppeteer 与面板同页互操作、隐藏页截图、`browser.cdpUrl` 优先级未复跑（审计代理读完首轮源码后停住）。I 类次级功能同理：代理只读到 Tavily 就停止，宠物 / 增强 / 用量 / 导出 / 诊断 / Tavily / 更新日志按既有单测与真实冒烟收口，未新增发现。
-- omp 构建服务只走显式代理设置，没有系统代理 / PAC 与 `proxyReady` 门（参考版走 Chromium 网络栈）；login / pet / omp_manager / 提示词增强的 omp 子进程没有进 Job Object（崩溃可能残留；service / project rpc-ui / git / 一次性命令已进）；`read_manager` 把非 NotFound 读错当“不是 manager”；`retryOmpSetup` / `installOmp` / `answerTakeover` 的 promise 时序与参考版不同；`set_missing` 持 `OPERATION` 锁做 30s 元数据请求。打包版仍认 `STUDIO_OMP_HOME` / `STUDIO_USER_DATA`（为隔离冒烟保留的有意超集）。
+- omp 构建服务只走显式代理设置，没有系统代理 / PAC 与 `proxyReady` 门（参考版走 Chromium 网络栈）；pet / omp_manager / 提示词增强的 omp 子进程没有进 Job Object（崩溃可能残留；service / project rpc-ui / login / git / 一次性命令已进）；`read_manager` 把非 NotFound 读错当“不是 manager”；`retryOmpSetup` / `installOmp` / `answerTakeover` 的 promise 时序与参考版不同；`set_missing` 持 `OPERATION` 锁做 30s 元数据请求。打包版仍认 `STUDIO_OMP_HOME` / `STUDIO_USER_DATA`（为隔离冒烟保留的有意超集）。
 - 托盘原生点击：2026-12-12 隔离实例能启动（进程、pet 窗口、服务 omp 子进程都在），但桌面截图全黑、UIAutomation 坐标在屏幕外（非交互桌面），点击验收未完成；强制结束该实例后观察到服务 `omp.exe` 残留，据此把服务连接放进 `KILL_ON_JOB_CLOSE` Job 并补了单测。0.13.7 release 复测：启动无 logoff hook 失败日志，强杀主进程后 3 个 `omp.exe` 子进程全部随 Job 退出。2026-12-12 14:30 用户在交互桌面手动点击托盘菜单的「退出」：进程与全部子进程退出，`window-state.json` 在退出时写入（bounds 1200×800 @131,33、sidebarWidth 240）——原生点击退出链通过。
 - 服务：同一连接的请求仍靠 `use_connection` 持锁串行（长 `prompt` 阻塞其他请求）；`close_service` 延迟到在途请求结束；项目空闲回收与 `use_connection` 有竞态；服务目录 key 未 canonicalize。
-- omp-config 仍留：schema 探针不是 `env_clear` 的最小环境、两次 omp 调用串行；`config list` 没有 in-flight 去重；`models.yml` 写入丢注释 / 原始格式；skills 复制跳过符号链接、skills / plugins 列表串行；`model_perf` 仍是手写 SQLite reader；`getOmpConfig` 不写审批缓存；`mcp.json` 非 NotFound 读错被当 `not-found`。
-- 登录 / 终端登录：独立 login 进程让 `startLogin` 慢 1–2s，成功后同步起一个新服务；URL 未规范化、`input_closed` 未按 pending 过滤；终端登录在 `TspSession::start` 期间取消会留下未登记的 omp，替代登录时 seq base 有竞态，composer 门未考虑面板 / 提问；MCP reauth reader 未协商 v2。
-- 夹具回放缺口：Rust 只回放 14 个 `fixtures/tsp/*.jsonl`（btw、compact、context-report、goal、picker、switch-compact 等）；参考版 document / parser / composer / facts 还回放 task、approval、ask、queue、image-attach、composer-modes 等 19 个。逐帧行为已核对但没有对应回归测试，后续按审计输出补。
+- omp-config 仍留：`models.yml` 写入丢注释 / 原始格式；`model_perf` 仍是手写 SQLite reader。
+- 登录 / 终端登录：独立 login 进程让 `startLogin` 慢 1–2s；URL 未规范化、`input_closed` 未按 pending 过滤；composer 门未考虑面板 / 提问（终端登录的 owner 屏障与 seq 计数、login Job、MCP v2 已补）。
+- 夹具回放：已新增 `src-tauri/src/tsp/parity_fixtures.rs`，回放 task / approval / ask / ask-multi / queue-esc / image-attach / composer-modes / composer-loop 共 11 个用例；剩余参考夹具偏渲染层或已由各自模块测试覆盖（tsp-user-messages、tsp-tool-runs、tsp-todos、tsp-last-answer、btw/goal/picker 子集）。
+
+### 2026-12-12 第四轮（子代理补漏）
+
+- TaskState：`session_files` 汇总的 token / requests / wholeTokens 接入 `sessionUsage`（composer cost / credits 优先），`resolve_model` 改为参考版候选集与占位符，EditorClaim 用 RAII 在成功 / 失败 / panic 后释放并立即探测滞留的 omp 预填。
+- 登录 / MCP：login omp 进 `KILL_ON_JOB_CLOSE` Job；终端登录单 owner 并等旧进程退出；MCP reauth 走 v2 协商 + `rpc_chunk` 重组；`mcp.json` 非 NotFound 读错映射为 `read-failed`（共享类型与中英文案已补）。
+- omp-config：schema 探针 `env_clear` 最小环境并并发两次调用；`config list` 单飞；`getOmpConfig` 写全局审批缓存；skills 跟随符号链接、skills / plugins 两次读取并发。
+- Windows / 预览：主 WebView 的 `FrameNavigationStarting` 帧级守卫（按 FrameId 记录来源、Destroyed 清理）；主窗缺失时回主线程重建并在页面加载后补发 focusTask；10s 启动兜底显示；关窗提示只在通知真正展示后消费一次标记。
+- 对照：新增 `docs/architecture/parity-matrix.md`（260 个 Electron main 文件按目录映射到 Rust 模块）；`cargo test --lib` 466。
 
 已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。
 
