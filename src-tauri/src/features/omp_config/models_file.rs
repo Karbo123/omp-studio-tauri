@@ -920,6 +920,108 @@ fn serialized_provider(id: &str, value: &Yaml, indent: usize) -> Option<String> 
     Some(out)
 }
 
+/// 注释锚点：同一 YAML 键；不比较缩进，因为序列化器可能把列表缩进改浅，值变了也能找回。
+fn line_anchor(line: &str) -> Option<String> {
+    let body = strip_eol(line);
+    if body.trim().is_empty() || body.trim_start().starts_with('#') {
+        return None;
+    }
+    let content = body.trim_start();
+    yaml_key(content).map(str::to_string).or_else(|| {
+        content
+            .strip_prefix("- ")
+            .map(|rest| format!("- {}", rest.trim()))
+    })
+}
+
+/// serde_yaml 不保留注释。替换 provider 块时把原文里的整行注释和行尾注释按锚行搬回来：
+/// 注释锚到下一行（没有下一行时锚到上一行），行尾注释按同一缩进层级的键匹配。
+/// 匹配不到的注释统一放在块尾，至少不会丢。
+fn merge_provider_comments(old_block: &str, new_block: &str) -> String {
+    let old_lines: Vec<&str> = old_block.split_inclusive('\n').collect();
+    let mut new_lines: Vec<String> = new_block
+        .split_inclusive('\n')
+        .map(str::to_string)
+        .collect();
+    if new_lines.is_empty() {
+        return new_block.to_string();
+    }
+    let anchors: Vec<Option<String>> = new_lines.iter().map(|line| line_anchor(line)).collect();
+    let mut comments: Vec<(usize, String)> = Vec::new();
+    let mut pending: Vec<String> = Vec::new();
+    for raw in old_lines.iter() {
+        let body = strip_eol(raw);
+        if body.trim().is_empty() {
+            continue;
+        }
+        if body.trim_start().starts_with('#') {
+            pending.push(body.to_string());
+            continue;
+        }
+        if !pending.is_empty() {
+            let anchor = line_anchor(body);
+            let target = anchor.as_ref().and_then(|anchor| {
+                anchors
+                    .iter()
+                    .position(|candidate| candidate.as_ref() == Some(anchor))
+            });
+            if let Some(target) = target {
+                let mut at = target;
+                for comment in pending.drain(..) {
+                    comments.push((at, comment));
+                    at += 1;
+                }
+            } else {
+                comments.extend(pending.drain(..).map(|comment| (new_lines.len(), comment)));
+            }
+        }
+        // 行尾注释：同一行在序列化后通常只剩值，按同一缩进层级的键找回。
+        if let Some(hash) = body.find(" #") {
+            let inline = body[hash..].to_string();
+            let anchor = line_anchor(&body[..hash]);
+            if let Some(target) = anchor.as_ref().and_then(|anchor| {
+                anchors.iter().enumerate().find_map(|(index, candidate)| {
+                    (candidate.as_ref() == Some(anchor) && !new_lines[index].contains(" #"))
+                        .then_some(index)
+                })
+            }) {
+                let line = &mut new_lines[target];
+                let eol = if line.ends_with("\r\n") {
+                    "\r\n"
+                } else if line.ends_with('\n') {
+                    "\n"
+                } else {
+                    ""
+                };
+                let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+                *line = format!("{trimmed}{inline}{eol}");
+            }
+        }
+    }
+    if !pending.is_empty() {
+        comments.extend(
+            pending
+                .into_iter()
+                .map(|comment| (new_lines.len(), comment)),
+        );
+    }
+    // 从后往前插，索引不受先前插入影响。
+    comments.sort_by_key(|(index, _)| *index);
+    for (index, comment) in comments.into_iter().rev() {
+        let pos = index.min(new_lines.len());
+        let eol = if new_lines
+            .get(pos.saturating_sub(1))
+            .is_some_and(|line| line.ends_with("\r\n"))
+        {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        new_lines.insert(pos, format!("{comment}{eol}"));
+    }
+    new_lines.concat()
+}
+
 /// 在原文里替换 / 删除 / 插入一个 provider 块；只按行级缩进找块，流式写法或异常结构返回 None。
 fn patch_provider_text(original: &str, id: &str, value: Option<&Yaml>) -> Option<String> {
     let lines: Vec<&str> = original.split_inclusive('\n').collect();
@@ -986,7 +1088,10 @@ fn patch_provider_text(original: &str, id: &str, value: Option<&Yaml>) -> Option
     match (start, value) {
         (Some(start), Some(value)) => {
             let end = block_end(start);
-            let block = serialized_provider(id, value, indent)?.replace('\n', newline);
+            let old_block = lines[start..end].concat();
+            let block =
+                merge_provider_comments(&old_block, &serialized_provider(id, value, indent)?)
+                    .replace('\n', newline);
             Some(format!(
                 "{}{}{}",
                 lines[..start].concat(),
@@ -2030,6 +2135,33 @@ providers:
             .as_mapping()
             .unwrap()
             .contains_key(&Yaml::String("other".into())));
+    }
+
+    #[test]
+    fn keeps_comments_inside_the_edited_provider() {
+        let original = "providers:\n  mine:\n    # base comment\n    baseUrl: https://a/v1 # inline base\n    models:\n      # model comment\n      - id: m\n        name: M # inline name\n";
+        let mut input = provider_input("mine");
+        input.base_url = "https://a/v2".into();
+        input.models[0].id = "m".into();
+        input.models[0].name = Some("M2".into());
+        let text = apply_provider(Some(original), &input, "edit").expect("edit");
+        for comment in [
+            "# base comment",
+            "# inline base",
+            "# model comment",
+            "# inline name",
+        ] {
+            assert!(text.contains(comment), "missing {comment}: {text}");
+        }
+        let parsed: Yaml = serde_yaml::from_str(&text).unwrap();
+        assert_eq!(
+            parsed["providers"]["mine"]["baseUrl"].as_str(),
+            Some("https://a/v2")
+        );
+        assert_eq!(
+            parsed["providers"]["mine"]["models"][0]["name"].as_str(),
+            Some("M2")
+        );
     }
 
     #[test]
