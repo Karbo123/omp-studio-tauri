@@ -487,3 +487,181 @@ mod tests {
         assert_eq!(normalize_relative("..cache/x").unwrap(), "..cache/x");
     }
 }
+
+#[cfg(test)]
+mod operation_tests {
+    use super::*;
+    use crate::features::git::types::{DiffLineKind, GitDiffHunk, GitFileDiff};
+    use std::path::Path;
+    use std::process::Command;
+
+    fn git(cwd: &Path, args: &[&str]) -> bool {
+        Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false)
+    }
+
+    fn git_out(cwd: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .expect("run git");
+        assert!(output.status.success(), "git {args:?} failed");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    fn repo() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("omp-studio-review-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(git(&dir, &["init", "-q"]));
+        assert!(git(&dir, &["config", "user.email", "test@example.com"]));
+        assert!(git(&dir, &["config", "user.name", "test"]));
+        assert!(git(&dir, &["config", "core.autocrlf", "false"]));
+        std::fs::write(
+            dir.join("file.txt"),
+            "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n",
+        )
+        .unwrap();
+        assert!(git(&dir, &["add", "file.txt"]));
+        assert!(git(&dir, &["commit", "-q", "-m", "init"]));
+        dir
+    }
+
+    fn hunks(dir: &Path, area: &str) -> Vec<GitDiffHunk> {
+        match get_file_diff(&dir.to_string_lossy(), "file.txt", area, false, false).unwrap() {
+            GitFileDiff::Text { hunks, .. } => hunks,
+            other => panic!("expected text diff, got {other:?}"),
+        }
+    }
+
+    fn pair(hunk: &GitDiffHunk, old_no: u64, new_no: u64) -> Vec<usize> {
+        let del = hunk
+            .lines
+            .iter()
+            .position(|line| line.kind == DiffLineKind::Del && line.old_no == Some(old_no))
+            .expect("deleted line");
+        let add = hunk
+            .lines
+            .iter()
+            .position(|line| line.kind == DiffLineKind::Add && line.new_no == Some(new_no))
+            .expect("added line");
+        vec![del, add]
+    }
+
+    #[test]
+    fn stages_unstages_and_discards_hunks_and_lines() {
+        let dir = repo();
+        let file = dir.join("file.txt");
+        std::fs::write(
+            &file,
+            "one\nTWO\nthree\nfour\nfive\nsix\nseven\neight\nnine\nTEN\n",
+        )
+        .unwrap();
+
+        let unstaged = hunks(&dir, "unstaged");
+        assert_eq!(unstaged.len(), 2);
+        stage_hunk(
+            &dir.to_string_lossy(),
+            "file.txt",
+            &HunkRef {
+                index: 0,
+                header: unstaged[0].header.clone(),
+            },
+        )
+        .unwrap();
+        let staged = git_out(&dir, &["diff", "--cached", "--", "file.txt"]);
+        assert!(staged.contains("+TWO"), "{staged}");
+        assert!(!staged.contains("TEN"), "{staged}");
+        let unstaged = git_out(&dir, &["diff", "--", "file.txt"]);
+        assert!(unstaged.contains("+TEN"), "{unstaged}");
+        assert!(!unstaged.contains("TWO"), "{unstaged}");
+
+        let staged_hunks = hunks(&dir, "staged");
+        assert_eq!(staged_hunks.len(), 1);
+        unstage_hunk(
+            &dir.to_string_lossy(),
+            "file.txt",
+            &HunkRef {
+                index: 0,
+                header: staged_hunks[0].header.clone(),
+            },
+        )
+        .unwrap();
+        assert!(git_out(&dir, &["diff", "--cached", "--", "file.txt"]).is_empty());
+
+        let unstaged = hunks(&dir, "unstaged");
+        assert_eq!(unstaged.len(), 2);
+        discard_hunk(
+            &dir.to_string_lossy(),
+            "file.txt",
+            &HunkRef {
+                index: 0,
+                header: unstaged[0].header.clone(),
+            },
+        )
+        .unwrap();
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert!(content.contains("two\n"), "{content}");
+        assert!(content.contains("TEN\n"), "{content}");
+
+        assert!(git(&dir, &["checkout", "--", "file.txt"]));
+        std::fs::write(
+            &file,
+            "one\nTWO\nTHREE\nfour\nfive\nsix\nseven\neight\nnine\nten\n",
+        )
+        .unwrap();
+        let unstaged = hunks(&dir, "unstaged");
+        assert_eq!(unstaged.len(), 1);
+        stage_lines(
+            &dir.to_string_lossy(),
+            "file.txt",
+            &LinesRef {
+                index: 0,
+                header: unstaged[0].header.clone(),
+                lines: pair(&unstaged[0], 2, 2),
+            },
+        )
+        .unwrap();
+        let staged = git_out(&dir, &["diff", "--cached", "--", "file.txt"]);
+        assert!(staged.contains("+TWO"), "{staged}");
+        assert!(!staged.contains("THREE"), "{staged}");
+        let unstaged = git_out(&dir, &["diff", "--", "file.txt"]);
+        assert!(unstaged.contains("+THREE"), "{unstaged}");
+        assert!(!unstaged.contains("+TWO"), "{unstaged}");
+
+        let staged_hunks = hunks(&dir, "staged");
+        assert_eq!(staged_hunks.len(), 1);
+        unstage_lines(
+            &dir.to_string_lossy(),
+            "file.txt",
+            &LinesRef {
+                index: 0,
+                header: staged_hunks[0].header.clone(),
+                lines: pair(&staged_hunks[0], 2, 2),
+            },
+        )
+        .unwrap();
+        assert!(git_out(&dir, &["diff", "--cached", "--", "file.txt"]).is_empty());
+
+        let unstaged = hunks(&dir, "unstaged");
+        assert_eq!(unstaged.len(), 1);
+        discard_lines(
+            &dir.to_string_lossy(),
+            "file.txt",
+            &LinesRef {
+                index: 0,
+                header: unstaged[0].header.clone(),
+                lines: pair(&unstaged[0], 3, 3),
+            },
+        )
+        .unwrap();
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert!(content.contains("TWO\n"), "{content}");
+        assert!(content.contains("three\n"), "{content}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
