@@ -8,11 +8,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use parking_lot::Mutex;
-use serde::Serialize;
-use serde_json::{Map, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 
 /// 第一次读取的前缀字节数：标题槽 256 + 头 + 开头的若干条目，通常够找到第一条用户消息。
 const PREFIX_BYTES: usize = 32 * 1024;
@@ -22,7 +23,7 @@ const EXTENDED_PREFIX_BYTES: usize = 512 * 1024;
 const TAIL_BYTES: usize = 64 * 1024;
 const MAX_TEXT_CHARS: usize = 200;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LastTurn {
     Completed,
@@ -32,7 +33,7 @@ pub enum LastTurn {
     Pending,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IndexedSession {
     /// 会话头里的 id。
     pub id: String,
@@ -357,6 +358,109 @@ struct CacheEntry {
 
 static CACHE: OnceLock<Mutex<HashMap<PathBuf, CacheEntry>>> = OnceLock::new();
 
+/// 参考版 `session-index.json`：版本 / app 版本不符就当没有；只当缓存，坏了直接忽略。
+const STORE_VERSION: u64 = 1;
+static STORE: OnceLock<StoreConfig> = OnceLock::new();
+static STORE_LOADED: AtomicBool = AtomicBool::new(false);
+
+struct StoreConfig {
+    file: PathBuf,
+    app_version: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedEntry {
+    mtime_ms: i64,
+    size: u64,
+    session: Option<IndexedSession>,
+}
+
+/// 应用启动时调一次（`state.rs`）；没初始化（测试 / 其它入口）时只在内存里缓存。
+pub fn init_store(file: PathBuf, app_version: String) {
+    let _ = STORE.set(StoreConfig { file, app_version });
+}
+
+/// 整个索引的序列化形状；版本 / app 版本不符就当没有（参考版同款）。
+fn store_payload(entries: &HashMap<PathBuf, CacheEntry>, app_version: &str) -> Value {
+    let files: Map<String, Value> = entries
+        .iter()
+        .filter_map(|(path, entry)| {
+            serde_json::to_value(PersistedEntry {
+                mtime_ms: entry.mtime_ms,
+                size: entry.size,
+                session: entry.session.clone(),
+            })
+            .ok()
+            .map(|value| (path.to_string_lossy().into_owned(), value))
+        })
+        .collect();
+    json!({
+        "version": STORE_VERSION,
+        "appVersion": app_version,
+        "files": files,
+    })
+}
+
+/// 反序列化；版本 / app 版本 / 顶层形状不符返回 None。
+fn parse_store(text: &str, app_version: &str) -> Option<HashMap<PathBuf, CacheEntry>> {
+    let value = serde_json::from_str::<Value>(text).ok()?;
+    if value.get("version").and_then(Value::as_u64) != Some(STORE_VERSION)
+        || value.get("appVersion").and_then(Value::as_str) != Some(app_version)
+    {
+        return None;
+    }
+    let files = value.get("files").and_then(Value::as_object)?;
+    let mut entries = HashMap::new();
+    for (file, entry) in files {
+        let Ok(entry) = serde_json::from_value::<PersistedEntry>(entry.clone()) else {
+            continue;
+        };
+        entries.insert(
+            PathBuf::from(file),
+            CacheEntry {
+                mtime_ms: entry.mtime_ms,
+                size: entry.size,
+                session: entry.session,
+            },
+        );
+    }
+    Some(entries)
+}
+
+fn load_store(entries: &mut HashMap<PathBuf, CacheEntry>) {
+    let Some(config) = STORE.get() else {
+        return;
+    };
+    let Ok(text) = fs::read_to_string(&config.file) else {
+        return;
+    };
+    match parse_store(&text, &config.app_version) {
+        Some(loaded) => entries.extend(loaded),
+        None => log::warn!("ignoring session-index.json: unknown version or invalid shape"),
+    }
+}
+
+/// 每次扫描后落盘，最多每秒一次（参考版也是防抖写）；写失败只记日志，索引本身照常返回。
+fn save_store(entries: &HashMap<PathBuf, CacheEntry>) {
+    let Some(config) = STORE.get() else {
+        return;
+    };
+    static LAST_SAVE: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_default();
+    if now.saturating_sub(LAST_SAVE.load(Ordering::Relaxed)) < 1_000 {
+        return;
+    }
+    LAST_SAVE.store(now, Ordering::Relaxed);
+    let payload = store_payload(entries, &config.app_version);
+    if let Err(error) = crate::settings::write_json_atomic(&config.file, &payload) {
+        log::warn!("writing session-index.json failed: {error}");
+    }
+}
+
 fn mtime_ms(metadata: &fs::Metadata) -> i64 {
     metadata
         .modified()
@@ -411,26 +515,9 @@ fn list_files(sessions_dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn load(file: &Path, cache: &mut HashMap<PathBuf, CacheEntry>) -> Option<CacheEntry> {
-    let metadata = match fs::metadata(file) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                log::warn!("stat {} failed: {error}", file.display());
-            }
-            return None;
-        }
-    };
-    let mtime = mtime_ms(&metadata);
-    let size = metadata.len();
-    if let Some(cached) = cache.get(file) {
-        if cached.mtime_ms == mtime && cached.size == size {
-            return Some(cached.clone());
-        }
-    }
-
-    // 读失败（忙、权限、被占用）不是"这个文件不是会话"：不写缓存，下一次扫描重试。
-    // 参考版对 EBUSY / EPERM / EACCES 也是这样处理的（这一次跳过，不缓存）。
+/// 读一个文件的前缀 / 末尾并构造缓存项；读失败（忙、权限、被占用）返回 None 且不写缓存，下一次扫描重试。
+/// 参考版对 EBUSY / EPERM / EACCES 也是这样处理的（这一次跳过，不缓存）。
+fn load_entry(file: &Path, mtime: i64, size: u64) -> Option<CacheEntry> {
     let head = match read_session_head(file, size) {
         Ok(head) => head,
         Err(error) => {
@@ -459,37 +546,91 @@ fn load(file: &Path, cache: &mut HashMap<PathBuf, CacheEntry>) -> Option<CacheEn
         modified_at: mtime,
         size,
     });
-    let entry = CacheEntry {
+    Some(CacheEntry {
         mtime_ms: mtime,
         size,
         session,
-    };
-    cache.insert(file.to_path_buf(), entry.clone());
-    Some(entry)
+    })
 }
 
-/// 扫描所有桶目录的顶层 *.jsonl。按 (路径, mtime, 大小) 缓存，没变的文件不重读。目录不存在时返回空列表。
+/// 扫描所有桶目录的顶层 *.jsonl。按 (路径, mtime, 大小) 缓存，没变的文件不重读；
+/// 缓存落 `userData/session-index.json`，下次启动直接复用。参考版 `SCAN_CONCURRENCY = 16`。
 pub fn scan_sessions(sessions_dir: &Path) -> SessionScan {
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     // 扫描期间不持锁：把表取出来，读完再整体放回。并发的扫描会各自读一遍文件，
     // 但不会互相阻塞（参考版也不在 I/O 期间占着索引锁）。
     let mut entries = std::mem::take(&mut *cache.lock());
+    if !STORE_LOADED.swap(true, Ordering::Relaxed) {
+        load_store(&mut entries);
+    }
     let files = list_files(sessions_dir);
     let seen: HashSet<PathBuf> = files.iter().cloned().collect();
     entries.retain(|path, _| !path.starts_with(sessions_dir) || seen.contains(path));
 
+    // 先串行 stat + 查缓存（便宜），只把需要重读的文件分给 16 路解析。
+    let mut states: Vec<Option<CacheEntry>> = Vec::with_capacity(files.len());
+    let mut stale: Vec<(usize, i64, u64)> = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let (mtime, size) = match fs::metadata(file) {
+            Ok(metadata) => (mtime_ms(&metadata), metadata.len()),
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("stat {} failed: {error}", file.display());
+                }
+                states.push(None);
+                continue;
+            }
+        };
+        match entries.get(file) {
+            Some(cached) if cached.mtime_ms == mtime && cached.size == size => {
+                states.push(Some(cached.clone()));
+            }
+            _ => {
+                states.push(None);
+                stale.push((index, mtime, size));
+            }
+        }
+    }
+    if !stale.is_empty() {
+        let chunk = stale.len().div_ceil(16).max(1);
+        let files_ref = &files;
+        let parsed: Vec<(usize, Option<CacheEntry>)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = stale
+                .chunks(chunk)
+                .map(|part| {
+                    scope.spawn(move || {
+                        part.iter()
+                            .map(|&(index, mtime, size)| {
+                                (index, load_entry(&files_ref[index], mtime, size))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().expect("session index reader"))
+                .collect()
+        });
+        for (index, entry) in parsed {
+            if let Some(entry) = entry {
+                entries.insert(files[index].clone(), entry.clone());
+                states[index] = Some(entry);
+            }
+        }
+    }
+
     let mut sessions = Vec::new();
-    let mut skipped = 0usize;
-    for file in &files {
-        match load(file, &mut entries) {
-            Some(entry) => match entry.session {
-                Some(session) => sessions.push(session),
-                None => skipped += 1,
-            },
+    // stat / 读失败的那些没有缓存项，按参考版计入 skipped。
+    let mut skipped = states.iter().filter(|state| state.is_none()).count();
+    for entry in states.into_iter().flatten() {
+        match entry.session {
+            Some(session) => sessions.push(session),
             None => skipped += 1,
         }
     }
     sessions.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
+    save_store(&entries);
     *cache.lock() = entries;
     SessionScan { sessions, skipped }
 }
@@ -513,6 +654,38 @@ mod tests {
 
     const LINEAR: &str = include_str!("../../../../fixtures/omp-session/linear.jsonl");
     const BRANCHED: &str = include_str!("../../../../fixtures/omp-session/branched.jsonl");
+
+    #[test]
+    fn session_index_store_round_trips_and_gates_versions() {
+        let mut entries = HashMap::new();
+        entries.insert(
+            PathBuf::from("C:/sessions/a.jsonl"),
+            CacheEntry {
+                mtime_ms: 11,
+                size: 22,
+                session: Some(IndexedSession {
+                    id: "s1".into(),
+                    file: "C:/sessions/a.jsonl".into(),
+                    cwd: "C:/proj".into(),
+                    title: Some("t".into()),
+                    first_prompt: None,
+                    parent: None,
+                    last_turn: Some(LastTurn::Completed),
+                    modified_at: 11,
+                    size: 22,
+                }),
+            },
+        );
+        let text = serde_json::to_string(&store_payload(&entries, "0.13.7")).unwrap();
+        let loaded = parse_store(&text, "0.13.7").expect("round trip");
+        let entry = loaded.get(Path::new("C:/sessions/a.jsonl")).expect("entry");
+        assert_eq!(entry.mtime_ms, 11);
+        assert_eq!(entry.session.as_ref().unwrap().title.as_deref(), Some("t"));
+        // app 版本变了 / store 版本变了 / 坏 JSON：都当没有。
+        assert!(parse_store(&text, "0.13.8").is_none());
+        assert!(parse_store(&text.replace("\"version\":1", "\"version\":2"), "0.13.7").is_none());
+        assert!(parse_store("{", "0.13.7").is_none());
+    }
 
     fn header(id: &str, cwd: &str, extra: &str) -> String {
         format!(

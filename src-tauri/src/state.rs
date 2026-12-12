@@ -51,6 +51,10 @@ pub struct AppState {
 impl AppState {
     pub fn new(paths: Paths, app_version: String, is_packaged: bool) -> Self {
         crate::startup_cache::init(paths.user_data.join("startup-cache.json"));
+        crate::features::history::index::init_store(
+            paths.user_data.join("session-index.json"),
+            app_version.clone(),
+        );
         let settings = SettingsStore::load(paths.settings_file());
         let shell = ShellStore::load(paths.window_state_file());
         let drafts = DraftStore::new(paths.user_data.join("drafts.json"));
