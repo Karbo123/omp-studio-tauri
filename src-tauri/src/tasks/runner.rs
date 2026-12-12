@@ -3182,7 +3182,6 @@ impl TspRunner {
         }
         let _lock = self.ui_lock.lock();
         self.start()?;
-        let _driving = BtwDriving::new(&self.btw_driving);
         let session = self
             .session
             .lock()
@@ -3203,7 +3202,10 @@ impl TspRunner {
         }) {
             return Err("A /btw question is still running; cancel it first".into());
         }
+        // `await_composer` deliberately refuses to use the composer while `btw_driving` is set:
+        // find the main composer first, then mark the side question as driving (reference `#host.composer()` order).
         let (sf, id) = self.await_composer(&session, false)?;
+        let _driving = BtwDriving::new(&self.btw_driving);
         if let Some(record_id) = record_id {
             return self.follow_up_btw(&session, &sf, &id, record_id, &question);
         }
