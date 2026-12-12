@@ -48,7 +48,7 @@ GET https://build.stencil.so/api/products/omp/versions/<version>/windows-x86_64
 
 - 在上面两个接口后加 `?from_version=<已装版本>`。请求头 `Accept: application/json`、`User-Agent: omp/<版本>`。
 - 应答多一个 `patch`：`{ format: "file", from_sha256, size, sha256, url }`。补丁只能用在 sha256 等于 `from_sha256` 的文件上，补丁本身也要校验 `sha256`。实测 18.12.0 → 18.12.1：补丁约 30 MB（全量 222 MB），头是 `HDIFFSF20&zstd\0`。
-- 格式是 HDiffPatch 单流（`HDIFFSF20`），omp 用 `@oh-my-pi/pi-natives` 的 `applyBinaryPatch` 应用。omp-studio 自带一个 TypeScript 移植（`src/main/omp-manager/hpatch.ts`，移植自 HDiffPatch v5.1.3，MIT），只支持不压缩和 zstd（Node 自带 `zlib.createZstdDecompress`），其他压缩类型抛 `HPatchFormatError`。
+- 格式是 HDiffPatch 单流（`HDIFFSF20`），omp 用 `@oh-my-pi/pi-natives` 的 `applyBinaryPatch` 应用。Tauri 的 `src-tauri/src/features/omp_manager.rs::apply_single_stream_patch` 支持不压缩和 zstd（含长窗口），其他压缩类型或解码失败退回全量下载。
 - 补丁还没生成时返回 `patch_pending`，下次检查才有。404 且 `{"error":"no_build"}` 表示该 target 没有发布。
 - `PI_BUILD_URL` 可以改服务地址（omp 自己也认）。
 
