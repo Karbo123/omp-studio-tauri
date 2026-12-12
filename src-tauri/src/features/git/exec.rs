@@ -512,7 +512,7 @@ mod tests {
                 args: vec![
                     "-NoProfile".into(),
                     "-Command".into(),
-                    "Start-Process -NoNewWindow ping -ArgumentList '-n','30','127.0.0.1'; exit 0"
+                    "Write-Output 'parent-done'; Start-Process -NoNewWindow ping -ArgumentList '-n','30','127.0.0.1'; exit 0"
                         .into(),
                 ],
                 cwd: None,
@@ -526,6 +526,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output.code, 0);
+        // 限时收尾不是"放弃输出"：父进程退出前写的内容仍要带回来。
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("parent-done"),
+            "stdout collected before the drain timeout was lost: {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "the pipe drain waited for the grandchild: {:?}",
