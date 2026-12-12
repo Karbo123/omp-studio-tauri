@@ -147,7 +147,8 @@
 - 2026-12-12 注销钩子模拟：向主窗口发 `WM_ENDSESSION` 后 omp 子进程归零、`window-state.json` 重写；合成消息下进程不退出（真实注销由系统结束）。隐藏页 `Page.captureScreenshot` / `CapturePreview` 均不回调，截图仍只支持可见页面。
 - 2026-12-12 系统代理（本机 `ProxyEnable=1`、`127.0.0.1:7890`）：`checkOmpUpdate` 463ms 返回 19.5.1，采样到应用进程到 `127.0.0.1:7890` 的连接；模型目录冷启动 1.0-1.5s 下载后命中缓存（`302ai/MiniMax-M1` 3ms），采样到 `curl.exe --proxy http://127.0.0.1:7890`；`cargo test --lib` 469。
 - 2026-12-12 updater 代理回退：打包版启动检查先走系统代理，GitHub TLS 握手失败（5s），随后 `no_proxy()` 直连重试，0.8s 返回 up-to-date；显式设置代理时不回退。
-- 2026-12-12 浏览器互操作：`puppeteer-core` 24 连接任务 CDP（`pages=1`），导航 `http://127.0.0.1:8123/` 后 `title=local-puppeteer`、`h1=local body`，面板地址栏同 URL；同一可见页 `Page.captureScreenshot` 152ms 返回 PNG，隐藏页 30s 超时。`browser.cdpUrl` 用隔离 agent dir 验证：用户 config 1 被 overlay 2 覆盖。
+- 2026-12-12 浏览器互操作：`puppeteer-core` 24 连接任务 CDP（`pages=1`），导航 `http://127.0.0.1:8123/` 后 `title=local-puppeteer`、`h1=local body`，面板地址栏同 URL；同一可见页截图 152ms。`browser.cdpUrl` 用隔离 agent dir 验证：用户 config 1 被 overlay 2 覆盖。
+- 2026-12-12 隐藏页截图：截图桥在隐藏页临时移到窗口外显示，`Page.captureScreenshot` **144ms** 返回 PNG（连续两次 169ms），任务/面板状态不变；截图命令串行化，其它 CDP 命令不受影响。
 - 2026-12-12 第五轮：状态行出现序号（WeakSet 语义）、UTF-16 IPC 上限与子代理名校验、`session-index.json` 持久化 + 16 路扫描、会话文件追加式读取（64B 锚点）、聊天图 8 路 / git untracked 32 路并发、login URL 规范化与过期 cancel、pet / 提示词增强 / omp 更新子进程进 Job；`cargo test --lib` 468。
 - 语义审计（2026-12-12）：document/parser、composer/facts、commands、feed/session 与 IPC 校验对表已完成一轮；已修畸形 op 报错、18.13 `/context` 激活 id、Goal 模式、成本 / 额度解析、队列提交守卫、退出尾帧排空、最小化恢复批次与一批 IPC 形状校验。第四轮补上用量汇总、EditorClaim 释放、resolve_model；toast 出现身份核对为与参考版一致。
 - 真实 omp 冒烟（DeepSeek V4.1 Flash，短文本，隔离 `STUDIO_USER_DATA`，omp 19.4.8 用户安装）：上一轮已验证普通问答 / `followUp`（`/queue`）/ 图片发送 / stop 取回排队并恢复 / 提示词增强 `promptEnhanceStream` / `/tree` 回溯 / 浏览器面板导航与隐藏重建 / 任务经 omp `/delete` 删除并移除会话文件；本轮验证 before-user / after-answer 裁剪分叉（新文件只含 `root → 分叉点` 父链、标题槽 255B、分叉头字段、原文件前缀不变）、`--resume` 后继续对话、原会话就地回溯。

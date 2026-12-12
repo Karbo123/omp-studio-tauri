@@ -21,6 +21,8 @@ struct BrowserEntry {
     state: Value,
     /// 面板开着（含被弹窗、菜单暂时挡住）。
     panel_open: bool,
+    /// 子 WebView 当前是否可见（面板打开才是 true；截图会临时显示在窗口外）。
+    visible: bool,
     /// 任务的 omp 进程在不在。
     omp_running: bool,
     /// 页面因为没人用被关掉时的地址：下次建页面、about:blank 载完时载入，用过（或被别的跳转打断）就清掉。
@@ -320,6 +322,7 @@ pub fn ensure_child(app: &AppHandle, task_id: &str) -> Result<(tauri::Webview, V
             webview: webview.clone(),
             state: value.clone(),
             panel_open: false,
+            visible: false,
             omp_running: omp,
             restore_url,
         },
@@ -333,6 +336,45 @@ fn page_webview(task_id: &str) -> Option<tauri::Webview> {
         .lock()
         .get(task_id)
         .map(|entry| entry.webview.clone())
+}
+
+/// 隐藏页截图期间临时把子 WebView 显示在窗口外；Drop 时恢复隐藏。
+#[cfg(windows)]
+pub(crate) struct CaptureGuard {
+    webview: tauri::Webview,
+    hide_after: bool,
+}
+
+#[cfg(windows)]
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        if self.hide_after {
+            let _ = self.webview.hide();
+        }
+    }
+}
+
+/// WebView2 的 `Page.captureScreenshot` 只在页面可见时返回；隐藏页临时移到窗口外显示，
+/// 不改变面板状态、不盖住界面，截完由 guard 隐藏。调用方要串行化，避免两个截图互相 hide。
+#[cfg(windows)]
+pub(crate) fn capture_visible(task_id: &str) -> Option<CaptureGuard> {
+    let (webview, visible) = {
+        let map = browsers().lock();
+        let entry = map.get(task_id)?;
+        (entry.webview.clone(), entry.visible)
+    };
+    if visible {
+        return Some(CaptureGuard {
+            webview,
+            hide_after: false,
+        });
+    }
+    let _ = webview.set_position(LogicalPosition::new(-10000.0, 0.0));
+    let _ = webview.show();
+    Some(CaptureGuard {
+        webview,
+        hide_after: true,
+    })
 }
 
 pub fn place(
@@ -349,6 +391,7 @@ pub fn place(
             match map.get_mut(task_id) {
                 Some(entry) => {
                     entry.panel_open = false;
+                    entry.visible = false;
                     Some(entry.webview.clone())
                 }
                 None => None,
@@ -374,9 +417,10 @@ pub fn place(
         };
         if let Some(entry) = browsers().lock().get_mut(task_id) {
             entry.panel_open = true;
+            entry.visible = false;
         }
         panel_pending().lock().remove(task_id);
-        // 藏起来但仍在窗口里：omp 照样能截图。
+        // 藏起来但仍在窗口里；CDP 截图时临时移到窗口外显示（WebView2 只在可见时返回截图）。
         let _ = webview.hide();
         return Ok(state_of_task(task_id)
             .map(|state| ui_state(&state))
@@ -411,6 +455,7 @@ pub fn place(
     };
     if let Some(entry) = browsers().lock().get_mut(task_id) {
         entry.panel_open = true;
+        entry.visible = true;
     }
     panel_pending().lock().remove(task_id);
     let _ = webview.set_position(LogicalPosition::new(x, y));

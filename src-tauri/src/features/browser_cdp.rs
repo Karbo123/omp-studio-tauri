@@ -509,6 +509,14 @@ fn call_webview(
     let method = method.to_string();
     let params = params.to_string();
     let session = session.map(str::to_string);
+    // 隐藏页的 CDP 截图在 WebView2 上不返回；截图期间把页面临时移到窗口外显示。
+    // 两个截图并发会互相 hide，串行化；其它命令不受影响。
+    static CAPTURE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    let capturing = method == "Page.captureScreenshot";
+    let _capture_lock = capturing.then(|| CAPTURE_LOCK.get_or_init(|| Mutex::new(())).lock());
+    let _capture_visible = capturing
+        .then(|| browser::capture_visible(task_id))
+        .flatten();
     let (tx, rx) = mpsc::channel::<Result<String, String>>();
     webview
         .with_webview(move |platform| {

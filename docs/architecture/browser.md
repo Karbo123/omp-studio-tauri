@@ -30,7 +30,7 @@ flowchart LR
 3. 面板关掉（`placeBrowser(null)`）：销毁子 WebView2，给已连接的 CDP 客户端发 `Target.targetDestroyed` 并断开它们；CDP 口保留，omp 下一次连接会重新建页面。
 4. 任务关闭 / 归档 / 删除 / 应用退出：CDP 口、子页面和 overlay 一起清掉。
 
-**为什么要先显示页面**：WebView2 在隐藏状态下 `Page.captureScreenshot` 不返回（2026-12-11 实测，1×1 和 1024×768 都超时）；显示后同一命令 17 KB 截图正常返回。所以第一次 CDP 连接先把页面放到默认大小并显示，渲染进程随后把它放进面板。面板被菜单等暂时挡住（`covered`）时只隐藏，不销毁。
+**为什么要先显示页面**：WebView2 在隐藏状态下 `Page.captureScreenshot` 不返回（2026-12-11 实测，1×1 和 1024×768 都超时）；显示后同一命令正常返回。现在隐藏页收到 `Page.captureScreenshot` 时，截图桥把子 WebView 临时移到窗口外（-10000,0）显示，截完隐藏（`browser.rs::capture_visible`，`browser_cdp` 串行化），面板状态不变；面板打开时保持正常显示。面板被菜单等暂时挡住（`covered`）时只隐藏，不销毁。
 
 ## CDP 转接
 
