@@ -33,8 +33,12 @@ const DELETE_TIMEOUT_MS: u64 = 10_000;
 const DELETE_POLL_MS: u64 = 100;
 /// 思考强度循环的最多步数（omp 最多 8 个级别，转满一圈就不会再有新的）。
 const MAX_THINKING_CYCLES: usize = 10;
-/// 读 /context 分类详情时，逐条拉全文的总预算：超时就把还没拉到的条目留成预览。
-const DETAIL_BUDGET_MS: u64 = 12_000;
+/// 读 /context 分类详情的总预算：超时后不再打开新分类，已读到的照常返回。
+const DETAIL_BUDGET_MS: u64 = 30_000;
+/// 单个分类里逐条拉全文的预算；超时就把还没拉到的条目留成预览。
+const DETAIL_ENTRY_BUDGET_MS: u64 = 8_000;
+/// 分类 / 条目切换后的短暂停顿，等 omp 把下一帧画完再发下一个 activate。
+const DETAIL_SETTLE_MS: u64 = 120;
 /// 单条全文的上限（字符）：再长就截断并留提示，免得 IPC 和 DOM 被撑爆。
 const DETAIL_TEXT_MAX_CHARS: usize = 200_000;
 
@@ -639,65 +643,86 @@ impl TspCommands {
         Ok(Some(opened.shown.report))
     }
 
-    /// /context 的分类详情：报告打开后逐个分类 activate，读分类视图里的条目预览，再 Back 回概览；最后关报告。
+    /// /context 的分类详情：每个分类重新打开一次报告、activate 后读条目预览，读完关掉。
+    /// 分类之间不复用报告状态：omp 19.x 的分类视图在连续 Back / activate 太快时会残留上一类的条目或让下一次 activate 丢失，
+    /// 旧实现遇到一次失败就 break，后面的分类全空。逐类开合慢一点，但每个分类独立成败，某一类失败不影响其它类。
     pub fn read_context_detail(&self) -> Result<Option<ContextDetail>, String> {
-        let Some(opened) = self.open_context_report()? else {
+        let Some(first) = self.open_context_report()? else {
             return Ok(None);
         };
-        let OpenedContext { session, shown } = opened;
+        let report = first.shown.report.clone();
+        self.close_context_report(&first)?;
         let mut categories = Vec::new();
         let deadline = Instant::now() + Duration::from_millis(DETAIL_BUDGET_MS);
-        if let Some(overview) = &shown.overview {
-            for (index, row) in shown.report.rows.iter().enumerate() {
-                if row.key == "free" || row.key == "buffer" || row.tokens == 0 {
-                    continue;
-                }
-                let Some(item) = overview.items.get(index) else {
-                    continue;
-                };
-                session.send_event(
-                    json!({ "ev": "activate", "sf": shown.sf, "id": overview.id, "item": item }),
-                );
-                let Ok(view) = session.wait_for(
-                    find_context_category,
-                    Duration::from_millis(CONFIRM_TIMEOUT_MS),
-                    "omp did not open the context category",
-                ) else {
-                    break;
-                };
-                let entries = expand_context_entries(&session, &view, deadline);
-                categories.push(ContextDetailCategory {
-                    key: row.key.clone(),
-                    label: row.label.clone(),
-                    tokens: row.tokens,
-                    entries,
-                });
-                let Some(back) = &view.back else {
-                    break;
-                };
-                session.send_event(
-                    json!({ "ev": "action", "sf": view.sf, "id": back.id, "act": back.act }),
-                );
-                if session
-                    .wait_for(
-                        find_context_report,
-                        Duration::from_millis(CONFIRM_TIMEOUT_MS),
-                        "omp did not return to the context overview",
-                    )
-                    .is_err()
-                {
-                    break;
-                }
+        for row in &report.rows {
+            if row.key == "free"
+                || row.key == "buffer"
+                || row.tokens == 0
+                || is_context_breakdown(&row.key)
+            {
+                continue;
             }
+            if Instant::now() >= deadline {
+                log::warn!("context detail: budget exhausted before {}", row.key);
+                break;
+            }
+            let entries = match self.read_context_category(&row.key) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    log::warn!("context detail: {} failed: {error}", row.key);
+                    Vec::new()
+                }
+            };
+            log::info!("context detail: {} -> {} entries", row.key, entries.len());
+            categories.push(ContextDetailCategory {
+                key: row.key.clone(),
+                label: row.label.clone(),
+                tokens: row.tokens,
+                entries,
+            });
         }
-        self.close_context_report(&OpenedContext {
-            session,
-            shown: shown.clone(),
-        })?;
-        Ok(Some(ContextDetail {
-            report: shown.report,
-            categories,
-        }))
+        Ok(Some(ContextDetail { report, categories }))
+    }
+
+    /// 重新打开报告，activate 一个分类，读条目，再关掉报告；不复用上一次的分类视图。
+    fn read_context_category(&self, key: &str) -> Result<Vec<ContextDetailEntry>, String> {
+        let Some(opened) = self.open_context_report()? else {
+            return Ok(Vec::new());
+        };
+        let result = (|| {
+            let Some(overview) = &opened.shown.overview else {
+                return Ok(Vec::new());
+            };
+            let Some(index) = opened
+                .shown
+                .report
+                .rows
+                .iter()
+                .position(|row| row.key == key)
+            else {
+                return Ok(Vec::new());
+            };
+            let Some(item) = overview.items.get(index) else {
+                return Ok(Vec::new());
+            };
+            // 报告画完不等于 omp 已经能收 activate；给它一帧的余量。
+            std::thread::sleep(Duration::from_millis(DETAIL_SETTLE_MS));
+            opened.session.send_event(json!({
+                "ev": "activate",
+                "sf": opened.shown.sf,
+                "id": overview.id,
+                "item": item,
+            }));
+            let view = opened.session.wait_for(
+                find_context_category,
+                Duration::from_millis(CONFIRM_TIMEOUT_MS),
+                "omp did not open the context category",
+            )?;
+            let deadline = Instant::now() + Duration::from_millis(DETAIL_ENTRY_BUDGET_MS);
+            Ok(expand_context_entries(&opened.session, &view, deadline))
+        })();
+        let _ = self.close_context_report(&opened);
+        result
     }
 
     fn open_context_report(&self) -> Result<Option<OpenedContext>, String> {
@@ -1039,6 +1064,7 @@ struct ContextEntry {
 
 #[derive(Clone, Debug)]
 struct ContextEntryView {
+    id: String,
     sf: String,
     label: String,
     text: String,
@@ -1211,6 +1237,13 @@ fn find_context_report(document: &TspDocument) -> Option<OmpContextReport> {
 
 fn is_non_category(key: &str) -> bool {
     key == "free" || key == "buffer"
+}
+
+/// omp 19.x 在 toolOutput / toolCalls 的聚合行后面又列了每个工具的分项（tool-output/tool-0 等）。
+/// 这些分项只是聚合值的拆解、不能 activate；列出来只会得到空详情，还会和聚合行重复计 token。
+fn is_context_breakdown(key: &str) -> bool {
+    let key = key.replace("%2F", "/").replace("%2f", "/");
+    key.starts_with("toolOutput/") || key.starts_with("toolCalls/")
 }
 
 /// omp 18.12：`omp.context.cats` 下的行，title 里是精确的 token 数。
@@ -1447,6 +1480,7 @@ fn find_context_entry(document: &TspDocument) -> Option<ContextEntryView> {
         return None;
     }
     Some(ContextEntryView {
+        id: entry.id.clone(),
         sf: surface.id.clone(),
         label: entry_label(lines.first().map(String::as_str).unwrap_or_default()),
         text,
@@ -1512,8 +1546,12 @@ fn expand_context_entries(
         }
         session
             .send_event(json!({ "ev": "action", "sf": view.sf, "id": open.id, "act": open.act }));
+        // 连续 open-entry 时 omp 可能还停在上一条；只接受 id 对得上的单条视图，避免把上一条全文重复读给下一条。
+        let expected = format!("entry-{}", last_segment(&open.id));
         match session.wait_for(
-            find_context_entry,
+            move |document| {
+                find_context_entry(document).filter(|full| full.id.ends_with(&expected))
+            },
             Duration::from_millis(CONFIRM_TIMEOUT_MS),
             "omp did not open the context entry",
         ) {
@@ -1546,6 +1584,7 @@ fn expand_context_entries(
                     Duration::from_millis(CONFIRM_TIMEOUT_MS),
                     "omp did not return to the context category",
                 );
+                std::thread::sleep(Duration::from_millis(DETAIL_SETTLE_MS));
             }
             Err(_) => {
                 entries.push(ContextDetailEntry {
@@ -1554,6 +1593,7 @@ fn expand_context_entries(
                     truncated: true,
                 });
                 back_to_category(session);
+                std::thread::sleep(Duration::from_millis(DETAIL_SETTLE_MS));
             }
         }
     }
@@ -1904,6 +1944,16 @@ mod tests {
             .report
             .window
             .is_some_and(|window| window > report.report.used));
+    }
+
+    #[test]
+    fn skips_context_breakdown_rows() {
+        assert!(is_context_breakdown("toolOutput/tool-0"));
+        assert!(is_context_breakdown("toolOutput%2Ftool-0"));
+        assert!(is_context_breakdown("toolCalls/call-1"));
+        assert!(is_context_breakdown("toolCalls%2Fcall-1"));
+        assert!(!is_context_breakdown("toolOutput"));
+        assert!(!is_context_breakdown("messages"));
     }
 
     #[test]

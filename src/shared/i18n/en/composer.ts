@@ -70,6 +70,8 @@ export const composer = {
   "context.details": "Context details",
   "context.detailsOpen": "View content",
   "context.detailsClose": "Hide details",
+  "context.tabGroups": "By type",
+  "context.tabOrder": "In order",
   "context.detailReading": "Reading content…",
   "context.noContent": "No content to show",
   "context.clickToCopy": "Click to copy",
