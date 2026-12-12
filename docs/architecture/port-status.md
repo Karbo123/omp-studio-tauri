@@ -106,6 +106,7 @@
 - **会话写边界**：标签只经 omp 的 `/tree`（没有活进程就报错）；删除会话不再改 `session-pins.json`，studio 不再追加 JSONL 标签条目。
 - **退出 / 托盘 / 更新**：`begin_shutdown` 同步置 `shutting_down`；任务池并行 dispose（总上限 8s）；`TspRunner::close` 限时等 `start_lock`、启动线程建好进程后复查 `disposed`；强杀时不再握着 `child` 锁等待；OAuth 登录随退出取消；更新安装失败重建 runner；托盘只缓存成功应用的菜单签名。
 - **Workflow**：控制台会话 id 用会话头的前缀读取（首行是标题槽的真实会话也能拿到 id）；触发设置的嵌套块按插件语义顶层替换；时长回退用 `updatedAt - startedAt`。
+- **内嵌 Dynamic Workflow**：插件源码编译产物和运行时依赖放在 `src-tauri/resources/omp-dynamic-workflows/`，由 `features/dynamic_workflow.rs` 用 `include_dir!` 打进 exe；设置 → 通用新增默认关闭的开关。打开时先解包/启用，成功后才写设置并推事件；关闭时先写设置（图标和面板立即消失）再停用登记。已有插件目录不覆盖，安装失败时开关保持关闭。右上角入口同时受设置和 `workflowsAvailable` 门控，开关变化清任务可用性缓存。OMP 来源文案改成“单独管理的副本”，默认仍是用户自己安装的 omp。
 - **omp 发现**：PATH 上没有 omp 但自管副本可用时直接用，不再误报"缺失"。
 - **Git**：丢弃 worktree 前关掉占着目录的项目服务；父进程退出后最多等 2s 收 stdout/stderr，继承管道的孙进程不再拖住 git 命令和退出链。
 

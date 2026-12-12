@@ -15,3 +15,9 @@ Thumbs.db
 # 本地更新签名密钥；只放仓库外或 CI secret
 *.key
 *.key.pub
+
+# 内嵌 dynamic workflow 插件：运行时依赖必须提交，不能被通用 node_modules/dist 规则吞掉
+!src-tauri/resources/omp-dynamic-workflows/node_modules/
+!src-tauri/resources/omp-dynamic-workflows/node_modules/**
+!src-tauri/resources/omp-dynamic-workflows/web/dist/
+!src-tauri/resources/omp-dynamic-workflows/web/dist/**

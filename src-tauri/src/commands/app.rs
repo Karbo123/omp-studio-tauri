@@ -260,6 +260,24 @@ pub fn set_group_tool_calls(
     update_settings(app, state, |settings| settings.group_tool_calls = on)
 }
 
+/// 打开：先把内嵌插件装好/启用，成功后写设置并推 settings 事件；失败则保持关闭。
+/// 关闭：先写设置并推事件（右上角入口立即消失），再停用 omp 的插件登记。
+pub fn set_dynamic_workflow_enabled(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
+    let on = arg::boolean(value, "dynamicWorkflowEnabled")?;
+    if on {
+        crate::features::dynamic_workflow::set_enabled(state, true)?;
+        update_settings(app, state, |settings| settings.dynamic_workflow_enabled = true)
+    } else {
+        let next = update_settings(app, state, |settings| settings.dynamic_workflow_enabled = false)?;
+        crate::features::dynamic_workflow::set_enabled(state, false)?;
+        Ok(next)
+    }
+}
+
 pub fn set_pet_enabled(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
     let on = arg::boolean(value, "petEnabled")?;
     update_settings(app, state, |settings| settings.pet_enabled = on)

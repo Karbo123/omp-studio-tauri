@@ -8,6 +8,16 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [Unreleased]
+
+### Added
+
+- Dynamic Workflow is now bundled with Studio: enabling it in Settings installs and enables the plugin automatically, with no separate installation; disabling it hides the top-bar entry immediately.
+
+### Changed
+
+- OMP's "managed by omp-studio" wording is now "install a separate copy", making clear that it is a separate copy in Studio's own directory and does not replace the omp already installed on the system; the omp you installed remains the default.
+
 ## [0.13.8] - 2026-12-12
 
 ### Added

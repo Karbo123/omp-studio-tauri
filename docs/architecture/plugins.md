@@ -4,7 +4,13 @@
 
 ## 通道
 
-只用 omp 的 CLI：`omp plugin …`（`src/main/plugins/plugin-cli.ts`），不读写 `~/.omp` 下的任何文件（[omp-boundaries.md](omp-boundaries.md)）。
+只用 omp 的 CLI：`omp plugin …`（`src/main/plugins/plugin-cli.ts`），不读写 `~/.omp` 下的任何文件（[omp-boundaries.md](omp-boundaries.md)）。**唯一例外是内嵌 Dynamic Workflow**（见下）；其余插件操作仍不走文件写入。
+
+### 内嵌 Dynamic Workflow（Tauri）
+
+`src-tauri/resources/omp-dynamic-workflows/` 是编译进 exe 的插件包（`include_dir!`，不联网下载）。设置 → 通用 → Dynamic Workflow 默认关闭；打开时 `features/dynamic_workflow.rs` 把插件解包到 `<HOME>/<PI_CONFIG_DIR>/plugins/node_modules/omp-dynamic-workflows`，把 `omp-plugins.lock.json` 里的 `enabled` 置为 `true`，然后才发设置事件。关闭时先发设置事件（右上角入口立即消失，打开的面板同时关闭），再把登记里的 `enabled` 置为 `false`；插件文件保留，重新打开不重复下载/复制。已有插件目录（包括用户自己安装和开发副本）不覆盖；安装失败时设置保持关闭并把错误交给设置页。
+
+`workflowsAvailable` 先看 `StudioSettings.dynamicWorkflowEnabled`，关闭时直接返回 `false`。前端 `WorkflowsToggle` 也直接读设置做门控，不等 IPC；`workflows-store` 在开关变化时清掉按任务的可用性缓存并重新查询，避免“设置已关闭但图标还在”的滞后。
 `ipc/plugin-handlers.ts` 用 `runOmpCommand`（和用量查询同一个，args 数组、不走 shell）跑：用户范围在 `userData/service/`，项目范围在项目目录（见下）。
 
 IPC：`listPlugins(projectId | null)`、`discoverPlugins(marketplace)`、`getPluginConfig(plugin)`、`runPluginAction(action, projectId | null)`。

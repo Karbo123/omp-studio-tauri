@@ -19,9 +19,9 @@ omp-studio 和终端版 omp、别人装的 omp 共用一台机器和一份 `~/.o
 - **omp 已经算好的值直接用 RPC 给的**（模型的智能分 `int`、速度 `tps` 等，`get_available_models`），不自己读 omp 的库重算：omp 查库前会按 provider 的各种写法归一，studio 原样查时中转站和改过写法的 provider 大多查不到。
 - 让 omp 多出一种能力（provider、模型）时，先确认终端版 omp 和 `omp commit` 这类子命令也看得到；做法见 [client-accounts.md](client-accounts.md)「0. 结论」。
 
-## 自己写 omp 配置的例外（只有这六处）
+## 自己写 omp 配置的例外（只有这七处）
 
-新增第七处之前先问仓库所有者。
+新增第八处之前先问仓库所有者。
 
 1. **agent 目录 `models.yml` 的 `providers.<id>`**（`src-tauri/src/features/omp_config/models_file.rs`）：只改这一层，不手拼文本；可用的 `serde_yaml` 没有文档 / 注释 API，写回时按 YAML 重新序列化：键、顺序、未知字段保留，注释和原有缩进 / 引号写法会丢失；原子写，写前留 `.bak`；只有旧 `models.json` 时不写；key 只进不出，日志不记 key；界面写不进以 `!` 开头的 key（那是 omp 的"命令取 key"）。写某个键之前读 `omp://models.md` 里这类 provider 的全部字段说明，见 [custom-models.md](custom-models.md)。
 2. **agent 目录 `.env`**（`src-tauri/src/features/omp_config/env_file.rs`，仓库所有者 2026-10-24 批准）：自定义 provider 的 `apiKey` 引用的那个变量；以及内置 provider 的 key 变量已经写在 `.env` 里时，"设置 API key"改那一行（omp 优先用 `.env`，`setEnvKey`，同日批准；变量不在 `.env` 里就存凭据库，不新增行）。只改这一个变量的行，注释、`export`、CRLF、BOM 和别的变量原样保留；改完重新解析核对别的变量一个没变，对不上就不写；原子写，写前留 `.env.bak`；没人再引用、也不是内置 provider 认的变量名时才删那一行；key 只进不出。
@@ -30,6 +30,8 @@ omp-studio 和终端版 omp、别人装的 omp 共用一台机器和一份 `~/.o
 5. **内置账号插件的扩展目录** agent 目录 `extensions/studio-accounts/`（`src-tauri/src/features/client_accounts.rs`，源文件在 `src-tauri/resources/studio-accounts/`，用 `include_dir!` 打进 exe；仓库所有者 2026-10-26 批准；终端版 omp 和 `omp commit` 也要看到这些 provider）：只写这一个目录，不碰 `extensions/` 下别的东西；内容没变的文件不重写，变了的先写临时文件再换名；按 `.studio-files.json` 清单删旧文件，清单指向目录外的路径忽略，插件自己的缓存不动。卸载不删这个目录（Tauri NSIS 没有自定义卸载钩子）。
 
 6. **分叉时新建的子会话文件**（`src-tauri/src/features/history/session_tree.rs` 的 `prune_session_for_fork` / `fork_session_file_path` + `src-tauri/src/tasks/pool.rs` 的 `fork_task`，仓库所有者 2026-12-10 批准）：`omp --fork` 整份复制父会话文件，会把父会话里已放弃的分支一起带进新会话，新会话的会话树 / 会话图里都是废弃分支。studio 改为自己写这份**新**文件：只保留 `root → 分叉点` 的父链（旁支、继承来的废弃分支一条不留），原子写到原父文件同目录、按 omp 命名 `<时间戳>_<id>.jsonl`，再用 `--resume` 起进程。**只创建新文件，原父会话文件一个字节不碰**；标题槽按原行宽补齐（255 字节 + 换行），会话头的 `parentSession` / `forkTrigger` / `forkedAt` / `branchOf` / `providerPromptCacheKey` 照 omp 自己的消息级分叉格式写（omp 19.4.8 实测）。落在保留历史上的 `label` 条目也保留：不在 `root → 分叉点` 链上的最终标签重接到链尾，新文件仍是闭合单链。见 [session-tree.md](session-tree.md)「分叉」。
+
+7. **内嵌 Dynamic Workflow 插件**（`src-tauri/src/features/dynamic_workflow.rs`，仓库所有者 2026-12-12 批准）：只有用户在设置里明确打开开关时，才把 exe 里 `include_dir!` 的插件解包到 `<HOME>/<PI_CONFIG_DIR>/plugins/node_modules/omp-dynamic-workflows`，并更新同目录 `omp-plugins.lock.json` 的 `plugins.omp-dynamic-workflows.enabled`。已存在的插件目录（用户自己安装、开发副本、项目插件）一律不覆盖；目录不完整时拒绝而不是删除；关闭只写 `enabled=false`，不删文件。安装不联网，来源是 `src-tauri/resources/omp-dynamic-workflows`；设置默认关闭。其他插件操作仍只经 `omp plugin …`。
 
 "先写临时文件再换名"一律用 `src-tauri/src/settings.rs` 的 `write_text_atomic`（Windows 上 rename 覆盖被占用时有限次重试）。
 

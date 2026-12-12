@@ -3,6 +3,7 @@
 import type { TaskId } from "../../../../shared/ipc.ts";
 import { useEffect, useState } from "react";
 import { createStore, useStoreValue } from "../../store/create-store.ts";
+import { useSettings } from "../../store/settings-store.ts";
 import { closeFilePreview } from "../file-preview/preview-store.ts";
 
 interface WorkflowsPanelState {
@@ -54,28 +55,61 @@ export function useWorkflowsPanel(): WorkflowsPanelState | null {
 
 /**
  * 这个任务的项目装了 omp-dynamic-workflows 插件吗：右上角的 workflow 入口只在装了以后出现（没装时面板永远是空的）。
- * 主进程读 omp 的插件登记文件，一个任务只问一次（插件是装 / 卸后才变，任务重开就会重新问）；还没答上来时不画。
+ * 主进程读 omp 的插件登记文件，一个任务只问一次（插件是装 / 卸后才变，任务重开或改设置时重新问）；还没答上来时不画。
  */
 const available = new Map<TaskId, boolean>();
 
+/**
+ * 设置里的 Dynamic Workflow 开关（默认关）：关了就不画入口、不问插件，也不留旧任务的答案。
+ * 设置页不在对话视图里，入口组件这时是卸载的，所以改设置的地方用 applyDynamicWorkflowSetting 先作废缓存。
+ */
+export function useDynamicWorkflowEnabled(): boolean {
+  return useSettings()?.dynamicWorkflowEnabled ?? false;
+}
+
+/**
+ * 用户在设置里拨了 Dynamic Workflow：每个任务的“装没装”缓存作废（否则开了插件还会读到旧的 false）；
+ * 关掉时把开着的工作流面板立即收起。设置页在对话视图外，右上角入口这时是卸载的，所以关面板不能只靠 WorkflowsToggle。
+ */
+export function applyDynamicWorkflowSetting(enabled: boolean): void {
+  available.clear();
+  if (!enabled) closeWorkflowsPanel(false);
+}
+
 export function useWorkflowsAvailable(taskId: TaskId): boolean {
-  const [value, setValue] = useState(available.get(taskId) ?? false);
+  const enabled = useDynamicWorkflowEnabled();
+  const [value, setValue] = useState(() => available.get(taskId) ?? false);
   useEffect(() => {
-    if (available.has(taskId)) return;
+    if (!enabled) {
+      // 关掉时清空缓存：再打开时插件可能刚装上，不能复用旧的 false。
+      available.clear();
+      setValue(false);
+      return;
+    }
+    const cached = available.get(taskId);
+    if (cached !== undefined) {
+      setValue(cached);
+      return;
+    }
     let cancelled = false;
     window.studio.workflowsAvailable(taskId).then(
       (installed) => {
+        if (cancelled) return;
         available.set(taskId, installed);
-        if (!cancelled) setValue(installed);
+        setValue(installed);
       },
       // 读不了登记文件（权限、格式变了）就当没装：按钮不出现，不报错。
-      () => available.set(taskId, false),
+      () => {
+        if (cancelled) return;
+        available.set(taskId, false);
+        setValue(false);
+      },
     );
     return () => {
       cancelled = true;
     };
-  }, [taskId]);
-  return value;
+  }, [taskId, enabled]);
+  return enabled && value;
 }
 
 /**

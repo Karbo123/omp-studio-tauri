@@ -21,6 +21,7 @@ import { Badge, Button, Row, SectionHead, Segmented, Switch, TextField } from ".
 import { reportError } from "../../ui/errors.ts";
 import { Select } from "../../ui/Select.tsx";
 import { formatCount, formatMoney } from "../composer/usage-format.ts";
+import { applyDynamicWorkflowSetting } from "../workflows/workflows-store.ts";
 import { Cells, Group, Groups } from "./Cells.tsx";
 import { ConfigRow } from "./ConfigRow.tsx";
 import { systemReducesMotion } from "./motion-preference.ts";
@@ -174,6 +175,8 @@ export function GeneralSection() {
   useEffect(() => void refreshOmpKeybindings(), []);
   // 本机可选的终端 shell：打开设置页时检测一次（主进程只接受这个列表里的路径）。
   const [shells, setShells] = useState<readonly TerminalShellOption[]>([]);
+  // Dynamic Workflow 开关的写入还没回来：先禁掉，别让连点排队。
+  const [dynamicWorkflowPending, setDynamicWorkflowPending] = useState(false);
   useEffect(() => {
     let live = true;
     window.studio
@@ -422,6 +425,30 @@ export function GeneralSection() {
           {whileRunning.map((item) => (
             <ConfigRow key={item.key} item={item} />
           ))}
+        </Cells>
+      </Group>
+      <Group>
+        <SectionHead title={t("settings.dynamicWorkflow")} />
+        <Cells>
+          <Row label={t("settings.dynamicWorkflow.enabled")} info={t("settings.dynamicWorkflow.desc")}>
+            {(labelId) => (
+              <Switch
+                checked={settings?.dynamicWorkflowEnabled ?? false}
+                disabled={dynamicWorkflowPending}
+                labelledBy={labelId}
+                onChange={(next) => {
+                  setDynamicWorkflowPending(true);
+                  // 设置页在对话视图外，右上角入口这时是卸载的：缓存/面板由这里先按新开关处理。
+                  applyDynamicWorkflowSetting(next);
+                  void window.studio
+                    .setDynamicWorkflowEnabled(next)
+                    .catch((error: unknown) => reportError(t, error))
+                    .finally(() => setDynamicWorkflowPending(false));
+                }}
+                testId="setting-dynamic-workflow"
+              />
+            )}
+          </Row>
         </Cells>
       </Group>
       <Group>

@@ -116,7 +116,7 @@ pub fn project_key(cwd: &str) -> String {
     format!("{slug}-{}", &hex[..12])
 }
 
-fn config_dir() -> String {
+pub(crate) fn config_dir() -> String {
     std::env::var("PI_CONFIG_DIR")
         .ok()
         .filter(|value| !value.is_empty())
@@ -182,6 +182,9 @@ fn registry_installs(text: &str) -> bool {
 }
 
 fn workflows_available(state: &AppState, task: &Value) -> Result<Value, String> {
+    if !state.settings.get().dynamic_workflow_enabled {
+        return Ok(json!(false));
+    }
     let cwd = task_cwd(state, task)?;
     for root in plugin_roots(state, &cwd) {
         for file in ["omp-plugins.lock.json", "installed_plugins.json"] {

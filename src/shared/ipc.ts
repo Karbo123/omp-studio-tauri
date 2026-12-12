@@ -266,6 +266,11 @@ export interface StudioSettings {
   showPreCompactionHistory: boolean;
   /** 连续的工具调用合成一组（组头 + 跑完收起，点开看每张卡）。默认开（2026-11-09，issue #9）。 */
   groupToolCalls: boolean;
+  /**
+   * 内嵌的 Dynamic Workflow 插件：打开后自动安装并启用，关闭后立即隐藏右上角入口并停用插件。
+   * 首次启动默认关闭；打开才会写 ~/.omp/plugins。
+   */
+  dynamicWorkflowEnabled: boolean;
   /** 内置终端起哪个 shell（可执行文件的绝对路径）；null = 自动（Windows 先 pwsh 再 Windows PowerShell，其他平台 $SHELL）。只影响 studio 的终端，omp 的 bash 工具不受影响。 */
   terminalShell: string | null;
   /** 应用自己联网（检查更新、下载 omp、读模型列表）用的代理，规范写法 `scheme://host[:port]`（shared/proxy.ts）；null = 跟随系统代理。内置浏览器和 omp 子进程不受影响（issue #30）。 */
@@ -1818,6 +1823,8 @@ export interface StudioInvokeApi {
   setCopyOnSelect(on: boolean): Promise<void>;
   setToolHeadsOnly(on: boolean): Promise<void>;
   setGroupToolCalls(on: boolean): Promise<void>;
+  /** 内嵌 Dynamic Workflow：打开时自动安装/启用插件，关闭时立即隐藏入口并停用插件。 */
+  setDynamicWorkflowEnabled(on: boolean): Promise<void>;
   setPetEnabled(on: boolean): Promise<void>;
   setPetTalk(on: boolean): Promise<void>;
   /** 摸一下 / 打开属性卡（宠物没显示时先显示）。 */
@@ -2250,6 +2257,7 @@ export const invokeNames = {
   setCopyOnSelect: true,
   setToolHeadsOnly: true,
   setGroupToolCalls: true,
+  setDynamicWorkflowEnabled: true,
   setPetEnabled: true,
   setPetTalk: true,
   petAction: true,

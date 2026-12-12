@@ -89,6 +89,9 @@ pub fn run() {
             schedule_startup_fallback(app.handle());
             create_tray(app)?;
             let state = app.state::<AppState>();
+            if let Err(error) = crate::features::dynamic_workflow::ensure_if_enabled(&state) {
+                log::warn!("ensuring the bundled Dynamic Workflow plugin failed: {error}");
+            }
             if let Err(error) = crate::features::client_accounts::deploy(&state.paths.omp_agent_dir)
             {
                 log::error!("account provider extension: deploy failed: {error}");

@@ -89,6 +89,10 @@ export const settings = {
   "copyOnSelect.desc": "Except the input box and terminal",
   toolHeadsOnly: "Show tool calls as titles only",
   groupToolCalls: "Group consecutive tool calls",
+  dynamicWorkflow: "Dynamic Workflow",
+  "dynamicWorkflow.enabled": "Enable Dynamic Workflow",
+  "dynamicWorkflow.desc":
+    "Enabling installs and enables the bundled omp-dynamic-workflows plugin automatically. Disabling hides the workflow entry in the top bar.",
   pet: "Desktop pet",
   "pet.enabled": "Show pet",
   "pet.talk": "Talk",

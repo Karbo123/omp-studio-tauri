@@ -1,0 +1,492 @@
+/**
+ * Background-run UX, mirroring Claude Code:
+ *  - A live task panel below the input lists in-progress runs while you keep working.
+ *    It is informational; run /workflows to open the full navigator.
+ *  - When a background run finishes, its result is delivered back into the
+ *    conversation so the paused task continues with the outcome.
+ */
+import { join } from "node:path";
+import { truncateToWidth, visibleWidth } from "./pi-tui-compat.js";
+import { symbolPreset } from "./omp-theme.js";
+import { aggregateAgentUsage, fmtCost, fmtTokenSegment, shorten, statusIcon, tokenFigures, } from "./display.js";
+import { compactTokens, shortModel } from "./display.js";
+// `tokenUsage` is included so the detailed panel's live token/s counter refreshes
+// as tokens accrue (not only on agent start/end). It is harmless in compact mode —
+// it redraws identical content. `agentUsage` is the mid-run counterpart: a running
+// agent's tokens tick up while it works, instead of appearing only when it ends.
+const RUN_EVENTS = [
+    "agentStart",
+    "agentEnd",
+    "phase",
+    "log",
+    "tokenUsage",
+    "agentUsage",
+    "complete",
+    "error",
+    "stopped",
+    "paused",
+    "resumed",
+];
+/** Events after which a run is gone and its token-rate samples can be dropped. */
+const RUN_END_EVENTS = ["complete", "error", "stopped"];
+/** Default cap on the JSON-dump fallback in a delivered result summary. Overridable
+ *  via the `deliveredResultMaxChars` setting in ~/.omp/workflows/settings.json. */
+const DEFAULT_DELIVERED_MAX_CHARS = 400;
+/** Human-readable byte size for the dropped-tail hint: 512 B, 3.2 KB, 1.4 MB. */
+function formatBytes(n) {
+    if (n < 1024)
+        return `${n} B`;
+    if (n < 1024 * 1024)
+        return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+/**
+ * Pick a clean human-readable summary from a workflow result, in order of
+ * preference: a `verdict`/`report`/`summary`/`synthesis` string field, a bare
+ * string result, else a JSON dump capped at `maxChars`. When the dump is truncated the
+ * dropped size is reported (the full result is still reachable via the pointer
+ * that {@link deliverText} appends).
+ */
+function summarizeResult(result, maxChars = DEFAULT_DELIVERED_MAX_CHARS) {
+    if (typeof result === "string")
+        return result;
+    if (result == null)
+        return "null";
+    if (typeof result === "object") {
+        const obj = result;
+        // `synthesis` is what the built-in multi-perspective workflow returns.
+        for (const key of ["verdict", "report", "summary", "synthesis"]) {
+            const val = obj[key];
+            if (typeof val === "string" && val.trim())
+                return val;
+        }
+    }
+    const json = JSON.stringify(result, null, 2);
+    if (json.length <= maxChars)
+        return json;
+    // Slice once (the kept head); derive the dropped size by byte-length subtraction
+    // so we don't also allocate the (potentially large) truncated tail to measure it.
+    const kept = json.slice(0, maxChars);
+    const droppedBytes = Buffer.byteLength(json, "utf8") - Buffer.byteLength(kept, "utf8");
+    return `${kept}\n…(truncated ${formatBytes(droppedBytes)})`;
+}
+function fitLine(line, width) {
+    if (typeof width !== "number" || !Number.isFinite(width))
+        return line;
+    const maxWidth = Math.max(0, Math.floor(width));
+    if (visibleWidth(line) <= maxWidth)
+        return line;
+    return truncateToWidth(line, maxWidth);
+}
+export function deliverText(run, opts = {}) {
+    const summary = summarizeResult(run.result?.result, opts.maxChars);
+    const tu = run.result?.tokenUsage;
+    const cost = tu?.cost ? ` · ${fmtCost(tu.cost)}` : "";
+    const segment = fmtTokenSegment(tokenFigures(tu), fmtTokensShort);
+    const tokens = `${segment ? ` · ${segment}` : ""}${cost}`;
+    const agents = run.result?.agentCount ?? run.snapshot.agentCount;
+    const duration = run.result?.durationMs ? ` · ${(run.result.durationMs / 1000).toFixed(1)}s` : "";
+    const lines = [
+        `✓ Background workflow "${run.snapshot.name}" finished (${agents} agents${tokens}${duration}).`,
+        "",
+        summary,
+    ];
+    // Always point at the full persisted result so the tail is never lost — even when
+    // the summary above is a complete verdict/summary field or an untruncated dump.
+    if (opts.resultPath)
+        lines.push("", `↳ Full result: ${opts.resultPath}`);
+    return lines.join("\n");
+}
+/** Absolute path to a run's persisted result JSON. Undefined if the persistence
+ *  layer can't be resolved — delivery must never throw in the complete handler. */
+function persistedResultPath(manager, runId) {
+    try {
+        return join(manager.getPersistence().getRunsDir(), `${runId}.json`);
+    }
+    catch {
+        return undefined;
+    }
+}
+/** Delivered JSON-dump truncation threshold from settings (already normalized),
+ *  defaulting to 400 when unset or unreadable. */
+function deliveredMaxChars(opts) {
+    try {
+        return opts.loadSettings?.().deliveredResultMaxChars ?? DEFAULT_DELIVERED_MAX_CHARS;
+    }
+    catch {
+        return DEFAULT_DELIVERED_MAX_CHARS;
+    }
+}
+/**
+ * When a background run finishes (or fails), deliver its result back into the
+ * conversation AND continue the turn so the assistant can act on it — without
+ * blocking the user meanwhile:
+ *
+ *  - `triggerTurn: true` starts a fresh turn when the agent is idle, feeding the
+ *    result to the model so the paused conversation continues.
+ *  - `deliverAs: "followUp"` means that if the user is busy in another turn, the
+ *    result is queued and picked up after that turn finishes — never interrupting.
+ *
+ * Set up once per extension; idempotent via an internal guard.
+ */
+export function installResultDelivery(pi, manager, opts = {}) {
+    // Mutable holder on the manager shared by extension generations across /reload.
+    const m = manager;
+    if (m.__deliveryInstalled) {
+        // The manager and listeners survive /reload. Refresh every generation-bound
+        // dependency while leaving listener registration exactly-once.
+        if (m.__holder) {
+            m.__holder.pi = pi;
+            m.__holder.loadSettings = opts.loadSettings;
+            m.__holder.isSilentOrigin = opts.isSilentOrigin;
+        }
+        return;
+    }
+    m.__deliveryInstalled = true;
+    m.__holder = { pi, loadSettings: opts.loadSettings, isSilentOrigin: opts.isSilentOrigin };
+    /** A run started outside this conversation is recorded, never acted on. */
+    const wakesTurn = (runId) => !m.__holder?.isSilentOrigin?.(runId);
+    const deliver = (content, delivery = {}) => {
+        try {
+            const ret = m.__holder?.pi.sendMessage({ customType: "workflow-result", content, display: true }, { triggerTurn: delivery.triggerTurn ?? true, deliverAs: "followUp" });
+            // sendMessage may return a promise; a sync try/catch can't catch its
+            // rejection, so swallow the async path too. A stale ctx after /reload is
+            // the expected failure — the result is still visible via /workflows.
+            void Promise.resolve(ret).catch(() => { });
+        }
+        catch {
+            // Synchronous failure (e.g. stale ctx) — result still visible via /workflows.
+        }
+    };
+    manager.on("complete", ({ runId }) => {
+        const run = manager.getRun(runId);
+        // Only background/resumed runs are delivered: a foreground (sync) run already
+        // returns its result inline as the tool result, so re-delivering would dup it.
+        if (run?.background) {
+            deliver(deliverText(run, {
+                resultPath: persistedResultPath(manager, runId),
+                maxChars: deliveredMaxChars({ loadSettings: m.__holder?.loadSettings }),
+            }), { triggerTurn: wakesTurn(runId) });
+        }
+    });
+    manager.on("error", ({ runId, error }) => {
+        if (!manager.getRun(runId)?.background)
+            return;
+        deliver(`✗ Background workflow ${runId} failed: ${error?.message ?? "unknown error"}`, {
+            triggerTurn: wakesTurn(runId),
+        });
+    });
+    // A hand-stopped run is not a failure and must not wake the orchestrator: the
+    // user already saw the navigator's "Stopped <id>" notice. Record it in the
+    // transcript so the next turn knows why no result ever arrived, but deliver it
+    // with triggerTurn:false so nothing starts investigating a deliberate stop.
+    manager.on("stopped", ({ runId }) => {
+        if (!manager.getRun(runId)?.background)
+            return;
+        deliver(`- Background workflow ${runId} stopped by the user. No result was produced.`, {
+            triggerTurn: false,
+        });
+    });
+    // A provider usage/quota limit checkpoints the run as paused (not failed): tell the
+    // user it is resumable once their budget refills, rather than letting it look dead.
+    // Manual pause() also emits "paused" but with no reason — guard so only the
+    // usage-limit case delivers a message.
+    manager.on("paused", ({ runId, reason, error, resetHint, }) => {
+        if (reason !== "usage_limit")
+            return;
+        if (!manager.getRun(runId)?.background)
+            return;
+        const when = resetHint ? ` (${resetHint})` : "";
+        const cause = error?.message ?? "provider usage limit reached";
+        deliver(`|| Background workflow ${runId} paused: ${cause}${when}. ` +
+            `Completed steps are saved — run /workflows resume ${runId} once your usage limit resets.`);
+    });
+}
+/**
+ * Frames for the activity spinner. Braille dots rotate as one continuous
+ * motion — every frame is the same width, so the line never jitters the way the
+ * old mixed-glyph starburst set did, and no pictographic/emoji character is
+ * used. Cycled by wall-clock time so every run in the panel breathes in sync
+ * and the frame is a pure function of `now`.
+ */
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/** ASCII fallback for terminals/themes without Unicode symbols. */
+const SPINNER_FRAMES_ASCII = ["|", "/", "-", "\\"];
+/** Slow enough to read as calm motion rather than a strobing glyph. */
+export const SPINNER_FRAME_MS = 200;
+export function spinnerFrame(now, ascii = false) {
+    const frames = ascii ? SPINNER_FRAMES_ASCII : SPINNER_FRAMES;
+    return frames[Math.floor(now / SPINNER_FRAME_MS) % frames.length];
+}
+/** Elapsed wall time, Claude-style: 45s, 2m14s, 1h03m. */
+export function fmtElapsed(ms) {
+    if (!Number.isFinite(ms) || ms < 0)
+        return "";
+    const s = Math.floor(ms / 1000);
+    if (s < 60)
+        return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60)
+        return `${m}m${String(s % 60).padStart(2, "0")}s`;
+    return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`;
+}
+/**
+ * Compact panel: one animated line per active run, then a dim affordance line —
+ * the shape Claude Code uses for its own working indicator (spinner, what it is
+ * doing, elapsed, tokens) instead of a titled list.
+ */
+export function renderPanel(manager, theme, width, now = Date.now()) {
+    const all = manager.listRuns();
+    const active = all.filter((r) => r.status === "running" || r.status === "paused");
+    if (!active.length)
+        return [];
+    const dim = (t) => theme.fg("dim", t);
+    const ascii = symbolPreset(theme) === "ascii";
+    const spinner = spinnerFrame(now, ascii);
+    const rows = active.map((r) => {
+        const live = manager.getRun(r.runId);
+        const agents = live?.snapshot.agents ?? r.agents;
+        const done = agents.filter((a) => a.status === "done").length;
+        const paused = r.status === "paused";
+        const icon = paused ? "||" : spinner;
+        const { fresh, cacheRead } = aggregateAgentUsage(agents);
+        const tokens = fresh + cacheRead > 0 ? `${fmtTokensShort(fresh)} tok` : "";
+        const started = Date.parse(r.startedAt);
+        const elapsed = Number.isFinite(started) ? fmtElapsed(now - started) : "";
+        const meta = [
+            live?.snapshot.currentPhase || "",
+            `${done}/${agents.length} agents`,
+            tokens,
+            elapsed,
+            paused ? "paused" : "",
+        ]
+            .filter(Boolean)
+            .join(" · ");
+        return `${theme.fg(paused ? "warning" : "accent", icon)} ${r.workflowName} ${dim(`(${meta})`)}`;
+    });
+    // Finished runs leave this live panel but are kept in the navigator. Tell the
+    // user so a completed run doesn't look like it vanished.
+    const finished = all.filter((r) => r.status !== "running" && r.status !== "paused").length;
+    const hint = dim(finished > 0 ? `/workflows — open navigator · ${finished} finished` : "/workflows — open navigator");
+    return [...rows, hint].map((line) => fitLine(line, width));
+}
+// ─── Detailed mode: live token rate ────────────────────────────────────────────
+/** Rolling window for the token/s rate. Older samples age out so a stall decays to 0. */
+const RATE_WINDOW_MS = 10_000;
+/** Per-run (timestamp, cumulative total) samples, keyed by the persisted runId so
+ *  the rolling rate survives pause→resume. Cleared when a run ends. */
+const tokenSamples = new Map();
+/** Record a token-total sample for `runId` at time `now` (ms). */
+export function sampleTokens(runId, total, now) {
+    const samples = tokenSamples.get(runId) ?? [];
+    const last = samples[samples.length - 1];
+    // Collapse repeat renders within the same instant (e.g. width recalcs).
+    if (last && last.ts === now && last.total === total)
+        return;
+    samples.push({ ts: now, total });
+    // Drop samples beyond the rolling window, always keeping ≥2 so a rate is computable.
+    while (samples.length > 2 && now - samples[0].ts > RATE_WINDOW_MS)
+        samples.shift();
+    tokenSamples.set(runId, samples);
+}
+/** Tokens/second over the rolling window; 0 when too few samples or totals plateau. */
+export function tokensPerSecond(runId) {
+    const samples = tokenSamples.get(runId);
+    if (!samples || samples.length < 2)
+        return 0;
+    const oldest = samples[0];
+    const newest = samples[samples.length - 1];
+    const elapsedMs = newest.ts - oldest.ts;
+    if (elapsedMs <= 0)
+        return 0;
+    const delta = newest.total - oldest.total;
+    if (delta <= 0)
+        return 0;
+    return (delta / elapsedMs) * 1000;
+}
+/** Forget a run's samples (call when it finishes) so the map can't grow unbounded. */
+export function clearTokenSamples(runId) {
+    tokenSamples.delete(runId);
+}
+/**
+ * Reuse the navigator's number style so the panel and `/workflows` never
+ * disagree on how the same figure reads (35.7k here, 35.7k there).
+ */
+const fmtTokensShort = compactTokens;
+/** Normalize the configured per-phase agent cap to a sane integer (default 8). */
+export function clampMaxAgents(value) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 1)
+        return 8;
+    return Math.min(1000, Math.floor(value));
+}
+/** Per-phase + per-agent body for one run in detailed mode (mirrors renderWorkflowLines). */
+function renderRunBody(snap, agents, maxAgents, theme) {
+    const dim = (t) => theme.fg("dim", t);
+    const lines = [];
+    // Group agents by phase, declared order first then discovery order (as the navigator does).
+    const order = snap.phases.length ? [...snap.phases] : [];
+    const byPhase = new Map();
+    for (const a of agents) {
+        const key = a.phase ?? "(no phase)";
+        if (!byPhase.has(key))
+            byPhase.set(key, []);
+        byPhase.get(key)?.push(a);
+        if (!order.includes(key))
+            order.push(key);
+    }
+    for (const title of order) {
+        const phaseAgents = byPhase.get(title) ?? [];
+        if (!phaseAgents.length)
+            continue;
+        const done = phaseAgents.filter((a) => a.status === "done").length;
+        const running = phaseAgents.filter((a) => a.status === "running").length;
+        const errors = phaseAgents.filter((a) => a.status === "error").length;
+        const skipped = phaseAgents.filter((a) => a.status === "skipped").length;
+        const complete = done + errors + skipped === phaseAgents.length;
+        const marker = running > 0 || (!complete && snap.currentPhase === title) ? "▶" : complete ? "✓" : " ";
+        const phaseMeta = [
+            `${done}/${phaseAgents.length} agents`,
+            running ? `${running} running` : "",
+            errors ? `${errors} errors` : "",
+            fmtTokenSegment(aggregateAgentUsage(phaseAgents), fmtTokensShort),
+        ]
+            .filter(Boolean)
+            .join(" · ");
+        lines.push(theme.fg("accent", `  ${marker} ${title}`) + dim(`  ${phaseMeta}`));
+        const visible = phaseAgents.slice(-maxAgents);
+        for (const a of visible) {
+            const segment = fmtTokenSegment(tokenFigures(a.tokenUsage, a.tokens), fmtTokensShort);
+            const tok = segment ? dim(` ${segment}`) : "";
+            const mdl = shortModel(a.model);
+            const model = mdl ? dim(` · ${mdl}`) : "";
+            lines.push(`    [${a.id}] ${statusIcon(a.status)} ${shorten(a.label, 40)}${tok}${model}`);
+        }
+        if (phaseAgents.length > visible.length) {
+            lines.push(dim(`    … ${phaseAgents.length - visible.length} earlier agents`));
+        }
+    }
+    return lines;
+}
+/**
+ * Detailed variant of {@link renderPanel}: per-run header with aggregate tokens,
+ * cost, and a live token/s rate, followed by per-phase progress and per-agent rows
+ * (capped at `maxAgents` per phase). `now` is injected for testability.
+ */
+export function renderPanelDetailed(manager, theme, width, maxAgents, now) {
+    const all = manager.listRuns();
+    const active = all.filter((r) => r.status === "running" || r.status === "paused");
+    if (!active.length)
+        return [];
+    const dim = (t) => theme.fg("dim", t);
+    const ascii = symbolPreset(theme) === "ascii";
+    const spinner = spinnerFrame(now, ascii);
+    const out = [];
+    for (const r of active) {
+        const live = manager.getRun(r.runId);
+        const snap = live?.snapshot;
+        const agents = (snap?.agents ?? r.agents);
+        const done = agents.filter((a) => a.status === "done").length;
+        const paused = r.status === "paused";
+        const icon = paused ? "||" : spinner;
+        const started = Date.parse(r.startedAt);
+        const elapsed = Number.isFinite(started) ? fmtElapsed(now - started) : "";
+        const usage = snap?.tokenUsage ?? r.tokenUsage;
+        // The run-level tokenUsage aggregate is only finalized when the run ends, so
+        // it reads 0 for the whole live run; per-agent figures update as each agent
+        // reports usage, so aggregate those instead. The rate samples the same
+        // fresh+cacheRead sum the header displays, so tok/s tracks the visible
+        // figures. Tokens land per model round-trip (see onUsageProgress), so the
+        // rate reflects live throughput and decays to 0 only during a real stall
+        // (which is the intended signal). Paused runs don't accrue tokens, so their
+        // rate is suppressed (a stalled rate would mislead).
+        const runUsage = aggregateAgentUsage(agents);
+        sampleTokens(r.runId, runUsage.fresh + runUsage.cacheRead, now);
+        // Cost accrues live with the per-agent usage; the finalized run-level
+        // aggregate takes over once the run ends (it also covers retried attempts
+        // that never landed on an agent snapshot).
+        const cost = Math.max(runUsage.cost, usage?.cost ?? 0);
+        const rate = r.status === "running" ? tokensPerSecond(r.runId) : 0;
+        const meta = [
+            snap?.currentPhase || "",
+            `${done}/${agents.length} agents`,
+            fmtTokenSegment(runUsage, fmtTokensShort),
+            cost > 0 ? fmtCost(cost) : "",
+            rate > 0 ? `${Math.round(rate)} tok/s` : "",
+            elapsed,
+            paused ? "paused" : "",
+        ]
+            .filter(Boolean)
+            .join(" · ");
+        out.push(`${theme.fg(paused ? "warning" : "accent", icon)} ${theme.bold(r.workflowName)} ${dim(`(${meta})`)}`);
+        if (snap)
+            out.push(...renderRunBody(snap, agents, maxAgents, theme));
+    }
+    const finished = all.filter((r) => r.status !== "running" && r.status !== "paused").length;
+    out.push(dim(finished > 0 ? `/workflows — open navigator · ${finished} finished` : "/workflows — open navigator"));
+    return out.map((line) => fitLine(line, width));
+}
+/**
+ * Install the live "workflows running" panel below the editor. Re-rendered on
+ * every manager event. Informational only — the user opens the navigator with
+ * /workflows. (`_pi` is kept for signature stability.)
+ */
+export function installTaskPanel(_pi, manager, ui, opts = {}) {
+    // Live-read settings with a ~1s TTL: a render-path disk read every frame would
+    // be wasteful, but re-reading at most once a second still makes
+    // /workflows-progress take effect "immediately" (no restart).
+    let cached = {};
+    let cachedAt = Number.NEGATIVE_INFINITY;
+    const settings = () => {
+        if (!opts.loadSettings)
+            return cached;
+        const now = Date.now();
+        if (now - cachedAt > 1000) {
+            try {
+                cached = opts.loadSettings() ?? {};
+            }
+            catch {
+                cached = {};
+            }
+            cachedAt = now;
+        }
+        return cached;
+    };
+    const hasActiveRun = () => manager.listRuns().some((r) => r.status === "running" || r.status === "paused");
+    ui.setWidget("workflow-tasks", (tui, theme) => {
+        const onEvent = () => tui.requestRender();
+        for (const ev of RUN_EVENTS)
+            manager.on(ev, onEvent);
+        const onRunEnd = ({ runId }) => clearTokenSamples(runId);
+        for (const ev of RUN_END_EVENTS)
+            manager.on(ev, onRunEnd);
+        // Animate the spinner (and the elapsed clock, and the detailed mode's
+        // token/s rate, which must decay to 0 on a stall rather than freeze at its
+        // last value) while a run is active. Ticking at the frame interval keeps
+        // the glyph smooth; gated on an active run + unref'd, so an idle session
+        // pays nothing.
+        const timer = setInterval(() => {
+            if (hasActiveRun())
+                tui.requestRender();
+        }, SPINNER_FRAME_MS);
+        // Purely informational: it lists running runs and re-renders on events. To
+        // open the navigator, the user runs /workflows (the panel takes no input).
+        const comp = {
+            render: (width) => {
+                const s = settings();
+                if (s.progressPanelMode === "detailed") {
+                    return renderPanelDetailed(manager, theme, width, clampMaxAgents(s.progressPanelMaxAgents), Date.now());
+                }
+                return renderPanel(manager, theme, width);
+            },
+            invalidate: () => { },
+            dispose: () => {
+                clearInterval(timer);
+                for (const ev of RUN_EVENTS)
+                    manager.off(ev, onEvent);
+                for (const ev of RUN_END_EVENTS)
+                    manager.off(ev, onRunEnd);
+            },
+        };
+        return comp;
+    }, { placement: "belowEditor" });
+}
