@@ -108,12 +108,14 @@
 - **Workflow**：控制台会话 id 用会话头的前缀读取（首行是标题槽的真实会话也能拿到 id）；触发设置的嵌套块按插件语义顶层替换；时长回退用 `updatedAt - startedAt`。
 - **内嵌 Dynamic Workflow**：插件源码编译产物和运行时依赖放在 `src-tauri/resources/omp-dynamic-workflows/`，由 `features/dynamic_workflow.rs` 用 `include_dir!` 打进 exe；设置 → 通用新增默认关闭的开关。打开时先解包/启用，成功后才写设置并推事件；关闭时先写设置（图标和面板立即消失）再停用登记。已有插件目录不覆盖，安装失败时开关保持关闭。右上角入口同时受设置和 `workflowsAvailable` 门控，开关变化清任务可用性缓存。OMP 来源文案改成“单独管理的副本”，默认仍是用户自己安装的 omp。
 - **omp 发现**：PATH 上没有 omp 但自管副本可用时直接用，不再误报"缺失"。
+- **HDiffPatch zstd**：补丁数据段支持 zstd（含 `windowLogMax=31` 长窗口），解压大小和结果 sha256 都要对上；未压缩补丁路径不变，解码失败仍回退整包下载。新增手写 HDIFFSF20+zstd 补丁测试。
 - **Git**：丢弃 worktree 前关掉占着目录的项目服务；父进程退出后最多等 2s 收 stdout/stderr，继承管道的孙进程不再拖住 git 命令和退出链。
 
 ## 本轮实测
 
-- `cargo check`、`cargo test --lib`（490）、`npm run typecheck`、`npm test`（8 文件 128 例）、`npm run build` 全通过。
+- `cargo check`、`cargo test --lib`（491）、`npm run typecheck`、`npm test`（8 文件 128 例）、`npm run build` 全通过。
 - 更新日志：新增单测验证当前 Cargo 版本在中文 / 英文 `CHANGELOG` 里都有非空 release notes，且当前版本摘要能数到条目。
+- HDiffPatch zstd：新增 zstd 0.14 解码和手写 HDIFFSF20+zstd 补丁测试；长窗口 `windowLogMax=31`。
 - 隔离冒烟（release exe，`STUDIO_USER_DATA` + `PI_CODING_AGENT_DIR` 指到 `%TEMP%`，WebView2 profile 跟着 userData）：
   - 日志确认归属：`starting, userData=…\Temp\omp-studio-smoke-…\user-data`，进程 PID 与其子孙可对上。
   - 主窗口可见后发 `WM_CLOSE`（= 点 ×）：窗口隐藏、进程仍活；再启动第二个实例触发 single-instance 的 `show_main`（和托盘"打开"同一条路径），窗口重新显示、第二个实例退出。
@@ -129,7 +131,6 @@
 - **第三方 provider 的真实 OAuth 登录流程**：provider、账号、退出、斜杠命令、API key、OAuth、默认模型、命令列表推送已接；扩展的 notify / setStatus / setWidget 只写日志，select / confirm / input 这类后台 UI 请求没有界面可答。
 - **自动更新安装**：v0.13.4 检查并下载过 v0.13.5 签名包；没有在本机点安装（会替换当前应用）。
 - **CDP 子帧 / worker 的主动事件**：WebView2 的事件回调不带 session id，主动事件只能标页面 session；命令回复仍回显请求里的 sessionId。
-- **HDiffPatch 的 zstd 压缩补丁**：没有 zstd 依赖，解析后回退整包下载；未压缩（`compressType` 为空）的补丁完整应用。
 - **`saveApiKey` 的畸形 `.env` 行**：按计划回退 `omp auth import`；pinned Electron 在“这一行不能安全重写”时直接报错，这是有意保留的计划差异。
 - **宠物语音 / 目标完成通知 / 门通知**：代码路径和单测齐全；没有为每个弹窗做真机截图。
 - **子代理面板 / revival / workflow watch 的新行为**：单测覆盖候选会话文件回退、idle 5s 退避、id 形态 `parentSession`、终态 5 分钟跳过；没有在真实 omp 里制造后台子代理和 workflow run 做端到端回放。
@@ -141,7 +142,7 @@
 - 2026-12-12 0.13.7 release + CDP（隔离 `STUDIO_USER_DATA`、独立 CDP 端口）：`getDefaultModel` / `listModels(false)` 走输入指纹命中，`startup-cache.json` 落 `catalogStamps`、36 个模型、默认 DeepSeek V4.1 Flash / thinking max，未再额外起 `omp models`；创建 chats 任务发一条短 prompt，`lastTurn completed`、TSP `seq 14`，随即经 omp `/delete` 删除任务；强杀实例后无子进程残留。
 - 2026-12-12 历史菜单（真实 WebView2 DOM 点击，同一 release）：任务归档后切到「归档」标签，点会话行的 ⋯，实际触发 `resumeSession`（复用归档记录的任务 id，未产生第二条）并弹出 15 项完整菜单（重命名 / 置顶 / 重开会话 / 会话信息 / 会话树 / 会话图 / 请求记录 / 分享链接 / 打开工作目录 / 显示会话文件 / 复制会话 ID / 复制会话文件路径 / 导出 HTML / 归档 / 删除）；再次点击仍是 1 条任务。未模拟恢复失败的 toast / 重试（不给真实会话制造损坏）。
 - 2026-12-12 托盘退出（便携 0.13.7，隔离 `STUDIO_USER_DATA`）：用户在真实交互桌面点托盘菜单「退出」，应用与全部子进程退出，`window-state.json` 在退出时写入（bounds / sidebarWidth）。此前自动点击失败是 UIAutomation 对 muda 弹出菜单读不到项，不是菜单本身不可点；更新检查在网络不可达时失败并保持应用可用（日志记录 failed to check）。
-- `cargo test --lib`：**490 个测试**；`cargo check --tests`、`npm run typecheck`、`npm run build` 通过；`npm test`：**8 个文件 128 个用例**（agent-model / agents-history / context-entries / context-groups / path-links / sidebar-model / tsp-agent-hub / tsp-agent-timeline）。
+- `cargo test --lib`：**491 个测试**；`cargo check --tests`、`npm run typecheck`、`npm run build` 通过；`npm test`：**8 个文件 128 个用例**（agent-model / agents-history / context-entries / context-groups / path-links / sidebar-model / tsp-agent-hub / tsp-agent-timeline）。
 - 2026-12-12 写回 / 按行 git / 提示词校验：`models.yml` 只替换变化的 provider 块（保留其余注释 / 空行 / 顺序 / CRLF，语义不一致回退整体序列化）；新增真实临时仓库的 hunk / 选中行 stage-unstage-discard 测试；`sendPrompt` 按参考 `parsePromptInput` 校验 `whenBusy` / 图片 / 文件 id；`openExternal` 补 8192 字符上限和 http(s) 规范化；drafts / omp-config / terminal / TaskCommand / goal 的长度上限统一按 UTF-16 码元。
 - 2026-12-12 第六轮：服务连接按应答 id 并发分发（内置命令帧收集仍串行）、`manager.json` 非 NotFound 读错上抛、`model_perf` 改用 rusqlite 只读连接、`/login` 等 ready 目标、缺失状态构建信息后台取、`close_under` 先 canonicalize；真实 omp 服务冒烟内置命令与默认模型并发返回；`cargo test --lib` 466。
 - 2026-12-12 浏览器 CDP：每条客户端命令单独线程处理；真实 WebView2 冒烟 4s 命令期间 200ms 后的 `2+2` 在 377ms 返回；`cargo test --lib` 466。

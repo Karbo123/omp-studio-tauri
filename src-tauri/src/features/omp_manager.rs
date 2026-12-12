@@ -1787,7 +1787,7 @@ fn parse_patch_header(patch: &[u8]) -> Result<PatchHeader, String> {
     })
 }
 
-/// 把 HDiffPatch 单流补丁应用到 oldPath，写到 outPath。只支持不压缩的数据段；zstd 补丁退回全量下载。
+/// 把 HDiffPatch 单流补丁应用到 oldPath，写到 outPath。数据段支持原样和 zstd 压缩。
 fn apply_single_stream_patch(
     old_path: &Path,
     patch_path: &Path,
@@ -1795,23 +1795,53 @@ fn apply_single_stream_patch(
 ) -> Result<(), String> {
     let patch = std::fs::read(patch_path).map_err(|error| error.to_string())?;
     let header = parse_patch_header(&patch)?;
-    if !header.compress_type.is_empty() {
+    if !header.compress_type.is_empty() && header.compress_type != "zstd" {
         return Err(format!(
             "unsupported HDiffPatch compression type: {}",
             header.compress_type
         ));
     }
-    if header.compressed_size != 0 {
+    let compressed = header.compressed_size != 0;
+    if compressed && header.compress_type.is_empty() {
         return Err("HDiffPatch declares compressed data without a compression type".into());
     }
     if header.new_data_size > usize::MAX as u64 {
         return Err("HDiffPatch output is too large".into());
     }
-    let data_len = header.uncompressed_size as usize;
-    if header.data_pos + data_len > patch.len() {
+    let data_len = if compressed {
+        header.compressed_size
+    } else {
+        header.uncompressed_size
+    };
+    let data_len = usize::try_from(data_len).map_err(|_| "HDiffPatch patch is too large")?;
+    if header.data_pos.saturating_add(data_len) > patch.len() {
         return Err("HDiffPatch patch file is truncated".into());
     }
-    let data = &patch[header.data_pos..header.data_pos + data_len];
+    let raw = &patch[header.data_pos..header.data_pos + data_len];
+    let decompressed;
+    let data = if compressed {
+        let mut decoder = zstd::stream::read::Decoder::with_buffer(std::io::Cursor::new(raw))
+            .map_err(|error| format!("HDiffPatch zstd decoder failed: {error}"))?;
+        // 补丁可能用长窗口压缩；zstd 默认上限 27 会让这类补丁每次都退回整包。
+        decoder
+            .window_log_max(31)
+            .map_err(|error| format!("HDiffPatch zstd window failed: {error}"))?;
+        let mut output = Vec::new();
+        decoder
+            .read_to_end(&mut output)
+            .map_err(|error| format!("HDiffPatch zstd decompression failed: {error}"))?;
+        if output.len() as u64 != header.uncompressed_size {
+            return Err(format!(
+                "HDiffPatch decompressed size does not match the patch: expected {}, got {}",
+                header.uncompressed_size,
+                output.len()
+            ));
+        }
+        decompressed = output;
+        decompressed.as_slice()
+    } else {
+        raw
+    };
     let mut cursor = SliceCursor::new(data);
     let mut old = std::fs::File::open(old_path).map_err(|error| error.to_string())?;
     let old_size = old.metadata().map(|meta| meta.len()).unwrap_or(0);
@@ -2037,6 +2067,61 @@ mod tests {
         assert!(build.size > 0);
         assert_eq!(build.sha256.len(), 64);
         assert!(build.url.starts_with("http"));
+    }
+
+    #[test]
+    fn applies_a_zstd_single_stream_patch() {
+        // HDiffPatch 的 varint 是高位在前的 base-128：首字节是最高 7 位，非末字节最高位置 1。
+        fn pack_uint(out: &mut Vec<u8>, value: u64) {
+            let mut digits = vec![(value & 0x7f) as u8];
+            let mut rest = value >> 7;
+            while rest != 0 {
+                digits.push((rest & 0x7f) as u8);
+                rest >>= 7;
+            }
+            digits.reverse();
+            let last = digits.len() - 1;
+            for (index, byte) in digits.into_iter().enumerate() {
+                out.push(if index == last { byte } else { byte | 0x80 });
+            }
+        }
+        let root = std::env::temp_dir().join(format!("omp-hpatch-zstd-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let old = vec![b'A'; 1000];
+        let old_path = root.join("old.exe");
+        let patch_path = root.join("update.patch");
+        let out_path = root.join("new.exe");
+        std::fs::write(&old_path, &old).unwrap();
+
+        // 1000 个一字节 cover 复制 old 的下一字节，再按格式追加长度为 0 的终止 cover。
+        let mut covers = Vec::new();
+        for _ in 0..1000 {
+            covers.push(0);
+            covers.push(0);
+            covers.push(1);
+        }
+        covers.extend_from_slice(&[0, 0, 0]);
+        let mut rle = Vec::new();
+        pack_uint(&mut rle, 1000); // 1000 个覆盖字节的 new-old 差值都是 0
+        let mut data = Vec::new();
+        pack_uint(&mut data, covers.len() as u64);
+        pack_uint(&mut data, rle.len() as u64);
+        data.extend_from_slice(&covers);
+        data.extend_from_slice(&rle);
+        let compressed = zstd::stream::encode_all(&data[..], 3).unwrap();
+        assert!(compressed.len() <= data.len());
+        let mut patch = b"HDIFFSF20&zstd\0".to_vec();
+        pack_uint(&mut patch, old.len() as u64);
+        pack_uint(&mut patch, old.len() as u64);
+        pack_uint(&mut patch, 1001);
+        pack_uint(&mut patch, (covers.len() + rle.len()) as u64);
+        pack_uint(&mut patch, data.len() as u64);
+        pack_uint(&mut patch, compressed.len() as u64);
+        patch.extend_from_slice(&compressed);
+        std::fs::write(&patch_path, patch).unwrap();
+        apply_single_stream_patch(&old_path, &patch_path, &out_path).expect("zstd patch");
+        assert_eq!(std::fs::read(&out_path).unwrap(), old);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
