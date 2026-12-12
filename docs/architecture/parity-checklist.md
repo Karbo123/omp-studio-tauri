@@ -38,7 +38,7 @@
 
 - `invokeNames` 231 个、`eventNames` 24 个：Tauri 与参考逐项相同。
 - Rust：231 个命令在 `commands/mod.rs` 与各 `features/*::dispatch` 的 `match` 里都有同名臂；24 个事件都能在 `src-tauri/src` 里找到发射点（`taskRemoved` 在 `tasks/pool.rs::emit_task_removed`，`tspBatch` 在 `tasks/feed.rs`）。
-- 渲染进程使用点（`.name(` 反查）：除 git 按行/hunk 的 7 个命令（`stageGitHunk` / `stageGitLines` / `unstageGitHunk` / `unstageGitLines` / `discardGitLines`，以及 `openTaskFile` / `revealTaskFile` 由菜单组件间接调用）外都有直接调用点；这些命令由 git 面板的按行组件使用，仍需在按行操作场景里验收。`archiveSession` 在参考版渲染层同样没有调用者，属于契约预留。
+- 渲染进程使用点（`.name(` 反查）：除 git 按行/hunk 的 7 个命令（`stageGitHunk` / `stageGitLines` / `unstageGitHunk` / `unstageGitLines` / `discardGitLines`，以及 `openTaskFile` / `revealTaskFile` 由菜单组件间接调用）外都有直接调用点；这些命令由 git 面板的按行组件使用，已由 `review.rs` 的真实临时仓库测试覆盖 stage / unstage / discard 的 hunk 与选中行；界面点击仍待真实 WebView2 操作。`archiveSession` 在参考版渲染层同样没有调用者，属于契约预留。
 - 参数校验以 `commands/arg.rs` + 各 `features::*::dispatch` 为准；2026-12-12 已按 `validate.ts` 对表并修掉无上限 / 空串 / blobId / TSP 白名单等差距（见「语义审计」），剩余 UTF-16 / bytes 极限边界记为 P1。
 - 2026-12-12 复核：231 个命令名在 `src-tauri/src` 都有分发字面量，bridge 按 `invokeNames` 全量转发；24 个事件都有发送点（8 个跨行 `emit` 调用，`taskRemoved` 直接 `app.emit`）。
 
@@ -126,7 +126,7 @@
 - 网络代理：设置里的显式代理优先，空着读 Windows 系统代理（`ProxyEnable` / `ProxyServer` / `ProxyOverride`，含 localhost / `<local>` / 通配绕过），已接构建服务（ureq）、omp 下载（ureq）、模型目录 / provider 列表（curl `--proxy`）和 updater（读 updater 端点）；系统代理请求失败时退回直连（显式设置的代理不绕过），updater 的回退用 `no_proxy()` 清掉 reqwest 自己的系统代理检测。PAC（`AutoConfigURL`）不执行，macOS/Linux 不读系统代理；没有 Chromium 的 `proxyReady` 门（请求时现取）。`retryOmpSetup` / `installOmp` / `answerTakeover` 的 promise 时序与参考版不同，但渲染端 `answer` 只 `catch` 错误、界面完全由 `ompStatus` 事件驱动，时序差异不影响界面。打包版仍认 `STUDIO_OMP_HOME` / `STUDIO_USER_DATA`（为隔离冒烟保留的有意超集）。
 - 托盘原生点击：2026-12-12 隔离实例能启动（进程、pet 窗口、服务 omp 子进程都在），但桌面截图全黑、UIAutomation 坐标在屏幕外（非交互桌面），点击验收未完成；强制结束该实例后观察到服务 `omp.exe` 残留，据此把服务连接放进 `KILL_ON_JOB_CLOSE` Job 并补了单测。0.13.7 release 复测：启动无 logoff hook 失败日志，强杀主进程后 3 个 `omp.exe` 子进程全部随 Job 退出。2026-12-12 14:30 用户在交互桌面手动点击托盘菜单的「退出」：进程与全部子进程退出，`window-state.json` 在退出时写入（bounds 1200×800 @131,33、sidebarWidth 240）——原生点击退出链通过。
 - 服务：请求已按 id 并发分发（长 `prompt` 不再阻塞普通请求；内置命令的 `command_output` 仍在同一连接上串行）；`close_service` 立即摘掉池里的连接、在途请求留在旧进程上跑完后关闭，不等待；项目空闲回收与 `use_connection` 仍有删除/复用交错（持有 Arc 的请求能跑完）；`entry_for` 与 `close_under` 都先 canonicalize。
-- omp-config 仍留：`models.yml` 写入丢注释 / 原始格式。
+- omp-config：`models.yml` 写入只替换变化的 provider 块，文件其余注释 / 空行 / 顺序 / CRLF 保留；被编辑 provider 块内部的注释仍会丢（serde_yaml 没有 CST），拼出的文本解析不回同一文档时整体序列化回退。
 - 登录 / 终端登录：独立 login 进程让 `startLogin` 慢 1–2s（composer 门已按 `findMessageTarget` 的 ready 发命令；URL 规范化、`input_closed` 的 pending 过滤、owner 屏障与 seq 计数、login Job、MCP v2 均已补）。
 - 夹具回放：已新增 `src-tauri/src/tsp/parity_fixtures.rs`，回放 task / approval / ask / ask-multi / queue-esc / image-attach / composer-modes / composer-loop 共 11 个用例；剩余参考夹具偏渲染层或已由各自模块测试覆盖（tsp-user-messages、tsp-tool-runs、tsp-todos、tsp-last-answer、btw/goal/picker 子集）。
 
@@ -163,15 +163,22 @@
 - 隐藏页截图复测：`Page.captureScreenshot`（`fromSurface: true`）在隐藏 WebView2 上 30s 超时；改试 `ICoreWebView2::CapturePreview`（windows 0.62 内存流 + 完成回调）后，隐藏页上回调同样不触发（日志只到 `CapturePreview call`），代码已回滚。仍未支持；只能显式展示页面后截。
 - `cargo test --lib` **466**。
 
+### 2026-12-12 第八轮（写回与按行 git）
+
+- `models.yml`：按 provider 块做文本拼接（`splice_provider` / `patch_provider_text`），只替换变化的块，其它 provider、根键、注释、空行、缩进和 CRLF 原样；拼接结果必须 `serde_yaml` 解析回与新文档相同的值，否则回退整体序列化。新增 5 个单测：编辑 / 删除 / 新增 provider 保留外部注释、CRLF、flow 风格回退。
+- git：新增真实临时仓库测试 `stages_unstages_and_discards_hunks_and_lines`，覆盖 stage / unstage / discard 的单个 hunk 和 hunk 内选中行，逐步用 `git diff` 与工作区内容核对只改了选中的改动。
+- `cargo test --lib` **475**；`cargo check --tests`、`npm run typecheck` 通过。
+
 已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。
 
 ## 剩余验收
 
 - 真机：安装版 / 便携版在隔离数据目录启动，× 只隐藏、托盘"退出"结束测试应用及子孙进程（本文件写就时还没做原生点击自动化）。
   - × 只隐藏：**已验收**（2026-12-12，release 构建）。`CloseMainWindow` 后主窗句柄仍存在、`IsWindowVisible` 为 false，进程存活；`document.visibilityState` 仍是 visible（WebView2 不随宿主窗隐藏更新，不能拿它判断）。
-  - 托盘"退出"：首次尝试时工作站锁屏（`GetForegroundWindow=0`、`OpenInputDesktop=0`），注入的鼠标 / 键盘不生效，UIA 只能枚举到静态窗口（浮出层不打开），不能算原生点击证据；随后 28 分钟等待解锁超时（仍锁屏），本次**未验证**，测试实例已清理。测试脚本就绪：UIA 找"显示隐藏的图标" → 打开浮出层 → 按目标 PID 认菜单 → 原生点击"退出" → 核对应用与全部子孙进程消失；用户回到桌面后重跑。
+  - 托盘"退出"：**已验收**（2026-12-12 14:30，用户在交互桌面手动点击托盘菜单「退出」，应用与全部子进程退出，`window-state.json` 写入 bounds / sidebarWidth）。自动点击受 UIAutomation 对 muda 菜单的读取限制，原生点击证据以人工操作为准。
 - 真机：历史/归档行点击后使用恢复返回的任务 ID 的完整菜单；恢复失败可重试、重复点击、原选中任务与 worktree 不变。
-  - 已用 CDP 直接调 IPC 验证恢复合同（同一任务 id、项目 / 创建时间 / 会话文件不变、只有一条记录、两次恢复一致）；界面点击仍待真实 WebView2 操作。
+  - **已验收**（2026-12-12，真实 WebView2 DOM 点击）：归档后点会话行 ⋯ 触发 `resumeSession`（复用归档记录的任务 id、未产生第二条）并弹出 15 项完整菜单；再次点击仍是 1 条任务。恢复失败的 toast / 重试未模拟（不给真实会话制造损坏）。
+  - 已用 CDP 直接调 IPC 验证恢复合同（同一任务 id、项目 / 创建时间 / 会话文件不变、只有一条记录、两次恢复一致）。
 - 真实 WebView2：PNG/SVG 预览与登录终端取图、隐藏后重开不丢末帧。
 - 真实 omp：隔离 `STUDIO_USER_DATA` 发一条 `local/deepseek-v4.1-flash` 短 prompt，看到事件流完成（`/btw` 单独报告）。—— 已完成一轮（见 `port-status.md`「本轮实测」）。
-- IPC 校验首轮对表已完成（见上）；剩余：UTF-16 / bytes 边界与未逐一列出的命令。按行 git 操作；OAuth / 自动更新安装 / macOS / Linux / 通知激活按实测条件记录。
+- IPC 校验首轮对表已完成（见上）；剩余：UTF-16 / bytes 边界与未逐一列出的命令。按行 git 已由真实临时仓库测试覆盖；OAuth / 自动更新安装 / macOS / Linux / 通知激活按实测条件记录。
