@@ -1738,7 +1738,7 @@ export interface StudioInvokeApi {
   /** 自管 omp 的 bin 不在用户 PATH 上时，放回最前面。 */
   addManagedOmpToPath(): Promise<void>;
   /**
-   * 用户自装 / 他人管理的 omp 改由 omp-studio 管理：后台下载自管副本、放到用户 PATH 最前，装好后状态换成 studio_managed；
+   * 用户自装 / 他人管理的 omp 安装一份由 omp-studio 单独管理的副本：后台下载自管副本、放到用户 PATH 最前，装好后状态换成 studio_managed；
    * 期间状态保持 ready、用原来的 omp。原来安装的文件保留。
    */
   takeOverOmp(): Promise<void>;

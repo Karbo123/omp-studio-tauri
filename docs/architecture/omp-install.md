@@ -6,7 +6,7 @@ omp-studio 用哪个 omp、怎么判断由谁更新、自己管理时怎么下�
 
 ## 发现 PATH 上的 omp
 
-1. 按 `PATH` 的顺序，对每个目录用 `PATHEXT` 里的扩展名找 `omp`，取第一个命中的，和用户在终端里敲 `omp` 得到的是同一个。Windows 上命中的如果不是 `.exe`/`.com`（比如 npm 全局安装生成的 `omp.cmd`），报 `UnsupportedOmpLauncherError`，不跳过它去找后面的：不用 shell 启动不了脚本（Node spawn 会报 EINVAL），而跳过的话用的就不是终端里那个 omp。可执行 exe（用户自装，或 Tern 等有 `manager.json` 的）默认直接用，不再弹接管；想改由 omp-studio 管理的去设置 → 关于 → omp（2026-12-12 所有者改，此前是 2026-10-18 的“首次发现问一次”）。只有 PATH 上第一个是 `.cmd`/`.bat` 这类脚本时，omp-studio 启动不了，才在首次发现时问一次要不要安装官方 omp：同意就下载官方 exe 自管并放到用户 PATH 最前面，原来的脚本文件保留；拒绝后是 `unusable`，“重新选择”会再问。npm 装的 omp 在 Windows 上是不是 `.cmd` shim 没有实测。
+1. 按 `PATH` 的顺序，对每个目录用 `PATHEXT` 里的扩展名找 `omp`，取第一个命中的，和用户在终端里敲 `omp` 得到的是同一个。Windows 上命中的如果不是 `.exe`/`.com`（比如 npm 全局安装生成的 `omp.cmd`），报 `UnsupportedOmpLauncherError`，不跳过它去找后面的：不用 shell 启动不了脚本（Node spawn 会报 EINVAL），而跳过的话用的就不是终端里那个 omp。可执行 exe（用户自装，或 Tern 等有 `manager.json` 的）默认直接用，不再弹接管；想安装一份由 omp-studio 单独管理的副本，去设置 → 关于 → omp（2026-12-12 所有者改，此前是 2026-10-18 的“首次发现问一次”）。只有 PATH 上第一个是 `.cmd`/`.bat` 这类脚本时，omp-studio 启动不了，才在首次发现时问一次要不要安装官方 omp：同意就下载官方 exe 自管并放到用户 PATH 最前面，原来的脚本文件保留；拒绝后是 `unusable`，“重新选择”会再问。npm 装的 omp 在 Windows 上是不是 `.cmd` shim 没有实测。
 2. 执行 `omp --version`，输出形如 `omp/18.12.0`，用 `^omp/(\S+)` 解析。结果按可执行文件的路径、大小、修改时间记进启动缓存（`userData/startup-cache.json`）；三者都没变时直接用记下的版本，不再跑（省一次进程启动）。升级、换文件都会改大小或修改时间。
 3. 读 exe 上两级目录的 `manager.json`。`manager` 是字符串就算受管，显示名取 `name`，没有 `name` 就用 `manager`，和 omp 自己的判断一致（源码 `managedInstallName`）；文件不存在就是用户自己装的。
 
@@ -68,7 +68,7 @@ Tern 换 exe 时，已经在跑的 omp-studio 子进程不受影响，下一次�
 状态机在 `manager.ts`，决策在 `resolve.ts`（纯函数，`test/omp-manager-resolve.test.ts` 逐分支覆盖），下载校验在 `build-service.ts`，目录和换 exe 在 `installer.ts`，应用里的接线（`net.fetch`、`userData`、事件推送）在 `index.ts`。渲染进程的 `OmpStatus` 就是这个状态机的状态，界面见 `features/omp-setup/` 和设置 → 关于 → omp。
 
 - **自管目录**：`%LOCALAPPDATA%\omp-studio\omp\`（`versions\<版本>.exe`、`bin\omp.exe`（当前版本）、`manager.json` = `{"manager":"omp-studio","name":"omp-studio"}`、`update.lock`）。未打包时 `STUDIO_OMP_HOME` 或测试的 `STUDIO_USER_DATA`（→ `<userData>\omp`）可以改位置，测试不碰真实目录。
-- **每次启动的发现**（第一次 `getOmpStatus` 触发）：PATH 上没有 omp → 有自管副本就用，没有就进 `missing`；PATH 上第一个是 omp-studio 自己管理的 → 直接用；用户自装或别的管理者（Tern 等有 `manager.json` 的）管理的可执行 exe → 直接用，不再弹接管（以前记录为 `accepted` 的仍用自管副本）；脚本形式 → 没回答过才进 `ask_takeover`（实际是安装官方版的提示），回答按路径记在 `userData\omp-studio-state.json`（`takeover[路径小写]`）。同意 → 下载自管副本并把 `bin` 放到用户 PATH 最前面，原来的脚本文件保留；拒绝 → `unusable`，“重新选择”会忘掉那次拒绝重新问。想从可执行 exe 改由 omp-studio 管理的，设置 → 关于 → omp（`takeOverOmp`），结果和同意接管一样。
+- **每次启动的发现**（第一次 `getOmpStatus` 触发）：PATH 上没有 omp → 有自管副本就用，没有就进 `missing`；PATH 上第一个是 omp-studio 自己管理的 → 直接用；用户自装或别的管理者（Tern 等有 `manager.json` 的）管理的可执行 exe → 直接用，不再弹接管（以前记录为 `accepted` 的仍用自管副本）；脚本形式 → 没回答过才进 `ask_takeover`（实际是安装官方版的提示），回答按路径记在 `userData\omp-studio-state.json`（`takeover[路径小写]`）。同意 → 下载自管副本并把 `bin` 放到用户 PATH 最前面，原来的脚本文件保留；拒绝 → `unusable`，“重新选择”会忘掉那次拒绝重新问。想从可执行 exe 安装一份由 omp-studio 单独管理的副本，去设置 → 关于 → omp（`takeOverOmp`），结果和同意接管一样。
 - **`missing` 状态**：不直接下载 220 MB：向构建服务问版本和大小，准备页写明大小和来源，用户点"下载并安装"（`installOmp`）才下载；下载中可以取消（`cancelOmpInstall`，丢弃 `.partial`，回到 `missing`）。
 - **自管 omp 装好后直接放到用户 PATH 最前面**，照 Tern 做管理者，不另问：用户点"下载并安装"或同意接管的那一次就是授权（准备页和接管弹窗的文案写明会改 PATH）。以后启动发现 bin 被用户移出 PATH 不悄悄加回，设置 → 关于 → omp 显示"加入 PATH"按钮（`addManagedOmpToPath`）。
 - **写用户 PATH**：`platform/win32/user-path.ts`（koffi，不用 reg.exe/setx）。只做"去重 + 放最前"，值类型和 `%VAR%` 原样保留；写之前把原值存成 `userData\path-backup-<时间>.txt`。测试用 `HKCU\Software\omp-studio-test-<pid>` 临时子键（`test/user-path.test.ts`）。
@@ -77,7 +77,7 @@ Tern 换 exe 时，已经在跑的 omp-studio 子进程不受影响，下一次�
 - **后台更新**：自管时定期请求最新版，更新了就在后台下载换掉 `bin\omp.exe`，状态里 `stagedUpdate` 是装上的版本；不切到 `installing`（那会把界面换成准备页）。`update.lock` 用 `open(…, "wx")` 独占，超过 `LOCK_STALE_MS` 的残留当作崩溃遗留。
 - **差量补丁**：后台更新带 `fromVersion` 请求；`installBuild` 收到 `patch` 且当前 `bin\omp.exe` 的 sha256 等于 `from_sha256` 时，下载补丁到 `versions\<版本>.exe.patch`（按 size + sha256 校验），应用到 `.partial`，结果再按完整文件的 size + sha256 校验通过才改名。补丁的任何一步失败（起点不对、格式不支持、数据损坏、结果对不上）都退回全量下载，不报错。首次安装没有起点，总是全量。`pruneVersions` 顺带清掉残留的 `.patch`。实测（2026-10-18，Tern 的 18.12.0 副本 → 18.12.1）：只请求了补丁，结果 sha256 和官方一致。测试用的补丁由 `test/hpatch-encoder.ts` 手工编码。
 - **升级按钮**（`upgradePathOmp`）只在"用户自装"（无论是否记录过接管回答）时对 PATH 上那个 omp 执行 `omp update`（不用 shell，输出原样返回，界面显示末几行）。自管、他人管理的会被拒绝。
-- **事后改由 omp-studio 管理**（`takeOverOmp` → `OmpManager.takeOver`，仓库所有者要求，2026-11-04；原因：Tern 管的 omp studio 更新不了，`omp update` 被 omp 自己拦住，Tern 也没有让外部触发更新的命令）：用户自装、他人管理的（包括没回答过接管的新装）在设置 → 关于 → omp 有 `改由 omp-studio 管理`，确认后结果和首次同意接管一样：装自管副本、`bin` 放到用户 PATH 最前、`takeover[原路径]` 记成 `accepted`。和接管弹窗的区别：在后台下载，状态一直是 `ready`、用原来的 omp，不切到 `installing`（那会把整个界面换成准备页、挡住正在跑的任务），装好才换成 `studio_managed`，之后的新任务用自管的、已经在跑的不受影响。补丁起点用原来那份 exe（`fromVersion` + `fromExe`，只读），Tern 装的是同一个官方构建，对得上就只下补丁。先改 PATH 再记 `accepted`：PATH 写失败时照旧用原来的 omp，按钮还在。下载和首次安装共用 `#installing`，`stop()` 会取消它。没有在真实机器上点过（会下载约 220 MB 并改所有者的 PATH）：`test/omp-manager-flow.test.ts` 用假构建服务覆盖流程，界面用构建服务返回 500 的 e2e 探针走过一次。
+- **事后安装一份由 omp-studio 单独管理的副本**（`takeOverOmp` → `OmpManager.takeOver`，仓库所有者要求，2026-11-04；原因：Tern 管的 omp studio 更新不了，`omp update` 被 omp 自己拦住，Tern 也没有让外部触发更新的命令）：用户自装、他人管理的（包括没回答过接管的新装）在设置 → 关于 → omp 有 `安装一份由 omp-studio 单独管理的副本`，确认后结果和首次同意接管一样：装自管副本、`bin` 放到用户 PATH 最前、`takeover[原路径]` 记成 `accepted`。和接管弹窗的区别：在后台下载，状态一直是 `ready`、用原来的 omp，不切到 `installing`（那会把整个界面换成准备页、挡住正在跑的任务），装好才换成 `studio_managed`，之后的新任务用自管的、已经在跑的不受影响。补丁起点用原来那份 exe（`fromVersion` + `fromExe`，只读），Tern 装的是同一个官方构建，对得上就只下补丁。先改 PATH 再记 `accepted`：PATH 写失败时照旧用原来的 omp，按钮还在。下载和首次安装共用 `#installing`，`stop()` 会取消它。没有在真实机器上点过（会下载约 220 MB 并改所有者的 PATH）：`test/omp-manager-flow.test.ts` 用假构建服务覆盖流程，界面用构建服务返回 500 的 e2e 探针走过一次。
 - **启动子进程**时 `getOmpExecutable()` 返回 `{ path, managedBin }`，自管时 `managedBin` 非空，调用方把它前置到子进程 PATH，让 `omp update` 认到 `manager.json`。
 
 测试注入（仅未打包）：`STUDIO_TEST_OMP` 设了之后，发现流程把它当作"别人管理的 omp"，不查 PATH、不下载；按新规则它会直接使用（不再问接管），e2e 的 `launchApp` 不需要再预记"拒绝"，`askTakeover` 只可能来自 `.cmd` 这类脚本形式。
@@ -98,7 +98,7 @@ Tern 换 exe 时，已经在跑的 omp-studio 子进程不受影响，下一次�
 |---|---|---|
 | 自管（`studio_managed`） | 构建服务最新稳定版 vs `bin\omp.exe` 的版本（请求带 `from_version`，优先补丁） | 后台下载、校验、换 `bin\omp.exe`（新任务用新版本），状态 `stagedUpdate`；从不对它执行 `omp update` |
 | 用户自装（`user_installed`） | 同一个接口，只比版本号（不带 `from_version`，不下载） | 状态 `availableVersion`，设置页显示"有新版本 X"；升级仍是"升级"按钮（对 PATH 上的 omp 执行 `omp update`） |
-| 他人管理（如 Tern，`managed_by_other`） | 同上 | 同上显示"有新版本 X"，没有升级按钮，提示去管理者（Tern）那里更新；可以改由 omp-studio 管理（见上面"事后改由 omp-studio 管理"） |
+| 他人管理（如 Tern，`managed_by_other`） | 同上 | 同上显示"有新版本 X"，没有升级按钮，提示去管理者（Tern）那里更新；可以安装一份由 omp-studio 单独管理的副本（见上面"事后安装一份由 omp-studio 单独管理的副本"） |
 
 - **自动：** omp 进入 `ready` 后马上查一次，之后按 `UPDATE_INTERVAL_MS` 定期查（定时器 `unref`，`stop()` 清掉），所有来源都启动。后台检查失败只记日志（`warn`），下次再试。
 - **手动：** 设置 → 关于 → omp 的"检查更新"按钮（所有来源都有）走同一个 `checkOmpUpdate`，返回 `{ installedVersion, availableVersion }`：装上了新版本 / 有新版本但没装 / 都是 null（已最新）；失败时界面显示错误。
