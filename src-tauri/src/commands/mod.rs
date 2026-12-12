@@ -127,6 +127,117 @@ fn validate_create_task_input(input: &Value) -> Result<(), String> {
     Ok(())
 }
 
+struct SendPromptInput {
+    text: String,
+    images: Vec<(String, String)>,
+    file_ids: Vec<String>,
+    when_busy: String,
+}
+
+const PROMPT_IMAGE_MIME_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const PROMPT_MAX_IMAGES: usize = 8;
+const PROMPT_MAX_FILES: usize = 20;
+
+/// 参考版 `parseImages` 的 `/^[A-Za-z0-9+/]+={0,2}$/`：至少一个非填充字符，末尾最多两个 `=`。
+fn is_base64_data(text: &str) -> bool {
+    let body = text.trim_end_matches('=');
+    let padding = text.len() - body.len();
+    !body.is_empty()
+        && padding <= 2
+        && body
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
+}
+
+/// sendPrompt 的形状校验（Electron 的 `parsePromptInput`）：文字不限长但必须是字符串；
+/// 图片最多 8 张、mime 在白名单、data 是 base64；文件最多 20 个、id 非空且 ≤64；whenBusy 必填。
+fn validate_prompt_input(input: &Value) -> Result<SendPromptInput, String> {
+    let Some(record) = input.as_object() else {
+        return Err("input 必须是对象".into());
+    };
+    let text = record
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "input.text 必须是字符串".to_string())?;
+    let images = match record.get("images") {
+        None => Vec::new(),
+        Some(value) => {
+            let Some(items) = value.as_array() else {
+                return Err("images 必须是数组".into());
+            };
+            if items.len() > PROMPT_MAX_IMAGES {
+                return Err(format!("图片最多 {PROMPT_MAX_IMAGES} 张"));
+            }
+            let mut images = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let Some(image) = item.as_object() else {
+                    return Err(format!("images[{index}] 必须是对象"));
+                };
+                let data = image
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("images[{index}].data 必须是字符串"))?;
+                if !is_base64_data(data) {
+                    return Err(format!("images[{index}].data 不是 base64"));
+                }
+                let mime = image
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("images[{index}].mimeType 必须是字符串"))?;
+                if !PROMPT_IMAGE_MIME_TYPES.contains(&mime) {
+                    return Err(format!(
+                        "images[{index}].mimeType 必须是 {} 之一",
+                        PROMPT_IMAGE_MIME_TYPES.join(" | ")
+                    ));
+                }
+                images.push((mime.to_string(), data.to_string()));
+            }
+            images
+        }
+    };
+    let file_ids = match record.get("fileIds") {
+        None => Vec::new(),
+        Some(value) => {
+            let Some(items) = value.as_array() else {
+                return Err("fileIds 必须是数组".into());
+            };
+            if items.len() > PROMPT_MAX_FILES {
+                return Err(format!("文件最多 {PROMPT_MAX_FILES} 个"));
+            }
+            let mut ids = Vec::with_capacity(items.len());
+            for (index, item) in items.iter().enumerate() {
+                let Some(id) = item.as_str() else {
+                    return Err(format!("fileIds[{index}] 必须是字符串"));
+                };
+                if id.is_empty() {
+                    return Err(format!("fileIds[{index}] 不能为空"));
+                }
+                if arg::utf16_len(id) > 64 {
+                    return Err(format!("fileIds[{index}] 超过 64 个字符"));
+                }
+                ids.push(id.to_string());
+            }
+            ids
+        }
+    };
+    if text.is_empty() && images.is_empty() {
+        return Err("消息不能为空".into());
+    }
+    let when_busy = record
+        .get("whenBusy")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "input.whenBusy 必须是字符串".to_string())?;
+    if when_busy != "steer" && when_busy != "followUp" {
+        return Err("input.whenBusy 必须是 steer | followUp 之一".into());
+    }
+    Ok(SendPromptInput {
+        text: text.to_string(),
+        images,
+        file_ids,
+        when_busy: when_busy.to_string(),
+    })
+}
+
 pub fn dispatch(
     app: &AppHandle,
     state: &AppState,
@@ -285,46 +396,17 @@ pub fn dispatch(
         }
         "sendPrompt" => {
             let task_id = arg::task_id(&at(args, 0))?;
-            let input = at(args, 1);
-            let text = arg::string(input.get("text").unwrap_or(&Value::Null), "input.text")?;
-            let file_ids: Vec<String> = input
-                .get("fileIds")
-                .and_then(Value::as_array)
-                .map(|ids| {
-                    ids.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let paths = if file_ids.is_empty() {
+            let input = validate_prompt_input(&at(args, 1))?;
+            let paths = if input.file_ids.is_empty() {
                 Vec::new()
             } else {
-                state.composer_files.resolve(&file_ids)?
+                state.composer_files.resolve(&input.file_ids)?
             };
-            let body = crate::composer_files::fill_file_slots(&text, &paths);
-            let when_busy = input
-                .get("whenBusy")
-                .and_then(Value::as_str)
-                .unwrap_or("steer");
-            let images: Vec<(String, String)> = input
-                .get("images")
-                .and_then(Value::as_array)
-                .map(|images| {
-                    images
-                        .iter()
-                        .filter_map(|image| {
-                            let mime = image.get("mimeType").and_then(Value::as_str)?.to_string();
-                            let data = image.get("data").and_then(Value::as_str)?.to_string();
-                            Some((mime, data))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if images.is_empty() {
-                pool(state)?.send_prompt_with(&task_id, &body, when_busy)?;
+            let body = crate::composer_files::fill_file_slots(&input.text, &paths);
+            if input.images.is_empty() {
+                pool(state)?.send_prompt_with(&task_id, &body, &input.when_busy)?;
             } else {
-                pool(state)?.send_prompt_images(&task_id, &body, &images, when_busy)?;
+                pool(state)?.send_prompt_images(&task_id, &body, &input.images, &input.when_busy)?;
             }
             Ok(Value::Null)
         }
@@ -1028,5 +1110,53 @@ mod tests {
         assert!(
             validate_create_task_input(&json!({ "projectId": "p", "worktree": "yes" })).is_err()
         );
+    }
+
+    #[test]
+    fn validates_prompt_input_shape() {
+        assert!(validate_prompt_input(&json!({ "text": "hi", "whenBusy": "steer" })).is_ok());
+        let image = json!({ "mimeType": "image/png", "data": "aGk=" });
+        assert!(validate_prompt_input(
+            &json!({ "text": "", "images": [image], "whenBusy": "followUp" })
+        )
+        .is_ok());
+        assert!(validate_prompt_input(&json!({ "text": "hi" })).is_err());
+        assert!(validate_prompt_input(&json!({ "text": "hi", "whenBusy": "later" })).is_err());
+        assert!(validate_prompt_input(&json!({ "text": "", "whenBusy": "steer" })).is_err());
+        assert!(validate_prompt_input(
+            &json!({ "text": "hi", "images": "x", "whenBusy": "steer" })
+        )
+        .is_err());
+        assert!(validate_prompt_input(
+            &json!({ "text": "hi", "images": [{ "mimeType": "image/png", "data": "a b" }], "whenBusy": "steer" })
+        )
+        .is_err());
+        assert!(validate_prompt_input(
+            &json!({ "text": "hi", "images": [{ "mimeType": "image/png" }], "whenBusy": "steer" })
+        )
+        .is_err());
+        assert!(validate_prompt_input(
+            &json!({ "text": "hi", "fileIds": ["x".repeat(65)], "whenBusy": "steer" })
+        )
+        .is_err());
+        let too_many_files: Vec<String> = (0..21).map(|index| format!("f{index}")).collect();
+        assert!(validate_prompt_input(
+            &json!({ "text": "hi", "fileIds": too_many_files, "whenBusy": "steer" })
+        )
+        .is_err());
+        assert!(validate_prompt_input(
+            &json!({ "text": "hi", "images": vec![json!({ "mimeType": "image/png", "data": "aGk=" }); 9], "whenBusy": "steer" })
+        )
+        .is_err());
+        let valid = validate_prompt_input(
+            &json!({ "text": "hi", "fileIds": ["f"], "whenBusy": "followUp" }),
+        )
+        .unwrap();
+        assert_eq!(valid.file_ids, ["f"]);
+        assert_eq!(valid.when_busy, "followUp");
+        assert!(valid.images.is_empty());
+        assert!(is_base64_data("aGk="));
+        assert!(!is_base64_data("a b"));
+        assert!(!is_base64_data("==="));
     }
 }
