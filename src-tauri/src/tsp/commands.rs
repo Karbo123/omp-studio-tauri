@@ -9,11 +9,10 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::composer::{
-    compaction_in_progress, derive_composer_info, find_composer_editor,
-    find_composer_editor_any, find_composer_targets, find_message_target, find_picker,
-    has_blocking_panel, has_queued_messages, pending_image_count, status_toast_texts,
-    ComposerInfo, MessageTarget, ACTION_CYCLE_THINKING, ACTION_PICK_MODEL,
-    TSP_COMPOSER_UNAVAILABLE,
+    compaction_in_progress, derive_composer_info, find_composer_editor, find_composer_editor_any,
+    find_composer_targets, find_message_target, find_picker, has_blocking_panel,
+    has_queued_messages, pending_image_count, status_toast_texts, ComposerInfo, MessageTarget,
+    ACTION_CYCLE_THINKING, ACTION_PICK_MODEL, TSP_COMPOSER_UNAVAILABLE,
 };
 use super::document::{
     find_node, live_surfaces, plain_text, tree_nodes, DocNode, DocSurface, TspDocument,

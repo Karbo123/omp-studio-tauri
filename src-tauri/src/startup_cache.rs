@@ -77,7 +77,10 @@ impl StartupCache {
     fn payload(inner: &Inner) -> Value {
         let mut object = inner.data.clone();
         object.insert("version".into(), json!(FORMAT_VERSION));
-        object.insert("ompVersions".into(), Value::Object(inner.omp_versions.clone()));
+        object.insert(
+            "ompVersions".into(),
+            Value::Object(inner.omp_versions.clone()),
+        );
         object.insert(
             "slashCommands".into(),
             Value::Object(inner.slash.iter().cloned().collect()),
@@ -181,9 +184,7 @@ impl StartupCache {
             return;
         }
         inner.data.insert(key.to_string(), value);
-        inner
-            .catalog_stamps
-            .insert(key.to_string(), json!(stamp));
+        inner.catalog_stamps.insert(key.to_string(), json!(stamp));
         let payload = Self::payload(&inner);
         drop(inner);
         self.save(payload);
@@ -216,7 +217,9 @@ impl StartupCache {
             return;
         }
         map.insert(key.to_string(), value.clone());
-        inner.data.insert("modelDefaults".into(), Value::Object(map));
+        inner
+            .data
+            .insert("modelDefaults".into(), Value::Object(map));
         let payload = Self::payload(&inner);
         drop(inner);
         self.save(payload);
@@ -376,7 +379,9 @@ pub fn catalog_generation() -> u64 {
 }
 
 pub fn slash_commands(key: &str, stamp: &str) -> Option<Value> {
-    CACHE.get().and_then(|cache| cache.slash_commands(key, stamp))
+    CACHE
+        .get()
+        .and_then(|cache| cache.slash_commands(key, stamp))
 }
 
 pub fn set_slash_commands(key: &str, stamp: &str, commands: &Value) {
@@ -410,8 +415,7 @@ mod tests {
     use super::*;
 
     fn temp_cache() -> (StartupCache, PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("omp-startup-cache-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omp-startup-cache-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         (StartupCache::new(dir.join("startup-cache.json")), dir)
     }
@@ -423,7 +427,10 @@ mod tests {
         cache.set_model_defaults(None, &json!({ "model": "g" }));
         cache.set_subscription("provider", true);
         cache.update("approvalMode", json!("ask"));
-        cache.update("models", json!([{ "key": { "provider": "a", "modelId": "b" } }]));
+        cache.update(
+            "models",
+            json!([{ "key": { "provider": "a", "modelId": "b" } }]),
+        );
         let reopened = StartupCache::new(dir.join("startup-cache.json"));
         let snapshot = reopened.snapshot();
         assert_eq!(snapshot["modelDefaults"]["p1"]["model"], "m");
@@ -447,7 +454,9 @@ mod tests {
         let snapshot = reopened.snapshot();
         assert!(snapshot.get("slashCommands").is_none());
         assert!(reopened.slash_commands("k", "s1").is_none());
-        assert!(reopened.slash_commands(&format!("d{}", MAX_SLASH_DIRS + 3), "s").is_some());
+        assert!(reopened
+            .slash_commands(&format!("d{}", MAX_SLASH_DIRS + 3), "s")
+            .is_some());
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -505,7 +514,11 @@ mod tests {
     fn wrong_version_is_ignored() {
         let (_, dir) = temp_cache();
         let file = dir.join("startup-cache.json");
-        std::fs::write(&file, json!({ "version": 1, "approvalMode": "ask" }).to_string()).unwrap();
+        std::fs::write(
+            &file,
+            json!({ "version": 1, "approvalMode": "ask" }).to_string(),
+        )
+        .unwrap();
         let cache = StartupCache::new(file);
         assert!(cache.snapshot().get("approvalMode").is_none());
         std::fs::remove_dir_all(dir).ok();

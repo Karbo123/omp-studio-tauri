@@ -53,7 +53,10 @@ impl InputHistoryStore {
                             .filter_map(Value::as_str)
                             .map(str::to_owned)
                             .collect();
-                        Some((project, entries[entries.len().saturating_sub(MAX_HISTORY)..].to_vec()))
+                        Some((
+                            project,
+                            entries[entries.len().saturating_sub(MAX_HISTORY)..].to_vec(),
+                        ))
                     })
                     .collect()
             }
@@ -112,8 +115,7 @@ mod tests {
     use super::*;
 
     fn temp_store() -> (InputHistoryStore, PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("omp-studio-history-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("omp-studio-history-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = InputHistoryStore::new(dir.join("input-history.json"));
         (store, dir)
@@ -135,7 +137,9 @@ mod tests {
     fn rejects_empty_and_over_long_text() {
         let (store, dir) = temp_store();
         assert!(store.record("p", "").is_err());
-        assert!(store.record("p", &"字".repeat(MAX_HISTORY_CHARS + 1)).is_err());
+        assert!(store
+            .record("p", &"字".repeat(MAX_HISTORY_CHARS + 1))
+            .is_err());
         store.record("p", &"字".repeat(MAX_HISTORY_CHARS)).unwrap();
         assert_eq!(store.get("p").unwrap().len(), 1);
         std::fs::remove_dir_all(dir).ok();
@@ -149,9 +153,7 @@ mod tests {
         for index in 0..6 {
             let store = std::sync::Arc::clone(&store);
             handles.push(std::thread::spawn(move || {
-                store
-                    .record(&format!("project-{index}"), "hello")
-                    .unwrap();
+                store.record(&format!("project-{index}"), "hello").unwrap();
             }));
         }
         for handle in handles {

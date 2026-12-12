@@ -707,7 +707,10 @@ pub fn list_plugins(runner: &OmpRunner) -> Result<Value, String> {
     // 读取类命令互不依赖，和参考版 Promise.all 一样一起跑；失败时先报列表的错。
     let (list, marketplaces) = std::thread::scope(|scope| {
         let list = scope.spawn(|| {
-            run_checked(runner, vec!["plugin".into(), "list".into(), "--json".into()])
+            run_checked(
+                runner,
+                vec!["plugin".into(), "list".into(), "--json".into()],
+            )
         });
         let marketplaces = scope.spawn(|| {
             run_checked(

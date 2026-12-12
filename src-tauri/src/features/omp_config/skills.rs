@@ -277,9 +277,8 @@ pub fn list_skill_entries(
 ) -> Result<Vec<SkillEntry>, String> {
     // 两次 omp 启动互不依赖，一起跑；失败时先报列表的错（和参考版 Promise.allSettled 的顺序一致）。
     let (listing, disabling) = std::thread::scope(|scope| {
-        let listing = scope.spawn(|| {
-            run_list.run(vec!["skill".into(), "list".into(), "--json".into()])
-        });
+        let listing =
+            scope.spawn(|| run_list.run(vec!["skill".into(), "list".into(), "--json".into()]));
         let disabling = scope.spawn(|| read_disabled_extensions(run_config));
         (
             listing

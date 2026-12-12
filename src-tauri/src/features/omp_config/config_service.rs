@@ -551,9 +551,8 @@ fn load_schema(state: &AppState) -> Result<Arc<ConfigSchema>, String> {
         let env = clean_env(&scratch);
         // 参考版：两个探测互不依赖，一起跑；失败时先报 `list --json` 的错。
         let (json, text) = std::thread::scope(|scope| {
-            let json = scope.spawn(|| {
-                run_isolated_config(&ready.path, &cwd, &["list", "--json"], &env)
-            });
+            let json =
+                scope.spawn(|| run_isolated_config(&ready.path, &cwd, &["list", "--json"], &env));
             let text = scope.spawn(|| run_isolated_config(&ready.path, &cwd, &["list"], &env));
             (
                 json.join()
@@ -1041,7 +1040,9 @@ mod tests {
         assert!(env.contains(&("Path".to_string(), "C:/bin".to_string())));
         assert!(env.contains(&("TEMP".to_string(), "C:/tmp".to_string())));
         assert!(!env.iter().any(|(name, _)| name == "OPENAI_API_KEY"));
-        assert!(!env.iter().any(|(name, _)| name.eq_ignore_ascii_case("http_proxy")));
+        assert!(!env
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("http_proxy")));
         assert!(!env.iter().any(|(name, _)| name == "TERM"));
         assert!(!env.iter().any(|(_, value)| value.is_empty()));
         // agent 目录用探测用的临时目录，继承值被覆盖。
@@ -1078,7 +1079,9 @@ mod tests {
                 .expect("leader starts");
             let follower_flight = Arc::clone(&flight);
             let follower = scope.spawn(move || {
-                follower_flight.run("key", "stamp", || panic!("follower must reuse the in-flight result"))
+                follower_flight.run("key", "stamp", || {
+                    panic!("follower must reuse the in-flight result")
+                })
             });
             let deadline = Instant::now() + Duration::from_secs(5);
             while flight.follower_count() == 0 {
@@ -1086,7 +1089,10 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(2));
             }
             release_tx.send(()).unwrap();
-            let leader_value = leader.join().expect("leader thread").expect("leader result");
+            let leader_value = leader
+                .join()
+                .expect("leader thread")
+                .expect("leader result");
             let follower_value = follower
                 .join()
                 .expect("follower thread")
@@ -1162,7 +1168,12 @@ mod tests {
         );
         assert_eq!(snapshot_approval_mode(&snapshot(Vec::new())), None);
         assert_eq!(
-            snapshot_approval_mode(&snapshot(vec![item("other", json!("yolo"), true, Value::Null)])),
+            snapshot_approval_mode(&snapshot(vec![item(
+                "other",
+                json!("yolo"),
+                true,
+                Value::Null
+            )])),
             None
         );
     }

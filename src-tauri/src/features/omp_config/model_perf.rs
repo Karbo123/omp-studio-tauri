@@ -93,11 +93,7 @@ mod tests {
             .unwrap();
         drop(connection);
 
-        let perf = read_model_perf(
-            &dir,
-            &[json!({ "provider": "p", "modelId": "m" })],
-        )
-        .unwrap();
+        let perf = read_model_perf(&dir, &[json!({ "provider": "p", "modelId": "m" })]).unwrap();
         assert_eq!(perf["p/m"]["tokensPerSecond"], json!(400.0));
         assert_eq!(perf["p/m"]["ttftMs"], json!(100.0));
         assert_eq!(perf["p/m"]["samples"], json!(4));

@@ -297,10 +297,11 @@ fn parse_mode_with_icon(text: &str, icon: Option<&str>) -> Option<Value> {
     if mode.is_some() {
         return mode;
     }
-    if let Some(rest) = text
-        .strip_prefix("Goal")
-        .filter(|rest| rest.chars().next().is_none_or(|ch| !ch.is_alphanumeric() && ch != '_'))
-    {
+    if let Some(rest) = text.strip_prefix("Goal").filter(|rest| {
+        rest.chars()
+            .next()
+            .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+    }) {
         let mut parts = rest.trim().splitn(2, '/');
         let used = parts.next().unwrap_or_default().trim().to_string();
         let budget = parts

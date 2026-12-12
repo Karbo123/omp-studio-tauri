@@ -119,8 +119,10 @@ mod tests {
         std::fs::write(&file, "{}\n").unwrap();
         let archive = dir.join("session");
         std::fs::create_dir_all(&archive).unwrap();
-        delete_session_file(&file, |target| std::fs::remove_file(target).map_err(|error| error.to_string()))
-            .unwrap();
+        delete_session_file(&file, |target| {
+            std::fs::remove_file(target).map_err(|error| error.to_string())
+        })
+        .unwrap();
         assert!(!file.exists());
         // omp 的 `/delete` 自己清 artifact 目录；studio 不额外删 `~/.omp` 里的东西（参考版一致）。
         assert!(archive.is_dir());

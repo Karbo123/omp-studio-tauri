@@ -501,7 +501,8 @@ static NEXT_NOTIFICATION_ID: std::sync::atomic::AtomicI32 = std::sync::atomic::A
 
 fn next_notification_id(task_id: &str) -> i32 {
     let id = NEXT_NOTIFICATION_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let map = NOTIFICATION_TASKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let map =
+        NOTIFICATION_TASKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     let mut map = map.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if map.len() >= 256 {
         map.clear();
@@ -1116,16 +1117,17 @@ impl TaskPool {
         let live = runner.filter(|runner| runner.has_process_or_starting());
         if let Some(file) = record.session_file.clone() {
             if !session_file_missing(&file) {
-                crate::features::history::mutations::delete_session_file(Path::new(&file), |file| {
-                    match &live {
+                crate::features::history::mutations::delete_session_file(
+                    Path::new(&file),
+                    |file| match &live {
                         Some(runner) => runner.delete_session(&file.to_string_lossy()),
                         None => self.delete_with_temporary_process(
                             file,
                             Some(&record),
                             record.cwd.as_deref(),
                         ),
-                    }
-                })?;
+                    },
+                )?;
             }
         }
         self.remove_task(id)
@@ -1303,7 +1305,9 @@ impl TaskPool {
             .ok_or_else(|| "op must be a string".to_string())?;
         let objective = match objective {
             Value::Null => None,
-            Value::String(text) if crate::commands::arg::utf16_len(text) <= 4000 => Some(text.as_str()),
+            Value::String(text) if crate::commands::arg::utf16_len(text) <= 4000 => {
+                Some(text.as_str())
+            }
             _ => return Err("objective must be a string or null".into()),
         };
         self.runner(id)?.goal(op, objective)

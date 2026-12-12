@@ -468,8 +468,12 @@ pub fn build_project_chat_graph(
                 scope.spawn(move || {
                     part.iter()
                         .map(|candidate| {
-                            built_session(candidate.session, candidate.task_id.clone(), candidate.leaf)
-                                .map_err(|error| (candidate.session.file.clone(), error))
+                            built_session(
+                                candidate.session,
+                                candidate.task_id.clone(),
+                                candidate.leaf,
+                            )
+                            .map_err(|error| (candidate.session.file.clone(), error))
                         })
                         .collect::<Vec<_>>()
                 })

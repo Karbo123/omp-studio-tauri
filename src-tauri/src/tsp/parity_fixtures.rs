@@ -8,7 +8,8 @@
 use serde_json::Value;
 
 use crate::tsp::composer::{
-    find_message_target, foreign_editor_text, has_queued_messages, pending_image_count, MessageTarget,
+    find_message_target, foreign_editor_text, has_queued_messages, pending_image_count,
+    MessageTarget,
 };
 use crate::tsp::document::{DocMessage, TspDocument};
 use crate::tsp::facts::composer_facts;
@@ -143,7 +144,11 @@ fn target_eq(target: &MessageTarget, sf: &str, id: &str, approval: bool) -> bool
 fn task_fixture_status_timeline() {
     let steps: Vec<(String, bool, bool)> = scan(TASK, |doc, _| {
         let info = derive_task_status(doc);
-        (status_name(&info).to_string(), info.working, info.ask.is_some())
+        (
+            status_name(&info).to_string(),
+            info.working,
+            info.ask.is_some(),
+        )
     });
     assert_eq!(steps.len(), 144, "录制里的 o/f/x 消息数");
     let statuses: Vec<String> = steps.iter().map(|step| step.0.clone()).collect();
@@ -174,7 +179,13 @@ fn ask_fixture_status_timeline() {
     let statuses: Vec<String> = steps.iter().map(|step| step.0.clone()).collect();
     assert_segments(
         &statuses,
-        &[(0, "idle"), (8, "running"), (18, "needs_you"), (20, "running"), (38, "idle")],
+        &[
+            (0, "idle"),
+            (8, "running"),
+            (18, "needs_you"),
+            (20, "running"),
+            (38, "idle"),
+        ],
     );
     assert_eq!(
         steps[18].2.as_ref(),
@@ -196,7 +207,13 @@ fn approval_fixture_status_timeline() {
     let statuses: Vec<String> = steps.iter().map(|step| step.0.clone()).collect();
     assert_segments(
         &statuses,
-        &[(0, "idle"), (8, "running"), (16, "needs_you"), (18, "running"), (21, "idle")],
+        &[
+            (0, "idle"),
+            (8, "running"),
+            (16, "needs_you"),
+            (18, "running"),
+            (21, "idle"),
+        ],
     );
     assert_eq!(
         steps[16].1.as_ref(),
@@ -251,7 +268,10 @@ fn ask_fixture_message_target() {
 fn ask_multi_fixture_gate_and_recovery() {
     let steps: Vec<(Option<(String, bool)>, MessageTarget)> = scan(ASK_MULTI, |doc, _| {
         let info = derive_task_status(doc);
-        (info.ask.map(|ask| (ask.title, ask.approval)), find_message_target(doc))
+        (
+            info.ask.map(|ask| (ask.title, ask.approval)),
+            find_message_target(doc),
+        )
     });
     let asking: Vec<usize> = steps
         .iter()
@@ -282,9 +302,7 @@ fn queue_esc_restores_editor_text() {
     let queued_frames: Vec<&(bool, Option<String>)> =
         timeline.iter().filter(|(queued, _)| *queued).collect();
     assert!(queued_frames.len() > 10);
-    assert!(queued_frames
-        .iter()
-        .all(|(_, restored)| restored.is_none()));
+    assert!(queued_frames.iter().all(|(_, restored)| restored.is_none()));
     let first = timeline
         .iter()
         .position(|(_, restored)| restored.is_some())

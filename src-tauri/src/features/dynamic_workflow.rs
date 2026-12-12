@@ -111,7 +111,9 @@ fn install(root: &Path) -> Result<PathBuf, String> {
             if installed(root) {
                 Ok(dir)
             } else {
-                Err(format!("installing the bundled workflow plugin failed: {error}"))
+                Err(format!(
+                    "installing the bundled workflow plugin failed: {error}"
+                ))
             }
         }
     }
@@ -193,7 +195,10 @@ mod tests {
     use super::*;
 
     fn temp_root() -> PathBuf {
-        std::env::temp_dir().join(format!("omp-studio-workflow-plugin-{}", uuid::Uuid::new_v4()))
+        std::env::temp_dir().join(format!(
+            "omp-studio-workflow-plugin-{}",
+            uuid::Uuid::new_v4()
+        ))
     }
 
     #[test]
@@ -205,19 +210,17 @@ mod tests {
         assert!(dir.join(ENTRY_FILE).is_file());
         assert!(dir.join("web/dist/index.html").is_file());
         assert!(dir.join("node_modules/acorn/package.json").is_file());
-        let lock: Value = serde_json::from_str(
-            &std::fs::read_to_string(lock_path(&root)).expect("lock"),
-        )
-        .expect("lock json");
+        let lock: Value =
+            serde_json::from_str(&std::fs::read_to_string(lock_path(&root)).expect("lock"))
+                .expect("lock json");
         assert_eq!(lock["plugins"][PLUGIN_NAME]["enabled"], json!(true));
 
         set_enabled_at(&root, true).expect("idempotent install");
         set_enabled_at(&root, false).expect("disable");
         assert!(dir.is_dir());
-        let lock: Value = serde_json::from_str(
-            &std::fs::read_to_string(lock_path(&root)).expect("lock"),
-        )
-        .expect("lock json");
+        let lock: Value =
+            serde_json::from_str(&std::fs::read_to_string(lock_path(&root)).expect("lock"))
+                .expect("lock json");
         assert_eq!(lock["plugins"][PLUGIN_NAME]["enabled"], json!(false));
         std::fs::remove_dir_all(root).ok();
     }
@@ -249,12 +252,14 @@ mod tests {
         )
         .unwrap();
         set_enabled_at(&root, true).expect("enable");
-        let lock: Value = serde_json::from_str(
-            &std::fs::read_to_string(lock_path(&root)).expect("lock"),
-        )
-        .expect("lock json");
+        let lock: Value =
+            serde_json::from_str(&std::fs::read_to_string(lock_path(&root)).expect("lock"))
+                .expect("lock json");
         assert_eq!(lock["plugins"][PLUGIN_NAME]["version"], json!("9.9.9"));
-        assert_eq!(lock["plugins"][PLUGIN_NAME]["enabledFeatures"], json!(["x"]));
+        assert_eq!(
+            lock["plugins"][PLUGIN_NAME]["enabledFeatures"],
+            json!(["x"])
+        );
         assert_eq!(lock["settings"]["a"], json!(1));
         assert_eq!(lock["plugins"][PLUGIN_NAME]["enabled"], json!(true));
         std::fs::remove_dir_all(root).ok();

@@ -110,10 +110,10 @@ impl TspFeed {
                     return;
                 }
                 let last = first_seq + messages.len() as u64 - 1;
-                let entry = state
-                    .held
-                    .entry(task_id.clone())
-                    .or_insert(Held { first: first_seq, last });
+                let entry = state.held.entry(task_id.clone()).or_insert(Held {
+                    first: first_seq,
+                    last,
+                });
                 entry.last = last;
                 return;
             }

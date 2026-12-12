@@ -270,9 +270,13 @@ pub fn set_dynamic_workflow_enabled(
     let on = arg::boolean(value, "dynamicWorkflowEnabled")?;
     if on {
         crate::features::dynamic_workflow::set_enabled(state, true)?;
-        update_settings(app, state, |settings| settings.dynamic_workflow_enabled = true)
+        update_settings(app, state, |settings| {
+            settings.dynamic_workflow_enabled = true
+        })
     } else {
-        let next = update_settings(app, state, |settings| settings.dynamic_workflow_enabled = false)?;
+        let next = update_settings(app, state, |settings| {
+            settings.dynamic_workflow_enabled = false
+        })?;
         crate::features::dynamic_workflow::set_enabled(state, false)?;
         Ok(next)
     }

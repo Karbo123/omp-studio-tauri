@@ -108,12 +108,13 @@ impl PoolEntry {
                             .map_err(RequestFailure::Fatal)?,
                     ));
                 }
-                guard
-                    .as_ref()
-                    .expect("service connection")
-                    .clone()
+                guard.as_ref().expect("service connection").clone()
             };
-            let _frames = if collect { Some(self.frames.lock()) } else { None };
+            let _frames = if collect {
+                Some(self.frames.lock())
+            } else {
+                None
+            };
             connection.request(command, params, timeout, collect)
         })();
         self.busy.fetch_sub(1, Ordering::SeqCst);
@@ -239,7 +240,10 @@ impl ServiceClient {
         let key = crate::tasks::pool::path_key_of(&dir.to_string_lossy());
         let stamp = slash_command_stamp(&context, &dir);
         if let Some(cached) = crate::startup_cache::slash_commands(&key, &stamp) {
-            self.inner.slash.lock().set(key.clone(), stamp.clone(), cached.clone());
+            self.inner
+                .slash
+                .lock()
+                .set(key.clone(), stamp.clone(), cached.clone());
             return Ok(cached);
         }
         if let Some(cached) = self.inner.slash.lock().get(&key, &stamp) {
@@ -264,7 +268,10 @@ impl ServiceClient {
         }
         let stamp = slash_command_stamp(context, dir);
         let key = crate::tasks::pool::path_key_of(&dir.to_string_lossy());
-        self.inner.slash.lock().set(key.clone(), stamp.clone(), commands.clone());
+        self.inner
+            .slash
+            .lock()
+            .set(key.clone(), stamp.clone(), commands.clone());
         crate::startup_cache::set_slash_commands(&key, &stamp, commands);
     }
 
@@ -489,7 +496,8 @@ impl ServiceConnection {
         }
         let stdin = Arc::new(Mutex::new(stdin));
         let (backlog_tx, backlog_rx) = mpsc::channel();
-        let pending: Arc<Mutex<HashMap<String, PendingRequest>>> = Arc::new(Mutex::new(HashMap::new()));
+        let pending: Arc<Mutex<HashMap<String, PendingRequest>>> =
+            Arc::new(Mutex::new(HashMap::new()));
         let limit = Arc::new(AtomicUsize::new(DEFAULT_MAX_REASSEMBLED));
         {
             let stdin = Arc::clone(&stdin);

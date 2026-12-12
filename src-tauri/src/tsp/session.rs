@@ -1276,9 +1276,15 @@ mod tests {
         let mut drain = ExitDrain::default();
         assert!(!drain.ready(t0), "process still running: keep waiting");
         drain.process_exited(t0);
-        assert!(!drain.ready(t0 + Duration::from_millis(10)), "process exited but the reader is still open: keep draining");
+        assert!(
+            !drain.ready(t0 + Duration::from_millis(10)),
+            "process exited but the reader is still open: keep draining"
+        );
         assert!(!drain.ready(t0 + Duration::from_millis(EXIT_DRAIN_MS - 1)));
-        assert!(drain.ready(t0 + Duration::from_millis(EXIT_DRAIN_MS)), "grace expired: finish");
+        assert!(
+            drain.ready(t0 + Duration::from_millis(EXIT_DRAIN_MS)),
+            "grace expired: finish"
+        );
         let mut eof = ExitDrain::default();
         eof.process_exited(t0);
         eof.reader_eof();

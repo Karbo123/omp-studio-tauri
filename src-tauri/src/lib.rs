@@ -19,8 +19,8 @@ mod service;
 mod settings;
 mod shell_state;
 mod startup_cache;
-mod system_proxy;
 mod state;
+mod system_proxy;
 mod tasks;
 mod terminal_login;
 mod tsp;
@@ -386,11 +386,7 @@ fn is_web_frame_url(url: &str) -> bool {
 /// - 停在网页（http/https）上的只能去别的网页；
 /// - 刚建的框架（空、about:blank）可以去预览网页、网页、about:blank；
 /// - 其余（file:、javascript:、data:…）一律拦。
-fn frame_navigation_allowed(
-    current: &str,
-    target: &str,
-    is_app: &dyn Fn(&str) -> bool,
-) -> bool {
+fn frame_navigation_allowed(current: &str, target: &str, is_app: &dyn Fn(&str) -> bool) -> bool {
     if is_app(current) {
         return is_app(target) || is_blank_frame_url(target);
     }
@@ -452,60 +448,59 @@ fn install_frame_navigation_guard(app: &AppHandle, window: &tauri::WebviewWindow
         };
         let nav_frames = Arc::clone(&frames);
         let nav_app = handle.clone();
-        let starting =
-            FrameNavigationStartingEventHandler::create(Box::new(move |frame, args| {
-                let (Some(frame), Some(args)) = (frame, args) else {
-                    return Ok(());
-                };
-                let mut uri = PWSTR::null();
-                if unsafe { args.Uri(&mut uri) }.is_err() {
-                    return Ok(());
+        let starting = FrameNavigationStartingEventHandler::create(Box::new(move |frame, args| {
+            let (Some(frame), Some(args)) = (frame, args) else {
+                return Ok(());
+            };
+            let mut uri = PWSTR::null();
+            if unsafe { args.Uri(&mut uri) }.is_err() {
+                return Ok(());
+            }
+            let target = take_pwstr(uri);
+            let key = frame_key(&frame);
+            let (allowed, needs_hook) = {
+                let mut map = nav_frames
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                let current = map
+                    .get(&key)
+                    .map(|(url, _)| url.clone())
+                    .unwrap_or_default();
+                let allowed = frame_navigation_allowed(&current, &target, &|url| {
+                    is_app_url_str(&nav_app, url)
+                });
+                if allowed {
+                    let entry = map.entry(key).or_insert_with(|| (String::new(), false));
+                    entry.0 = target;
+                    let needs_hook = !entry.1;
+                    entry.1 = true;
+                    (true, needs_hook)
+                } else {
+                    (false, false)
                 }
-                let target = take_pwstr(uri);
-                let key = frame_key(&frame);
-                let (allowed, needs_hook) = {
-                    let mut map = nav_frames
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    let current = map
-                        .get(&key)
-                        .map(|(url, _)| url.clone())
-                        .unwrap_or_default();
-                    let allowed = frame_navigation_allowed(&current, &target, &|url| {
-                        is_app_url_str(&nav_app, url)
-                    });
-                    if allowed {
-                        let entry = map.entry(key).or_insert_with(|| (String::new(), false));
-                        entry.0 = target;
-                        let needs_hook = !entry.1;
-                        entry.1 = true;
-                        (true, needs_hook)
-                    } else {
-                        (false, false)
+            };
+            if !allowed {
+                let _ = unsafe { args.SetCancel(true) };
+                return Ok(());
+            }
+            if needs_hook {
+                let destroyed_frames = Arc::clone(&nav_frames);
+                let destroyed = FrameDestroyedEventHandler::create(Box::new(move |frame, _| {
+                    if let Some(frame) = frame {
+                        destroyed_frames
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .remove(&frame_key(&frame));
                     }
-                };
-                if !allowed {
-                    let _ = unsafe { args.SetCancel(true) };
-                    return Ok(());
+                    Ok(())
+                }));
+                let mut token = 0i64;
+                if let Err(error) = unsafe { frame.add_Destroyed(&destroyed, &mut token) } {
+                    log::warn!("watching a preview frame's lifetime failed: {error}");
                 }
-                if needs_hook {
-                    let destroyed_frames = Arc::clone(&nav_frames);
-                    let destroyed = FrameDestroyedEventHandler::create(Box::new(move |frame, _| {
-                        if let Some(frame) = frame {
-                            destroyed_frames
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner())
-                                .remove(&frame_key(&frame));
-                        }
-                        Ok(())
-                    }));
-                    let mut token = 0i64;
-                    if let Err(error) = unsafe { frame.add_Destroyed(&destroyed, &mut token) } {
-                        log::warn!("watching a preview frame's lifetime failed: {error}");
-                    }
-                }
-                Ok(())
-            }));
+            }
+            Ok(())
+        }));
         let mut token = 0i64;
         // webview2-com 0.39 的 add_FrameNavigationStarting 把参数类型写成了 NavigationStartingEventHandler，
         // 这里直接走 vtable，传真正的 FrameNavigationStarting 处理器（ABI 相同，事件回调类型由 COM 按接口 IID 决定）。
@@ -601,7 +596,9 @@ fn schedule_startup_fallback(app: &AppHandle) {
             return;
         }
         let Some(window) = handle.get_webview_window("main") else {
-            log::warn!("windowReady did not arrive within 10s and the main window is gone; recreating it");
+            log::warn!(
+                "windowReady did not arrive within 10s and the main window is gone; recreating it"
+            );
             show_main(&handle);
             return;
         };
@@ -994,7 +991,9 @@ fn announce_tray(app: &AppHandle) {
                 // 平台有通知能力，这次失败多半是临时错误：记下，避免每次关窗口都重试。
                 mark_tray_notice_shown(&state.paths.user_data);
             } else {
-                log::info!("notifications are not available; the tray notice stays for the next close");
+                log::info!(
+                    "notifications are not available; the tray notice stays for the next close"
+                );
             }
         }
     }
@@ -1007,9 +1006,9 @@ fn notification_platform_supported() -> bool {
     {
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
-        let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(
-            r"Software\Microsoft\Windows\CurrentVersion\PushNotifications",
-        ) else {
+        let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\PushNotifications")
+        else {
             // 读不到就按支持处理：Windows 10/11 默认有 toast，失败已被上面的日志记录。
             return true;
         };
@@ -1195,9 +1194,8 @@ mod tests {
 
     #[test]
     fn frame_navigation_policy_matches_reference() {
-        let allowed = |current: &str, target: &str| {
-            frame_navigation_allowed(current, target, &app_url)
-        };
+        let allowed =
+            |current: &str, target: &str| frame_navigation_allowed(current, target, &app_url);
         // 预览网页：只能留在预览 / about:blank。
         assert!(allowed("studio-preview://abc/", "studio-preview://abc/#x"));
         assert!(allowed(
@@ -1228,9 +1226,15 @@ mod tests {
     #[test]
     fn preview_urls_cover_both_protocol_forms() {
         assert!(is_preview_frame_url("studio-preview://token/"));
-        assert!(is_preview_frame_url("http://studio-preview.localhost/token/"));
-        assert!(is_preview_frame_url("https://studio-preview.localhost/token/"));
+        assert!(is_preview_frame_url(
+            "http://studio-preview.localhost/token/"
+        ));
+        assert!(is_preview_frame_url(
+            "https://studio-preview.localhost/token/"
+        ));
         assert!(!is_preview_frame_url("https://example.com/"));
-        assert!(!is_preview_frame_url("http://studio-preview.localhost.example.com/"));
+        assert!(!is_preview_frame_url(
+            "http://studio-preview.localhost.example.com/"
+        ));
     }
 }

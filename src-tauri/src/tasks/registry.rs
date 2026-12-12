@@ -184,10 +184,7 @@ impl TaskRegistry {
         let raw: Value = serde_json::from_str(&text)
             .map_err(|error| format!("{}: 不是合法 JSON: {error}", file.display()))?;
         if raw.get("version").and_then(Value::as_u64) != Some(1) {
-            return Err(format!(
-                "{}: unsupported tasks.json format",
-                file.display()
-            ));
+            return Err(format!("{}: unsupported tasks.json format", file.display()));
         }
         let projects = raw
             .get("projects")
@@ -201,9 +198,8 @@ impl TaskRegistry {
             .iter()
             .enumerate()
             .map(|(index, value)| {
-                serde_json::from_value::<Project>(value.clone()).map_err(|error| {
-                    format!("{}: projects[{index}] 无效: {error}", file.display())
-                })
+                serde_json::from_value::<Project>(value.clone())
+                    .map_err(|error| format!("{}: projects[{index}] 无效: {error}", file.display()))
             })
             .collect::<Result<Vec<_>, _>>()?;
         let tasks = tasks
@@ -638,7 +634,10 @@ mod tests {
         registry.add_project(&dir.to_string_lossy()).unwrap();
         assert!(file.exists());
         assert_eq!(
-            TaskRegistry::load(file.clone()).unwrap().list_projects().len(),
+            TaskRegistry::load(file.clone())
+                .unwrap()
+                .list_projects()
+                .len(),
             1
         );
         std::fs::remove_dir_all(dir).ok();
@@ -784,7 +783,11 @@ mod tests {
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(!saved.contains("1796975885294.2617"), "{saved}");
         assert_eq!(
-            TaskRegistry::load(file).unwrap().find_task("t").unwrap().updated_at,
+            TaskRegistry::load(file)
+                .unwrap()
+                .find_task("t")
+                .unwrap()
+                .updated_at,
             1_796_975_885_294
         );
         std::fs::remove_dir_all(dir).ok();

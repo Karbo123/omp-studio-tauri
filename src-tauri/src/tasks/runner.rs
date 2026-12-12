@@ -569,10 +569,12 @@ fn resolve_model(
     // 记录里的模型也按显示名参与候选（目录可能比记录的模型旧）。
     let own = own_model(record, catalog);
     if let Some(own) = own.as_ref() {
-        let own_name_matches = own
-            .get("name")
-            .and_then(Value::as_str)
-            .is_some_and(|catalog_name| crate::tsp::composer::shown_name_matches(catalog_name, name));
+        let own_name_matches =
+            own.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|catalog_name| {
+                    crate::tsp::composer::shown_name_matches(catalog_name, name)
+                });
         let own_key = model_key(own);
         let already = candidates
             .iter()
@@ -585,7 +587,10 @@ fn resolve_model(
         .model
         .as_ref()
         .map(|key| (key.provider.clone(), key.model_id.clone()));
-    for key in [chosen, session_model, record_key.as_ref()].into_iter().flatten() {
+    for key in [chosen, session_model, record_key.as_ref()]
+        .into_iter()
+        .flatten()
+    {
         if let Some(hit) = candidates
             .iter()
             .find(|model| matches_model_key(model, &key.0, &key.1))
@@ -4036,7 +4041,8 @@ mod runtime_tests {
             json!("b")
         );
         assert_eq!(
-            resolve_model(&record, Some(&composer), &catalog, None, None).unwrap()["key"]["provider"],
+            resolve_model(&record, Some(&composer), &catalog, None, None).unwrap()["key"]
+                ["provider"],
             json!("a")
         );
         // 目录里没有这个显示名：造一个 provider 为空的占位（参考版的行为），不回退到别的模型。

@@ -1090,7 +1090,10 @@ mod tests {
         std::fs::write(&file, entry("a")).unwrap();
         assert_eq!(read_session_entries(&file).unwrap().len(), 1);
 
-        let mut handle = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        let mut handle = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
         handle.write_all(entry("b").as_bytes()).unwrap();
         handle.flush().unwrap();
         let entries = read_session_entries(&file).unwrap();

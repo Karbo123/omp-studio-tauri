@@ -282,9 +282,9 @@ fn console_reachable(url: &url::Url) -> bool {
     let Ok(addresses) = (host, port).to_socket_addrs() else {
         return false;
     };
-    addresses.into_iter().any(|address| {
-        TcpStream::connect_timeout(&address, Duration::from_millis(150)).is_ok()
-    })
+    addresses
+        .into_iter()
+        .any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(150)).is_ok())
 }
 
 fn web_console(state: &AppState, task: &Value) -> Result<Value, String> {
@@ -989,7 +989,10 @@ pub fn runs_for(
             .map(|(key, value)| (key.clone(), value.last_used))
             .collect();
         by_age.sort_by_key(|(_, at)| *at);
-        for (key, _) in by_age.into_iter().take(sessions.len() - MAX_SESSION_STATES + 1) {
+        for (key, _) in by_age
+            .into_iter()
+            .take(sessions.len() - MAX_SESSION_STATES + 1)
+        {
             sessions.remove(&key);
         }
     }
@@ -1717,7 +1720,11 @@ mod run_tests {
             &file,
             format!(
                 "{{\"type\":\"title\",\"v\":1,\"title\":\"\",\"pad\":\"\"}}\n{}",
-                session_line("01a1696b-1d2c-73af-bcda-19c01b3c44e3", "C:/work/project", None)
+                session_line(
+                    "01a1696b-1d2c-73af-bcda-19c01b3c44e3",
+                    "C:/work/project",
+                    None
+                )
             ),
         )
         .unwrap();

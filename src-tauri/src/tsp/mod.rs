@@ -12,9 +12,9 @@ pub mod goal;
 pub mod image_paste;
 pub mod login_flow;
 pub mod osc7;
-pub mod parser;
 #[cfg(test)]
 mod parity_fixtures;
+pub mod parser;
 pub mod run_status;
 pub mod session;
 pub mod session_files;

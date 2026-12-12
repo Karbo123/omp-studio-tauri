@@ -262,8 +262,16 @@ fn run_with(options: RunOptions<'_>, keep_tail: Option<usize>) -> Result<Output,
     }
     let _ = stdout_reader;
     let _ = stderr_reader;
-    let stdout = std::mem::take(&mut *stdout_bytes.lock().unwrap_or_else(|poison| poison.into_inner()));
-    let stderr = std::mem::take(&mut *stderr_bytes.lock().unwrap_or_else(|poison| poison.into_inner()));
+    let stdout = std::mem::take(
+        &mut *stdout_bytes
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()),
+    );
+    let stderr = std::mem::take(
+        &mut *stderr_bytes
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()),
+    );
     if overflow.load(Ordering::SeqCst) {
         return Err(RunError::TooLarge);
     }

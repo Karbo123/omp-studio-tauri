@@ -1051,7 +1051,10 @@ mod tests {
         // 没压缩：整个会话就是窗口内的合计。
         assert_eq!(totals.whole_tokens, 25.0);
         // 没有会话文件时是空表。
-        assert_eq!(total_usage(&read_session_usage(None).unwrap()), SessionTotals::default());
+        assert_eq!(
+            total_usage(&read_session_usage(None).unwrap()),
+            SessionTotals::default()
+        );
         std::fs::remove_file(&file).ok();
     }
 }

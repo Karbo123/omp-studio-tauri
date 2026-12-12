@@ -29,9 +29,7 @@ pub fn read_session_pins(agent_dir: &Path) -> Result<HashSet<String>, String> {
     // 参考版按 UTF-8 有损解码：编码坏了只是拿不到正确的置顶 id，不能让历史列表整个失败。
     let bytes = match std::fs::read(&file) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(HashSet::new())
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
         Err(error) => return Err(format!("reading {} failed: {error}", file.display())),
     };
     let text = String::from_utf8_lossy(&bytes);
@@ -64,7 +62,8 @@ mod tests {
 
     #[test]
     fn invalid_utf8_degrades_to_no_error() {
-        let dir = std::env::temp_dir().join(format!("omp-studio-pins-utf8-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("omp-studio-pins-utf8-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(session_pins_path(&dir), b"[\"caf\xe9\"]").unwrap();
         assert!(read_session_pins(&dir).is_ok());

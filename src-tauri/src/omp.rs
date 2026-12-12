@@ -182,7 +182,10 @@ fn is_executable(_path: &Path) -> bool {
 
 pub fn inspect_omp(exe_path: &str) -> Result<OmpInstall, String> {
     let metadata = std::fs::metadata(exe_path).ok();
-    let size = metadata.as_ref().map(std::fs::Metadata::len).unwrap_or_default();
+    let size = metadata
+        .as_ref()
+        .map(std::fs::Metadata::len)
+        .unwrap_or_default();
     let mtime_ms = metadata
         .as_ref()
         .and_then(|metadata| metadata.modified().ok())
@@ -276,7 +279,11 @@ mod tests {
         // 没有 manager.json：用户自装。
         assert_eq!(read_manager(&exe).unwrap(), None);
         // 合法声明。
-        std::fs::write(dir.join("manager.json"), r#"{"manager":"tern","name":"Tern"}"#).unwrap();
+        std::fs::write(
+            dir.join("manager.json"),
+            r#"{"manager":"tern","name":"Tern"}"#,
+        )
+        .unwrap();
         assert_eq!(
             read_manager(&exe).unwrap(),
             Some(("tern".to_string(), "Tern".to_string()))

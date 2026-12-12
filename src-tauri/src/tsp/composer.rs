@@ -183,9 +183,10 @@ fn parse_ai_credits(text: &str) -> Option<AiCredits> {
     let without_baseline = brackets.replace_all(text, "");
     let caps = re.captures(&without_baseline)?;
     let credits: f64 = caps.get(1)?.as_str().replace(',', "").parse().ok()?;
-    credits
-        .is_finite()
-        .then_some(AiCredits { credits, partial: caps.get(2)?.as_str() == "+" })
+    credits.is_finite().then_some(AiCredits {
+        credits,
+        partial: caps.get(2)?.as_str() == "+",
+    })
 }
 
 fn parse_subagent_cost(text: &str) -> f64 {
