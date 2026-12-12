@@ -32,6 +32,15 @@ pub fn proxy_for(url: &str) -> Option<String> {
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
         .ok()?;
+    // PAC 优先：AutoConfigURL 存在时由 WinHTTP 执行脚本，ProxyEnable / ProxyServer 可能是空的。
+    if let Ok(script) = key.get_value::<String, _>("AutoConfigURL") {
+        if !script.trim().is_empty() {
+            match pac_proxy_for(&script, url) {
+                Ok(proxy) => return proxy,
+                Err(error) => log::debug!("PAC proxy resolution failed: {error}"),
+            }
+        }
+    }
     let enabled: u32 = key.get_value("ProxyEnable").unwrap_or(0);
     if enabled == 0 {
         return None;
@@ -42,6 +51,71 @@ pub fn proxy_for(url: &str) -> Option<String> {
         return None;
     }
     pick_server(&server, https).map(|server| with_scheme(&server))
+}
+
+/// 用 WinHTTP 执行 PAC（`AutoConfigURL`），返回该 URL 应走的代理；PAC 返回 DIRECT 时是 None。
+/// 脚本加载或执行失败返回 Err，调用方回退到静态 `ProxyServer`。
+#[cfg(windows)]
+fn pac_proxy_for(script_url: &str, target_url: &str) -> Result<Option<String>, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
+    use windows::Win32::Networking::WinHttp::{
+        WinHttpCloseHandle, WinHttpGetProxyForUrl, WinHttpOpen, WINHTTP_ACCESS_TYPE_NO_PROXY,
+        WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS, WINHTTP_PROXY_INFO,
+    };
+
+    let script = wide(script_url);
+    let target = wide(target_url);
+    unsafe {
+        let session = WinHttpOpen(
+            PCWSTR::null(),
+            WINHTTP_ACCESS_TYPE_NO_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            return Err("WinHttpOpen failed".into());
+        }
+        let mut script_copy = script.clone();
+        let mut options = WINHTTP_AUTOPROXY_OPTIONS {
+            dwFlags: WINHTTP_AUTOPROXY_CONFIG_URL,
+            lpszAutoConfigUrl: PCWSTR(script_copy.as_mut_ptr()),
+            ..Default::default()
+        };
+        let mut info = WINHTTP_PROXY_INFO::default();
+        let result =
+            WinHttpGetProxyForUrl(session, PCWSTR(target.as_ptr()), &mut options, &mut info);
+        let outcome = match result {
+            Ok(()) => {
+                let proxy = if info.lpszProxy.is_null() {
+                    None
+                } else {
+                    info.lpszProxy
+                        .to_string()
+                        .ok()
+                        .map(|value| value.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                        .map(|value| with_scheme(&value))
+                };
+                Ok(proxy)
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        if !info.lpszProxy.is_null() {
+            let _ = GlobalFree(Some(HGLOBAL(info.lpszProxy.0 as _)));
+        }
+        if !info.lpszProxyBypass.is_null() {
+            let _ = GlobalFree(Some(HGLOBAL(info.lpszProxyBypass.0 as _)));
+        }
+        let _ = WinHttpCloseHandle(session);
+        outcome
+    }
+}
+
+#[cfg(windows)]
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 fn split_url(url: &str) -> Option<(bool, String)> {
@@ -221,5 +295,40 @@ mod tests {
             Some("http://127.0.0.1:7891".into())
         );
         assert_eq!(resolve(Some("  "), "http://127.0.0.1:3000"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn evaluates_a_local_pac_script() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let body = r#"function FindProxyForURL(url, host) {
+  if (host === "direct.test") return "DIRECT";
+  return "PROXY 127.0.0.1:7890";
+}"#;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("pac listener");
+        let address = listener.local_addr().expect("pac address");
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("pac request");
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).ok();
+        });
+        let script = format!("http://{address}/proxy.pac");
+        assert_eq!(
+            pac_proxy_for(&script, "https://example.test/api").expect("pac"),
+            Some("http://127.0.0.1:7890".into())
+        );
+        assert_eq!(
+            pac_proxy_for(&script, "https://direct.test/api").expect("pac"),
+            None
+        );
+        server.join().ok();
     }
 }
