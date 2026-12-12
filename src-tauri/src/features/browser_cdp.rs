@@ -998,10 +998,15 @@ fn serve_websocket(stream: TcpStream, server: Arc<CdpServer>) -> Result<(), Stri
             Err(_) => break,
         };
         match frame {
-            WsFrame::Text(text) => server.bridge.receive(client, &text),
+            // 每条命令单独处理：某个命令等 WebView2 时不能挡住同一连接后续命令（参考版 CDP 桥是并发的）。
+            WsFrame::Text(text) => {
+                let bridge = server.bridge.clone();
+                std::thread::spawn(move || bridge.receive(client, &text));
+            }
             WsFrame::Binary(bytes) => {
                 if let Ok(text) = String::from_utf8(bytes) {
-                    server.bridge.receive(client, &text);
+                    let bridge = server.bridge.clone();
+                    std::thread::spawn(move || bridge.receive(client, &text));
                 }
             }
             WsFrame::Ping(payload) => {
@@ -1012,7 +1017,8 @@ fn serve_websocket(stream: TcpStream, server: Arc<CdpServer>) -> Result<(), Stri
                 fragment.extend_from_slice(&bytes);
                 if fin {
                     if let Ok(text) = String::from_utf8(std::mem::take(&mut fragment)) {
-                        server.bridge.receive(client, &text);
+                        let bridge = server.bridge.clone();
+                        std::thread::spawn(move || bridge.receive(client, &text));
                     }
                 }
             }
