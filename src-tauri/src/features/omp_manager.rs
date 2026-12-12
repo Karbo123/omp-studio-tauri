@@ -186,9 +186,9 @@ fn base_host() -> String {
         .unwrap_or(base)
 }
 
-fn agent(state: &AppState, timeout: Duration) -> ureq::AgentBuilder {
+fn agent(state: &AppState, timeout: Duration, url: &str) -> ureq::AgentBuilder {
     let mut builder = ureq::AgentBuilder::new().timeout(timeout);
-    if let Some(proxy) = state.settings.proxy() {
+    if let Some(proxy) = crate::system_proxy::resolve(state.settings.proxy().as_deref(), url) {
         if let Ok(proxy) = ureq::Proxy::new(&proxy) {
             builder = builder.proxy(proxy);
         }
@@ -208,8 +208,9 @@ pub fn fetch_build(from_version: Option<&str>, proxy: Option<&str>) -> Result<Bu
         );
     }
     let mut builder = ureq::AgentBuilder::new().timeout(Duration::from_secs(30));
-    if let Some(proxy) = proxy {
-        if let Ok(proxy) = ureq::Proxy::new(proxy) {
+    // 设置里的显式代理优先；空着跟随系统代理（参考版是 Chromium 的 mode: system）。
+    if let Some(proxy) = crate::system_proxy::resolve(proxy, &url) {
+        if let Ok(proxy) = ureq::Proxy::new(&proxy) {
             builder = builder.proxy(proxy);
         }
     }
@@ -988,7 +989,7 @@ fn download_verified(
         std::fs::create_dir_all(parent)
             .map_err(|error| InstallError::Install(error.to_string()))?;
     }
-    let response = agent(state, DOWNLOAD_TIMEOUT)
+    let response = agent(state, DOWNLOAD_TIMEOUT, url)
         .build()
         .get(url)
         .call()

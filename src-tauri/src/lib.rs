@@ -19,6 +19,7 @@ mod service;
 mod settings;
 mod shell_state;
 mod startup_cache;
+mod system_proxy;
 mod state;
 mod tasks;
 mod terminal_login;

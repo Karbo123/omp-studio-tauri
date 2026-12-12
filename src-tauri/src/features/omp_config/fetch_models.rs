@@ -220,10 +220,10 @@ fn http_get(
         "-w".into(),
         "\n__OMP_STUDIO_STATUS__%{http_code}".into(),
     ];
-    // 设置里的代理（issue #30）：curl 自己认 http/https/socks5；空着跟随环境变量 / 系统代理。
-    if let Some(proxy) = proxy {
+    // 设置里的显式代理（issue #30）优先；空着用 Windows 系统代理。curl 自己认 http/https/socks5。
+    if let Some(proxy) = crate::system_proxy::resolve(proxy, url) {
         args.push("--proxy".into());
-        args.push(proxy.to_string());
+        args.push(proxy);
     }
     let mut spec = crate::process::CommandSpec::new(curl_program(), args);
     spec.env = super::standard_env();

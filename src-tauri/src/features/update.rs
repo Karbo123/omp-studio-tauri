@@ -61,6 +61,22 @@ fn finish(state: &AppState) {
     state.update_busy.store(false, Ordering::SeqCst);
 }
 
+/// 更新检查 / 下载用的代理：设置里的显式代理优先，空着跟随系统代理（参考版是 updater 的 `mode: system`）。
+fn updater_proxy(app: &AppHandle, state: &AppState) -> Option<url::Url> {
+    let target = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|value| value.get("endpoints"))
+        .and_then(Value::as_array)
+        .and_then(|endpoints| endpoints.first())
+        .and_then(Value::as_str)
+        .unwrap_or("https://github.com/");
+    crate::system_proxy::resolve(state.settings.proxy().as_deref(), target)
+        .and_then(|proxy| url::Url::parse(&proxy).ok())
+}
+
 pub fn check(app: &AppHandle, state: &AppState) -> Result<(), String> {
     if !state.is_packaged {
         return Err("updates are disabled: this is a development build".into());
@@ -87,10 +103,8 @@ pub fn check(app: &AppHandle, state: &AppState) -> Result<(), String> {
         };
         let result = async {
             let mut builder = handle.updater_builder();
-            if let Some(proxy) = state.settings.proxy() {
-                if let Ok(url) = url::Url::parse(&proxy) {
-                    builder = builder.proxy(url);
-                }
+            if let Some(proxy) = updater_proxy(&handle, &state) {
+                builder = builder.proxy(proxy);
             }
             builder.build()?.check().await
         }
@@ -219,10 +233,8 @@ pub fn install(app: &AppHandle, state: &AppState) -> Result<(), String> {
         };
         let checked = async {
             let mut builder = handle.updater_builder();
-            if let Some(proxy) = state.settings.proxy() {
-                if let Ok(url) = url::Url::parse(&proxy) {
-                    builder = builder.proxy(url);
-                }
+            if let Some(proxy) = updater_proxy(&handle, &state) {
+                builder = builder.proxy(proxy);
             }
             let updater = builder.build().map_err(|error| error.to_string())?;
             updater.check().await.map_err(|error| error.to_string())
