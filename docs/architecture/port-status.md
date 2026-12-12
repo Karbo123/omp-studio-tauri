@@ -131,6 +131,7 @@
 - **第三方 provider 的真实 OAuth 登录流程**：provider、账号、退出、斜杠命令、API key、OAuth、默认模型、命令列表推送已接；扩展的 notify / setStatus / setWidget 只写日志，select / confirm / input 这类后台 UI 请求没有界面可答。
 - **自动更新安装**：v0.13.4 检查并下载过 v0.13.5 签名包；没有在本机点安装（会替换当前应用）。
 - **CDP 子帧 / worker 的主动事件**：WebView2 的事件回调不带 session id，主动事件只能标页面 session；命令回复仍回显请求里的 sessionId。
+- **HDiffPatch 真实 feed 补丁**：手写 HDIFFSF20+zstd 补丁已测；构建服务当前对 19.4.8 → 19.5.1 没有发布 `patch`，真实 feed 补丁应用未验。
 - **`saveApiKey` 的畸形 `.env` 行**：按计划回退 `omp auth import`；pinned Electron 在“这一行不能安全重写”时直接报错，这是有意保留的计划差异。
 - **宠物语音 / 目标完成通知 / 门通知**：代码路径和单测齐全；没有为每个弹窗做真机截图。
 - **子代理面板 / revival / workflow watch 的新行为**：单测覆盖候选会话文件回退、idle 5s 退避、id 形态 `parentSession`、终态 5 分钟跳过；没有在真实 omp 里制造后台子代理和 workflow run 做端到端回放。
