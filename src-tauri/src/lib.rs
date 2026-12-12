@@ -75,24 +75,17 @@ pub fn run() {
                     let task_id = event.notification().and_then(|notification| {
                         crate::tasks::pool::notification_task(notification.id())
                     });
-                    show_main(&action_app);
                     if let Some(task_id) = task_id {
-                        crate::events::emit(&action_app, "focusTask", json!(task_id));
+                        show_main_and_focus_task(&action_app, task_id);
+                    } else {
+                        show_main(&action_app);
                     }
                 });
             }
 
             // tauri.conf.json 里的主窗口是 create:false：这里建，才能挂导航 / 新窗口钩子。
-            let window = create_main_window(app.handle())?;
-            {
-                let state = app.state::<AppState>();
-                let (bounds, maximized) = window_state::load(&window, &state.paths.user_data);
-                window_state::apply(&window, bounds, maximized);
-                let _ = window.set_zoom(
-                    state.settings.get().font_size as f64
-                        / crate::settings::DEFAULT_FONT_SIZE as f64,
-                );
-            }
+            create_configured_main_window(app.handle())?;
+            schedule_startup_fallback(app.handle());
             create_tray(app)?;
             let state = app.state::<AppState>();
             if let Err(error) = crate::features::client_accounts::deploy(&state.paths.omp_agent_dir)
@@ -321,12 +314,16 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
                     feed.reset();
                     feed.sync_hidden();
                 }
+            } else {
+                flush_pending_focus(&load_app);
             }
         })
         .build()
         .map(|window| {
             #[cfg(windows)]
             install_logoff_hook(app, &window);
+            #[cfg(windows)]
+            install_frame_navigation_guard(app, &window);
             window
         })
 }
@@ -345,6 +342,180 @@ fn is_app_url(app: &AppHandle, url: &Url) -> bool {
     }
 }
 
+fn is_app_url_str(app: &AppHandle, url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| is_app_url(app, &url))
+}
+
+fn is_blank_frame_url(url: &str) -> bool {
+    url.is_empty()
+        || url.eq_ignore_ascii_case("about:blank")
+        || url.eq_ignore_ascii_case("about:srcdoc")
+}
+
+/// 预览网页：Electron 的 studio-preview://，Tauri Windows 把它映射成 http://studio-preview.localhost/。
+fn is_preview_frame_url(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    parsed.scheme() == "studio-preview"
+        || (matches!(parsed.scheme(), "http" | "https")
+            && parsed
+                .host_str()
+                .is_some_and(|host| host.eq_ignore_ascii_case("studio-preview.localhost")))
+}
+
+fn is_web_frame_url(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https")
+        && !parsed
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("studio-preview.localhost"))
+}
+
+/// 子框架从 `current` 导航到 `target` 放不放行（参考版 window/web-frames.ts 的 frameNavigationAllowed）：
+/// - 停在应用页面上的只能留在应用页面（或 about:blank）；
+/// - 停在预览网页上的只能留在预览网页、about:blank / about:srcdoc；
+/// - 停在网页（http/https）上的只能去别的网页；
+/// - 刚建的框架（空、about:blank）可以去预览网页、网页、about:blank；
+/// - 其余（file:、javascript:、data:…）一律拦。
+fn frame_navigation_allowed(
+    current: &str,
+    target: &str,
+    is_app: &dyn Fn(&str) -> bool,
+) -> bool {
+    if is_app(current) {
+        return is_app(target) || is_blank_frame_url(target);
+    }
+    if is_preview_frame_url(current) {
+        return is_preview_frame_url(target) || is_blank_frame_url(target);
+    }
+    if is_web_frame_url(current) {
+        return is_web_frame_url(target);
+    }
+    if is_blank_frame_url(current) {
+        return is_preview_frame_url(target)
+            || is_blank_frame_url(target)
+            || is_web_frame_url(target);
+    }
+    false
+}
+
+/// 主窗口子框架的导航守卫：WebView2 的 FrameNavigationStarting 管不到主框架，顶层仍由 builder 的 on_navigation 拦。
+/// FrameNavigationStarting 的参数没有"框架现在停在哪里"，这里按 FrameId 记住每个框架上一次允许的地址。
+#[cfg(windows)]
+fn install_frame_navigation_guard(app: &AppHandle, window: &tauri::WebviewWindow) {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Frame, ICoreWebView2Frame5};
+    use webview2_com::{
+        take_pwstr, FrameDestroyedEventHandler, FrameNavigationStartingEventHandler,
+    };
+    use windows_core::{Interface, PWSTR};
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum FrameKey {
+        Id(u32),
+        Ptr(usize),
+    }
+
+    fn frame_key(frame: &ICoreWebView2Frame) -> FrameKey {
+        // FrameId 在 Frame5 里（较新的 WebView2 Runtime）；旧运行时退回接口指针，Destroyed 时清掉。
+        if let Ok(frame) = frame.cast::<ICoreWebView2Frame5>() {
+            let mut id = 0u32;
+            if unsafe { frame.FrameId(&mut id) }.is_ok() {
+                return FrameKey::Id(id);
+            }
+        }
+        FrameKey::Ptr(Interface::as_raw(frame) as usize)
+    }
+
+    let handle = app.clone();
+    // (框架当前地址, 是否已登记 Destroyed)
+    let frames: Arc<StdMutex<HashMap<FrameKey, (String, bool)>>> =
+        Arc::new(StdMutex::new(HashMap::new()));
+    let _ = window.with_webview(move |platform| {
+        let core = match unsafe { platform.controller().CoreWebView2() } {
+            Ok(core) => core,
+            Err(error) => {
+                log::warn!("installing the frame navigation guard failed: {error}");
+                return;
+            }
+        };
+        let nav_frames = Arc::clone(&frames);
+        let nav_app = handle.clone();
+        let starting =
+            FrameNavigationStartingEventHandler::create(Box::new(move |frame, args| {
+                let (Some(frame), Some(args)) = (frame, args) else {
+                    return Ok(());
+                };
+                let mut uri = PWSTR::null();
+                if unsafe { args.Uri(&mut uri) }.is_err() {
+                    return Ok(());
+                }
+                let target = take_pwstr(uri);
+                let key = frame_key(&frame);
+                let (allowed, needs_hook) = {
+                    let mut map = nav_frames
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    let current = map
+                        .get(&key)
+                        .map(|(url, _)| url.clone())
+                        .unwrap_or_default();
+                    let allowed = frame_navigation_allowed(&current, &target, &|url| {
+                        is_app_url_str(&nav_app, url)
+                    });
+                    if allowed {
+                        let entry = map.entry(key).or_insert_with(|| (String::new(), false));
+                        entry.0 = target;
+                        let needs_hook = !entry.1;
+                        entry.1 = true;
+                        (true, needs_hook)
+                    } else {
+                        (false, false)
+                    }
+                };
+                if !allowed {
+                    let _ = unsafe { args.SetCancel(true) };
+                    return Ok(());
+                }
+                if needs_hook {
+                    let destroyed_frames = Arc::clone(&nav_frames);
+                    let destroyed = FrameDestroyedEventHandler::create(Box::new(move |frame, _| {
+                        if let Some(frame) = frame {
+                            destroyed_frames
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .remove(&frame_key(&frame));
+                        }
+                        Ok(())
+                    }));
+                    let mut token = 0i64;
+                    if let Err(error) = unsafe { frame.add_Destroyed(&destroyed, &mut token) } {
+                        log::warn!("watching a preview frame's lifetime failed: {error}");
+                    }
+                }
+                Ok(())
+            }));
+        let mut token = 0i64;
+        // webview2-com 0.39 的 add_FrameNavigationStarting 把参数类型写成了 NavigationStartingEventHandler，
+        // 这里直接走 vtable，传真正的 FrameNavigationStarting 处理器（ABI 相同，事件回调类型由 COM 按接口 IID 决定）。
+        let result = unsafe {
+            (core.vtable().add_FrameNavigationStarting)(
+                Interface::as_raw(&core),
+                Interface::as_raw(&starting),
+                &mut token,
+            )
+        };
+        if let Err(error) = result.ok() {
+            log::warn!("installing the frame navigation guard failed: {error}");
+        }
+    });
+}
+
 fn is_web_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
 }
@@ -361,14 +532,110 @@ fn release_previews(app: &AppHandle) {
     }
 }
 
-fn show_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+/// 主窗口按 tauri.conf.json 的配置建出来，再套上持久化的位置、最大化和字号缩放。
+fn create_configured_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    let window = create_main_window(app)?;
+    let state = app.state::<AppState>();
+    let (bounds, maximized) = window_state::load(&window, &state.paths.user_data);
+    window_state::apply(&window, bounds, maximized);
+    let _ = window.set_zoom(
+        state.settings.get().font_size as f64 / crate::settings::DEFAULT_FONT_SIZE as f64,
+    );
+    Ok(window)
+}
+
+/// 渲染进程第一帧（windowReady）迟迟不到时兜底显示主窗口：渲染进程崩溃不会留下无窗口的后台进程。
+fn schedule_startup_fallback(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        if handle
+            .try_state::<AppState>()
+            .is_some_and(|state| state.shutting_down.load(Ordering::SeqCst))
+        {
+            return;
+        }
+        let Some(window) = handle.get_webview_window("main") else {
+            log::warn!("windowReady did not arrive within 10s and the main window is gone; recreating it");
+            show_main(&handle);
+            return;
+        };
+        if window.is_visible().unwrap_or(false) {
+            return;
+        }
+        log::warn!("windowReady did not arrive within 10s; showing the main window");
         let _ = window.show();
-        let _ = window.unminimize();
+        window_state::apply_pending(&window);
         let _ = window.set_focus();
-    }
+        if let Some(feed) = crate::tasks::feed::tsp_feed() {
+            feed.sync_hidden();
+        }
+    });
+}
+
+fn show_main(app: &AppHandle) -> bool {
+    let rebuilt = match app.get_webview_window("main") {
+        Some(window) => {
+            if window.is_minimized().unwrap_or(false) {
+                let _ = window.unminimize();
+            }
+            let _ = window.show();
+            let _ = window.set_focus();
+            false
+        }
+        None => {
+            // 窗口被销毁过（渲染进程崩溃等）：按参考版 show-window.ts 重新建一个。
+            // 通知点击回调在后台线程，而建窗必须在主线程，统一丢回事件循环。
+            let handle = app.clone();
+            if let Err(error) = app.run_on_main_thread(move || {
+                match create_configured_main_window(&handle) {
+                    Ok(window) => {
+                        let _ = window.show();
+                        window_state::apply_pending(&window);
+                        let _ = window.set_focus();
+                        // focusTask 等页面加载完由 on_page_load 的 Finished 分支统一补发。
+                    }
+                    Err(error) => log::error!("recreating the main window failed: {error}"),
+                }
+            }) {
+                log::error!("queueing main window recreation failed: {error}");
+            }
+            true
+        }
+    };
     if let Some(feed) = crate::tasks::feed::tsp_feed() {
         feed.sync_hidden();
+    }
+    rebuilt
+}
+
+static PENDING_FOCUS: Mutex<Option<String>> = Mutex::new(None);
+
+/// 托盘 / 通知点某个任务：窗口刚重建时渲染进程还没挂监听，focusTask 留到页面加载完再发。
+fn show_main_and_focus_task(app: &AppHandle, task_id: String) {
+    // 先登记再建窗口：页面可能在 show_main 返回前就加载完，Finished 时能拿到这条。
+    *PENDING_FOCUS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some(task_id);
+    if show_main(app) {
+        return;
+    }
+    let pending = PENDING_FOCUS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    if let Some(task_id) = pending {
+        crate::events::emit(app, "focusTask", json!(task_id));
+    }
+}
+
+fn flush_pending_focus(app: &AppHandle) {
+    let pending = PENDING_FOCUS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take();
+    if let Some(task_id) = pending {
+        crate::events::emit(app, "focusTask", json!(task_id));
     }
 }
 
@@ -419,11 +686,12 @@ fn create_tray(app: &mut tauri::App) -> tauri::Result<()> {
         // 参考版左键只打开窗口，菜单只走右键；Tauri 默认左键也会弹菜单。
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "tray-open" => show_main(app),
+            "tray-open" => {
+                show_main(app);
+            }
             "tray-quit" => begin_shutdown(app),
             id if id.starts_with("tray-task:") => {
-                show_main(app);
-                crate::events::emit(app, "focusTask", json!(&id["tray-task:".len()..]));
+                show_main_and_focus_task(app, id["tray-task:".len()..].to_string());
             }
             _ => {}
         })
@@ -663,6 +931,7 @@ fn refresh_shell(app: &AppHandle) {
 // ---------- 关窗口提示 ----------
 
 /// 第一次关窗口（隐藏到托盘）时提示一次；之后不再打扰（window-state.json 的 trayNoticeShown 记住）。
+/// 只有通知真的显示出去（或平台确实支持通知）才记下标记：平台不支持时保留，等下次关窗口再试。
 fn announce_tray(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
@@ -670,11 +939,43 @@ fn announce_tray(app: &AppHandle) {
     if tray_notice_shown(&state.paths.user_data) {
         return;
     }
-    mark_tray_notice_shown(&state.paths.user_data);
     let zh = state.locale() == "zh-CN";
     let (title, body) = tray_notice_text(zh);
-    if let Err(error) = app.notification().builder().title(title).body(body).show() {
-        log::warn!("showing the tray notice failed: {error}");
+    match app.notification().builder().title(title).body(body).show() {
+        Ok(()) => mark_tray_notice_shown(&state.paths.user_data),
+        Err(error) => {
+            log::warn!("showing the tray notice failed: {error}");
+            if notification_platform_supported() {
+                // 平台有通知能力，这次失败多半是临时错误：记下，避免每次关窗口都重试。
+                mark_tray_notice_shown(&state.paths.user_data);
+            } else {
+                log::info!("notifications are not available; the tray notice stays for the next close");
+            }
+        }
+    }
+}
+
+/// tauri-plugin-notification 在桌面端没有 is_supported：Windows 用注册表里用户的 toast 开关做保守判断，
+/// 其它桌面平台按可用处理（真正的失败由 show() 的错误呈现）。这是相对参考版 Notification.isSupported() 的缺口。
+fn notification_platform_supported() -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(
+            r"Software\Microsoft\Windows\CurrentVersion\PushNotifications",
+        ) else {
+            // 读不到就按支持处理：Windows 10/11 默认有 toast，失败已被上面的日志记录。
+            return true;
+        };
+        return match key.get_value::<u32, _>("ToastEnabled") {
+            Ok(0) => false,
+            _ => true,
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        true
     }
 }
 
@@ -841,5 +1142,50 @@ mod tests {
         assert!(!task_running_for_taskbar(
             &json!({"status": "idle", "workflows": []})
         ));
+    }
+
+    fn app_url(url: &str) -> bool {
+        url.starts_with("tauri://localhost") || url.starts_with("http://tauri.localhost")
+    }
+
+    #[test]
+    fn frame_navigation_policy_matches_reference() {
+        let allowed = |current: &str, target: &str| {
+            frame_navigation_allowed(current, target, &app_url)
+        };
+        // 预览网页：只能留在预览 / about:blank。
+        assert!(allowed("studio-preview://abc/", "studio-preview://abc/#x"));
+        assert!(allowed(
+            "http://studio-preview.localhost/abc/",
+            "http://studio-preview.localhost/def/"
+        ));
+        assert!(allowed("studio-preview://abc/", "about:blank"));
+        assert!(!allowed("studio-preview://abc/", "https://example.com/"));
+        assert!(!allowed("studio-preview://abc/", "tauri://localhost/"));
+        // 网页：只能去别的网页，不能换成 file: / 预览 / 应用。
+        assert!(allowed("https://example.com/", "http://other.test/page"));
+        assert!(!allowed("https://example.com/", "studio-preview://abc/"));
+        assert!(!allowed("https://example.com/", "file:///C:/secret.txt"));
+        assert!(!allowed("https://example.com/", "javascript:alert(1)"));
+        // 刚建的框架可以去预览、网页、about:blank，但不能直接去应用页面。
+        assert!(allowed("", "https://example.com/"));
+        assert!(allowed("about:blank", "studio-preview://abc/"));
+        assert!(allowed("about:srcdoc", "about:blank"));
+        assert!(!allowed("about:blank", "tauri://localhost/"));
+        // 应用页面里的框架只留在应用页面。
+        assert!(allowed("tauri://localhost/", "tauri://localhost/other"));
+        assert!(allowed("http://tauri.localhost/", "about:blank"));
+        assert!(!allowed("tauri://localhost/", "https://example.com/"));
+        // 其余源一律拦。
+        assert!(!allowed("file:///C:/a.html", "https://example.com/"));
+    }
+
+    #[test]
+    fn preview_urls_cover_both_protocol_forms() {
+        assert!(is_preview_frame_url("studio-preview://token/"));
+        assert!(is_preview_frame_url("http://studio-preview.localhost/token/"));
+        assert!(is_preview_frame_url("https://studio-preview.localhost/token/"));
+        assert!(!is_preview_frame_url("https://example.com/"));
+        assert!(!is_preview_frame_url("http://studio-preview.localhost.example.com/"));
     }
 }
