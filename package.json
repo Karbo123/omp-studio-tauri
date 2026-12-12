@@ -1,6 +1,6 @@
 {
   "name": "omp-studio-tauri",
-  "version": "0.13.7",
+  "version": "0.13.8",
   "private": true,
   "description": "oh-my-pi (omp) 的桌面端，Rust + Tauri 2 实现",
   "license": "MIT",

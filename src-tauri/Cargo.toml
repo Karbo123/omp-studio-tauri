@@ -1,6 +1,6 @@
 [package]
 name = "omp-studio"
-version = "0.13.7"
+version = "0.13.8"
 description = "oh-my-pi (omp) desktop client — Rust + Tauri 2 port of omp-studio"
 authors = ["omp-studio contributors"]
 license = "MIT"
