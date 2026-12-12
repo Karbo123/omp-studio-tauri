@@ -16,7 +16,7 @@ How to write it:
 
 ### Fixed
 
-- The top bar keeps the task tool icons in Settings, and the Windows caption buttons stay pinned to the right edge.
+- The top bar keeps the task tool icons in Settings, right-aligned next to the Windows caption buttons; the caption buttons stay at the right edge.
 - The omp setup prompt now reads "omp is required (latest: x)" and says older versions work too; "Download and install" now says "Download and install the latest version".
 
 ### Changed

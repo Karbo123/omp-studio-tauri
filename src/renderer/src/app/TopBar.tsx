@@ -54,8 +54,8 @@ export function TopBar(props: TopBarProps) {
         </IconButton>
       </div>
       <TaskTabs />
-      <TaskTools />
       <span className="topbar-fill" aria-hidden="true" />
+      <TaskTools />
       <WindowControls />
     </header>
   );
