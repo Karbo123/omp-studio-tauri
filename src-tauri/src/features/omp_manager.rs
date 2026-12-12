@@ -2125,6 +2125,40 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "downloads the published omp patch; set OMP_REAL_BASE_EXE to the matching old omp.exe"]
+    fn applies_the_real_build_feed_patch() {
+        let Some(base) = std::env::var_os("OMP_REAL_BASE_EXE") else {
+            eprintln!("OMP_REAL_BASE_EXE is not set; skipping the real feed patch check");
+            return;
+        };
+        let build = fetch_build(Some("19.4.8"), None).expect("build feed");
+        let patch = build.patch.as_ref().expect("published patch");
+        let root = std::env::temp_dir().join(format!("omp-real-patch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let patch_path = root.join("update.patch");
+        let response = ureq::get(&patch.url)
+            .timeout(Duration::from_secs(120))
+            .call()
+            .expect("download patch");
+        let mut reader = response.into_reader();
+        let mut file = std::fs::File::create(&patch_path).unwrap();
+        std::io::copy(&mut reader, &mut file).unwrap();
+        drop(file);
+        let (patch_size, patch_sha) = hash_file(&patch_path).unwrap();
+        assert_eq!(patch_size, patch.size);
+        assert_eq!(patch_sha, patch.sha256);
+        let (_, base_sha) = hash_file(Path::new(&base)).unwrap();
+        assert_eq!(base_sha, patch.from_sha256);
+
+        let output = root.join("omp-new.exe");
+        apply_single_stream_patch(Path::new(&base), &patch_path, &output).expect("apply patch");
+        let (size, sha) = hash_file(&output).unwrap();
+        assert_eq!(size, build.size);
+        assert_eq!(sha, build.sha256);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn parses_only_complete_patches() {
         let patch = json!({
             "format": "file",
