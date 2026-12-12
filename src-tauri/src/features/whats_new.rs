@@ -218,3 +218,30 @@ pub fn whats_new_for_this_launch(paths: &Paths) -> Option<Value> {
     *cached = Some(value.clone());
     value
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_version_has_release_notes_in_both_languages() {
+        let version = env!("CARGO_PKG_VERSION");
+        for locale in ["zh-CN", "en"] {
+            let notes = studio_release_notes(version, locale)
+                .unwrap_or_else(|| panic!("missing {locale} release notes for {version}"));
+            assert_eq!(notes["version"], json!(version));
+            assert!(
+                !notes["body"].as_str().unwrap_or_default().trim().is_empty(),
+                "empty {locale} release notes for {version}"
+            );
+        }
+    }
+
+    #[test]
+    fn current_version_summary_counts_entries() {
+        let version = env!("CARGO_PKG_VERSION");
+        let summary = summarize_whats_new(CHANGELOG_ZH, version, None).expect("summary");
+        assert_eq!(summary["version"], json!(version));
+        assert!(summary["total"].as_u64().unwrap_or(0) > 0);
+    }
+}
