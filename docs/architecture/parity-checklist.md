@@ -130,6 +130,7 @@
 - git 没有参考版的 spawn gate（macOS/Linux 从 Finder / Dock 启动时 PATH 缺 `/opt/homebrew/bin` 等，整个 git 面板报 `git_missing`）——macOS/Linux 接线时补。
 - git untracked 统计串行（参考版 32 并发）；`mergeWorktree` 先列冲突再 abort 的顺序与参考版一致，两边的“diff 失败会跳过 abort”风险尚未修（有意保持对齐，待决定）。`check_repo_path` 的 root 参数未用、`find_repo` 不做路径 normalize，均无用户可见影响。
 - 系统注销钩子（`WM_ENDSESSION` 子类）与托盘左键、通知点击、maximize 时机只做了编译 / 单测级验证；非交互桌面（截图全黑）无法真机点托盘、点 toast、注销复现。CSP 仍为 `null`；预览 / 内嵌 iframe 的帧级导航守卫未接（只拦顶层）；混合 DPI 的 DIP↔物理换算仍是单系数；单实例锁按 bundle id 而非 userData；主窗口销毁后 `show_main` 不重建；首次关窗提示未检查通知能力。
+- 浏览器：本轮复跑了面板建页 / 本地页导航 / 刷新 / 停止与状态事件；CDP 多命令并发压测、Puppeteer 与面板同页互操作、隐藏页截图、`browser.cdpUrl` 优先级未复跑（审计代理读完首轮源码后停住）。I 类次级功能同理：代理只读到 Tavily 就停止，宠物 / 增强 / 用量 / 导出 / 诊断 / Tavily / 更新日志按既有单测与真实冒烟收口，未新增发现。
 - omp 构建服务只走显式代理设置，没有系统代理 / PAC 与 `proxyReady` 门（参考版走 Chromium 网络栈）；login / pet / omp_manager / 提示词增强的 omp 子进程没有进 Job Object（崩溃可能残留；service / project rpc-ui / git / 一次性命令已进）；`read_manager` 把非 NotFound 读错当“不是 manager”；`retryOmpSetup` / `installOmp` / `answerTakeover` 的 promise 时序与参考版不同；`set_missing` 持 `OPERATION` 锁做 30s 元数据请求。打包版仍认 `STUDIO_OMP_HOME` / `STUDIO_USER_DATA`（为隔离冒烟保留的有意超集）。
 - 托盘原生点击：2026-12-12 隔离实例能启动（进程、pet 窗口、服务 omp 子进程都在），但桌面截图全黑、UIAutomation 坐标在屏幕外（非交互桌面），点击验收未完成；强制结束该实例后观察到服务 `omp.exe` 残留，据此把服务连接放进 `KILL_ON_JOB_CLOSE` Job 并补了单测。0.13.7 release 复测：启动无 logoff hook 失败日志，强杀主进程后 3 个 `omp.exe` 子进程全部随 Job 退出。
 - 服务：同一连接的请求仍靠 `use_connection` 持锁串行（长 `prompt` 阻塞其他请求）；`close_service` 延迟到在途请求结束；项目空闲回收与 `use_connection` 有竞态；服务目录 key 未 canonicalize。
