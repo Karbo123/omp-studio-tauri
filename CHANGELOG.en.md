@@ -8,11 +8,13 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
-## [Unreleased]
+## [0.13.8] - 2026-12-12
 
 ### Added
 - The session graph (formerly Chat Graph): "Show all" is now a toggle button and a new "Auto layout" button clears manual drags and re-packs the graph; the Chinese UI now calls it 会话图.
 - Context details show the full text that the terminal truncated, and clicking an entry copies it with a "Copied" toast.
+- Context details have a fixed height and keep only one category expanded, so the usage panel no longer stretches into empty space.
+- Context details now have Categories / Order tabs; the Order view lists every raw type (system prompt, tools, messages, thinking, tool results) in the order it appears.
 - Pre-compaction history is on by default: the user messages and replies that were compacted away appear above the compaction point, and the conversation line can jump to them.
 - Slash-command completion is ordered by how often and how recently you used each command (prefix matches still win).
 - File previews have a line gutter; links with a line range (e.g. `workflow.ts:1-120`) scroll to the first line and highlight the whole range softly.
@@ -28,10 +30,13 @@ How to write it:
 - The workflow button in the top bar is hidden when omp-dynamic-workflows is not installed.
 - The selected task tab now uses an accent rounded outline instead of a barely visible background shade.
 - The session tree can now return to a message in the middle of an older branch after a rewind, instead of failing with a generic error.
-- Background subagents that are still running no longer show up as completed in the subagent panel: omp's task card finishes when the tool call returns, so the progress ring, elapsed time and "running" state now stay; parked subagents use a grey hollow dot.
+- Background subagents that are still running no longer appear finished: the task card closes when omp's tool call returns, but the progress ring, elapsed time and "Running" state stay visible; waiting subagents use a grey hollow dot.
+- Task lists written by the old Electron build no longer fail to start when timestamps contain fractional milliseconds.
+- The workflow Web console link is hidden after its task exits or its PID is reused.
 
 ### Changed
-- The selected task tab and the selected sidebar task now use a 40% accent outline; both share the same colour.
+- Context detail prefixes are shortened to leave more room for the content.
+- The selected task tab and sidebar task outline is a 40% accent outline.
 
 ## [0.13.4] - 2026-12-08
 
