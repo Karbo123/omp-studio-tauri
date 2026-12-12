@@ -198,7 +198,7 @@ fn multiline_starts(lines: &[&str]) -> Vec<bool> {
     for line in lines {
         out.push(quote.is_some());
         let chars: Vec<char> = line.chars().collect();
-        let mut index = 0usize;
+        let mut index;
         if quote.is_none() {
             // 只在 `=` 后面的第一个非空字符是引号时才认为开始跨行值。
             let Some(equals) = line.find('=') else {

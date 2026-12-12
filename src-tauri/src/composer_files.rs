@@ -6,8 +6,6 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-use crate::settings::read_json_file;
-
 pub const PROMPT_MAX_FILES: usize = 20;
 const MAX_REGISTERED: usize = 500;
 
@@ -112,11 +110,6 @@ pub fn fill_file_slots(text: &str, paths: &[String]) -> String {
     }
     out.push_str(rest);
     out
-}
-
-/// 从磁盘读 JSON（暂时没用到时给后续会话文件读取用）。
-pub fn read_json(path: &Path) -> Option<Value> {
-    read_json_file(path)
 }
 
 #[cfg(test)]

@@ -57,7 +57,8 @@ pub struct IndexedSession {
 pub struct SessionScan {
     /// 按修改时间从新到旧。
     pub sessions: Vec<IndexedSession>,
-    /// 读不了或格式不认识的文件数。
+    /// 读不了或格式不认识的文件数（侧栏不显示，测试 / 日志用）。
+    #[allow(dead_code)]
     pub skipped: usize,
 }
 

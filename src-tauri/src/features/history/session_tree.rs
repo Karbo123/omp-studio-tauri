@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::session_file::{read_session_text, MAX_SESSION_FILE_BYTES};
+use super::session_file::MAX_SESSION_FILE_BYTES;
 
 const MAX_TEXT_CHARS: usize = 200;
 
@@ -397,6 +397,7 @@ impl EntriesAccumulator {
         Ok(self.entries.clone())
     }
 
+    #[cfg(test)]
     fn into_entries(self) -> Result<Vec<SessionEntry>, String> {
         if self.corrupt {
             return Err("session file has a line that is not valid JSON before its end".into());
@@ -405,7 +406,9 @@ impl EntriesAccumulator {
     }
 }
 
-/// 会话文件内容 → 条目（按文件顺序），规则见 EntriesAccumulator。
+/// 会话文件内容 → 条目（按文件顺序），规则见 EntriesAccumulator。运行时走 `read_session_entries` 的增量读取，
+/// 这个整段版本给夹具 / 分叉测试用。
+#[cfg(test)]
 pub fn parse_session_entries(text: &str) -> Result<Vec<SessionEntry>, String> {
     let mut accumulator = EntriesAccumulator::default();
     for line in text.split('\n') {

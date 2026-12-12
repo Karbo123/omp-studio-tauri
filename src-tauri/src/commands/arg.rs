@@ -22,19 +22,6 @@ pub fn number(value: &Value, name: &str) -> Result<f64, String> {
     value.as_f64().ok_or_else(|| format!("{name} 必须是数字"))
 }
 
-pub fn record<'a>(
-    value: &'a Value,
-    name: &str,
-) -> Result<&'a serde_json::Map<String, Value>, String> {
-    value
-        .as_object()
-        .ok_or_else(|| format!("{name} 必须是对象"))
-}
-
-pub fn array<'a>(value: &'a Value, name: &str) -> Result<&'a Vec<Value>, String> {
-    value.as_array().ok_or_else(|| format!("{name} 必须是数组"))
-}
-
 /// IPC 的字符上限按 JS 的 `String.length`（UTF-16 码元）算：一个 emoji 算 2。
 /// 参考版 `parseString` 用的就是 `.length`；`str::len()` 是字节、`chars().count()` 是标量个数，都会放宽上限。
 pub fn utf16_len(text: &str) -> usize {

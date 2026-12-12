@@ -205,7 +205,7 @@ impl TspSession {
         for (key, value) in &options.launch.env {
             command.env(key, value);
         }
-        let mut child = pair
+        let child = pair
             .slave
             .spawn_command(command)
             .map_err(|error| format!("spawn omp failed: {error}"))?;

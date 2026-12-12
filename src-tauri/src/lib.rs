@@ -681,7 +681,7 @@ fn task_title(task: &Value, zh: bool) -> String {
 }
 
 fn create_tray(app: &mut tauri::App) -> tauri::Result<()> {
-    let mut tray = TrayIconBuilder::with_id(TRAY_ID)
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
         .tooltip("omp-studio")
         // 参考版左键只打开窗口，菜单只走右键；Tauri 默认左键也会弹菜单。
         .show_menu_on_left_click(false)
