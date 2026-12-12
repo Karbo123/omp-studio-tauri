@@ -19,14 +19,16 @@ use uuid::Uuid;
 use crate::features::browser;
 
 #[cfg(windows)]
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_11;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2DevToolsProtocolEventReceivedEventArgs2, ICoreWebView2_11,
+};
 #[cfg(windows)]
 use webview2_com::{
     take_pwstr, CallDevToolsProtocolMethodCompletedHandler,
     DevToolsProtocolEventReceivedEventHandler,
 };
 #[cfg(windows)]
-use windows_core::{Interface, HSTRING, PCWSTR};
+use windows_core::{Interface, HSTRING, PCWSTR, PWSTR};
 
 const CHROME_VERSION: &str = "120.0.0.0";
 const V8_VERSION: &str = "12.0";
@@ -175,18 +177,39 @@ impl Bridge {
             .collect()
     }
 
+    fn send_event(&self, client: u64, method: &str, params: &Value, session_id: &str) {
+        let text = self
+            .clients
+            .lock()
+            .get(&client)
+            .map(|entry| entry.tx.clone());
+        if let Some(tx) = text {
+            let value = json!({ "method": method, "params": params, "sessionId": session_id });
+            let _ = tx.send(serde_json::to_string(&value).unwrap_or_default());
+        }
+    }
+
     /// 页面 debugger 的事件：子会话的事件带它自己的 sessionId 原样转发，根会话的事件换成各客户端的 page 会话 id。
-    fn emit_event(&self, method: &str, params: Value) {
-        for (session_id, client) in self.page_sessions() {
-            let text = self
-                .clients
+    fn emit_event(&self, method: &str, params: Value, webview_session: Option<&str>) {
+        if let Some(webview_session) = webview_session.filter(|session| !session.is_empty()) {
+            let known = self
+                .sessions
                 .lock()
-                .get(&client)
-                .map(|entry| entry.tx.clone());
-            if let Some(tx) = text {
-                let value = json!({ "method": method, "params": params, "sessionId": session_id });
-                let _ = tx.send(serde_json::to_string(&value).unwrap_or_default());
+                .get(webview_session)
+                .map(|session| session.client);
+            if let Some(client) = known {
+                self.send_event(client, method, &params, webview_session);
+            } else {
+                // WebView2 自动为子 frame / worker 分配的会话还没有登记到 sessions；
+                // 发给所有页面客户端，事件里的 sessionId 保持 WebView2 的原值。
+                for (_, client) in self.page_sessions() {
+                    self.send_event(client, method, &params, webview_session);
+                }
             }
+            return;
+        }
+        for (session_id, client) in self.page_sessions() {
+            self.send_event(client, method, &params, &session_id);
         }
     }
 
@@ -653,7 +676,23 @@ fn subscribe_events(app: &AppHandle, task_id: &str, bridge: Arc<Bridge>) -> Resu
                                 if unsafe { args.ParameterObjectAsJson(&mut raw) }.is_ok() {
                                     let text = take_pwstr(raw);
                                     if let Ok(params) = serde_json::from_str::<Value>(&text) {
-                                        bridge.emit_event(&name, params);
+                                        // WebView2 EventArgs2 带自动附接子 frame / worker 的 session id；
+                                        // EventArgs（旧运行时）没有这个属性，退回页面级事件。
+                                        let event_session = args
+                                            .cast::<ICoreWebView2DevToolsProtocolEventReceivedEventArgs2>()
+                                            .ok()
+                                            .and_then(|args| {
+                                                let mut session = PWSTR::null();
+                                                unsafe { args.SessionId(&mut session) }
+                                                    .is_ok()
+                                                    .then(|| take_pwstr(session))
+                                                    .filter(|session| !session.is_empty())
+                                            });
+                                        bridge.emit_event(
+                                            &name,
+                                            params,
+                                            event_session.as_deref(),
+                                        );
                                     }
                                 }
                             }

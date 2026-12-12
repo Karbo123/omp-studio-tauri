@@ -97,7 +97,7 @@ impl PoolEntry {
         timeout: Duration,
         collect: bool,
     ) -> Result<(Value, Vec<Value>), String> {
-        self.busy.fetch_add(1, Ordering::SeqCst);
+        // busy 在 entry_for 返回前就加上，避免空闲回收在 entry_for 和 use_connection 之间把条目摘掉。
         let result = (|| {
             // 只锁建连：连接起来之后请求可以并发（参考版 OmpConnection 的 per-id pending）。
             let connection = {
@@ -283,19 +283,23 @@ impl ServiceClient {
         if key == service_key {
             let mut service = self.inner.service.lock();
             if let Some(entry) = service.as_ref().cloned() {
+                entry.busy.fetch_add(1, Ordering::SeqCst);
                 return Ok(entry);
             }
             let entry = Arc::new(PoolEntry::new(service_dir, true));
+            entry.busy.fetch_add(1, Ordering::SeqCst);
             *service = Some(Arc::clone(&entry));
             return Ok(entry);
         }
         let mut projects = self.inner.projects.lock();
         if let Some(index) = projects.iter().position(|entry| entry.key == key) {
             let entry = projects.remove(index);
+            entry.busy.fetch_add(1, Ordering::SeqCst);
             projects.push(Arc::clone(&entry));
             return Ok(entry);
         }
         let entry = Arc::new(PoolEntry::new(dir, false));
+        entry.busy.fetch_add(1, Ordering::SeqCst);
         projects.push(Arc::clone(&entry));
         // 超出上限：从最久没用的关起，正在做事的跳过（做完会按空闲计时自己关）。
         while projects.len() > MAX_PROJECTS {
