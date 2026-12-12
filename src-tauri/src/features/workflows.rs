@@ -579,12 +579,15 @@ fn apply_patch(mut raw: Map<String, Value>, patch: &Map<String, Value>) -> Map<S
         .unwrap_or_default();
     let mut semantic_changed = false;
     if let Some(model) = patch.get("semanticModel") {
+        // 参考版 workflow-settings.ts:trim() || null —— 空串 / 全空白也归 null，
+        // 否则插件读到的是非 null 的空 model id。
+        let trimmed = model.as_str().unwrap_or_default().trim();
         semantic.insert(
             "model".into(),
-            if model.is_null() {
+            if model.is_null() || trimmed.is_empty() {
                 Value::Null
             } else {
-                json!(model.as_str().unwrap_or_default().trim())
+                json!(trimmed)
             },
         );
         semantic_changed = true;
@@ -1699,6 +1702,14 @@ mod run_tests {
         let project = normalize_file(Some(&json!({"semanticTrigger": {"model": 3}})));
         let merged = merge(global, project);
         assert_eq!(merged["semanticModel"], "m");
+    }
+
+    #[test]
+    fn empty_semantic_model_patch_writes_null() {
+        let raw = serde_json::from_value(json!({})).unwrap();
+        let patch = json!({ "semanticModel": "  " });
+        let merged = apply_patch(raw, patch.as_object().unwrap());
+        assert!(merged["semanticTrigger"]["model"].is_null());
     }
 
     #[test]

@@ -330,7 +330,13 @@ export function moveFolder(
 export function pinnedItem(item: SidebarItem, selectedTaskId: TaskId | null): boolean {
   return (
     item.kind === "task" &&
-    (item.task.id === selectedTaskId || item.task.status === "running" || item.task.status === "needs_you")
+    (item.task.id === selectedTaskId ||
+      item.task.status === "running" ||
+      item.task.status === "needs_you" ||
+      // 和 dotKind / 关闭守卫同一套：后台工作流在跑时，收起的分叉里也得留着这一行。
+      (item.task.status !== "stopped" &&
+        item.task.status !== "error" &&
+        hasRunningWorkflow(item.task.workflows)))
   );
 }
 
