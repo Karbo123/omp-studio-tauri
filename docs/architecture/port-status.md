@@ -138,6 +138,7 @@
 ## 测试和成本
 - 0.13.7 本地打包：`npm run tauri:build` 产出便携 exe（36.4 MB）与 NSIS（14.83 MiB）；更新签名需 CI 的 `TAURI_SIGNING_PRIVATE_KEY`，本机未设置，`.sig` 由 GitHub Actions 生成。
 - 2026-12-12 0.13.7 release + CDP（隔离 `STUDIO_USER_DATA`、独立 CDP 端口）：`getDefaultModel` / `listModels(false)` 走输入指纹命中，`startup-cache.json` 落 `catalogStamps`、36 个模型、默认 DeepSeek V4.1 Flash / thinking max，未再额外起 `omp models`；创建 chats 任务发一条短 prompt，`lastTurn completed`、TSP `seq 14`，随即经 omp `/delete` 删除任务；强杀实例后无子进程残留。
+- 2026-12-12 历史菜单（真实 WebView2 DOM 点击，同一 release）：任务归档后切到「归档」标签，点会话行的 ⋯，实际触发 `resumeSession`（复用归档记录的任务 id，未产生第二条）并弹出 15 项完整菜单（重命名 / 置顶 / 重开会话 / 会话信息 / 会话树 / 会话图 / 请求记录 / 分享链接 / 打开工作目录 / 显示会话文件 / 复制会话 ID / 复制会话文件路径 / 导出 HTML / 归档 / 删除）；再次点击仍是 1 条任务。未模拟恢复失败的 toast / 重试（不给真实会话制造损坏）。
 - `cargo test --lib`：**438 个测试**；`cargo check --tests`、`npm run typecheck`、`npm run build` 通过；`npm test`：**6 个文件 121 个用例**（agent-model / agents-history / tsp-agent-hub / tsp-agent-timeline / path-links / sidebar-model）。
 - 语义审计（2026-12-12）：document/parser、composer/facts、commands、feed/session 与 IPC 校验对表已完成一轮；已修畸形 op 报错、18.13 `/context` 激活 id、Goal 模式、成本 / 额度解析、队列提交守卫、退出尾帧排空、最小化恢复批次与一批 IPC 形状校验。剩余 P1（用量汇总、toast 出现身份、EditorClaim 释放、resolve_model）记在 `parity-checklist.md`「语义审计」。
 - 真实 omp 冒烟（DeepSeek V4.1 Flash，短文本，隔离 `STUDIO_USER_DATA`，omp 19.4.8 用户安装）：上一轮已验证普通问答 / `followUp`（`/queue`）/ 图片发送 / stop 取回排队并恢复 / 提示词增强 `promptEnhanceStream` / `/tree` 回溯 / 浏览器面板导航与隐藏重建 / 任务经 omp `/delete` 删除并移除会话文件；本轮验证 before-user / after-answer 裁剪分叉（新文件只含 `root → 分叉点` 父链、标题槽 255B、分叉头字段、原文件前缀不变）、`--resume` 后继续对话、原会话就地回溯。
