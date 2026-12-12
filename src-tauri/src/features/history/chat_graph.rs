@@ -435,28 +435,57 @@ pub fn build_project_chat_graph(
 
     let mut skipped_sessions = 0usize;
     let mut built: Vec<BuiltSession> = Vec::new();
-    for session in sessions {
-        if path_key(&session.cwd) != wanted {
-            continue;
-        }
-        let file_key = path_key(&session.file);
-        // 已归档任务不画；任务回溯时离开的旧文件也不画。
-        if link_by_file
-            .get(&file_key)
-            .is_some_and(|link| link.archived)
-        {
-            continue;
-        }
-        if left.contains(&file_key) && !link_by_file.contains_key(&file_key) {
-            continue;
-        }
-        let task_id = link_by_file.get(&file_key).map(|link| link.id.clone());
-        let override_value = leaf_overrides.get(&file_key);
-        match built_session(session, task_id, override_value) {
+    // 参考版 project-chat-graph.ts 用 readConcurrency = 8 并行读会话文件；分块保持输入顺序。
+    struct Candidate<'a> {
+        session: &'a IndexedSession,
+        task_id: Option<String>,
+        leaf: Option<&'a LeafOverride>,
+    }
+    let candidates: Vec<Candidate> = sessions
+        .iter()
+        .filter(|session| path_key(&session.cwd) == wanted)
+        .filter(|session| {
+            let file_key = path_key(&session.file);
+            // 已归档任务不画；任务回溯时离开的旧文件也不画。
+            !link_by_file
+                .get(&file_key)
+                .is_some_and(|link| link.archived)
+                && !(left.contains(&file_key) && !link_by_file.contains_key(&file_key))
+        })
+        .map(|session| Candidate {
+            session,
+            task_id: link_by_file
+                .get(&path_key(&session.file))
+                .map(|link| link.id.clone()),
+            leaf: leaf_overrides.get(&path_key(&session.file)),
+        })
+        .collect();
+    let chunk = candidates.len().div_ceil(8).max(1);
+    let results = std::thread::scope(|scope| {
+        let handles: Vec<_> = candidates
+            .chunks(chunk)
+            .map(|part| {
+                scope.spawn(move || {
+                    part.iter()
+                        .map(|candidate| {
+                            built_session(candidate.session, candidate.task_id.clone(), candidate.leaf)
+                                .map_err(|error| (candidate.session.file.clone(), error))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("chat graph reader"))
+            .collect::<Vec<_>>()
+    });
+    for result in results {
+        match result {
             Ok(Some(session)) => built.push(session),
             Ok(None) => {}
-            Err(error) => {
-                log::warn!("skipping unreadable session file {}: {error}", session.file);
+            Err((file, error)) => {
+                log::warn!("skipping unreadable session file {file}: {error}");
                 skipped_sessions += 1;
             }
         }
