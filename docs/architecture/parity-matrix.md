@@ -306,7 +306,7 @@ Tauri：`src-tauri/src/**`。本表按 `find`/`rg` 的实际文件清单生成�
 | `active.ts` | `features/terminal.rs` | ported | |
 | `backlog.ts` | `features/terminal/backlog.rs` | ported | |
 | `input.ts` | `features/terminal/input.rs` | ported | |
-| `output-batcher.ts` | `features/terminal/batcher.rs` | ported | 首批回显时序仍按上游核对（P1） |
+| `output-batcher.ts` | `features/terminal/batcher.rs` | ported | 首批立即发；连续输出 16ms 限速；达到上限立刻发 |
 | `runtime.ts` | `features/terminal.rs` | ported | |
 | `shell.ts` | `features/terminal/shell.rs` | ported | pwsh / ComSpec / Git Bash / WSL |
 | `terminal-manager.ts` | `features/terminal.rs` | ported | rekey / close 并发屏障（P1 核对） |

@@ -16,7 +16,7 @@
 | 会话列表、恢复、归档、会话树、压缩前历史、聊天图、用量、删除 / 标签 | `src-tauri/src/features/history*`、`tsp/commands.rs` | 单测 + 真实 `~/.omp/agent/sessions` 只读冒烟；真实 `/delete` 删掉会话文件；2026-12-12 审计后补：读失败不缓存、pins 有损解码、停在标签自动 start、输入历史校验、索引锁 / 正则优化 |
 | `/tree` 回溯、`forkTask` / `forkSession` / `branchTask`、leafOverride | `src-tauri/src/tsp/commands.rs`、`tasks/{runner,pool}.rs`、`history/session_tree.rs` | 分叉点单测；真实 omp 回溯到首条消息后继续对话 |
 | 工作流面板：可用性、Web 控制台、触发设置、运行视图 | `src-tauri/src/features/workflows.rs` | 单测（lexical project key、run 去重 / 排序、设置合并、id 形态 parentSession、终态 5 分钟退避）；2026-12-12 审计后补：构造时立即首查、start / exit 保留快照、终止状态不计忙、minActionSignals / 非字符串 model / UTF-16 长度、Unix `kill(0)` 判活 |
-| 终端（pwsh / powershell / ComSpec / Git Bash / WSL / POSIX） | `src-tauri/src/features/terminal*` | 22 个纯逻辑单测；真实 pwsh 冒烟（echo 回显）；PATH 前置自管 omp；与参考版逐项核对：`closed` / `shutting_down` 时拒新开、并发 open 持锁共用一次 spawn、rekey / 退订不动进程、`close_task_terminal` 已接 pool 的归档 / 删除 / dispose |
+| 终端（pwsh / powershell / ComSpec / Git Bash / WSL / POSIX） | `src-tauri/src/features/terminal*` | 24 个纯逻辑单测；真实 pwsh 冒烟（echo 回显）；PATH 前置自管 omp；与参考版逐项核对：`closed` / `shutting_down` 时拒新开、并发 open 持锁共用一次 spawn、rekey / 退订不动进程、`close_task_terminal` 已接 pool 的归档 / 删除 / dispose；空闲后的第一批输出立即发，连续输出按 16ms 限速，达到 64K 码元上限立刻发 |
 | omp 设置、模型角色、自定义模型、MCP、Skills、SSH、插件 | `src-tauri/src/features/omp_config*` | 69 个单测；真实 omp 配置 / agent.db 探针；2026-12-12 审计后补：模型目录 / 默认模型输入指纹、watched key 防抖刷新并 emit、自定义模型重载、`.env` 写队列、insights 降级、`hasValue` 对齐 |
 | 启动默认值门（startup defaults gate） | `src-tauri/src/features/omp_config.rs` | 单测；TSP 起进程前最多等 15s |
 | 启动快照缓存（模型 / 默认模型 / 项目默认值 / 订阅 / 审批 / omp 版本 / 斜杠命令） | `src-tauri/src/startup_cache.rs` | 单测（持久化、斜杠 LRU、版本指纹、版本不符忽略、模型指纹与 generation）；模型 / 默认模型命中指纹时不起服务或 `omp models` |
@@ -113,7 +113,7 @@
 
 ## 本轮实测
 
-- `cargo check`、`cargo test --lib`（491）、`npm run typecheck`、`npm test`（8 文件 128 例）、`npm run build` 全通过。
+- `cargo check`、`cargo test --lib`（493）、`npm run typecheck`、`npm test`（8 文件 128 例）、`npm run build` 全通过。
 - 更新日志：新增单测验证当前 Cargo 版本在中文 / 英文 `CHANGELOG` 里都有非空 release notes，且当前版本摘要能数到条目。
 - HDiffPatch zstd：新增 zstd 0.14 解码和手写 HDIFFSF20+zstd 补丁测试；长窗口 `windowLogMax=31`。
 - 隔离冒烟（release exe，`STUDIO_USER_DATA` + `PI_CODING_AGENT_DIR` 指到 `%TEMP%`，WebView2 profile 跟着 userData）：
@@ -143,7 +143,7 @@
 - 2026-12-12 0.13.7 release + CDP（隔离 `STUDIO_USER_DATA`、独立 CDP 端口）：`getDefaultModel` / `listModels(false)` 走输入指纹命中，`startup-cache.json` 落 `catalogStamps`、36 个模型、默认 DeepSeek V4.1 Flash / thinking max，未再额外起 `omp models`；创建 chats 任务发一条短 prompt，`lastTurn completed`、TSP `seq 14`，随即经 omp `/delete` 删除任务；强杀实例后无子进程残留。
 - 2026-12-12 历史菜单（真实 WebView2 DOM 点击，同一 release）：任务归档后切到「归档」标签，点会话行的 ⋯，实际触发 `resumeSession`（复用归档记录的任务 id，未产生第二条）并弹出 15 项完整菜单（重命名 / 置顶 / 重开会话 / 会话信息 / 会话树 / 会话图 / 请求记录 / 分享链接 / 打开工作目录 / 显示会话文件 / 复制会话 ID / 复制会话文件路径 / 导出 HTML / 归档 / 删除）；再次点击仍是 1 条任务。未模拟恢复失败的 toast / 重试（不给真实会话制造损坏）。
 - 2026-12-12 托盘退出（便携 0.13.7，隔离 `STUDIO_USER_DATA`）：用户在真实交互桌面点托盘菜单「退出」，应用与全部子进程退出，`window-state.json` 在退出时写入（bounds / sidebarWidth）。此前自动点击失败是 UIAutomation 对 muda 弹出菜单读不到项，不是菜单本身不可点；更新检查在网络不可达时失败并保持应用可用（日志记录 failed to check）。
-- `cargo test --lib`：**491 个测试**；`cargo check --tests`、`npm run typecheck`、`npm run build` 通过；`npm test`：**8 个文件 128 个用例**（agent-model / agents-history / context-entries / context-groups / path-links / sidebar-model / tsp-agent-hub / tsp-agent-timeline）。
+- `cargo test --lib`：**493 个测试**；`cargo check --tests`、`npm run typecheck`、`npm run build` 通过；`npm test`：**8 个文件 128 个用例**（agent-model / agents-history / context-entries / context-groups / path-links / sidebar-model / tsp-agent-hub / tsp-agent-timeline）。
 - 2026-12-12 写回 / 按行 git / 提示词校验：`models.yml` 只替换变化的 provider 块（保留其余注释 / 空行 / 顺序 / CRLF，语义不一致回退整体序列化）；新增真实临时仓库的 hunk / 选中行 stage-unstage-discard 测试；`sendPrompt` 按参考 `parsePromptInput` 校验 `whenBusy` / 图片 / 文件 id；`openExternal` 补 8192 字符上限和 http(s) 规范化；drafts / omp-config / terminal / TaskCommand / goal 的长度上限统一按 UTF-16 码元。
 - 2026-12-12 第六轮：服务连接按应答 id 并发分发（内置命令帧收集仍串行）、`manager.json` 非 NotFound 读错上抛、`model_perf` 改用 rusqlite 只读连接、`/login` 等 ready 目标、缺失状态构建信息后台取、`close_under` 先 canonicalize；真实 omp 服务冒烟内置命令与默认模型并发返回；`cargo test --lib` 466。
 - 2026-12-12 浏览器 CDP：每条客户端命令单独线程处理；真实 WebView2 冒烟 4s 命令期间 200ms 后的 `2+2` 在 377ms 返回；`cargo test --lib` 466。
