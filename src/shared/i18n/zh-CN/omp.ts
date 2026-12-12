@@ -3,7 +3,8 @@ import type { MessageEntry } from "../index.ts";
 export const omp = {
   finding: "正在查找 omp…",
   "source.other": "由 {name} 管理",
-  "source.studio": "由 omp-studio 管理",
+  "source.studio": "由 omp-studio 单独管理",
+  "source.studio.note": "这是 omp-studio 自己目录里的独立副本，不是你系统里已安装的 omp。",
   "source.user": "你自己安装的",
   downloading: "正在下载 omp {version}…",
   "downloading.latest": "正在查找最新版本…",
@@ -12,22 +13,26 @@ export const omp = {
   verifyFailed: "文件校验失败，已丢弃。",
   "takeover.title": "检测到脚本形式的 omp",
   "takeover.body":
-    "omp-studio 启动不了脚本形式（如 npm 安装）的 omp。要使用 omp-studio，可以安装一份官方 omp 并放到用户 PATH 最前面；原来的脚本文件保留。",
+    "omp-studio 启动不了脚本形式（如 npm 安装）的 omp。要使用 omp-studio，可以在 omp-studio 自己的目录里另装一份官方 omp，放到用户 PATH 最前面；原来的脚本文件保留。",
   "takeover.exeTitle": "检测到你自己安装的 omp",
-  "takeover.exeBody": "omp-studio 可以另装一份官方 omp，放到用户 PATH 最前面，你原来的那份不动。",
+  "takeover.exeBody":
+    "omp-studio 可以在自己的目录里另装一份官方 omp 供自己使用，不替换你已安装的 omp。这份副本会排到用户 PATH 最前面，新开的终端可能优先用它。",
   "takeover.otherTitle": "检测到由 {name} 管理的 omp",
-  "takeover.otherBody": "omp-studio 可以另装一份官方 omp，放到用户 PATH 最前面；{name} 的那份保留，只是不再排第一。",
+  "takeover.otherBody":
+    "omp-studio 可以在自己的目录里另装一份官方 omp 供自己使用，不替换 {name} 管理的 omp。这份副本会排到用户 PATH 最前面，新开的终端可能优先用它。",
   "takeover.bodyStudioOnly":
-    "omp-studio 启动不了脚本形式（如 npm 安装）的 omp。要使用 omp-studio，可以安装一份官方 omp 自己用；终端里用的 omp 不变。",
-  "takeover.exeBodyStudioOnly": "omp-studio 可以另装一份官方 omp 自己用；你原来的那份、终端里用的 omp 都不变。",
-  "takeover.otherBodyStudioOnly": "omp-studio 可以另装一份官方 omp 自己用；{name} 的那份、终端里用的 omp 都不变。",
+    "omp-studio 启动不了脚本形式（如 npm 安装）的 omp。要使用 omp-studio，可以在 omp-studio 自己的目录里另装一份官方 omp 供自己使用，不替换你现有的 omp；终端里用的 omp 也不变。",
+  "takeover.exeBodyStudioOnly":
+    "omp-studio 可以在自己的目录里另装一份官方 omp 供自己使用，不替换你已安装的 omp；终端里用的那份也不变。",
+  "takeover.otherBodyStudioOnly":
+    "omp-studio 可以在自己的目录里另装一份官方 omp 供自己使用，不替换 {name} 管理的 omp；终端里用的那份也不变。",
   "takeover.keepOther": "继续用 {name} 的",
   "takeover.where": "位置：{path}",
   "takeover.whereVersion": "位置：{path} · {version}",
-  "takeover.yes": "由 omp-studio 管理",
-  "takeover.install": "安装官方 omp",
-  "takeover.confirmTitle": "改由 omp-studio 管理 omp？",
-  "takeover.switch": "改由 omp-studio 管理",
+  "takeover.yes": "安装独立副本",
+  "takeover.install": "安装独立副本",
+  "takeover.confirmTitle": "安装一份由 omp-studio 单独管理的 omp？",
+  "takeover.switch": "安装独立副本…",
   "takeover.no": "取消",
   "takeover.keep": "继续用我的",
   "takeover.declined": "这种安装方式暂时用不了。",

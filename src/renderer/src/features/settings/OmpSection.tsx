@@ -3,7 +3,7 @@
 //   自管：检查更新（omp-studio 自己请求构建服务）、加入用户 PATH；
 //   用户自装（拒绝了接管）：升级 = 对它执行 omp update；
 //   别人管理（如 Tern）：提示去管理者那里更新；
-//   后两种都能改由 omp-studio 管理（确认后后台下载，和首次同意接管一样放到用户 PATH 最前）。
+//   后两种都能另装一份由 omp-studio 单独管理的副本（确认后后台下载，和首次同意接管一样放到用户 PATH 最前），不替换现有的 omp。
 import { describeError, explainError } from "../../ui/errors.ts";
 import { useState, type ReactNode } from "react";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
@@ -102,7 +102,7 @@ export function OmpSection({ studio }: { studio: ReactNode }) {
           testId="omp-info"
           info={
             source.kind === "studio_managed"
-              ? undefined
+              ? t("omp.source.studio.note")
               : source.kind === "managed_by_other"
                 ? `${t("omp.updateByManager", { name: source.managerName })} ${t("omp.autoUpdate.noteOther")}`
                 : t("omp.autoUpdate.noteOther")
@@ -147,6 +147,7 @@ export function OmpSection({ studio }: { studio: ReactNode }) {
               )}
               {source.kind !== "studio_managed" && (
                 <Button
+                  variant="quiet"
                   size="sm"
                   loading={busy === "takeover"}
                   disabled={busy !== null}
