@@ -67,6 +67,9 @@ pub fn run(spec: CommandSpec<'_>) -> Result<CommandOutput, String> {
     let mut child = command
         .spawn()
         .map_err(|error| format!("failed to start {}: {error}", spec.program))?;
+    // 一次性命令（omp config、更新检查、版本探测等）也放进 Job：studio 崩溃时系统回收子进程。
+    #[cfg(windows)]
+    let _job = crate::tsp::session::assign_to_own_job(child.id());
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let stdout_reader = stdout.map(|mut stream| {

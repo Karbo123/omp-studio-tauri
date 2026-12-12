@@ -150,6 +150,9 @@ fn run_with(options: RunOptions<'_>, keep_tail: Option<usize>) -> Result<Output,
             RunError::Failed(format!("failed to start {}: {error}", options.program))
         }
     })?;
+    // 主进程被强杀时由系统回收 git 子进程（正常退出时 handle 随函数结束关闭，进程已退出，无影响）。
+    #[cfg(windows)]
+    let _job = crate::tsp::session::assign_to_own_job(child.id());
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();

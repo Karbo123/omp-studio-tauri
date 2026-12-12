@@ -272,6 +272,12 @@ pub fn install(app: &AppHandle, state: &AppState) -> Result<(), String> {
             pool.shutdown();
         }
         state.service.close();
+        // 和 begin_shutdown 同一组：登录 / 终端登录 / 续权 / 提示词增强的 omp 子进程不能留在安装器后面。
+        crate::features::omp_manager::cancel(&state);
+        crate::mcp_reauth::cancel(&state);
+        crate::login::cancel(&state);
+        crate::features::prompt_enhance::cancel_all(&state);
+        crate::terminal_login::cancel_terminal_login(&state);
         if let Err(error) = update.install(bytes) {
             // 安装没启动：把 running/stopped 的任务重建回来，否则 disposed 的 runner 让界面看着有任务却起不了进程。
             if let Some(pool) = state.pool.get() {

@@ -107,6 +107,7 @@
 | login | `answerLoginInput` 按字节限长；logout 接受负 credentialId | UTF-16 限长；credentialId 必须非负 |
 | mcp | 替换登录时旧调用无条件清槽；启动不等就绪；保存不串行 | `Arc::ptr_eq` 清槽；`wait_omp_ready`；保存加锁 |
 | workflows | 空 `semanticModel` 写进 settings 是 `""`（插件按 `??` 会当非空 model id）；侧栏收起分叉的 `pinnedItem` 不认后台工作流 | 空串 / 纯空白写 `null`；`pinnedItem` 与 `dotKind` / 关闭守卫同门（`status ∉ {stopped,error}` + `hasRunningWorkflow`） |
+| 退出 | git 子进程 / 一次性命令没有 Job Object（崩溃残留）；更新安装只停任务池和服务 | git 与 `process::run` 的子进程各进 `KILL_ON_JOB_CLOSE` Job；安装前取消登录 / 续权 / 提示词增强 / 终端登录进程 |
 | cache | 模型目录 / 默认模型只写不读，冷启动仍起服务 + `omp models`；`approvalMode` 存成 `{mode,source}` 且记项目值 | 补 `catalogStamp`（studio/omp 版本 + provider key 摘要 + config/models/.env mtime）、`freshModels`/`freshDefaultModel` 与 generation 防晚到覆盖；`getDefaultModel` / `listModels(false)` 命中不起进程；审批只存全局 mode 字符串 |
 | config | 任意配置写入都关服务 / 清缓存，模型键却不主动刷新；自定义模型写入不重载 | 只对 watchedKeys 作废，700ms 防抖现读并 `emit defaultModel`；自定义 provider 写入关服务并重载 |
 | config | 凭证 redacted 时 `hasValue` 判错；`getModelInsights` 读失败整个请求失败 | `hasValue = "value" in json && !redacted`；compaction / perf 分别降级 |
