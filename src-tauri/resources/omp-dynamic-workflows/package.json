@@ -1,0 +1,28 @@
+{
+  "name": "omp-dynamic-workflows",
+  "version": "0.1.0",
+  "description": "OMP-native dynamic workflow orchestration bundled with omp-studio.",
+  "type": "module",
+  "main": "./index.js",
+  "module": "./index.js",
+  "private": true,
+  "omp": {
+    "extensions": [
+      "extensions/workflow.js"
+    ],
+    "skills": [
+      "skills/workflow-authoring",
+      "skills/workflow-patterns"
+    ]
+  },
+  "dependencies": {
+    "acorn": "^8.16.0",
+    "pi-tui-legacy": "npm:@earendil-works/pi-tui@1.8.0"
+  },
+  "peerDependencies": {
+    "@oh-my-pi/pi-ai": ">=17.2.4",
+    "@oh-my-pi/pi-coding-agent": ">=17.2.4",
+    "@oh-my-pi/pi-tui": ">=17.2.4",
+    "@oh-my-pi/pi-utils": ">=17.2.4"
+  }
+}

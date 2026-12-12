@@ -89,6 +89,9 @@ pub struct StudioSettings {
     pub tool_heads_only: bool,
     pub group_tool_calls: bool,
     pub show_pre_compaction_history: bool,
+    /// 内嵌的 omp-dynamic-workflows 插件：打开后自动安装/启用，关闭后隐藏入口并停用插件。
+    /// 首次启动默认关闭，用户明确打开才写 ~/.omp/plugins。
+    pub dynamic_workflow_enabled: bool,
     pub terminal_shell: Option<String>,
     pub proxy: Option<String>,
     pub font_size: i32,
@@ -114,6 +117,7 @@ impl Default for StudioSettings {
             tool_heads_only: false,
             group_tool_calls: true,
             show_pre_compaction_history: true,
+            dynamic_workflow_enabled: false,
             terminal_shell: None,
             proxy: None,
             font_size: DEFAULT_FONT_SIZE,
@@ -445,6 +449,10 @@ pub fn sanitize(raw: &Value) -> StudioSettings {
             record.get("showPreCompactionHistory"),
             defaults.show_pre_compaction_history,
         ),
+        dynamic_workflow_enabled: field_bool(
+            record.get("dynamicWorkflowEnabled"),
+            defaults.dynamic_workflow_enabled,
+        ),
         terminal_shell: field_terminal_shell(record.get("terminalShell")),
         proxy: field_proxy(record.get("proxy")),
         font_size: field_font_size(record.get("fontSize")),
@@ -466,6 +474,7 @@ mod tests {
         assert_eq!(settings.font_size, DEFAULT_FONT_SIZE);
         assert_eq!(settings.theme, "system");
         assert!(settings.copy_on_select);
+        assert!(!settings.dynamic_workflow_enabled);
         assert_eq!(settings.prompt_enhance.style, "polish");
     }
 
@@ -482,6 +491,7 @@ mod tests {
         assert_eq!(settings.font_size, DEFAULT_FONT_SIZE);
         assert_eq!(settings.terminal_shell, None);
         assert_eq!(settings.proxy, None);
+        assert_eq!(settings.dynamic_workflow_enabled, false);
         assert_eq!(settings.prompt_enhance.style, "polish");
         assert_eq!(
             settings.prompt_enhance.custom_instruction.chars().count(),

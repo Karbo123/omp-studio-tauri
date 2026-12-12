@@ -278,6 +278,9 @@ pub fn dispatch(
         "setCopyOnSelect" => app::set_copy_on_select(app, state, &at(args, 0)),
         "setToolHeadsOnly" => app::set_tool_heads_only(app, state, &at(args, 0)),
         "setGroupToolCalls" => app::set_group_tool_calls(app, state, &at(args, 0)),
+        "setDynamicWorkflowEnabled" => {
+            app::set_dynamic_workflow_enabled(app, state, &at(args, 0))
+        }
         "setPetEnabled" => app::set_pet_enabled(app, state, &at(args, 0)),
         "setPetTalk" => app::set_pet_talk(app, state, &at(args, 0)),
         "setYoloConfirmed" => app::set_yolo_confirmed(app, state),

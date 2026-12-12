@@ -88,6 +88,10 @@ export const settings = {
   "copyOnSelect.desc": "输入框和终端除外",
   toolHeadsOnly: "工具调用只显示标题",
   groupToolCalls: "连续的工具调用合成一组",
+  dynamicWorkflow: "Dynamic Workflow",
+  "dynamicWorkflow.enabled": "启用 Dynamic Workflow",
+  "dynamicWorkflow.desc":
+    "开启后自动安装并启用内置的 omp-dynamic-workflows 插件；关闭后右上角的 workflow 入口不再显示。",
   pet: "桌面宠物",
   "pet.enabled": "显示宠物",
   "pet.talk": "说话",

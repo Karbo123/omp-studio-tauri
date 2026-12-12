@@ -4,6 +4,7 @@ pub mod browser_cdp;
 pub mod builtin;
 pub mod client_accounts;
 pub mod diagnostics;
+pub mod dynamic_workflow;
 pub mod export;
 pub mod files;
 pub mod git;
