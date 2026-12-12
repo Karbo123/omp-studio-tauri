@@ -1298,4 +1298,30 @@ mod tests {
         assert!(collect_tree_pids(&rows, 100, 100).is_empty());
         assert!(parse_ps_table("bad\n\n  1 2\n").is_empty());
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_the_job_kills_the_child() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        // 30 秒的 ping 保证断言期间子进程还活着；Job 句柄关闭后由系统立刻杀掉。
+        let mut child = Command::new("cmd")
+            .args(["/d", "/s", "/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .expect("spawn ping");
+        let job = assign_to_own_job(child.id()).expect("assign job");
+        drop(job);
+        for _ in 0..100 {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(error) => panic!("waiting for the child failed: {error}"),
+            }
+        }
+        let _ = child.kill();
+        panic!("closing the job did not kill the child");
+    }
 }

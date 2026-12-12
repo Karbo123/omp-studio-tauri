@@ -332,8 +332,20 @@ impl Drop for ServiceClient {
     }
 }
 
+#[cfg(windows)]
+type Job = crate::tsp::session::JobHandle;
+#[cfg(not(windows))]
+type Job = ();
+
+fn assign_job(pid: u32) -> Option<Job> {
+    crate::tsp::session::assign_to_own_job(pid)
+}
+
 struct ServiceConnection {
     child: Child,
+    /// studio 被强杀时由系统回收服务进程（正常退出时 Drop 已 taskkill，句柄关闭无影响）。
+    #[allow(dead_code)] // 只为持有句柄，Drop 关闭 Job。
+    job: Option<Job>,
     stdin: Arc<Mutex<ChildStdin>>,
     lines: Receiver<Result<Value, String>>,
     stderr: Arc<Mutex<String>>,
@@ -405,6 +417,7 @@ impl ServiceConnection {
         let mut child = command
             .spawn()
             .map_err(|error| (error.to_string(), String::new()))?;
+        let job = assign_job(child.id());
         let stdin = child
             .stdin
             .take()
@@ -492,6 +505,7 @@ impl ServiceConnection {
         }
         let mut connection = Self {
             child,
+            job,
             stdin,
             lines,
             stderr,

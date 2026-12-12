@@ -126,8 +126,8 @@
 - 聊天图逐会话串行读文件（参考版 8 路并发）；删除会话额外 `remove_dir_all(<id> 目录)` 与参考版不同，尚未用真实 omp `/delete` 核对产物目录归属；`getSessionTree` / `getPreCompactionHistory` 允许归档任务（参考版只对已打开任务，属有意的超集）。
 - git 没有参考版的 spawn gate（macOS/Linux 从 Finder / Dock 启动时 PATH 缺 `/opt/homebrew/bin` 等，整个 git 面板报 `git_missing`）——macOS/Linux 接线时补。
 - git untracked 统计串行（参考版 32 并发）；`mergeWorktree` 先列冲突再 abort 的顺序与参考版一致，两边的“diff 失败会跳过 abort”风险尚未修（有意保持对齐，待决定）。`check_repo_path` 的 root 参数未用、`find_repo` 不做路径 normalize，均无用户可见影响。
-- omp 构建服务只走显式代理设置，没有系统代理 / PAC 与 `proxyReady` 门（参考版走 Chromium 网络栈）；service / project rpc-ui / login 的 omp 子进程没有进 Job Object（崩溃可能残留）；`read_manager` 把非 NotFound 读错当“不是 manager”；`retryOmpSetup` / `installOmp` / `answerTakeover` 的 promise 时序与参考版不同；`set_missing` 持 `OPERATION` 锁做 30s 元数据请求。打包版仍认 `STUDIO_OMP_HOME` / `STUDIO_USER_DATA`（为隔离冒烟保留的有意超集）。
-- 启动缓存的模型 / 默认模型已按输入指纹命中；仍未接的是“warmup 不等服务”的其它路径无关项。
+- omp 构建服务只走显式代理设置，没有系统代理 / PAC 与 `proxyReady` 门（参考版走 Chromium 网络栈）；login / pet / omp_manager / 提示词增强的 omp 子进程没有进 Job Object（崩溃可能残留；service / project rpc-ui / git / 一次性命令已进）；`read_manager` 把非 NotFound 读错当“不是 manager”；`retryOmpSetup` / `installOmp` / `answerTakeover` 的 promise 时序与参考版不同；`set_missing` 持 `OPERATION` 锁做 30s 元数据请求。打包版仍认 `STUDIO_OMP_HOME` / `STUDIO_USER_DATA`（为隔离冒烟保留的有意超集）。
+- 托盘原生点击：2026-12-12 隔离实例能启动（进程、pet 窗口、服务 omp 子进程都在），但桌面截图全黑、UIAutomation 坐标在屏幕外（非交互桌面），点击验收未完成；强制结束该实例后观察到服务 `omp.exe` 残留，据此把服务连接放进 `KILL_ON_JOB_CLOSE` Job 并补了单测。
 - 服务：同一连接的请求仍靠 `use_connection` 持锁串行（长 `prompt` 阻塞其他请求）；`close_service` 延迟到在途请求结束；项目空闲回收与 `use_connection` 有竞态；服务目录 key 未 canonicalize。
 - omp-config 仍留：schema 探针不是 `env_clear` 的最小环境、两次 omp 调用串行；`config list` 没有 in-flight 去重；`models.yml` 写入丢注释 / 原始格式；skills 复制跳过符号链接、skills / plugins 列表串行；`model_perf` 仍是手写 SQLite reader；`getOmpConfig` 不写审批缓存；`mcp.json` 非 NotFound 读错被当 `not-found`。
 - 登录 / 终端登录：独立 login 进程让 `startLogin` 慢 1–2s，成功后同步起一个新服务；URL 未规范化、`input_closed` 未按 pending 过滤；终端登录在 `TspSession::start` 期间取消会留下未登记的 omp，替代登录时 seq base 有竞态，composer 门未考虑面板 / 提问；MCP reauth reader 未协商 v2。
