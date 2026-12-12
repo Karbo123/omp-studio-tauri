@@ -779,20 +779,27 @@ fn set_missing(app: &AppHandle, state: &AppState) {
         state,
         json!({ "state": "missing", "version": null, "sizeBytes": null, "source": base_host() }),
     );
-    if let Ok(build) = fetch_build(None, state.settings.proxy().as_deref()) {
-        if status(state).get("state").and_then(Value::as_str) == Some("missing") {
-            set_status(
-                app,
-                state,
-                json!({
-                    "state": "missing",
-                    "version": build.version,
-                    "sizeBytes": build.size,
-                    "source": base_host(),
-                }),
-            );
+    // 构建信息的网络请求不占着 OPERATION 锁 / 发现流程：放到后台，回来时状态还是 missing 才补版本和大小。
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let Some(state) = handle.try_state::<AppState>() else {
+            return;
+        };
+        if let Ok(build) = fetch_build(None, state.settings.proxy().as_deref()) {
+            if status(&state).get("state").and_then(Value::as_str) == Some("missing") {
+                set_status(
+                    &handle,
+                    &state,
+                    json!({
+                        "state": "missing",
+                        "version": build.version,
+                        "sizeBytes": build.size,
+                        "source": base_host(),
+                    }),
+                );
+            }
         }
-    }
+    });
 }
 
 fn set_error(app: &AppHandle, state: &AppState, stage: &str, message: &str) {
