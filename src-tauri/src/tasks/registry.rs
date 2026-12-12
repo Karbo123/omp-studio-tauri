@@ -3,10 +3,28 @@
 use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{json, Map, Number, Value};
 
 use crate::settings::write_json_atomic;
+
+/// JavaScript 的毫秒时间戳没有整数类型：tasks.json 里的 `updatedAt` 可能是
+/// `1796975885294.2617` 这样的浮点数。Electron 的 JSON.parse 接受它，Rust 的
+/// `i64` 反序列化会拒绝；这里接受整数或有限浮点，按最近的毫秒归一化。
+fn deserialize_timestamp<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let number = Number::deserialize(deserializer)?;
+    number
+        .as_i64()
+        .or_else(|| {
+            let value = number.as_f64()?.round();
+            (value.is_finite() && value >= i64::MIN as f64 && value <= i64::MAX as f64)
+                .then_some(value as i64)
+        })
+        .ok_or_else(|| serde::de::Error::custom("expected milliseconds as a number"))
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,7 +52,9 @@ pub struct TaskRecord {
     pub project_id: String,
     pub session_file: Option<String>,
     pub title: String,
+    #[serde(deserialize_with = "deserialize_timestamp")]
     pub created_at: i64,
+    #[serde(deserialize_with = "deserialize_timestamp")]
     pub updated_at: i64,
     pub archived: bool,
     pub model: Option<ModelKey>,

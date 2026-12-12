@@ -99,7 +99,7 @@
 
 参考 worktree 固定在 `d735985f`，Tauri 基线 `e9723ff`。本轮按计划从 P0 数据完整性开始，逐项对照参考源码修偏差（不是逐行等价的证明）：
 
-- **任务表严格加载**（`tasks/registry.rs`）：坏 JSON / 版本不支持 / 缺数组 / 单条记录解不出都返回错误，不再当空表；启动时弹原生对话框，任务表进入只读（写盘返回同一条错），原文件不被覆盖；老记录补 `worktree*` 默认值、丢掉 `engine`/`keepAlive`；`pathKey` 改成词法解析 + Windows Unicode 小写（不再 canonicalize，已删除的会话文件也能对上记录）。
+- **任务表严格加载**（`tasks/registry.rs`）：坏 JSON / 版本不支持 / 缺数组 / 单条记录解不出都返回错误，不再当空表；启动时弹原生对话框，任务表进入只读（写盘返回同一条错），原文件不被覆盖；老记录补 `worktree*` 默认值、丢掉 `engine`/`keepAlive`；`pathKey` 改成词法解析 + Windows Unicode 小写（不再 canonicalize，已删除的会话文件也能对上记录）。`createdAt` / `updatedAt` 按 JavaScript 的毫秒数字处理：整数或有限浮点都接受，浮点按最近整数毫秒归一化（Electron 写的 `1796975885294.2617` 不再让启动失败）。
 - **草稿 / 输入历史**：写盘串行化（读-改-写不交错），坏文件报错而不是覆盖；任务移除时统一清掉草稿和导出记录（`emit_task_removed`）。
 - **TSP 传输**：`getTspBlob` 在 bridge 还原 `{mime, bytes: Uint8Array}`；批次里的 blob 消息只带小写 id；窗口隐藏 / 最小时压住批次，窗口出来后按序号缺口补空批次重拉快照（`tasks/feed.rs`）；`getTspSeq` 在压着时返回压下前最后一条；退出边界由会话线程一次交付最终文档 / blob / 序号，`capture_final` 不再在退出回调里向自己的会话发命令；进程代数丢弃旧进程的批次和退出回调。
 - **历史会话菜单**：`Sidebar.tsx`、`TaskRow.tsx`、`use-sidebar-menus.tsx` 与参考版一致（⋯ 和右键都经 `resumeSession` 恢复成任务后展开完整菜单）；`resumeSession` 先查已有记录并保持原项目归属，只有原项目记录没了才回退到 cwd；归档会话不再把隐藏项目显示出来。
