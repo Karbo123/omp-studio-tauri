@@ -77,6 +77,7 @@
 | lib | 最小化 / 还原不重推隐藏批次 | `Resized` / `Focused(true)` 调 `feed.sync_hidden()` |
 | IPC | taskId / projectId 无上限、title / apiKey 允许空、blobId 不校验 64 位十六进制、TSP 事件无白名单、按键无上限、Tavily 按字节、createTask 不校验 model / thinking | `commands/mod.rs` + `arg.rs` 按 `validate.ts` 补形状校验；新增单测 |
 | IPC | `sendPrompt` 不校验 `whenBusy`、图片张数 / mime / base64、文件 id 上限；非字符串项被静默过滤 | 新增 `validate_prompt_input`（参考 `parsePromptInput`）：最多 8 张图 / 20 个文件、id ≤64、base64 与 mime 白名单、`whenBusy` 必填；新增单测 |
+| IPC | `openExternal` 没有 8192 字符上限，错误文案与参考不同 | `external_url` 按 `parseExternalUrl` 校验空串 / 8192 上限 / http(s) 并返回规范化地址；新增单测 |
 | workflow | `start()` / `handle_exit()` 清空 `TaskState.workflows`，参考版从不重置 → 重启 / 退出后至少 1s 所有外壳显示“没有任务在运行” | 去掉两处清空；watch 线程构造时先查一次（参考版 `ready = poll()`） |
 | workflow | 进程退出后磁盘上残留的 `running` 记录继续把托盘 / 任务栏 / 侧栏点 / 关标签算成运行中 | `task_running_for_shell`、`task_running_for_taskbar`、`dotKind`、`isBusy` 对 `stopped` / `error` 排除 workflow 忙态 |
 | workflow | 项目只写 `heuristicTrigger.minActionSignals` 被忽略；非字符串 `semanticTrigger.model` 把全局模型打成 null；字数按 UTF-8 字节 | 块存在性看两个键；model 只认 null / string；长度按 UTF-16；新增三组单测 |
@@ -168,8 +169,8 @@
 
 - `models.yml`：按 provider 块做文本拼接（`splice_provider` / `patch_provider_text`），只替换变化的块，其它 provider、根键、注释、空行、缩进和 CRLF 原样；拼接结果必须 `serde_yaml` 解析回与新文档相同的值，否则回退整体序列化。新增 5 个单测：编辑 / 删除 / 新增 provider 保留外部注释、CRLF、flow 风格回退。
 - git：新增真实临时仓库测试 `stages_unstages_and_discards_hunks_and_lines`，覆盖 stage / unstage / discard 的单个 hunk 和 hunk 内选中行，逐步用 `git diff` 与工作区内容核对只改了选中的改动。
-- IPC：`sendPrompt` 补 `validate_prompt_input`（参考 `parsePromptInput` 的完整形状校验），新增单测。
-- `cargo test --lib` **476**；`cargo check --tests`、`npm run typecheck` 通过。
+- IPC：`sendPrompt` 补 `validate_prompt_input`（参考 `parsePromptInput` 的完整形状校验）；`openExternal` 按 `parseExternalUrl` 补 8192 字符上限与地址规范化；各新增单测。
+- `cargo test --lib` **477**；`cargo check --tests`、`npm run typecheck` 通过。
 
 已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。
 
