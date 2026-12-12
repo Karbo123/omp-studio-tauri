@@ -328,6 +328,8 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
             install_logoff_hook(app, &window);
             #[cfg(windows)]
             install_frame_navigation_guard(app, &window);
+            #[cfg(windows)]
+            install_frame_escape_relay(&window);
             window
         })
 }
@@ -516,6 +518,45 @@ fn install_frame_navigation_guard(app: &AppHandle, window: &tauri::WebviewWindow
         };
         if let Err(error) = result.ok() {
             log::warn!("installing the frame navigation guard failed: {error}");
+        }
+    });
+}
+
+/// 主窗口子框架里的 Esc 到不了应用页面：向每个文档注入一个 keydown 监听，按 Esc 时经 `postMessage`
+/// 发给顶层页面；renderer 的 web 节点按 `document.activeElement` 判断是不是自己的 iframe。
+#[cfg(windows)]
+fn install_frame_escape_relay(window: &tauri::WebviewWindow) {
+    use webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler;
+
+    const RELAY_SCRIPT: &str = r#"
+(function () {
+  if (window.__ompFrameEscapeRelay) return;
+  window.__ompFrameEscapeRelay = true;
+  window.addEventListener('keydown', function (event) {
+    if (event.key !== 'Escape' || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+    try { window.top.postMessage('omp-frame-escape', '*'); } catch (_) {}
+  }, true);
+})();
+"#;
+
+    let _ = window.with_webview(move |platform| {
+        let core = match unsafe { platform.controller().CoreWebView2() } {
+            Ok(core) => core,
+            Err(error) => {
+                log::warn!("installing the frame escape relay failed: {error}");
+                return;
+            }
+        };
+        let script = webview2_com::CoTaskMemPWSTR::from(RELAY_SCRIPT);
+        let result = AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| unsafe {
+                core.AddScriptToExecuteOnDocumentCreated(*script.as_ref().as_pcwstr(), &handler)
+                    .map_err(webview2_com::Error::WindowsError)
+            }),
+            Box::new(|error_code, _id| error_code),
+        );
+        if let Err(error) = result {
+            log::warn!("installing the frame escape relay failed: {error}");
         }
     });
 }

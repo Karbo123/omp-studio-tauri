@@ -16,6 +16,7 @@ How to write it:
 
 ### Fixed
 
+- Pressing Esc in an embedded web page in an answer now leaves interactive mode and returns focus to the message.
 - The first terminal output after idle no longer waits an extra 16ms, so keystroke echo and startup output appear sooner; continuous output is still capped at 16ms.
 - The top bar keeps the task tool icons in Settings, right-aligned next to the Windows caption buttons; the caption buttons stay at the right edge.
 - The omp setup prompt now reads "omp is required (latest: x)" and says older versions work too; "Download and install" now says "Download and install the latest version".

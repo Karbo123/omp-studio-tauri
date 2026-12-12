@@ -359,7 +359,7 @@ Tauri：`src-tauri/src/**`。本表按 `find`/`rg` 的实际文件清单生成�
 | `taskbar-progress.ts` | `lib.rs`、`window_state.rs` | ported | 只按 running |
 | `tray-model.ts` | `lib.rs`、`window_state.rs` | ported | 动态菜单签名 |
 | `tray.ts` | `lib.rs`、`window_state.rs` | ported | 原生点击已人工验证 |
-| `web-frames.ts` | `previews.rs` | needs review | 只有顶层拦截 |
+| `web-frames.ts` | `previews.rs`、`lib.rs` | ported | 顶层导航 + 子框架导航守卫;每个文档注入 Esc 转发,web 节点按焦点退出交互 |
 | `window-state.ts` | `window_state.rs` | ported | 共用文件锁 |
 
 ## workflows/

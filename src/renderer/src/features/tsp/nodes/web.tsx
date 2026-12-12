@@ -112,12 +112,20 @@ export function Web(props: NodeProps) {
     const offEscape = window.studio.onFrameEscape(() => {
       if (document.activeElement === frame.current) leave();
     });
+    // WebView2 的 AddScriptToExecuteOnDocumentCreated 注入到每个内嵌文档；跨源子框架里
+    // window.chrome.webview.postMessage 回不到宿主,所以监听脚本用 window.top.postMessage。
+    const onFrameMessage = (event: MessageEvent): void => {
+      if (event.data !== "omp-frame-escape") return;
+      if (document.activeElement === frame.current) leave();
+    };
+    window.addEventListener("message", onFrameMessage);
     const onPointer = (event: PointerEvent): void => {
       if (!(event.target instanceof Node) || !root.current?.contains(event.target)) setMode("live");
     };
     document.addEventListener("pointerdown", onPointer, true);
     return () => {
       offEscape();
+      window.removeEventListener("message", onFrameMessage);
       document.removeEventListener("pointerdown", onPointer, true);
     };
   }, [mode]);

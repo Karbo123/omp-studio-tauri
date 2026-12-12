@@ -20,7 +20,7 @@
 | omp 设置、模型角色、自定义模型、MCP、Skills、SSH、插件 | `src-tauri/src/features/omp_config*` | 69 个单测；真实 omp 配置 / agent.db 探针；2026-12-12 审计后补：模型目录 / 默认模型输入指纹、watched key 防抖刷新并 emit、自定义模型重载、`.env` 写队列、insights 降级、`hasValue` 对齐 |
 | 启动默认值门（startup defaults gate） | `src-tauri/src/features/omp_config.rs` | 单测；TSP 起进程前最多等 15s |
 | 启动快照缓存（模型 / 默认模型 / 项目默认值 / 订阅 / 审批 / omp 版本 / 斜杠命令） | `src-tauri/src/startup_cache.rs` | 单测（持久化、斜杠 LRU、版本指纹、版本不符忽略、模型指纹与 generation）；模型 / 默认模型命中指纹时不起服务或 `omp models` |
-| 文件树、`@` 补全、预览、路径链接、右键菜单 | `src-tauri/src/features/files.rs`、`src-tauri/src/previews.rs` | 单测；界面里读过目录和 AGENTS.md；预览按 `/token` 严格匹配并随导航释放 |
+| 文件树、`@` 补全、预览、路径链接、右键菜单 | `src-tauri/src/features/files.rs`、`src-tauri/src/previews.rs` | 单测；界面里读过目录和 AGENTS.md；预览按 `/token` 严格匹配并随导航释放；主窗口子框架导航守卫和每个文档注入的 Esc 转发已接，web 节点按焦点退出交互（合成 keydown 验证） |
 | 无边框窗口、三键、拖拽区、窗口位置记忆、托盘、任务栏进度 | `src-tauri/src/window_state.rs`、`src-tauri/src/lib.rs`、`src/renderer/src/app/WindowControls.tsx` | 界面里最大化和还原过；关闭隐藏到托盘；退出链统一；更新安装前同组清理登录类进程；git / 一次性命令进 Job；托盘左键只开窗且用 64px `tray.png`；通知点击聚焦并 `focusTask`；`WM_ENDSESSION` 注销钩子；默认 1200×800 / 最小 800×560 |
 | 主窗口导航 / 新窗拦截、Acrylic、具名主题同步到任务 | `src-tauri/src/lib.rs`、`commands/app.rs`、`settings.rs` | 代码路径 + 开发窗口检查；`glassSupported` 为真 |
 | 模型目录和默认模型 | `src-tauri/src/features/omp_config/fetch_models.rs`、`commands/app.rs` | `omp models --json` 36 个模型；默认模型来自服务进程 `get_state`（DeepSeek V4.1 Flash，thinking max） |
