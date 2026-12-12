@@ -16,7 +16,7 @@
 | 会话列表、恢复、归档、会话树、压缩前历史、聊天图、用量、删除 / 标签 | `src-tauri/src/features/history*`、`tsp/commands.rs` | 单测 + 真实 `~/.omp/agent/sessions` 只读冒烟；真实 `/delete` 删掉会话文件；2026-12-12 审计后补：读失败不缓存、pins 有损解码、停在标签自动 start、输入历史校验、索引锁 / 正则优化 |
 | `/tree` 回溯、`forkTask` / `forkSession` / `branchTask`、leafOverride | `src-tauri/src/tsp/commands.rs`、`tasks/{runner,pool}.rs`、`history/session_tree.rs` | 分叉点单测；真实 omp 回溯到首条消息后继续对话 |
 | 工作流面板：可用性、Web 控制台、触发设置、运行视图 | `src-tauri/src/features/workflows.rs` | 单测（lexical project key、run 去重 / 排序、设置合并、id 形态 parentSession、终态 5 分钟退避）；2026-12-12 审计后补：构造时立即首查、start / exit 保留快照、终止状态不计忙、minActionSignals / 非字符串 model / UTF-16 长度、Unix `kill(0)` 判活 |
-| 终端（pwsh / powershell / ComSpec / Git Bash / WSL / POSIX） | `src-tauri/src/features/terminal*` | 22 个纯逻辑单测；真实 pwsh 冒烟（echo 回显）；PATH 前置自管 omp |
+| 终端（pwsh / powershell / ComSpec / Git Bash / WSL / POSIX） | `src-tauri/src/features/terminal*` | 22 个纯逻辑单测；真实 pwsh 冒烟（echo 回显）；PATH 前置自管 omp；与参考版逐项核对：`closed` / `shutting_down` 时拒新开、并发 open 持锁共用一次 spawn、rekey / 退订不动进程、`close_task_terminal` 已接 pool 的归档 / 删除 / dispose |
 | omp 设置、模型角色、自定义模型、MCP、Skills、SSH、插件 | `src-tauri/src/features/omp_config*` | 69 个单测；真实 omp 配置 / agent.db 探针；2026-12-12 审计后补：模型目录 / 默认模型输入指纹、watched key 防抖刷新并 emit、自定义模型重载、`.env` 写队列、insights 降级、`hasValue` 对齐 |
 | 启动默认值门（startup defaults gate） | `src-tauri/src/features/omp_config.rs` | 单测；TSP 起进程前最多等 15s |
 | 启动快照缓存（模型 / 默认模型 / 项目默认值 / 订阅 / 审批 / omp 版本 / 斜杠命令） | `src-tauri/src/startup_cache.rs` | 单测（持久化、斜杠 LRU、版本指纹、版本不符忽略、模型指纹与 generation）；模型 / 默认模型命中指纹时不起服务或 `omp models` |
