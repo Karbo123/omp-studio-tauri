@@ -438,6 +438,10 @@ button.usage-context:hover,
   min-height: 0;
   max-height: calc(min(92vh, var(--fit-room, 92vh)) - 2 * var(--space-1-5));
 }
+/* 详情打开后高度固定：左边分类再多也只在自己的列表里滚，不再把右侧撑出大片空白。 */
+.ctx-pop[data-detail] {
+  height: min(640px, calc(min(92vh, var(--fit-room, 92vh)) - 2 * var(--space-1-5)));
+}
 .ctx-pop-main {
   display: flex;
   flex: 1 1 360px;
@@ -544,6 +548,23 @@ button.usage-context:hover,
   gap: 1px;
   padding: var(--space-1) var(--space-1) var(--space-2) calc(var(--space-2) + 18px);
 }
+/* 六类组头下的原始类型：omp 把消息 / 工具拆成的 userMessages、toolOutput 等都在这里列全。 */
+.ctx-detail-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--space-2);
+  padding: 0 var(--space-2) var(--space-1) calc(var(--space-2) + 18px);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.ctx-detail-subitem {
+  white-space: nowrap;
+}
+.ctx-detail-subtokens {
+  margin-left: var(--space-1);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
 /* 分类 / 顺序共用的单行条目：标签和内容都只占一行，换行在数据侧已换成 ↵。 */
 .ctx-entry-row {
   display: flex;
@@ -607,9 +628,39 @@ button.usage-context:hover,
 .ctx-entry-copy[data-copied] {
   color: var(--st-done);
 }
-/* 顺序页签：omp /context 的原始排列，每行前面一个类别色点。 */
+/* 顺序页签：omp /context 的原始排列，每个原始类别一段。 */
 .ctx-order-list {
+  gap: 0;
+}
+.ctx-order-section {
+  display: flex;
+  flex-direction: column;
   gap: 1px;
+  padding-bottom: var(--space-1);
+}
+.ctx-order-section + .ctx-order-section {
+  border-top: 1px solid var(--border-subtle);
+}
+.ctx-order-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-1) var(--space-1);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  color: var(--text-2);
+}
+.ctx-order-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ctx-order-tokens {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
 }
 .ctx-order-dot {
   --ctx-color: var(--accent);
