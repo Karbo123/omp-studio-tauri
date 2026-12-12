@@ -39,7 +39,7 @@
 - `invokeNames` 231 个、`eventNames` 24 个：Tauri 与参考逐项相同。
 - Rust：231 个命令在 `commands/mod.rs` 与各 `features/*::dispatch` 的 `match` 里都有同名臂；24 个事件都能在 `src-tauri/src` 里找到发射点（`taskRemoved` 在 `tasks/pool.rs::emit_task_removed`，`tspBatch` 在 `tasks/feed.rs`）。
 - 渲染进程使用点（`.name(` 反查）：除 git 按行/hunk 的 7 个命令（`stageGitHunk` / `stageGitLines` / `unstageGitHunk` / `unstageGitLines` / `discardGitLines`，以及 `openTaskFile` / `revealTaskFile` 由菜单组件间接调用）外都有直接调用点；这些命令由 git 面板的按行组件使用，已由 `review.rs` 的真实临时仓库测试覆盖 stage / unstage / discard 的 hunk 与选中行；界面点击仍待真实 WebView2 操作。`archiveSession` 在参考版渲染层同样没有调用者，属于契约预留。
-- 参数校验以 `commands/arg.rs` + 各 `features::*::dispatch` 为准；2026-12-12 已按 `validate.ts` 对表并修掉无上限 / 空串 / blobId / TSP 白名单等差距（见「语义审计」），剩余 UTF-16 / bytes 极限边界记为 P1。
+- 参数校验以 `commands/arg.rs` + 各 `features::*::dispatch` 为准；2026-12-12 已按 `validate.ts` 对表并修掉无上限 / 空串 / blobId / TSP 白名单等差距（见「语义审计」），剩余 UTF-16 / bytes 极限边界记为 P1。drafts / omp-config / terminal / TaskCommand / goal 的 UTF-16 计数已统一。
 - 2026-12-12 复核：231 个命令名在 `src-tauri/src` 都有分发字面量，bridge 按 `invokeNames` 全量转发；24 个事件都有发送点（8 个跨行 `emit` 调用，`taskRemoved` 直接 `app.emit`）。
 
 ## 主进程路径映射
@@ -78,6 +78,7 @@
 | IPC | taskId / projectId 无上限、title / apiKey 允许空、blobId 不校验 64 位十六进制、TSP 事件无白名单、按键无上限、Tavily 按字节、createTask 不校验 model / thinking | `commands/mod.rs` + `arg.rs` 按 `validate.ts` 补形状校验；新增单测 |
 | IPC | `sendPrompt` 不校验 `whenBusy`、图片张数 / mime / base64、文件 id 上限；非字符串项被静默过滤 | 新增 `validate_prompt_input`（参考 `parsePromptInput`）：最多 8 张图 / 20 个文件、id ≤64、base64 与 mime 白名单、`whenBusy` 必填；新增单测 |
 | IPC | `openExternal` 没有 8192 字符上限，错误文案与参考不同 | `external_url` 按 `parseExternalUrl` 校验空串 / 8192 上限 / http(s) 并返回规范化地址；新增单测 |
+| IPC | drafts / omp-config / terminal / TaskCommand / goal 按 Unicode 标量计数，emoji 会放宽上限 | 统一改用 `arg::utf16_len`；新增草稿 / 终端 / 配置的边界测试 |
 | workflow | `start()` / `handle_exit()` 清空 `TaskState.workflows`，参考版从不重置 → 重启 / 退出后至少 1s 所有外壳显示“没有任务在运行” | 去掉两处清空；watch 线程构造时先查一次（参考版 `ready = poll()`） |
 | workflow | 进程退出后磁盘上残留的 `running` 记录继续把托盘 / 任务栏 / 侧栏点 / 关标签算成运行中 | `task_running_for_shell`、`task_running_for_taskbar`、`dotKind`、`isBusy` 对 `stopped` / `error` 排除 workflow 忙态 |
 | workflow | 项目只写 `heuristicTrigger.minActionSignals` 被忽略；非字符串 `semanticTrigger.model` 把全局模型打成 null；字数按 UTF-8 字节 | 块存在性看两个键；model 只认 null / string；长度按 UTF-16；新增三组单测 |
@@ -169,8 +170,8 @@
 
 - `models.yml`：按 provider 块做文本拼接（`splice_provider` / `patch_provider_text`），只替换变化的块，其它 provider、根键、注释、空行、缩进和 CRLF 原样；拼接结果必须 `serde_yaml` 解析回与新文档相同的值，否则回退整体序列化。新增 5 个单测：编辑 / 删除 / 新增 provider 保留外部注释、CRLF、flow 风格回退。
 - git：新增真实临时仓库测试 `stages_unstages_and_discards_hunks_and_lines`，覆盖 stage / unstage / discard 的单个 hunk 和 hunk 内选中行，逐步用 `git diff` 与工作区内容核对只改了选中的改动。
-- IPC：`sendPrompt` 补 `validate_prompt_input`（参考 `parsePromptInput` 的完整形状校验）；`openExternal` 按 `parseExternalUrl` 补 8192 字符上限与地址规范化；各新增单测。
-- `cargo test --lib` **477**；`cargo check --tests`、`npm run typecheck` 通过。
+- IPC：`sendPrompt` 补 `validate_prompt_input`（参考 `parsePromptInput` 的完整形状校验）；`openExternal` 按 `parseExternalUrl` 补 8192 字符上限与地址规范化；drafts / omp-config / terminal / TaskCommand / goal 的长度上限统一按 UTF-16 码元；各新增边界测试。
+- `cargo test --lib` **479**；`cargo check --tests`、`npm run typecheck` 通过。
 
 已核对一致：o/f/t/x/b 应用顺序、UTF-16 splice、surface adopt/keep、scroll/reveal、快照形状、blob 16MiB + SHA-256、隐藏批次代数、chunked APC/OSC/DA1、模型 / 强度 / 上下文 / 费用 / todo 事实、命令超时与 ui_lock 串行。
 
