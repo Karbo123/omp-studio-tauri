@@ -137,6 +137,7 @@
 
 ## 测试和成本
 - 0.13.7 本地打包：`npm run tauri:build` 产出便携 exe（36.4 MB）与 NSIS（14.83 MiB）；更新签名需 CI 的 `TAURI_SIGNING_PRIVATE_KEY`，本机未设置，`.sig` 由 GitHub Actions 生成。
+- v0.13.7 发布资产核对（`gh release view`，tag `e9723ff`）：`omp-studio_0.13.7_x64_portable.exe` 36,277,248 B、`omp-studio_0.13.7_x64-setup.exe` 15,499,305 B、`...setup.exe.sig` 444 B、`latest.json` 1,340 B；两个 platform 条目的 signature 相同且 URL 指向该 NSIS，版本一致。更新器对签名包的校验在上一轮真实下载 v0.13.5 安装包时通过。当前 HEAD 在 tag 之后另有修复，下一次发布需升到 0.13.8 并打新 tag（本地 0.13.7 构建不能覆盖已发布版本）。
 - 2026-12-12 0.13.7 release + CDP（隔离 `STUDIO_USER_DATA`、独立 CDP 端口）：`getDefaultModel` / `listModels(false)` 走输入指纹命中，`startup-cache.json` 落 `catalogStamps`、36 个模型、默认 DeepSeek V4.1 Flash / thinking max，未再额外起 `omp models`；创建 chats 任务发一条短 prompt，`lastTurn completed`、TSP `seq 14`，随即经 omp `/delete` 删除任务；强杀实例后无子进程残留。
 - 2026-12-12 历史菜单（真实 WebView2 DOM 点击，同一 release）：任务归档后切到「归档」标签，点会话行的 ⋯，实际触发 `resumeSession`（复用归档记录的任务 id，未产生第二条）并弹出 15 项完整菜单（重命名 / 置顶 / 重开会话 / 会话信息 / 会话树 / 会话图 / 请求记录 / 分享链接 / 打开工作目录 / 显示会话文件 / 复制会话 ID / 复制会话文件路径 / 导出 HTML / 归档 / 删除）；再次点击仍是 1 条任务。未模拟恢复失败的 toast / 重试（不给真实会话制造损坏）。
 - 2026-12-12 托盘退出（便携 0.13.7，隔离 `STUDIO_USER_DATA`）：用户在真实交互桌面点托盘菜单「退出」，应用与全部子进程退出，`window-state.json` 在退出时写入（bounds / sidebarWidth）。此前自动点击失败是 UIAutomation 对 muda 弹出菜单读不到项，不是菜单本身不可点；更新检查在网络不可达时失败并保持应用可用（日志记录 failed to check）。
