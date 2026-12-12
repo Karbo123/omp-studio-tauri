@@ -130,7 +130,6 @@
 - **macOS / Linux**：Windows 上编译、真实 omp 和界面冒烟通过；macOS / Linux 的 cfg 分支已保留，但没有真机验证。原生 CDP 目前只有 Windows WebView2 实现。
 - **第三方 provider 的真实 OAuth 登录流程**：provider、账号、退出、斜杠命令、API key、OAuth、默认模型、命令列表推送已接；扩展的 notify / setStatus / setWidget 只写日志，select / confirm / input 这类后台 UI 请求没有界面可答。
 - **自动更新安装**：v0.13.4 检查并下载过 v0.13.5 签名包；没有在本机点安装（会替换当前应用）。
-- **CDP 子帧 / worker 的主动事件**：已读 `ICoreWebView2DevToolsProtocolEventReceivedEventArgs2::SessionId`，子 frame / worker 事件按原 sessionId 转发；旧运行时没有 EventArgs2 时退回页面 session。真实子 frame / worker 事件回放尚未做。
 - **`saveApiKey` 的畸形 `.env` 行**：按计划回退 `omp auth import`；pinned Electron 在“这一行不能安全重写”时直接报错，这是有意保留的计划差异。
 - **宠物语音 / 目标完成通知 / 门通知**：代码路径和单测齐全；没有为每个弹窗做真机截图。
 - **子代理面板 / revival / workflow watch 的新行为**：单测覆盖候选会话文件回退、idle 5s 退避、id 形态 `parentSession`、终态 5 分钟跳过；没有在真实 omp 里制造后台子代理和 workflow run 做端到端回放。
@@ -148,6 +147,7 @@
 - 2026-12-13 models.yml：替换 provider 块时按 YAML 键/锚行搬回块内整行和行尾注释，新增回归测试；无法匹配的注释保留在块尾。
 - 2026-12-13 混合 DPI：加载窗口状态时先按各显示器自己的 scale 把工作区换成 DIP，再选保存 bounds 所在的显示器缩放；新增纯函数测试。
 - 2026-12-13 服务连接：`entry_for` 返回前先递增 busy，关闭空闲回收在取条目和发请求之间摘掉连接；`cargo test --lib` 497。
+- 2026-12-13 CDP worker：隔离 release 面板加载含 Worker 的本地页，`Target.setAutoAttach` 收到 worker 的 `Target.attachedToTarget`（child session ID），用该 session 发 `Runtime.evaluate` 返回 `2`；同源 iframe 不产生独立 target。测试实例已关，temp userData 已删。
 
 - 2026-12-12 写回 / 按行 git / 提示词校验：`models.yml` 只替换变化的 provider 块（保留其余注释 / 空行 / 顺序 / CRLF，语义不一致回退整体序列化）；新增真实临时仓库的 hunk / 选中行 stage-unstage-discard 测试；`sendPrompt` 按参考 `parsePromptInput` 校验 `whenBusy` / 图片 / 文件 id；`openExternal` 补 8192 字符上限和 http(s) 规范化；drafts / omp-config / terminal / TaskCommand / goal 的长度上限统一按 UTF-16 码元。
 - 2026-12-12 第六轮：服务连接按应答 id 并发分发（内置命令帧收集仍串行）、`manager.json` 非 NotFound 读错上抛、`model_perf` 改用 rusqlite 只读连接、`/login` 等 ready 目标、缺失状态构建信息后台取、`close_under` 先 canonicalize；真实 omp 服务冒烟内置命令与默认模型并发返回；`cargo test --lib` 466。
