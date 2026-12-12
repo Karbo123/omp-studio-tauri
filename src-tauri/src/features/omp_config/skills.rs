@@ -275,9 +275,24 @@ pub fn list_skill_entries(
     home: &Path,
     project: Option<&str>,
 ) -> Result<Vec<SkillEntry>, String> {
-    let listing = run_list.run(vec!["skill".into(), "list".into(), "--json".into()])?;
+    // 两次 omp 启动互不依赖，一起跑；失败时先报列表的错（和参考版 Promise.allSettled 的顺序一致）。
+    let (listing, disabling) = std::thread::scope(|scope| {
+        let listing = scope.spawn(|| {
+            run_list.run(vec!["skill".into(), "list".into(), "--json".into()])
+        });
+        let disabling = scope.spawn(|| read_disabled_extensions(run_config));
+        (
+            listing
+                .join()
+                .unwrap_or_else(|_| Err("omp skill list panicked".into())),
+            disabling
+                .join()
+                .unwrap_or_else(|_| Err("omp config get panicked".into())),
+        )
+    });
+    let listing = listing?;
     super::require_success("omp skill list", &listing)?;
-    let disabling = read_disabled_extensions(run_config)?;
+    let disabling = disabling?;
     let raws: Vec<RawSkill> = parse_skill_list(&listing.stdout_text())?
         .into_iter()
         .filter(|raw| belongs_to_scope(raw, project))
@@ -460,14 +475,39 @@ fn exists(path: &Path) -> bool {
 }
 
 fn copy_dir(source: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut visited = std::collections::HashSet::new();
+    copy_dir_inner(source, dest, &mut visited)
+}
+
+/// 复制目录内容时跟随符号链接（参考版 `cp` 不静默跳过链接；这里选择跟随），
+/// 并用规范化路径挡住链接成环。
+fn copy_dir_inner(
+    source: &Path,
+    dest: &Path,
+    visited: &mut std::collections::HashSet<PathBuf>,
+) -> std::io::Result<()> {
+    if let Ok(canonical) = std::fs::canonicalize(source) {
+        if !visited.insert(canonical) {
+            return Ok(());
+        }
+    }
     std::fs::create_dir_all(dest)?;
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
         let target = dest.join(entry.file_name());
         let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else if file_type.is_file() {
+        // 链接按目标类型处理（symlink_metadata 与 metadata 的差别就在这里）；断链无法跟随就跳过。
+        let (is_dir, is_file) = if file_type.is_symlink() {
+            match std::fs::metadata(entry.path()) {
+                Ok(meta) => (meta.is_dir(), meta.is_file()),
+                Err(_) => continue,
+            }
+        } else {
+            (file_type.is_dir(), file_type.is_file())
+        };
+        if is_dir {
+            copy_dir_inner(&entry.path(), &target, visited)?;
+        } else if is_file {
             std::fs::copy(entry.path(), &target)?;
         }
     }
@@ -718,6 +758,31 @@ mod tests {
         let dest = copy_skill_folder(&source, &root, "demo").expect("copy");
         assert!(dest.join("SKILL.md").is_file());
         assert!(copy_skill_folder(&source, &root, "demo").is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn follows_symlinks_when_copying_skill_folders() {
+        let base = std::env::temp_dir().join(format!("omp-skill-test-{}", uuid::Uuid::new_v4()));
+        let source = base.join("src");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("real.txt"), "linked contents").unwrap();
+        let link = source.join("linked.txt");
+        // 创建符号链接需要权限（Windows 还要开发者模式）：拿不到就跳过这条平台相关的断言。
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(source.join("real.txt"), &link).is_ok();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(source.join("real.txt"), &link).is_ok();
+        #[cfg(not(any(windows, unix)))]
+        let linked = false;
+        if linked {
+            let root = base.join("target");
+            let dest = copy_skill_folder(&source, &root, "demo").expect("copy");
+            assert_eq!(
+                std::fs::read_to_string(dest.join("linked.txt")).expect("followed link"),
+                "linked contents"
+            );
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }

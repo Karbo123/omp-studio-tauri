@@ -2,12 +2,15 @@
 //   读：`omp config list --json`（值）；schema（tab、枚举可选值、类型、描述、默认值）来自空 agent 目录里的
 //       `list --json` + `list` 文本，按 omp 版本缓存。
 //   写：`omp config set --json <key> -- <value>` / `omp config reset --json <key>`。`--` 是必须的：负数否则被当成选项。
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -24,7 +27,7 @@ use super::{
 const CONFIG_TYPES: [&str; 6] = ["boolean", "enum", "number", "string", "array", "record"];
 
 /// 只留 omp 启动要用的系统变量；会覆盖设置的 API/代理/功能开关一概不带（和 Electron 的 cleanEnv 一致）。
-const SYSTEM_VARIABLES: [&str; 30] = [
+const SYSTEM_VARIABLES: [&str; 25] = [
     "PATH",
     "PATHEXT",
     "SYSTEMROOT",
@@ -50,11 +53,6 @@ const SYSTEM_VARIABLES: [&str; 30] = [
     "LANG",
     "LC_ALL",
     "__CF_USER_TEXT_ENCODING",
-    "PI_CONFIG_DIR",
-    "PI_CODING_AGENT_DIR",
-    "NO_COLOR",
-    "FORCE_COLOR",
-    "TERM",
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -389,17 +387,20 @@ pub fn clear_config_lists() {
     list_cache().lock().clear();
 }
 
-fn clean_env(agent_dir: &Path) -> Vec<(String, String)> {
-    let mut env = Vec::new();
-    for (key, value) in std::env::vars_os() {
-        let name = key.to_string_lossy().into_owned();
-        let upper = name.to_ascii_uppercase();
-        if SYSTEM_VARIABLES.contains(&upper.as_str()) {
-            env.push((name, value.to_string_lossy().into_owned()));
-        } else {
-            env.push((name, String::new()));
-        }
-    }
+fn is_system_variable(name: &str) -> bool {
+    SYSTEM_VARIABLES
+        .iter()
+        .any(|allowed| name.eq_ignore_ascii_case(allowed))
+}
+
+/// 干净环境只留 omp 启动要用的系统变量（名字大小写不敏感，和 Node 的 `name.toUpperCase()` 一致），
+/// 其余变量一概不带；不是把继承来的变量置空。
+fn build_clean_env(vars: &[(String, String)], agent_dir: &Path) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = vars
+        .iter()
+        .filter(|(name, _)| is_system_variable(name))
+        .cloned()
+        .collect();
     env.push((
         "PI_CODING_AGENT_DIR".into(),
         agent_dir.to_string_lossy().into_owned(),
@@ -407,6 +408,93 @@ fn clean_env(agent_dir: &Path) -> Vec<(String, String)> {
     env.push(("NO_COLOR".into(), "1".into()));
     env.push(("FORCE_COLOR".into(), "0".into()));
     env
+}
+
+fn clean_env(agent_dir: &Path) -> Vec<(String, String)> {
+    let vars: Vec<(String, String)> = std::env::vars_os()
+        .map(|(key, value)| {
+            (
+                key.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    build_clean_env(&vars, agent_dir)
+}
+
+/// schema 探测用：起一次 omp 时先 `env_clear`，只留下干净环境里的变量（参考版 runOmpConfig 的 isolated 分支）。
+fn run_isolated_config(
+    program: &str,
+    cwd: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+) -> Result<CommandOutput, String> {
+    let mut command = Command::new(program);
+    command
+        .arg("config")
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_clear();
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("failed to start {program}: {error}"))?;
+    #[cfg(windows)]
+    let _job = crate::tsp::session::assign_to_own_job(child.id());
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout_reader = stdout.map(|mut stream| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stream.read_to_end(&mut bytes);
+            bytes
+        })
+    });
+    let stderr_reader = stderr.map(|mut stream| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stream.read_to_end(&mut bytes);
+            bytes
+        })
+    });
+    let timeout = Duration::from_secs(60);
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{program} timed out after {timeout:?}"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(format!("waiting for {program} failed: {error}")),
+        }
+    };
+    let stdout = stdout_reader
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    Ok(CommandOutput {
+        code: status.code().unwrap_or(-1),
+        stdout,
+        stderr,
+    })
 }
 
 fn run_config(
@@ -461,11 +549,24 @@ fn load_schema(state: &AppState) -> Result<Arc<ConfigSchema>, String> {
     let built = (|| -> Result<ConfigSchema, String> {
         let cwd = service_cwd(state)?;
         let env = clean_env(&scratch);
-        let json = run_config(&ready, &cwd, &["list", "--json"], env.clone())?;
+        // 参考版：两个探测互不依赖，一起跑；失败时先报 `list --json` 的错。
+        let (json, text) = std::thread::scope(|scope| {
+            let json = scope.spawn(|| {
+                run_isolated_config(&ready.path, &cwd, &["list", "--json"], &env)
+            });
+            let text = scope.spawn(|| run_isolated_config(&ready.path, &cwd, &["list"], &env));
+            (
+                json.join()
+                    .unwrap_or_else(|_| Err("the omp config schema probe panicked".into())),
+                text.join()
+                    .unwrap_or_else(|_| Err("the omp config schema probe panicked".into())),
+            )
+        });
+        let json = json?;
         if json.code != 0 {
             return Err(failure_message(&json));
         }
-        let text = run_config(&ready, &cwd, &["list"], env)?;
+        let text = text?;
         if text.code != 0 {
             return Err(failure_message(&text));
         }
@@ -508,6 +609,93 @@ fn stamp(ready: &OmpReady, dir: &Path, agent: &Path) -> String {
     out
 }
 
+/// 同一个目录、同一份输入指纹的 `omp config list --json` 正在跑时，后来的调用共用这一次和它的结果。
+type ListSlot = (Mutex<Option<Result<Value, String>>>, Condvar);
+
+struct InFlight {
+    stamp: String,
+    slot: Arc<ListSlot>,
+}
+
+struct SingleFlight {
+    entries: Mutex<IndexMap<String, InFlight>>,
+    followers: AtomicUsize,
+}
+
+impl SingleFlight {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::new(IndexMap::new()),
+            followers: AtomicUsize::new(0),
+        }
+    }
+
+    fn run<F>(&self, key: &str, stamp: &str, run: F) -> Result<Value, String>
+    where
+        F: FnOnce() -> Result<Value, String>,
+    {
+        let (slot, leader) = {
+            let mut entries = self.entries.lock();
+            let reusable = entries
+                .get(key)
+                .map(|entry| (entry.stamp == stamp, Arc::clone(&entry.slot)));
+            match reusable {
+                Some((true, slot)) => (slot, false),
+                _ => {
+                    let slot = Arc::new((Mutex::new(None), Condvar::new()));
+                    entries.insert(
+                        key.to_string(),
+                        InFlight {
+                            stamp: stamp.to_string(),
+                            slot: Arc::clone(&slot),
+                        },
+                    );
+                    (slot, true)
+                }
+            }
+        };
+        if !leader {
+            self.followers.fetch_add(1, Ordering::SeqCst);
+            return wait_for_slot(&slot);
+        }
+        let result = run();
+        *slot.0.lock() = Some(result.clone());
+        slot.1.notify_all();
+        {
+            let mut entries = self.entries.lock();
+            let mine = entries
+                .get(key)
+                .map(|entry| Arc::ptr_eq(&entry.slot, &slot))
+                .unwrap_or(false);
+            if mine {
+                entries.shift_remove(key);
+            }
+        }
+        result
+    }
+
+    fn follower_count(&self) -> usize {
+        self.followers.load(Ordering::SeqCst)
+    }
+}
+
+fn wait_for_slot(slot: &ListSlot) -> Result<Value, String> {
+    let (lock, condvar) = slot;
+    let mut guard = lock.lock();
+    loop {
+        if let Some(result) = guard.as_ref() {
+            return result.clone();
+        }
+        condvar.wait(&mut guard);
+    }
+}
+
+fn list_in_flight() -> &'static SingleFlight {
+    static IN_FLIGHT: std::sync::LazyLock<SingleFlight> =
+        std::sync::LazyLock::new(SingleFlight::new);
+    &IN_FLIGHT
+}
+
 /// `omp config list --json` 在 `cwd`（项目或中性目录，项目配置盖过全局）里的结果；null = 中性目录。
 pub fn config_list(state: &AppState, cwd: Option<&str>) -> Result<Value, String> {
     let ready = omp_ready(state)?;
@@ -529,27 +717,29 @@ pub fn config_list(state: &AppState, cwd: Option<&str>) -> Result<Value, String>
             }
         }
     }
-    let output = run_config(&ready, &dir, &["list", "--json"], super::standard_env())?;
-    if output.code != 0 {
-        return Err(failure_message(&output));
-    }
-    let value: Value = serde_json::from_str(&output.stdout_text())
-        .map_err(|_| "`omp config list --json` did not print JSON".to_string())?;
-    {
-        let mut cache = list_cache().lock();
-        cache.shift_remove(&key);
-        cache.insert(key.clone(), (stamp, value.clone()));
-        while cache.len() > 8 {
-            let oldest = cache.keys().next().cloned();
-            match oldest {
-                Some(oldest) => {
-                    cache.shift_remove(&oldest);
+    list_in_flight().run(&key, &stamp, || {
+        let output = run_config(&ready, &dir, &["list", "--json"], super::standard_env())?;
+        if output.code != 0 {
+            return Err(failure_message(&output));
+        }
+        let value: Value = serde_json::from_str(&output.stdout_text())
+            .map_err(|_| "`omp config list --json` did not print JSON".to_string())?;
+        {
+            let mut cache = list_cache().lock();
+            cache.shift_remove(&key);
+            cache.insert(key.clone(), (stamp.clone(), value.clone()));
+            while cache.len() > 8 {
+                let oldest = cache.keys().next().cloned();
+                match oldest {
+                    Some(oldest) => {
+                        cache.shift_remove(&oldest);
+                    }
+                    None => break,
                 }
-                None => break,
             }
         }
-    }
-    Ok(value)
+        Ok(value)
+    })
 }
 
 fn entry_for<'a>(schema: &'a ConfigSchema, key: &str) -> Result<&'a SchemaEntry, String> {
@@ -644,10 +834,26 @@ fn parse_write_result(output: &CommandOutput, verb: &str) -> Result<Value, Strin
     serde_json::to_value(result).map_err(|error| error.to_string())
 }
 
+/// 快照里的 tools.approvalMode：有当前值用当前值，否则用 omp 默认值（和参考版 recordSnapshot 一致）。
+fn snapshot_approval_mode(snapshot: &OmpConfigSnapshot) -> Option<&'static str> {
+    let item = snapshot
+        .items
+        .iter()
+        .find(|item| item.key == "tools.approvalMode")?;
+    let value = if item.has_value {
+        &item.value
+    } else {
+        &item.default_value
+    };
+    super::model_roles::to_approval_mode(Some(value))
+}
+
 pub fn get_omp_config(state: &AppState) -> Result<Value, String> {
     let schema = load_schema(state)?;
     let current = config_list(state, None)?;
     let snapshot = apply_values(&schema, &current);
+    // 启动缓存只存全局模式字符串（中性目录读的就是全局；项目覆盖的值不记，别的项目会读错）。
+    super::model_roles::record_approval_mode(snapshot_approval_mode(&snapshot));
     serde_json::to_value(snapshot).map_err(|error| error.to_string())
 }
 
@@ -818,5 +1024,146 @@ mod tests {
     fn rejects_non_object_json() {
         assert!(build_schema("18", "[]", "").is_err());
         assert!(build_schema("18", "not json", "").is_err());
+    }
+
+    #[test]
+    fn schema_probe_env_keeps_only_system_variables() {
+        let vars = vec![
+            ("Path".to_string(), "C:/bin".to_string()),
+            ("TEMP".to_string(), "C:/tmp".to_string()),
+            ("OPENAI_API_KEY".to_string(), "sk-secret".to_string()),
+            ("http_proxy".to_string(), "http://proxy".to_string()),
+            ("TERM".to_string(), "xterm".to_string()),
+            ("PI_CODING_AGENT_DIR".to_string(), "inherited".to_string()),
+        ];
+        let env = build_clean_env(&vars, Path::new("C:/scratch"));
+        // 系统变量按名字大小写不敏感保留；其余一概不带（不是留空值）。
+        assert!(env.contains(&("Path".to_string(), "C:/bin".to_string())));
+        assert!(env.contains(&("TEMP".to_string(), "C:/tmp".to_string())));
+        assert!(!env.iter().any(|(name, _)| name == "OPENAI_API_KEY"));
+        assert!(!env.iter().any(|(name, _)| name.eq_ignore_ascii_case("http_proxy")));
+        assert!(!env.iter().any(|(name, _)| name == "TERM"));
+        assert!(!env.iter().any(|(_, value)| value.is_empty()));
+        // agent 目录用探测用的临时目录，继承值被覆盖。
+        assert_eq!(
+            env.iter()
+                .filter(|(name, _)| name == "PI_CODING_AGENT_DIR")
+                .count(),
+            1
+        );
+        assert!(env.contains(&("PI_CODING_AGENT_DIR".to_string(), "C:/scratch".to_string())));
+        assert!(env.contains(&("NO_COLOR".to_string(), "1".to_string())));
+        assert!(env.contains(&("FORCE_COLOR".to_string(), "0".to_string())));
+    }
+
+    #[test]
+    fn single_flight_shares_one_invocation_between_concurrent_callers() {
+        let flight = Arc::new(SingleFlight::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let leader_flight = Arc::clone(&flight);
+            let leader_calls = Arc::clone(&calls);
+            let leader = scope.spawn(move || {
+                leader_flight.run("key", "stamp", || {
+                    leader_calls.fetch_add(1, Ordering::SeqCst);
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(json!({"ok": true}))
+                })
+            });
+            started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("leader starts");
+            let follower_flight = Arc::clone(&flight);
+            let follower = scope.spawn(move || {
+                follower_flight.run("key", "stamp", || panic!("follower must reuse the in-flight result"))
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while flight.follower_count() == 0 {
+                assert!(Instant::now() < deadline, "follower never joined");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            release_tx.send(()).unwrap();
+            let leader_value = leader.join().expect("leader thread").expect("leader result");
+            let follower_value = follower
+                .join()
+                .expect("follower thread")
+                .expect("follower result");
+            assert_eq!(leader_value, follower_value);
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(flight.follower_count(), 1);
+    }
+
+    #[test]
+    fn single_flight_restarts_after_a_new_stamp() {
+        let flight = SingleFlight::new();
+        let calls = AtomicUsize::new(0);
+        let first = flight.run("key", "stamp-1", || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(json!(1))
+        });
+        let second = flight.run("key", "stamp-2", || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(json!(2))
+        });
+        assert_eq!(first.unwrap(), json!(1));
+        assert_eq!(second.unwrap(), json!(2));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn snapshot_approval_mode_prefers_current_value_then_default() {
+        let item = |key: &str, value: Value, has_value: bool, default_value: Value| OmpConfigItem {
+            key: key.into(),
+            tab: "tools".into(),
+            kind: "enum".into(),
+            description: String::new(),
+            options: None,
+            value,
+            has_value,
+            redacted: false,
+            default_value,
+            has_default: true,
+        };
+        let snapshot = |items: Vec<OmpConfigItem>| OmpConfigSnapshot {
+            omp_version: "18".into(),
+            tabs: vec!["tools".into()],
+            items,
+        };
+        assert_eq!(
+            snapshot_approval_mode(&snapshot(vec![item(
+                "tools.approvalMode",
+                json!("yolo"),
+                true,
+                json!("write")
+            )])),
+            Some("yolo")
+        );
+        assert_eq!(
+            snapshot_approval_mode(&snapshot(vec![item(
+                "tools.approvalMode",
+                Value::Null,
+                false,
+                json!("write")
+            )])),
+            Some("write")
+        );
+        assert_eq!(
+            snapshot_approval_mode(&snapshot(vec![item(
+                "tools.approvalMode",
+                Value::Null,
+                false,
+                Value::Null
+            )])),
+            None
+        );
+        assert_eq!(snapshot_approval_mode(&snapshot(Vec::new())), None);
+        assert_eq!(
+            snapshot_approval_mode(&snapshot(vec![item("other", json!("yolo"), true, Value::Null)])),
+            None
+        );
     }
 }

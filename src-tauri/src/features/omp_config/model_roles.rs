@@ -113,6 +113,13 @@ pub fn to_approval_mode(value: Option<&Value>) -> Option<&'static str> {
     APPROVAL_MODES.iter().copied().find(|mode| *mode == text)
 }
 
+/// 启动缓存只存全局模式字符串；项目覆盖的值不记（别的项目首屏会读错）。
+pub(crate) fn record_approval_mode(mode: Option<&'static str>) {
+    if let Some(mode) = mode {
+        crate::startup_cache::set_approval_mode(&json!(mode));
+    }
+}
+
 /// 项目文件不存在是正常的（false）；存在但 YAML 解析不了就报错，不当成"没设"。
 fn project_sets(cwd: &str) -> Result<bool, String> {
     let file = std::path::Path::new(cwd).join(".omp").join("config.yml");
@@ -234,9 +241,7 @@ pub fn handle_approval_mode(state: &AppState, args: &[Value]) -> Result<Value, S
     let value = read_approval_mode(state, project.as_deref())?;
     // 启动缓存只存全局模式字符串；项目覆盖的值不记（别的项目首屏会读错）。
     if value.get("source").and_then(Value::as_str) != Some("project") {
-        if let Some(mode) = value.get("mode") {
-            crate::startup_cache::set_approval_mode(mode);
-        }
+        record_approval_mode(to_approval_mode(value.get("mode")));
     }
     Ok(value)
 }

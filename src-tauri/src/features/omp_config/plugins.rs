@@ -704,14 +704,27 @@ fn run_checked(runner: &OmpRunner, args: Vec<String>) -> Result<String, String> 
 }
 
 pub fn list_plugins(runner: &OmpRunner) -> Result<Value, String> {
-    let list = run_checked(
-        runner,
-        vec!["plugin".into(), "list".into(), "--json".into()],
-    )?;
-    let marketplaces = run_checked(
-        runner,
-        vec!["plugin".into(), "marketplace".into(), "list".into()],
-    )?;
+    // 读取类命令互不依赖，和参考版 Promise.all 一样一起跑；失败时先报列表的错。
+    let (list, marketplaces) = std::thread::scope(|scope| {
+        let list = scope.spawn(|| {
+            run_checked(runner, vec!["plugin".into(), "list".into(), "--json".into()])
+        });
+        let marketplaces = scope.spawn(|| {
+            run_checked(
+                runner,
+                vec!["plugin".into(), "marketplace".into(), "list".into()],
+            )
+        });
+        (
+            list.join()
+                .unwrap_or_else(|_| Err("omp plugin list panicked".into())),
+            marketplaces
+                .join()
+                .unwrap_or_else(|_| Err("omp plugin marketplace list panicked".into())),
+        )
+    });
+    let list = list?;
+    let marketplaces = marketplaces?;
     let mut snapshot = parse_plugin_list(&list)?;
     let marketplaces = parse_marketplace_list(&marketplaces)?;
     if let Some(map) = snapshot.as_object_mut() {
