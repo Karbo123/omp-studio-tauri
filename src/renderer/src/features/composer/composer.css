@@ -559,7 +559,7 @@ button.usage-context:hover,
 }
 .ctx-entry-label {
   flex: 0 0 auto;
-  max-width: 42%;
+  max-width: 34%;
   overflow: hidden;
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);

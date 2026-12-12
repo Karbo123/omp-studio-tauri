@@ -9,6 +9,7 @@ import { CopyGlyph, useCopy } from "../../ui/CopyGlyph.tsx";
 import { IconButton, Tabs, tabPanelProps } from "../../ui/controls.tsx";
 import { pushToast } from "../dialogs/toast-store.ts";
 import { contextPartLabel } from "./ContextBreakdown.tsx";
+import { compactContextLabel, contextPreview } from "./context-entries.ts";
 import {
   contextGroupOf,
   groupContextDetail,
@@ -18,17 +19,6 @@ import {
 import { formatCount } from "./usage-format.ts";
 
 type Tab = "groups" | "order";
-
-/** 一条上下文内容压成一行：真实换行变成可见的 ↵，其余空白归一。 */
-function oneLine(text: string): string {
-  const flat = text
-    .replace(/\r\n?/g, "\n")
-    .replace(/\n/g, " ↵ ")
-    .replace(/\t/g, " → ")
-    .replace(/\s+/g, " ")
-    .trim();
-  return flat === "" ? "—" : flat;
-}
 
 function CopyEntryButton({
   copied,
@@ -73,7 +63,8 @@ function EntryRow({
 }) {
   const t = useT();
   const copied = copiedKey === rowKey;
-  const flat = oneLine(entry.text);
+  const compact = compactContextLabel(entry.label);
+  const flat = contextPreview(entry.text, entry.label);
   return (
     <div className="ctx-entry-row" data-testid="context-detail-entry" data-copied={copied || undefined}>
       {group !== null && (
@@ -85,7 +76,7 @@ function EntryRow({
         />
       )}
       <span className="ctx-entry-label" title={entry.label}>
-        {entry.label}
+        {compact}
       </span>
       <span className="ctx-entry-text" title={flat.length > 400 ? `${flat.slice(0, 400)}…` : flat}>
         {flat}
