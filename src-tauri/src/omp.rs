@@ -141,14 +141,30 @@ pub fn strip_verbatim(path: &str) -> String {
 }
 
 /// 与 omp 自己的判断一致：exe 上两级目录的 manager.json 里 `manager` 是字符串就算受管，显示名取 `name`。
-fn read_manager(exe_path: &str) -> Option<(String, String)> {
+/// 文件不存在 / 不是 JSON / 形状不对 → None（参考版 `readManager` 同样按未受管处理）；
+/// 其它读取错误（权限、I/O）向上抛，不能悄悄当成用户自装。
+fn read_manager(exe_path: &str) -> Result<Option<(String, String)>, String> {
     let exe = Path::new(exe_path);
-    let file = exe.parent()?.parent()?.join("manager.json");
-    let text = std::fs::read_to_string(file).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    let manager = value.get("manager")?.as_str()?;
+    let Some(file) = exe
+        .parent()
+        .and_then(|parent| parent.parent())
+        .map(|root| root.join("manager.json"))
+    else {
+        return Ok(None);
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("reading {} failed: {error}", file.display())),
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Ok(None);
+    };
+    let Some(manager) = value.get("manager").and_then(Value::as_str) else {
+        return Ok(None);
+    };
     let name = value.get("name").and_then(Value::as_str).unwrap_or(manager);
-    Some((manager.to_string(), name.to_string()))
+    Ok(Some((manager.to_string(), name.to_string())))
 }
 
 #[cfg(unix)]
@@ -186,7 +202,7 @@ pub fn inspect_omp(exe_path: &str) -> Result<OmpInstall, String> {
             version
         }
     };
-    let manager = read_manager(exe_path);
+    let manager = read_manager(exe_path)?;
     Ok(OmpInstall {
         path: exe_path.to_string(),
         version,
@@ -250,6 +266,30 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_json_errors_are_not_treated_as_unmanaged() {
+        let dir = std::env::temp_dir().join(format!("omp-manager-read-{}", uuid::Uuid::new_v4()));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("omp.exe").to_string_lossy().into_owned();
+        // 没有 manager.json：用户自装。
+        assert_eq!(read_manager(&exe).unwrap(), None);
+        // 合法声明。
+        std::fs::write(dir.join("manager.json"), r#"{"manager":"tern","name":"Tern"}"#).unwrap();
+        assert_eq!(
+            read_manager(&exe).unwrap(),
+            Some(("tern".to_string(), "Tern".to_string()))
+        );
+        // 不是 JSON：按未受管处理（参考版 readManager）。
+        std::fs::write(dir.join("manager.json"), "{").unwrap();
+        assert_eq!(read_manager(&exe).unwrap(), None);
+        // 读不了（manager.json 是目录）：不能当成用户自装。
+        std::fs::remove_file(dir.join("manager.json")).unwrap();
+        std::fs::create_dir_all(dir.join("manager.json")).unwrap();
+        assert!(read_manager(&exe).is_err());
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn version_output() {
