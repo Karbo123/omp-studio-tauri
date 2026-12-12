@@ -1680,7 +1680,7 @@ pub fn task_command_text(cmd: &Value) -> Result<String, String> {
 
 fn line_arg(value: &str, label: &str) -> Result<String, String> {
     if value.trim().is_empty()
-        || value.chars().count() > 4096
+        || crate::commands::arg::utf16_len(value) > 4096
         || value.chars().any(char::is_control)
     {
         return Err(format!("{label} must be a non-empty single-line string"));
@@ -1699,7 +1699,7 @@ fn preset_name(op: &str, value: &str) -> Result<String, String> {
         return Ok(value.to_string());
     }
     if value.is_empty()
-        || value.chars().count() > 200
+        || crate::commands::arg::utf16_len(value) > 200
         || value.chars().any(|ch| ch.is_control())
         || value.chars().any(|ch| ch.is_whitespace() && ch != ' ')
         || value.starts_with(' ')
@@ -1798,7 +1798,7 @@ fn loop_start_text(cmd: &Value) -> Result<String, String> {
             .and_then(Value::as_str)
             .ok_or_else(|| "task command loopStart needs condition.command".to_string())?;
         let command = line_arg(command.trim(), "condition.command")?;
-        if command.chars().count() > 500 {
+        if crate::commands::arg::utf16_len(&command) > 500 {
             return Err("condition.command must be at most 500 characters".into());
         }
         parts.push(if until {

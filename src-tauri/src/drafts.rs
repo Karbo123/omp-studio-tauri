@@ -64,10 +64,10 @@ impl DraftStore {
     }
 
     pub fn save(&self, key: &str, text: &str) -> Result<(), String> {
-        if key.chars().count() > MAX_KEY_CHARS {
+        if crate::commands::arg::utf16_len(key) > MAX_KEY_CHARS {
             return Err("key 过长".into());
         }
-        if text.chars().count() > MAX_CHARS {
+        if crate::commands::arg::utf16_len(text) > MAX_CHARS {
             return Err("text 过长".into());
         }
         let _writing = self.writing.lock();
@@ -118,6 +118,16 @@ mod tests {
         assert_eq!(all["new:chats"], "world");
         store.save("task-a", "").unwrap();
         assert!(store.all().unwrap().get("task-a").is_none());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn limits_key_and_text_by_utf16_units() {
+        let (store, dir) = temp_store();
+        assert!(store.save(&"😀".repeat(110), "x").is_ok());
+        assert!(store.save(&"😀".repeat(111), "x").is_err());
+        assert!(store.save("key", &"😀".repeat(100_000)).is_ok());
+        assert!(store.save("key2", &"😀".repeat(100_001)).is_err());
         std::fs::remove_dir_all(dir).ok();
     }
 

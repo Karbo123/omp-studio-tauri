@@ -1303,7 +1303,7 @@ impl TaskPool {
             .ok_or_else(|| "op must be a string".to_string())?;
         let objective = match objective {
             Value::Null => None,
-            Value::String(text) if text.chars().count() <= 4000 => Some(text.as_str()),
+            Value::String(text) if crate::commands::arg::utf16_len(text) <= 4000 => Some(text.as_str()),
             _ => return Err("objective must be a string or null".into()),
         };
         self.runner(id)?.goal(op, objective)

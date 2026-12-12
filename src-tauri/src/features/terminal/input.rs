@@ -11,7 +11,7 @@ fn parse_string(value: &Value, name: &str, max_chars: usize) -> Result<String, S
     let Some(text) = value.as_str() else {
         return Err(format!("{name} 必须是字符串"));
     };
-    if text.chars().count() > max_chars {
+    if crate::commands::arg::utf16_len(text) > max_chars {
         return Err(format!("{name} 超过 {max_chars} 个字符"));
     }
     if text.is_empty() {
@@ -65,7 +65,7 @@ pub fn input(value: &Value) -> Result<String, String> {
     if text.is_empty() {
         return Err("data 不能为空".to_owned());
     }
-    if text.chars().count() > TERMINAL_INPUT_MAX_CHARS {
+    if crate::commands::arg::utf16_len(text) > TERMINAL_INPUT_MAX_CHARS {
         return Err(format!("data 超过 {TERMINAL_INPUT_MAX_CHARS} 个字符"));
     }
     Ok(text.to_owned())
@@ -94,6 +94,9 @@ mod tests {
             terminal_key(&json!("x".repeat(201))).unwrap_err(),
             "terminal key 超过 200 个字符"
         );
+        // JS `String.length` 按 UTF-16 码元：一个 emoji 算 2，100 个正好 200。
+        assert!(terminal_key(&json!("😀".repeat(100))).is_ok());
+        assert!(terminal_key(&json!("😀".repeat(101))).is_err());
     }
 
     #[test]
@@ -135,5 +138,7 @@ mod tests {
             input(&json!("x".repeat(TERMINAL_INPUT_MAX_CHARS + 1))).unwrap_err(),
             "data 超过 65536 个字符"
         );
+        assert!(input(&json!("😀".repeat(TERMINAL_INPUT_MAX_CHARS / 2))).is_ok());
+        assert!(input(&json!("😀".repeat(TERMINAL_INPUT_MAX_CHARS / 2 + 1))).is_err());
     }
 }

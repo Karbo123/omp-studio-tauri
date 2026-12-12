@@ -329,7 +329,7 @@ pub fn arg_string(
     let text = value
         .as_str()
         .ok_or_else(|| format!("{name} 必须是字符串"))?;
-    if text.chars().count() > max_chars {
+    if crate::commands::arg::utf16_len(text) > max_chars {
         return Err(format!("{name} 超过 {max_chars} 个字符"));
     }
     if !allow_empty && text.is_empty() {
@@ -647,4 +647,16 @@ pub fn apply_startup_defaults(state: &AppState) -> Vec<String> {
         }
     }
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn arg_string_counts_utf16_units() {
+        assert!(arg_string(&json!("😀".repeat(100)), "id", 200, false).is_ok());
+        assert!(arg_string(&json!("😀".repeat(101)), "id", 200, false).is_err());
+    }
 }
