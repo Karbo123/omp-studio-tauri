@@ -54,10 +54,10 @@ Electron 版在 `C:\Users\Karbo\dev-omp-studio-dynamic-workflows\omp-studio-refe
 - 仓库公开：被跟踪的文件和提交信息里没有私人信息、密钥。
 - 多代理共用工作区时谁都不跑 `git checkout` / `restore` / `stash` / `reset` / `clean`；提交用 `commit` 工具，只提交自己改的行。
 
-## 发布（只有所有者明确要求才做）
+## 构建与发布
 
-- 修完 bug 不等于要发版：不升版本号、不改 CHANGELOG 的版本段、不打 tag、不 push、不跑 GitHub Release。本地验证构建可以照常做（`npm run tauri:build -- --no-bundle`），但版本号不动。
-- 只有所有者明确说"push / 发版 / 编译一个新版本"时，才按顺序执行：升 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 的版本 → 写 CHANGELOG → 提交 → 打 tag → push → 等 CI 产物。
+- **每次完成改动（代码或界面）收工前，必须编译免安装（portable）exe 交付**：`npm run tauri:build -- --no-bundle`，产物 `src-tauri/target/release/omp-studio.exe`；再复制一份带版本号的 `src-tauri/target/release/omp-studio-<package.json 里的版本>.exe`。交付说明里给出绝对路径（和哈希）。
+- 不升版本号、不打 tag、不 push、不跑 GitHub Release——只有所有者明确说"push / 发版 / 编译一个新版本"时才做，顺序：升 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 版本 → 写 CHANGELOG → 提交 → 打 tag → push → 等 CI 产物。
 - 没被要求发布时，改动提交到本地即可；交付说明里写清"未 push、未发版"。
 
 ## 怎么干活
