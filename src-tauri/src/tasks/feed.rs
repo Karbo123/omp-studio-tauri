@@ -21,6 +21,8 @@ struct State {
     mirrored: HashSet<String>,
     held: HashMap<String, Held>,
     hidden: bool,
+    /// 已经为“没有镜像”记过日志的任务：同一条消息只记一次。
+    unmirrored_dropped: HashSet<String>,
 }
 
 pub struct TspFeed {
@@ -43,7 +45,9 @@ impl TspFeed {
 
     /// 渲染进程要拉这个任务的快照（在取快照之前调）：之后的批次推给它。
     pub fn mirror(&self, task_id: &str) {
-        self.state.lock().mirrored.insert(task_id.to_string());
+        let mut state = self.state.lock();
+        state.unmirrored_dropped.remove(task_id);
+        state.mirrored.insert(task_id.to_string());
     }
 
     /// 渲染进程丢掉了这个任务的镜像。
@@ -51,13 +55,22 @@ impl TspFeed {
         let mut state = self.state.lock();
         state.mirrored.remove(task_id);
         state.held.remove(task_id);
+        state.unmirrored_dropped.remove(task_id);
+        log::info!("tsp feed: released {task_id}");
     }
 
     /// 渲染进程换了（页面重载、窗口重建）：它的镜像全没了。
     pub fn reset(&self) {
         let mut state = self.state.lock();
+        if !state.mirrored.is_empty() {
+            log::info!(
+                "tsp feed reset: dropping {} mirrors (the app shell reloaded)",
+                state.mirrored.len()
+            );
+        }
         state.mirrored.clear();
         state.held.clear();
+        state.unmirrored_dropped.clear();
     }
 
     /// 窗口看不看得见；变成看得见时，压下过批次的任务各收到一个空批次，firstSeq 在压下的最后一条之后。
@@ -70,10 +83,17 @@ impl TspFeed {
             }
             state.hidden = hidden;
             if hidden {
+                log::info!("tsp feed: the window is hidden; holding batches");
                 return;
             }
             std::mem::take(&mut state.held)
         };
+        if !released.is_empty() {
+            log::info!(
+                "tsp feed: the window is back; sending a resync batch for {} tasks",
+                released.len()
+            );
+        }
         Self::emit_empty(&self.emit, released);
     }
 
@@ -95,12 +115,19 @@ impl TspFeed {
         let released = {
             let mut state = self.state.lock();
             if !state.mirrored.contains(&task_id) {
+                if state.unmirrored_dropped.insert(task_id.clone()) {
+                    log::info!(
+                        "tsp feed: dropping batches for {task_id} (no mirror; first_seq {first_seq})"
+                    );
+                }
                 return;
             }
             let mut released = HashMap::new();
             if hidden != state.hidden {
                 state.hidden = hidden;
-                if !hidden {
+                if hidden {
+                    log::info!("tsp feed: the window is hidden; holding batches");
+                } else {
                     released = std::mem::take(&mut state.held);
                 }
             }

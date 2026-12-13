@@ -342,6 +342,13 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         })
         .on_page_load(move |_window, payload| {
             if payload.event() == PageLoadEvent::Started {
+                // 只有应用自己的页面加载才代表渲染进程换了；子 WebView（browser-*）的加载不算。
+                // 顺手记一行：页面加载出现在意外时刻时能从日志里对上（tsp 批次断流排查用）。
+                if !is_app_url(&load_app, payload.url()) {
+                    log::info!("page load outside the app shell: {}", payload.url());
+                    return;
+                }
+                log::info!("app shell page load: dropping the tsp feed mirrors");
                 release_previews(&load_app);
                 // 渲染进程换了（重载）：它的镜像全都没了，压着的批次也算过期。
                 if let Some(feed) = crate::tasks::feed::tsp_feed() {

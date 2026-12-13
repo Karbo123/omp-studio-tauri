@@ -296,6 +296,37 @@ function onBatch(batch: TspFeedBatch): void {
   else if (plan.kind === "apply" && mirror) applyMessages(batch.taskId, mirror, batch.messages.slice(plan.skip));
 }
 
+/** 上一次静默检查时镜像的 seq（checkStaleMirrors 用）。 */
+const staleChecks = new Map<TaskId, number>();
+const STALE_CHECK_MS = 4000;
+
+/**
+ * 批次静默断流的兜底：镜像落后主进程、又连续两次检查都没前进，说明批次根本没在推
+ * （镜像被清、窗口隐藏判定卡住、会话线程忙过头……这时 onBatch 不会来，丢帧重拉也触发不了），
+ * 主动重拉快照。正常在推时镜像每批都前进，下一次检查就把记录清掉，不会触发。
+ */
+function checkStaleMirrors(): void {
+  for (const [taskId, mirror] of [...mirrors]) {
+    if (fetching.has(taskId)) {
+      staleChecks.delete(taskId);
+      continue;
+    }
+    window.studio.getTspSeq(taskId).then(
+      (mainSeq) => {
+        const current = mirrors.get(taskId);
+        if (current !== mirror) return;
+        if (mainSeq > current.seq) {
+          if (staleChecks.get(taskId) === current.seq) fetchSnapshot(taskId);
+          else staleChecks.set(taskId, current.seq);
+        } else {
+          staleChecks.delete(taskId);
+        }
+      },
+      () => undefined,
+    );
+  }
+}
+
 function start(): void {
   if (started) return;
   started = true;
@@ -305,6 +336,7 @@ function start(): void {
     forgetMirror(taskId);
     for (const listener of dropListeners) listener(taskId);
   });
+  setInterval(checkStaleMirrors, STALE_CHECK_MS);
 }
 
 /** 打开一个 TSP 任务的画面时调用：订阅事件，没有镜像就拉快照。可重复调用。 */
@@ -327,6 +359,7 @@ function forgetMirror(taskId: TaskId): void {
   forgetBirths(taskId);
   mirrors.delete(taskId);
   fetching.delete(taskId);
+  staleChecks.delete(taskId);
   const retry = retryTimers.get(taskId);
   if (retry !== undefined) {
     clearTimeout(retry);
