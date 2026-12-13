@@ -208,7 +208,7 @@ Vitest 文件:参考 244,Tauri 8(7 个同路径)。数字不是“237 项功能�
 |---|---|---|---|
 | P0 | orphan guard 顺序 | **已修** | 父进程消失先起独立 15s 强退期限,再 `begin_shutdown`;正常收尾立即退出。`orphan_guard` 测试通过。 |
 | P0 | `STUDIO_TEST_COMMIT/LOGIN/ENHANCE/PET_OMP` | missing | 四个专用假 omp 钩子缺失;自动化可能走真实模型/OAuth。参数化现有 `{command,args}` 解析器,仅未打包启用,坏值报错。 |
-| P0 | 更新安装交接失败恢复 | partial | `update-feed-e2e` 的换版用例在 `run_shutdown` **之前**返回;未证明收尾后失败可恢复、任务能再启动。 |
+| P0 | 更新安装交接失败恢复 | **已修** | 换版拒绝后保留已验签包，恢复 feed 直接再安装；关机时 `wait_omp_ready` 无条件等待会占住服务连接锁，现已随 `shutting_down` 退出。CI `Update e2e` 覆盖拒绝、恢复、dummy 安装器启动与应用退出。 |
 | P0 | fake PTY 全链路回放 | partial | `STUDIO_TEST_OMP` 已接线,但没有从 Tauri renderer 经 PTY 发 `send` 的自动化;`real-omp-smoke.mjs` 不是无账号回放。 |
 | P1 | `prompt_enhance.rs::run_streaming` | mismatch | stderr 无界、drain 不查取消、最后无界 `join`;取消后仍可能推最后一帧。复用有界执行路径 + 1 MiB 上限。 |
 | P1 | `pet.rs::voice_runner` | mismatch | generation 在异步准备后才取,旧话音可按新一代启动。排队前捕获代次。 |
@@ -266,5 +266,8 @@ Vitest 文件:参考 244,Tauri 8(7 个同路径)。数字不是“237 项功能�
 | 用量：没有换行结尾的尾记录不计入，追加换行后只计一次 | `history/usage.rs` | 新增 `a_tail_without_newline_is_not_counted_until_committed` |
 | 测试钩子：`STUDIO_TEST_COMMIT/LOGIN/ENHANCE/PET_OMP` 统一 `{command,args}`，仅未打包生效 | `omp.rs`、`git.rs`、`prompt_enhance.rs`、`pet.rs`、`terminal_login.rs` | `cargo test --lib omp::` 4 passed |
 | CI：新增 Windows job（typecheck、Vitest、cargo test、审计） | `.github/workflows/check.yml` | 工作流语法随提交验证 |
+| 更新安装交接：关机时 `wait_omp_ready` 在 omp 未就绪时无界等待并占住连接锁，`service.close()` 永久卡住；现在 `shutting_down` 一置位就返回错误，交接继续 | `omp_config.rs`、`update.rs` | 新增关机阶段日志；CI `Update e2e` 12 项全过，含安装包交接与应用退出 |
+| 伪终端端到端：移植参考的 TSP 流解析与假 omp，真实 PTY 回放 fixture；prompt 到达假 omp、回放文档回到渲染进程 | `test/fake-omp/`、`test/parity/fake-pty-e2e.mjs` | 本地 debug bundle 全过（6 项检查） |
+| CI：Update e2e 用 gsudo 以 Medium 完整性运行，避开 WebView2 150 提权丢 CDP 与 updater 交接卡死 | `.github/workflows/update-e2e.yml` | run 49081631368 成功 |
 
-**仍属验证/平台边界（不是已知功能缺陷）**：Unix `getPathIcon` 仍固定返回 null（platform-limited，只显示通用图标）；iframe Esc 守卫只有源码与历史会话记录，本轮未在真机重新点击验证；fake PTY 全链路回放脚本未新建（现有夹具回放 + 真实 omp 冒烟覆盖）；Windows 安装器的“启动后失败”无法在进程内复现，恢复分支只有代码审查；macOS/Linux 只编译。
+**仍属验证/平台边界（不是已知功能缺陷）**：Unix `getPathIcon` 仍固定返回 null（platform-limited，只显示通用图标）；iframe Esc 守卫只有源码与历史会话记录，本轮未在真机重新点击验证；fake PTY 全链路回放脚本已建立（debug 构建）并通过；真实 NSIS 安装器仍只在隔离 CI 用 dummy 安装器验证；Windows 安装器的“启动后失败”无法在进程内复现，恢复分支只有代码审查；macOS/Linux 只编译。
