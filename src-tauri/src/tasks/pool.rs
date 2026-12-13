@@ -1010,39 +1010,8 @@ impl TaskPool {
     }
 
     pub fn get_btw(&self, id: &str) -> Result<Value, String> {
-        let runner = self.runner(id)?;
-        let mut records = runner.btw_records();
-        if let Some(file) = runner.record().session_file {
-            let disk = crate::tsp::btw_history::read_history(&file);
-            for record in disk {
-                let record_id = record.get("id").and_then(Value::as_str).unwrap_or_default();
-                if records
-                    .iter()
-                    .any(|existing| existing.get("id").and_then(Value::as_str) == Some(record_id))
-                {
-                    continue;
-                }
-                let question = record
-                    .get("question")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if records.iter().any(|existing| {
-                    existing
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| id.starts_with("live:"))
-                        && existing.get("question").and_then(Value::as_str) == Some(question)
-                }) {
-                    continue;
-                }
-                records.push(record);
-            }
-            records.sort_by_key(|record| {
-                std::cmp::Reverse(record.get("createdAt").and_then(Value::as_i64).unwrap_or(0))
-            });
-            records.truncate(50);
-        }
-        Ok(json!(records))
+        // 先并磁盘再返回：临时话题 id 在这里换成会话里的真 id，追问才能对上历史列表。
+        Ok(json!(self.runner(id)?.btw_history()))
     }
 
     pub fn send_prompt(&self, id: &str, text: &str) -> Result<(), String> {

@@ -47,7 +47,7 @@
 | 宠物窗口、生长 / 情绪 / 语音、`window.pet` | `src-tauri/src/pet.rs`、`src/bridge/pet.ts` | 单测；release 里宠物页加载、改名和摸一摸成功 |
 | worktree 创建、setup 脚本、丢弃、孤儿清理 | `src-tauri/src/features/git/worktree.rs`、`src-tauri/src/tasks/pool.rs` | 真实 omp 建/删 worktree；3 个单测覆盖清理、脏 worktree 保留、引用保留 |
 | PR 打开（标题 `· #N` → remote 地址） | `src-tauri/src/tasks/runner.rs`、`src-tauri/src/features/git/pull_request_url.rs` | 标题解析和 remote 地址单测 |
-| `/btw` 旁路提问（弹窗/便签读取、提问、追问、取消、磁盘历史） | `src-tauri/src/tsp/btw.rs`、`src-tauri/src/tsp/btw_history.rs`、`src-tauri/src/tasks/runner.rs` | 弹窗/便签夹具、历史目录、状态词单测；真实 omp 发过普通 prompt 和 /btw（DeepSeek） |
+| `/btw` 旁路提问（弹窗/便签读取、提问、追问、取消、磁盘历史） | `src-tauri/src/tsp/btw.rs`、`src-tauri/src/tsp/btw_history.rs`、`src-tauri/src/tasks/runner.rs` | 弹窗/便签夹具、历史目录、状态词与磁盘合并单测；真实 omp 冒烟覆盖普通 prompt + /btw 第一问（返回磁盘真 id）+ 追问 |
 | Tavily 备用 key 存储和用量查询 | `src-tauri/src/features/tavily.rs` | 回复解析单测；并发按 key 查用量，损坏文件报错 |
 | omp 自管安装、接管、检查更新、PATH、`omp update` | `src-tauri/src/features/omp_manager.rs` | 真实构建服务 JSON；版本切换/裁剪单测；`resolve` 默认直接用 PATH 上可执行的自装 / 他人管理 omp，只有脚本形式问安装官方版；接管状态机 + `omp-takeover` 记录；2026-12-12 审计后补：非 Windows 不改 PATH 不报错、只在本次同意/安装后写 PATH、build_launch 等就绪、`--allow-home`、平台 PATH 分隔符、rename 重试、退出取消安装 |
 | 提示词增强（风格、自定义要求、上下文、fallback 模型、流式预览、取消） | `src-tauri/src/features/prompt_enhance.rs` | 纯逻辑单测；真实 DeepSeek 一次增强 + `studio:event:promptEnhanceStream` 事件 |

@@ -74,6 +74,8 @@ layer.ov-<x>  overlay  role=omp.overlay.btwHistory  modal  head="BTW history"
   - 便签（omp 19）：每张展开的便签对应哪个话题记在 `#noteRecords`（`sf:节点 id` → 话题 id + 第一问）。提问时新出现的那张由 `#askNew` 绑上临时 id（提问期间 `sync` 不猜没绑过的便签：同一个问题问第二次时按文字会认成旧话题），磁盘对齐时随 `mergeBtwDisk` 的 `remap` 换成真 id；没绑过的（重开会话后 omp 放回来的、经历史弹窗追问展开的）按第一问找，镜像里同一个问题有多条话题时认不出就跳过，等磁盘对齐。便签只有最新一问的状态词，更早的一问以镜像里已收尾的状态为准（`viewToRecord`）。`TspDocScans.btwNotes` 在便签没变时给同一个数组，`sync` 据此跳过。
 - 磁盘记录并进镜像（`mergeBtwDisk`）：临时 id 按第一问换成真 id；问答多的一方为准（镜像多一问 = 磁盘还没写追问）；回答中以镜像为准（磁盘上的答案要等收尾才写）；磁盘上写着 running 而镜像里没有在跑的 → `interrupted`（omp 重读历史时也这么标）。`getBtw` 每次先读一遍磁盘（不为它起进程），面板打开时调一次。
 - `ask` 返回前短暂等临时 id 换成真 id（`ID_POLLS` × `ID_POLL_MS`；面板选中的就是真 id，追问要靠它在 list 里 `select`）。
+- Rust 版同一规则在 `src-tauri/src/tasks/runner.rs`：`merge_btw_disk` + `reload_btw`。`askBtw` 先并磁盘、把调用方传来的 `live:N` 按映射翻译成真 id，返回前按 `ID_POLLS` 等真 id；`getBtw` / 面板快照先并磁盘，磁盘独有的 running 标 `interrupted`。
+- 2026-12-13 修复：此前 Rust 只读弹窗/便签、从不把 `btw-history/` 并进 runner 镜像，第一问返回 `live:1`；第二问拿它在历史 list 里找不到，表现为发送按钮灰住直到超时，并报 `omp did not open the /btw history`。`real-omp-smoke.mjs` 现在同时验证第一问返回真 id 和追问能发出去。
 
 **动作**（都在任务的界面操作队列 `#exclusive` 里，期间 `#btwDriving`：`#awaitComposer` 等它结束，主会话不会收到别的消息）
 

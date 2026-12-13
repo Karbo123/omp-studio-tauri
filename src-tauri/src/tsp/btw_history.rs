@@ -62,7 +62,8 @@ pub fn parse_entry(text: &str) -> Option<Value> {
     Some(record)
 }
 
-fn interrupt(record: &mut Value) {
+/// 写它的进程已经不在、磁盘上还标着 running 的一问：按 interrupted 读（并进镜像时只对磁盘独有的记录调用）。
+pub fn interrupt_running(record: &mut Value) {
     if let Some(latest) = record
         .get_mut("followUps")
         .and_then(Value::as_array_mut)
@@ -101,10 +102,9 @@ pub fn read_history(session_file: &str) -> Vec<Value> {
         let Ok(text) = std::fs::read_to_string(entry.path()) else {
             continue;
         };
-        let Some(mut record) = parse_entry(&text) else {
+        let Some(record) = parse_entry(&text) else {
             continue;
         };
-        interrupt(&mut record);
         records.push(record);
     }
     records.sort_by_key(|record| {
@@ -133,7 +133,8 @@ mod tests {
         std::fs::write(history.join("entry-abc.json"), entry.to_string()).unwrap();
         let records = read_history(&session.to_string_lossy());
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0]["status"], "interrupted");
+        // 读盘只解析，不猜进程死活；并进镜像时由 merge_btw_disk 给磁盘独有的 running 记录标 interrupted。
+        assert_eq!(records[0]["status"], "running");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -145,7 +146,7 @@ mod tests {
         });
         let mut parsed = parse_entry(&entry.to_string()).unwrap();
         assert_eq!(parsed["id"], "abc");
-        interrupt(&mut parsed);
+        interrupt_running(&mut parsed);
         assert_eq!(parsed["status"], "interrupted");
         assert!(parse_entry("{}").is_none());
     }

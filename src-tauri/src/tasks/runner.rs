@@ -3300,6 +3300,10 @@ impl TspRunner {
                 self.btw_upsert(record);
             }
         }
+        if view.is_none() {
+            // 弹窗已经撤掉（omp 处理了 close）：下次追问不必再等它。
+            *self.btw_closed_overlay.lock() = None;
+        }
         if let Some(view) = view {
             let running = crate::tsp::btw::btw_view_running(&view);
             let should_close =
@@ -3360,7 +3364,7 @@ impl TspRunner {
         // find the main composer first, then mark the side question as driving (reference `#host.composer()` order).
         let (sf, id) = self.await_composer(&session, false)?;
         let _driving = BtwDriving::new(&self.btw_driving);
-        if let Some(record_id) = record_id {
+        if let Some(record_id) = record_id.as_deref() {
             return self.follow_up_btw(&session, &sf, &id, record_id, &question);
         }
         let text = format!("/btw {question}");
@@ -3393,6 +3397,8 @@ impl TspRunner {
             .to_string())
     }
 
+    /// 追问：参考版 #askFollowUp 的步骤——先让开自动关掉的弹窗 / 没写完的追问框，再打开历史、选中话题、
+    /// 点 follow-up 填字发送，等新的一问出现且追问框收起。只依赖会话里的真实话题 id。
     fn follow_up_btw(
         &self,
         session: &Arc<TspSession>,
@@ -3449,62 +3455,65 @@ impl TspRunner {
             .buttons
             .get("follow-up")
             .cloned()
-            .ok_or_else(|| "the /btw follow-up button is missing".to_string())?;
-        session
-            .send_event(json!({ "ev": "action", "sf": view.sf, "id": follow, "act": "follow-up" }));
+            .ok_or_else(|| "omp offers no follow-up on this topic".to_string())?;
+        session.send_event(json!({
+            "ev": "action", "sf": view.sf, "id": follow, "act": "follow-up",
+        }));
         session.wait_for(
             |doc| {
                 crate::tsp::btw::find_btw_view(doc)
                     .and_then(|view| view.composer.map(|composer| composer.0))
             },
             Duration::from_secs(6),
-            "the /btw follow-up input did not appear",
+            "omp did not open the follow-up box",
         )?;
-        let view = session
-            .probe(|doc| crate::tsp::btw::find_btw_view(doc))?
-            .ok_or_else(|| "the /btw panel closed".to_string())?;
+        let view = probe_view(session)?.ok_or_else(|| "the /btw panel closed".to_string())?;
+        let turns_before = view.turns.len();
         let (input, _) = view
             .composer
             .clone()
-            .ok_or_else(|| "the /btw follow-up input is missing".to_string())?;
-        let fill = json!({
+            .ok_or_else(|| "omp's follow-up box is gone".to_string())?;
+        session.send_event(json!({
             "ev": "edit", "sf": view.sf, "id": input,
-            "from": 0, "to": 0, "text": question, "cursor": question.encode_utf16().count(), "len": 0,
-        });
-        session.send_event(fill);
+            "from": 0, "to": 0, "text": question,
+            "cursor": question.encode_utf16().count(), "len": 0,
+        }));
         let wanted = question.to_string();
         session.wait_for(
             move |doc| {
-                let view = crate::tsp::btw::find_btw_view(doc)?;
-                (view
-                    .composer
-                    .as_ref()
-                    .is_some_and(|(_, text)| text.trim() == wanted.trim()))
-                .then_some(())
+                crate::tsp::btw::find_btw_view(doc)
+                    .and_then(|view| view.composer)
+                    .is_some_and(|(_, text)| text.trim() == wanted.trim())
+                    .then_some(())
             },
             Duration::from_secs(6),
-            "the /btw follow-up text did not reach omp",
+            "omp did not take the follow-up text",
         )?;
-        let view = session
-            .probe(|doc| crate::tsp::btw::find_btw_view(doc))?
-            .ok_or_else(|| "the /btw panel closed".to_string())?;
+        let view = probe_view(session)?.ok_or_else(|| "the /btw panel closed".to_string())?;
         let send = view
             .buttons
             .get("send")
             .cloned()
-            .ok_or_else(|| "the /btw send button is missing".to_string())?;
-        session.send_event(json!({ "ev": "action", "sf": view.sf, "id": send, "act": "send" }));
+            .ok_or_else(|| "omp's follow-up box has no send button".to_string())?;
+        session.send_event(json!({
+            "ev": "action", "sf": view.sf, "id": send, "act": "send",
+        }));
         let wanted = question.to_string();
         session.wait_for(
             move |doc| {
-                let view = crate::tsp::btw::find_btw_view(doc)?;
-                let last = view.turns.last()?;
-                (last.kind == "followUp"
-                    && normalize_question(&last.question) == normalize_question(&wanted))
+                let Some(view) = crate::tsp::btw::find_btw_view(doc) else {
+                    return None;
+                };
+                (view.turns.len() > turns_before
+                    && view.turns.last().is_some_and(|turn| {
+                        turn.kind == "followUp"
+                            && normalize_question(&turn.question) == normalize_question(&wanted)
+                    })
+                    && view.composer.is_none())
                 .then_some(())
             },
             Duration::from_secs(8),
-            "the /btw follow-up did not appear",
+            "omp did not start the follow-up",
         )?;
         Ok(record_id.to_string())
     }
@@ -3645,6 +3654,39 @@ mod real_omp_tests {
         fn appearance(&self) -> (bool, bool) {
             (true, false)
         }
+    }
+
+    #[test]
+    fn btw_disk_merge_replaces_live_ids_and_keeps_running_mirrors() {
+        let mirror = vec![
+            json!({"id":"live:1","question":"q1","answer":"a1","status":"running","createdAt":1000,"updatedAt":1000}),
+            json!({"id":"real-2","question":"q2","answer":"a2","status":"complete","createdAt":2000,"updatedAt":2000}),
+        ];
+        let disk = vec![
+            json!({"id":"disk-1","question":"q1","answer":"","status":"complete","createdAt":1000,"updatedAt":1200,"leafId":"leaf"}),
+            json!({"id":"disk-3","question":"q3","answer":"a3","status":"running","createdAt":3000,"updatedAt":3000}),
+        ];
+        let (records, remap) = merge_btw_disk(&mirror, &disk);
+        assert_eq!(remap.get("live:1").map(String::as_str), Some("disk-1"));
+        let q1 = records
+            .iter()
+            .find(|record| btw_question(record) == "q1")
+            .expect("q1");
+        assert_eq!(btw_id(q1), "disk-1");
+        // 镜像里还在回答：保留镜像的答案和状态，只借磁盘的 createdAt / leafId。
+        assert_eq!(q1["status"], "running");
+        assert_eq!(q1["answer"], "a1");
+        assert_eq!(q1["leafId"], "leaf");
+        // 磁盘独有的 running：写它的进程已经不在。
+        assert_eq!(
+            records
+                .iter()
+                .find(|record| btw_question(record) == "q3")
+                .expect("q3")["status"],
+            "interrupted"
+        );
+        assert!(records.iter().any(|record| btw_id(record) == "real-2"));
+        assert_eq!(btw_question(&records[0]), "q3");
     }
 
     #[test]
@@ -3838,6 +3880,36 @@ impl TspRunner {
                 "event": { "type": "records", "records": records },
             }));
         }
+    }
+
+    /// 把会话旁的 btw-history 并进镜像（临时 id 换真 id）；有变化整份推给渲染进程。返回 live → 真 id。
+    fn reload_btw(&self) -> HashMap<String, String> {
+        let Some(file) = self.current_session_file() else {
+            return HashMap::new();
+        };
+        let disk = crate::tsp::btw_history::read_history(&file);
+        let (records, remap, changed) = {
+            let mut mirror = self.btw_records.lock();
+            let (records, remap) = merge_btw_disk(&mirror, &disk);
+            let changed = *mirror != records;
+            if changed {
+                *mirror = records.clone();
+            }
+            (records, remap, changed)
+        };
+        if changed {
+            self.host.on_btw(json!({
+                "taskId": self.id,
+                "event": { "type": "records", "records": records },
+            }));
+        }
+        remap
+    }
+
+    /// 面板打开 / 主进程快照：先并磁盘，再给整份记录。
+    pub fn btw_history(&self) -> Vec<Value> {
+        self.reload_btw();
+        self.btw_records()
     }
 }
 

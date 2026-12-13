@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 真实 omp 冒烟：隔离 userData / agent 目录启动 release，经 CDP 走一遍
 // ensureChatsProject → createTask → listTaskModels → sendPrompt → 等 lastTurn 完成 → deleteTask。
-// 只发一条 DeepSeek 短请求；不读用户真实会话，结束时按进程树收掉应用。
+// 发一条短请求，再走一遍 /btw 第一问 + 追问（回归：临时话题 id 没换成磁盘真 id 时第二问发不出去）；
+// 不读用户真实会话，结束时按进程树收掉应用。
 //
 // 用法：node test/parity/real-omp-smoke.mjs [--exe <path>]
 import fs from "node:fs";
@@ -201,6 +202,38 @@ try {
   const snapshot = await evaluate(`window.studio.getTspSnapshot(${JSON.stringify(created.taskId)})`);
   const text = JSON.stringify(snapshot?.document ?? "");
   check(/OK/.test(text), "文档里能读到回答", text.length);
+
+  // /btw：第一问返回的必须是磁盘真 id（不是 live:N），追问才发得出去。
+  const btwId = await evaluate(
+    `window.studio.askBtw(${JSON.stringify(created.taskId)}, "Reply with exactly: ping")`,
+  );
+  check(typeof btwId === "string" && btwId.length > 0, "askBtw 返回话题 id", btwId);
+  check(typeof btwId === "string" && !btwId.startsWith("live:"), "话题 id 已换成磁盘真 id", btwId);
+  const btwRecord = (id) =>
+    `window.studio.getBtw(${JSON.stringify(created.taskId)}).then((records) => records.find((record) => record.id === ${JSON.stringify(id)}))`;
+  let btwState = null;
+  let btwDeadline = Date.now() + 90_000;
+  while (Date.now() < btwDeadline) {
+    btwState = await evaluate(btwRecord(btwId));
+    if (btwState?.status === "complete") break;
+    await sleep(300);
+  }
+  check(btwState?.status === "complete", "第一问回答完成", btwState?.status);
+  await evaluate(
+    `window.studio.askBtw(${JSON.stringify(created.taskId)}, "Reply with exactly: pong", ${JSON.stringify(btwId)})`,
+  );
+  let followState = null;
+  btwDeadline = Date.now() + 90_000;
+  while (Date.now() < btwDeadline) {
+    followState = await evaluate(btwRecord(btwId));
+    if (followState?.followUps?.at(-1)?.status === "complete") break;
+    await sleep(300);
+  }
+  check(
+    followState?.followUps?.at(-1)?.status === "complete",
+    "追问回答完成（第二问能发出去）",
+    followState?.followUps?.length,
+  );
 
   await evaluate(`window.studio.deleteTask(${JSON.stringify(created.taskId)})`);
   const tasks = await evaluate("window.studio.listTasks()");
