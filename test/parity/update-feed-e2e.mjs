@@ -397,8 +397,14 @@ try {
     const markerDeadline = Date.now() + 30_000;
     while (Date.now() < markerDeadline && !fs.existsSync(marker)) await sleep(200);
     if (!fs.existsSync(marker)) {
-      // 应用可能已经退出，CDP 不能再求值；只打文件日志。
-      console.error(`[update-e2e] app log tail:\n${log.join("").slice(-4000)}`);
+      console.error(`[update-e2e] app log tail:\n${app.log.join("").slice(-4000)}`);
+      if (alive(app.child.pid)) {
+        const state = await Promise.race([
+          app.page.evaluate("window.studio.getUpdateState()").catch(() => null),
+          sleep(5_000).then(() => null),
+        ]);
+        if (state) console.error(`[update-e2e] update state: ${JSON.stringify(state)}`);
+      }
     }
     check(fs.existsSync(marker), "dummy 安装器被启动并写了 marker");
     const exitDeadline = Date.now() + 15_000;
