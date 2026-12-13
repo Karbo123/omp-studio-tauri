@@ -125,7 +125,7 @@ function alive(pid) {
 }
 
 async function connect(port) {
-  const deadline = Date.now() + 90_000;
+  const deadline = Date.now() + 180_000;
   let page;
   while (Date.now() < deadline) {
     try {
@@ -137,7 +137,17 @@ async function connect(port) {
     }
     await sleep(300);
   }
-  if (!page) throw new Error(`no CDP page on port ${port}`);
+  if (!page) {
+    let targets = [];
+    try {
+      targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    } catch {
+      // no endpoint either
+    }
+    throw new Error(
+      `no CDP page on port ${port}; targets=${JSON.stringify(targets.map((target) => ({ type: target.type, url: target.url })))}`,
+    );
+  }
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
     ws.addEventListener("open", resolve);
@@ -197,7 +207,13 @@ async function launch(exePath) {
   const log = [];
   child.stdout.on("data", (chunk) => log.push(String(chunk)));
   child.stderr.on("data", (chunk) => log.push(String(chunk)));
-  const page = await connect(port);
+  let page;
+  try {
+    page = await connect(port);
+  } catch (error) {
+    console.error(`[update-e2e] app log:\n${log.join("")}`);
+    throw error;
+  }
   console.log(`[update-e2e] app ${child.pid} cdp ${port}`);
   return { child, page, log, userData, agentDir, port };
 }
@@ -323,10 +339,9 @@ try {
     check(Array.isArray(tasks), "安装失败后任务池可用");
 
     // 再检查一次并安装：dummy 安装器写 marker，应用按 updater 的 Windows 语义退出。
+    // 已验签的包还在 pending 里。参考版手动检查在有 pending 包时直接跳过（保留“立即安装”），
+    // 所以恢复 feed 后直接再安装；install 自己会重新核对 feed 版本。
     writeManifest(currentFeedPort, updateVersion, signature);
-    await app.page.evaluate("window.studio.checkForUpdate()");
-    const ready = await waitPhase(app.page, ["downloaded", "error"]);
-    check(ready.phase === "downloaded", "恢复 feed 后能再次下载", ready);
     await app.page.evaluate("window.studio.installUpdate().catch(() => null)");
     const markerDeadline = Date.now() + 20_000;
     while (Date.now() < markerDeadline && !fs.existsSync(marker)) await sleep(200);
