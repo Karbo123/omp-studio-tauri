@@ -8,6 +8,12 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.11] - 2026-12-13
+
+### Fixed
+
+- Disabled the default web context menu: right-clicking in the app window, embedded browser or pet window no longer shows the browser's Back / Reload / Save as / Inspect menu; the input edit menu and page-owned context menus still work.
+
 ## [0.13.10] - 2026-12-13
 
 ### Fixed

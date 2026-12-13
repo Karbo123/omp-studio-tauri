@@ -311,6 +311,7 @@ pub fn ensure_child(app: &AppHandle, task_id: &str) -> Result<(tauri::Webview, V
             LogicalSize::new(DEFAULT_WIDTH, DEFAULT_HEIGHT),
         )
         .map_err(|error| error.to_string())?;
+    crate::features::native_input::disable_default_context_menus(&webview);
     let _ = webview.hide();
     remember_app(app);
     let restore_url = browser_state_take_restore(task_id);

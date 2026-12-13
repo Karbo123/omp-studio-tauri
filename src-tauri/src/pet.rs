@@ -2172,6 +2172,9 @@ fn ensure_window(app: &AppHandle, state: &AppState) -> Option<WebviewWindow> {
             error
         })
         .ok()?;
+    crate::features::native_input::disable_default_context_menus(AsRef::<tauri::Webview>::as_ref(
+        &window,
+    ));
     // 窗口被系统关掉（Alt+F4 等）：清掉拖动 / 页面加载状态（lib.rs 的关闭处理只把窗口隐藏起来）。
     window.on_window_event(|event| match event {
         tauri::WindowEvent::CloseRequested { .. } => {

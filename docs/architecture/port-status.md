@@ -188,3 +188,8 @@
 - 根因：`omp models --json` 的 `thinking` 是字符串数组，`model_option` 只读 `thinking.efforts`，导致启动缓存里所有 `thinkingEfforts` 为 null；已有任务的 `thinkingLevels` 变成空数组，模型胶囊不画思考强度。
 - 修复：两种形状都解析；启动缓存版本 2 → 3 作废旧目录；`TspRunner::list_models` 目录变化时 `publish()`，模型选择器打开后胶囊立即更新。
 - 验证：`cargo test --lib model_options_match_the_shared_contract`、`startup_cache`、`task_picker_refreshes_the_catalog_on_every_list`；真实 `omp models --json` 里 `local/deepseek-v4.1-flash` 映射为 `["low","high","max"]`。
+
+## 2026-12-13 第十二轮（禁用 WebView2 默认右键菜单）
+
+- 主窗、内嵌浏览器子 WebView、宠物窗在创建后统一 `SetAreDefaultContextMenusEnabled(false)`；页面自己的 `contextmenu`、输入框自绘编辑菜单、文件和任务菜单不受影响。
+- 验证：隔离 release 启动时从日志读到设置回读 `enabled=false`；原生菜单本身是 WebView2 弹窗，合成鼠标事件不会触发，无法在自动化里做菜单出现 / 消失的 A/B。

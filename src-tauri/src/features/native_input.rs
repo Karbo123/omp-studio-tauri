@@ -2,9 +2,26 @@
 // WebView2 的 ZoomFactorChanged / AcceleratorKeyPressed 事件在 Windows 上把这两类信号转给渲染进程。
 use tauri::AppHandle;
 
+/// 关掉 WebView2 的默认右键菜单（Back / Reload / Save as / Inspect……）。
+/// 页面自己的 `contextmenu` 事件和 Studio 自绘菜单不受影响；输入框的撤销 / 粘贴菜单照常弹。
+pub fn disable_default_context_menus(webview: &tauri::Webview) {
+    #[cfg(windows)]
+    windows_impl::disable_default_context_menus(webview);
+    #[cfg(not(windows))]
+    let _ = webview;
+}
+
 pub fn install(app: &AppHandle) {
     #[cfg(windows)]
-    windows_impl::install(app);
+    {
+        if let Some(window) = {
+            use tauri::Manager;
+            app.get_webview_window("main")
+        } {
+            disable_default_context_menus(AsRef::<tauri::Webview>::as_ref(&window));
+        }
+        windows_impl::install(app);
+    }
     let _ = app;
 }
 
@@ -15,6 +32,18 @@ mod windows_impl {
     use tauri::{AppHandle, Manager};
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
     use webview2_com::{AcceleratorKeyPressedEventHandler, ZoomFactorChangedEventHandler};
+
+    pub fn disable_default_context_menus(webview: &tauri::Webview) {
+        let _ = webview.with_webview(|platform| {
+            let Ok(core) = (unsafe { platform.controller().CoreWebView2() }) else {
+                return;
+            };
+            let Ok(settings) = (unsafe { core.Settings() }) else {
+                return;
+            };
+            let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(false) };
+        });
+    }
 
     const VK_SHIFT: i32 = 0x10;
     const VK_CONTROL: i32 = 0x11;
