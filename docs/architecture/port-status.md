@@ -205,3 +205,9 @@
 - 右键菜单（任务 / 会话行、项目头、输入框编辑菜单等）改为左上角贴鼠标：下方放得下就原地展开；放不下就按剩余高度限高、菜单内部滚动；只有鼠标贴近窗口底部（下方不足 120px）才像 Windows 一样翻到鼠标上方、底边贴鼠标。按钮菜单（⋯、胶囊）保持贴按钮的行为不变。
 - 实现：位置计算从 `Menu.tsx` 抽到纯函数 `ui/menu-place.ts`（新增单测 `test/menu-place.test.ts`）；`Menu.tsx`、`menu-place.ts` 和上一轮的 `use-sidebar-menus.tsx` 与参考版的差异登记进 `test/parity/allowlist.json`。
 - 验证：`npm run typecheck`、`npm test`（10 文件 136 用例）、`node test/parity/audit.mjs`（42 批准 / 0 未批准）；隔离 release + CDP 实测：窗口中部右键 top=鼠标 y（507px 菜单限高到 447 滚动）、贴底右键底边=鼠标 y、⋯ 按钮菜单仍贴按钮下方（top=按钮底 +4）。
+
+## 2026-12-14 第十五轮（右键菜单四方向 + 默认菜单彻底禁用）
+
+- 右键菜单定位改为四方向优先：右下（左上角贴鼠标）→ 右上（左下角贴鼠标）→ 左下 → 左上；有方向能完整放下就整屏显示，四个方向都放不下才限高滚动，且取可用高度最大的一侧（菜单高度优先，允许滚动条）。按钮菜单（⋯、胶囊）不变。
+- 默认右键菜单双保险：除 `AreDefaultContextMenusEnabled(false)` 外，再挂 `ICoreWebView2_11::ContextMenuRequested` 处理器把默认菜单在弹出前 `SetHandled(true)`；`add_child` 后 CoreWebView2 未就绪时 200ms 重试（最多 25 次）。主窗、浏览器子视图、宠物窗同一入口。
+- 验证：`cargo fmt --check`、`cargo check`、`npm run typecheck`、`npm test`（136 用例）、`node test/parity/audit.mjs`（42 批准 / 0 未批准）；隔离 release 日志出现 `webview default context menu disabled (label=main)`；CDP 实测四方向：上方行右下贴鼠标（top=220 全高 507）、输入框贴底翻右上（bottom=770）、⋯ 按钮贴按钮下方（top=234+4）、窗口压到 793 高时任务菜单限高 437 贴鼠标（取下方空间更大一侧）。

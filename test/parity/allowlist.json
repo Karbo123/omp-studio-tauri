@@ -21,7 +21,7 @@
     "renderer/src/main.tsx": "Imports the Tauri bridge before the renderer boots.",
     "renderer/src/pet/main.tsx": "Pet bridge lives in src/bridge/pet.ts.",
     "renderer/src/features/sidebar/use-sidebar-menus.tsx": "Owner request: history sessions whose folder is gone fall back to a session menu (archive / copy ID / delete) instead of only an error toast.",
-    "renderer/src/ui/Menu.tsx": "Owner request: right-click menus keep their top-left at the cursor and scroll instead of flipping to the window top.",
+    "renderer/src/ui/Menu.tsx": "Owner request: right-click menus try bottom-right, top-right, bottom-left then top-left, and scroll with the tallest side when no direction fits.",
     "renderer/src/ui/menu-place.ts": "Pure placement helper extracted from Menu.tsx for the cursor-anchored right-click menus.",
     "renderer/src/ui/Popover.tsx": "WebView2 clipping/animation adaptation.",
     "renderer/src/ui/Reveal.tsx": "Reduced-motion handling for WebView2.",

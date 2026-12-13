@@ -3,10 +3,11 @@
 use tauri::AppHandle;
 
 /// 关掉 WebView2 的默认右键菜单（Back / Reload / Save as / Inspect……）。
-/// 页面自己的 `contextmenu` 事件和 Studio 自绘菜单不受影响；输入框的撤销 / 粘贴菜单照常弹。
+/// 只设 `AreDefaultContextMenusEnabled(false)` 在部分 WebView2 版本 / 页面上仍会弹出，所以再挂一个
+/// `ContextMenuRequested` 处理器把默认菜单直接取消；页面自己的 `contextmenu` 事件和 Studio 自绘菜单不受影响。
 pub fn disable_default_context_menus(webview: &tauri::Webview) {
     #[cfg(windows)]
-    windows_impl::disable_default_context_menus(webview);
+    windows_impl::schedule(webview.clone(), 0);
     #[cfg(not(windows))]
     let _ = webview;
 }
@@ -28,20 +29,54 @@ pub fn install(app: &AppHandle) {
 #[cfg(windows)]
 mod windows_impl {
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use tauri::{AppHandle, Manager};
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
-    use webview2_com::{AcceleratorKeyPressedEventHandler, ZoomFactorChangedEventHandler};
+    use webview2_com::{
+        AcceleratorKeyPressedEventHandler, ContextMenuRequestedEventHandler,
+        ZoomFactorChangedEventHandler,
+    };
+    use windows_core::Interface;
 
-    pub fn disable_default_context_menus(webview: &tauri::Webview) {
-        let _ = webview.with_webview(|platform| {
+    /// 关掉一个 WebView 的默认右键菜单；CoreWebView2 还没建好（刚 add_child 的子 WebView）就 200ms 后重试。
+    pub fn schedule(webview: tauri::Webview, attempt: u32) {
+        let label = webview.label().to_string();
+        let retry = webview.clone();
+        let _ = webview.with_webview(move |platform| {
             let Ok(core) = (unsafe { platform.controller().CoreWebView2() }) else {
+                if attempt < 25 {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(200));
+                        schedule(retry, attempt + 1);
+                    });
+                }
                 return;
             };
-            let Ok(settings) = (unsafe { core.Settings() }) else {
+            if let Ok(settings) = unsafe { core.Settings() } {
+                let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(false) };
+            }
+            // 双保险：把默认菜单在弹出前取消（页面自己的 contextmenu / Studio 自绘菜单不受影响）。
+            // ContextMenuRequested 在 ICoreWebView2_11 上；旧运行时拿不到接口就只靠上面的设置。
+            let Ok(core11) = core.cast::<ICoreWebView2_11>() else {
+                log::info!(
+                    "webview default context menu disabled by settings only (label={label})"
+                );
                 return;
             };
-            let _ = unsafe { settings.SetAreDefaultContextMenusEnabled(false) };
+            let handler = ContextMenuRequestedEventHandler::create(Box::new(|_webview, args| {
+                if let Some(args) = args {
+                    let _ = unsafe { args.SetHandled(true) };
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            match unsafe { core11.add_ContextMenuRequested(&handler, &mut token) } {
+                Ok(()) => log::info!("webview default context menu disabled (label={label})"),
+                Err(error) => {
+                    log::warn!("webview context menu handler failed (label={label}): {error}")
+                }
+            }
         });
     }
 
