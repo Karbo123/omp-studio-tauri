@@ -8,7 +8,7 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
-## [Unreleased]
+## [0.13.9] - 2026-12-13
 
 ### Added
 
@@ -16,6 +16,9 @@ How to write it:
 
 ### Fixed
 
+- `/btw` follow-ups: after the first answer, a second question now sends and stays in the same topic.
+- Session graph: a build session started by approving a plan now appears as a branch of the plan session instead of an independent curve.
+- Opening the context details no longer stretches the popover, so the right-hand breakdown has no blank area below it; subtypes use a proportional bar and an aligned legend, and zero-token subtypes are hidden.
 - Windows system proxy now evaluates PAC (AutoConfigURL) scripts, falling back to the static proxy or direct access if the script fails.
 - Editing a custom model provider now preserves whole-line and trailing comments inside that provider block.
 - Restoring a window on mixed-DPI displays now uses the scale of the monitor containing the saved bounds instead of the primary monitor scale.

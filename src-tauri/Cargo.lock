@@ -2804,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "omp-studio"
-version = "0.13.8"
+version = "0.13.9"
 dependencies = [
  "anyhow",
  "arboard",
