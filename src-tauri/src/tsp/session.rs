@@ -576,6 +576,12 @@ impl SessionInner {
                 self.ready_error(
                     "omp did not start the TSP handshake (no hello query was received)",
                 );
+                if !self.textTail.trim().is_empty() {
+                    log::warn!(
+                        "tsp session: output before the handshake: {}",
+                        self.textTail.trim()
+                    );
+                }
             }
             if self.exitDrain.ready(Instant::now()) {
                 if !self.exitDrain.eof {
