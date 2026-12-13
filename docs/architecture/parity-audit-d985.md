@@ -215,7 +215,7 @@ Vitest 文件:参考 244,Tauri 8(7 个同路径)。数字不是“237 项功能�
 | P0 | orphan guard 顺序 | **已修** | 父进程消失先起独立 15s 强退期限,再 `begin_shutdown`;正常收尾立即退出。`orphan_guard` 测试通过。 |
 | P0 | `STUDIO_TEST_COMMIT/LOGIN/ENHANCE/PET_OMP` | **已修** | 四个专用钩子已接 `test_command_override`,仅未打包生效;坏形状直接报错。 |
 | P0 | 更新安装交接失败恢复 | **已修** | 换版拒绝后保留已验签包，恢复 feed 直接再安装；关机时 `wait_omp_ready` 无条件等待会占住服务连接锁，现已随 `shutting_down` 退出。CI `Update e2e` 覆盖拒绝、恢复、dummy 安装器启动与应用退出。 |
-| P0 | fake PTY 全链路回放 | **已修** | `test/fake-omp/` 假 omp + `test/parity/fake-pty-e2e.mjs`;debug 构建下 renderer → PTY 的 `send` 到达假 omp,fixture 文档回渲染;已接入 CI Windows job。 |
+| P0 | fake PTY 全链路回放 | 本地验证 | `test/fake-omp/` 假 omp + `test/parity/fake-pty-e2e.mjs`;debug 构建下 renderer → PTY 的 `send` 到达假 omp,fixture 文档回渲染。GitHub runner 上 PTY 子进程不启动(start marker 不存在),因此只作为本机检查,未入 CI。 |
 | P1 | `prompt_enhance.rs::run_streaming` | mismatch | stderr 无界、drain 不查取消、最后无界 `join`;取消后仍可能推最后一帧。复用有界执行路径 + 1 MiB 上限。 |
 | P1 | `pet.rs::voice_runner` | mismatch | generation 在异步准备后才取,旧话音可按新一代启动。排队前捕获代次。 |
 | P1 | `usage.rs/stats.rs` 冷启动 | mismatch | quota/热力图冷启动可能直接报 `omp is not ready`;改用 `wait_omp_ready`。 |
@@ -226,7 +226,7 @@ Vitest 文件:参考 244,Tauri 8(7 个同路径)。数字不是“237 项功能�
 | P1 | Unix watchdog reap | partial | `start_watchdog` 丢弃 `Child`,不 `wait`;长期反复启动会留下已退出的 watchdog。 |
 | P1 | `login_path` 上限 | partial | 3s 只约束 shell;stdout reader `join` 无界,无 1 MiB 上限,启动门可能一直挡住。 |
 | P1 | Linux updater `Ok` | mismatch | AppImage 安装成功返回 `Ok`,当前只处理 `Err`,可能留下收尾后仍开着的应用。 |
-| P1 | `check.yml` 门禁 | **已修** | Windows:typecheck、Vitest、cargo test、fake-PTY 回放、`audit.mjs`;Unix:编译矩阵。 |
+| P1 | `check.yml` 门禁 | **已修** | Windows:typecheck、Vitest、cargo test、`audit.mjs`;Unix:编译矩阵。fake-PTY 回放只在本地跑:GitHub runner 的会话里 PTY 子进程起不来(start marker 不存在)。 |
 | P2 | 宠物关闭生命周期 | mismatch | 通用 CloseRequested 会隐藏宠物窗;参考原生关闭销毁窗口。 |
 | P2 | 非 Windows `editField` | mismatch | 直接插剪贴板文字,不走 composer 原生粘贴(图片/文件)。 |
 | P2 | stats / whats-new / tavily / diagnostics / export / share / plugins | verification | 已有实现,补临时 DB、跨启动 marker、CLI 失败传播、硬上限、绝对路径与 60s、本地假 CLI、真实样本动作等断言。 |

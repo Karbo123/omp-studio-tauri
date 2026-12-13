@@ -38,21 +38,6 @@ jobs:
       - name: Rust tests
         run: cargo test --lib
         working-directory: src-tauri
-      # 渲染进程 → bridge → Rust TspSession → PTY → 假 omp 的全链路回放。
-      # 测试构建要带 update-e2e-cdp：提权 runner 上只有 WebView2 API 参数能打开 CDP。
-      - name: Build the debug app for the fake-PTY replay
-        run: npm run tauri:build -- --debug --no-bundle --features update-e2e-cdp
-      # GitHub 的 Windows runner 是提权会话；ConPTY 里的假 omp 在提权下不产出。
-      # 和更新 e2e 一样用 gsudo 降到 Medium，复现普通用户的 PTY 行为。
-      - name: Install gsudo
-        shell: pwsh
-        run: |
-          winget install gerardog.gsudo --accept-source-agreements --accept-package-agreements --disable-interactivity
-          $env:PATH = [Environment]::GetEnvironmentVariable('PATH','Machine') + ';' + [Environment]::GetEnvironmentVariable('PATH','User')
-          Split-Path (Get-Command gsudo -ErrorAction Stop).Source | Add-Content -Path $env:GITHUB_PATH
-      - name: Fake-PTY end-to-end replay
-        shell: pwsh
-        run: gsudo --integrity Medium pwsh -NoProfile -Command "node test/parity/fake-pty-e2e.mjs --exe src-tauri/target/debug/omp-studio.exe"
       - name: Contract audit (commands / events / renderer diffs)
         run: node test/parity/audit.mjs
         env:
