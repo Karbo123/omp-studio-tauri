@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 use crate::state::AppState;
 use crate::tsp::composer::{find_message_target, MessageTarget};
@@ -259,7 +259,7 @@ fn empty_snapshot() -> crate::tsp::document::DocumentSnapshot {
 fn appearance(app: &AppHandle, state: &AppState) -> Appearance {
     let settings = state.settings.get();
     let dark = if settings.theme == "system" {
-        app.get_webview_window("main")
+        crate::main_window(app)
             .and_then(|window| window.theme().ok())
             .map(|theme| theme == tauri::Theme::Dark)
             .unwrap_or(false)

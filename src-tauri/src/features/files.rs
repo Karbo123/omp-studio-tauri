@@ -10,7 +10,6 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::AppHandle;
-use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::state::AppState;

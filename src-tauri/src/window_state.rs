@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow, Window};
 
 use crate::settings::{read_json_file, write_json_atomic};
 
@@ -181,7 +181,7 @@ pub fn apply(window: &WebviewWindow, bounds: Option<Bounds>, maximized: bool) {
 }
 
 /// windowReady 显示窗口后恢复上次的最大化状态。
-pub fn apply_pending(window: &WebviewWindow) {
+pub fn apply_pending(window: &Window) {
     if PENDING_MAXIMIZE.swap(false, Ordering::SeqCst) {
         let _ = window.maximize();
     }
@@ -196,7 +196,7 @@ pub(crate) fn file_lock() -> &'static Mutex<()> {
 
 static PENDING_MAXIMIZE: AtomicBool = AtomicBool::new(false);
 
-fn current_bounds(window: &WebviewWindow) -> Option<Bounds> {
+fn current_bounds(window: &Window) -> Option<Bounds> {
     let position = window.outer_position().ok()?;
     let size = window.inner_size().ok()?;
     Some(Bounds {
@@ -208,7 +208,7 @@ fn current_bounds(window: &WebviewWindow) -> Option<Bounds> {
 }
 
 /// 移动 / 缩放 / 最大化后调用；400ms 内最多写一次盘，最大化时记还原后的尺寸。
-pub fn track(window: &WebviewWindow, force: bool) {
+pub fn track(window: &Window, force: bool) {
     // 最小化时窗口的位置是屏幕外的填充值，不能拿它覆盖记住的尺寸。
     if window.is_minimized().unwrap_or(false) {
         return;

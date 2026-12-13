@@ -15,11 +15,8 @@ pub fn disable_default_context_menus(webview: &tauri::Webview) {
 pub fn install(app: &AppHandle) {
     #[cfg(windows)]
     {
-        if let Some(window) = {
-            use tauri::Manager;
-            app.get_webview_window("main")
-        } {
-            disable_default_context_menus(AsRef::<tauri::Webview>::as_ref(&window));
+        if let Some(webview) = crate::main_webview(app) {
+            disable_default_context_menus(&webview);
         }
         windows_impl::install(app);
     }
@@ -101,7 +98,7 @@ mod windows_impl {
     }
 
     pub fn install(app: &AppHandle) {
-        let Some(window) = app.get_webview_window("main") else {
+        let Some(window) = crate::main_webview(app) else {
             return;
         };
         let handle = app.clone();
@@ -140,7 +137,7 @@ mod windows_impl {
                 }
                 let direction = if factor < expected { "out" } else { "in" };
                 drop(old);
-                if let Some(window) = zoom_handle.get_webview_window("main") {
+                if let Some(window) = crate::main_window(&zoom_handle) {
                     let cursor = window.cursor_position().ok();
                     let origin = window.inner_position().ok();
                     let scale = window.scale_factor().unwrap_or(1.0);
@@ -156,7 +153,9 @@ mod windows_impl {
                         "zoomGesture",
                         serde_json::json!({ "direction": direction, "x": x, "y": y }),
                     );
-                    let _ = window.set_zoom(expected);
+                    if let Some(webview) = crate::main_webview(&zoom_handle) {
+                        let _ = webview.set_zoom(expected);
+                    }
                 }
                 Ok(())
             }));

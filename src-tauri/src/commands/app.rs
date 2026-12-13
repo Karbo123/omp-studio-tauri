@@ -1,6 +1,6 @@
 // 应用和设置相关的命令：读写走 settings-store（userData/settings.json）；外壳状态走 window-state.json。
 use serde_json::{json, Map, Value};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::events::{self, emit_settings};
@@ -66,7 +66,7 @@ pub fn apply_appearance(app: &AppHandle, state: &AppState) {
     let settings = state.settings.get();
     let system_dark = system_dark(app);
     let dark = crate::settings::resolved_dark(&settings.theme, system_dark);
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = crate::main_window(app) {
         let theme = match settings.theme.as_str() {
             "system" => None,
             _ if dark => Some(tauri::Theme::Dark),
@@ -94,7 +94,7 @@ fn system_dark(app: &AppHandle) -> bool {
             }
         }
     }
-    app.get_webview_window("main")
+    crate::main_window(app)
         .and_then(|window| window.theme().ok())
         .map(|theme| theme == tauri::Theme::Dark)
         .unwrap_or(false)
@@ -105,7 +105,7 @@ pub fn apply_glass(app: &AppHandle, state: &AppState) {
     if !state.glass_supported() {
         return;
     }
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(window) = crate::main_window(app) else {
         return;
     };
     let effects = if state.settings.get().glass {
@@ -189,8 +189,8 @@ pub fn set_glass(app: &AppHandle, state: &AppState, value: &Value) -> Result<Val
 pub fn set_font_size(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {
     let size = validate_font_size(value)?;
     let next = update_settings(app, state, |settings| settings.font_size = size)?;
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_zoom(size as f64 / crate::settings::DEFAULT_FONT_SIZE as f64);
+    if let Some(webview) = crate::main_webview(app) {
+        let _ = webview.set_zoom(size as f64 / crate::settings::DEFAULT_FONT_SIZE as f64);
     }
     Ok(next)
 }
@@ -512,7 +512,7 @@ static WINDOW_REVEALED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 /// 渲染进程第一帧画完：只有首次显示窗口（重载页面不再抢焦点）。
 pub fn window_ready(app: &AppHandle) -> Result<Value, String> {
     if !WINDOW_REVEALED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        if let Some(window) = app.get_webview_window("main") {
+        if let Some(window) = crate::main_window(app) {
             crate::reveal_main_window(&window);
         }
     }
@@ -599,7 +599,7 @@ pub fn set_title_bar_theme(
         "light" => Some(tauri::Theme::Light),
         _ => None,
     };
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = crate::main_window(app) {
         let _ = window.set_theme(value);
     }
     Ok(Value::Null)
@@ -639,7 +639,7 @@ pub fn edit_field(app: &AppHandle, command: &Value) -> Result<Value, String> {
     #[cfg(windows)]
     {
         // SendInput 发给前台窗口；菜单回调里先把主窗口拉到前台，避免命令落到别的应用上。
-        if let Some(window) = app.get_webview_window("main") {
+        if let Some(window) = crate::main_window(app) {
             let _ = window.set_focus();
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -655,8 +655,8 @@ pub fn edit_field(app: &AppHandle, command: &Value) -> Result<Value, String> {
             "paste" => "navigator.clipboard.readText().then((text) => { if (text) document.execCommand('insertText', false, text); })",
             _ => unreachable!(),
         };
-        if let Some(window) = app.get_webview_window("main") {
-            window.eval(js).map_err(|error| error.to_string())?;
+        if let Some(webview) = crate::main_webview(app) {
+            webview.eval(js).map_err(|error| error.to_string())?;
         }
     }
     Ok(Value::Null)

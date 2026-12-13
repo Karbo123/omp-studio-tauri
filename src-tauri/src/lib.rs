@@ -231,9 +231,7 @@ pub fn run() {
                     if shutting_down {
                         return;
                     }
-                    if let Some(webview) = app.get_webview_window(window.label()) {
-                        window_state::track(&webview, true);
-                    }
+                    window_state::track(window, true);
                     api.prevent_close();
                     let _ = window.hide();
                     if window.label() == "main" {
@@ -246,11 +244,7 @@ pub fn run() {
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
                     // window-state.json 只记主窗口；宠物的位置在 pet.json。
                     if window.label() == "main" {
-                        if let Some(webview) =
-                            window.app_handle().get_webview_window(window.label())
-                        {
-                            window_state::track(&webview, false);
-                        }
+                        window_state::track(window, false);
                         // 最小化 / 还原也走 Resized：隐藏期间压住的批次要在这里补发（参考版把所有
                         // show/hide/minimize/restore/focus/maximize/unmaximize 都接到同一个 sync）。
                         if let Some(feed) = crate::tasks::feed::tsp_feed() {
@@ -643,7 +637,7 @@ fn e2e_background() -> bool {
 }
 
 /// 显示主窗口；后台模式不激活窗口（用户正在打字时不打断）。
-fn show_main_window(window: &tauri::WebviewWindow) {
+fn show_main_window(window: &tauri::Window) {
     if e2e_background() {
         #[cfg(windows)]
         {
@@ -661,7 +655,7 @@ fn show_main_window(window: &tauri::WebviewWindow) {
 }
 
 /// 显示主窗口并应用待生效的位置；非后台模式顺带抢焦点。
-pub(crate) fn reveal_main_window(window: &tauri::WebviewWindow) {
+pub(crate) fn reveal_main_window(window: &tauri::Window) {
     show_main_window(window);
     window_state::apply_pending(window);
     if !e2e_background() {
@@ -692,7 +686,7 @@ fn schedule_startup_fallback(app: &AppHandle) {
         {
             return;
         }
-        let Some(window) = handle.get_webview_window("main") else {
+        let Some(window) = main_window(&handle) else {
             log::warn!(
                 "windowReady did not arrive within 10s and the main window is gone; recreating it"
             );
@@ -710,8 +704,22 @@ fn schedule_startup_fallback(app: &AppHandle) {
     });
 }
 
+/// 主窗口。**不要用 `app.get_webview_window("main")`**：窗口里一旦加了子 WebView（浏览器页
+/// `browser-<任务>`），Tauri 的 `is_webview_window()`（要求窗口里所有 WebView 都与窗口同名）
+/// 就不再成立，这个查找会一直返回 None——tsp 的窗口隐藏判定（批次被压住、画面冻结）、窗口状态
+/// 记忆、show_main 都会静默失效（2026-12-14 实测：浏览器页一创建，所有会话画面冻结）。窗口注册表
+/// 不受子 WebView 影响。
+pub(crate) fn main_window(app: &AppHandle) -> Option<tauri::Window> {
+    app.get_window("main")
+}
+
+/// 主 WebView（WebView 注册表，同样不受子 WebView 影响）：`eval` / `with_webview` / `set_zoom` 用。
+pub(crate) fn main_webview(app: &AppHandle) -> Option<tauri::Webview> {
+    app.get_webview("main")
+}
+
 fn show_main(app: &AppHandle) -> bool {
-    let rebuilt = match app.get_webview_window("main") {
+    let rebuilt = match main_window(app) {
         Some(window) => {
             if window.is_minimized().unwrap_or(false) {
                 let _ = window.unminimize();
@@ -729,7 +737,7 @@ fn show_main(app: &AppHandle) -> bool {
             if let Err(error) = app.run_on_main_thread(move || {
                 match create_configured_main_window(&handle) {
                     Ok(window) => {
-                        reveal_main_window(&window);
+                        reveal_main_window(&window.as_ref().window());
                         // focusTask 等页面加载完由 on_page_load 的 Finished 分支统一补发。
                     }
                     Err(error) => log::error!("recreating the main window failed: {error}"),
@@ -1021,7 +1029,7 @@ fn refresh_taskbar(app: &AppHandle) {
         return;
     }
     TASKBAR_RUNNING.store(running, Ordering::SeqCst);
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(window) = main_window(app) else {
         return;
     };
     let status = if running {
@@ -1291,7 +1299,7 @@ pub(crate) fn run_shutdown(app: &AppHandle) {
     pet::shutdown(app);
     crate::terminal_login::cancel_terminal_login(&state);
     state.service.close();
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = main_window(app) {
         // 没有单独的 flush：强制写一次窗口状态就是退出前的落盘。
         window_state::track(&window, true);
     }

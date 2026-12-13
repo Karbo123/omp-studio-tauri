@@ -370,9 +370,7 @@ impl RunnerHost for PoolHost {
         let state = self.app.state::<AppState>();
         let settings = state.settings.get();
         let dark = match settings.theme.as_str() {
-            "system" => self
-                .app
-                .get_webview_window("main")
+            "system" => crate::main_window(&self.app)
                 .and_then(|window| window.theme().ok())
                 .map(|theme| theme == tauri::Theme::Dark)
                 .unwrap_or(false),
@@ -460,15 +458,13 @@ impl GateNotifierHost for PoolNotifyHost {
     }
 
     fn window_focused(&self) -> bool {
-        self.app
-            .get_webview_window("main")
+        crate::main_window(&self.app)
             .and_then(|window| window.is_focused().ok())
             .unwrap_or(false)
     }
 
     fn window_hidden(&self) -> bool {
-        self.app
-            .get_webview_window("main")
+        crate::main_window(&self.app)
             .and_then(|window| window.is_visible().ok())
             .map(|visible| !visible)
             .unwrap_or(true)

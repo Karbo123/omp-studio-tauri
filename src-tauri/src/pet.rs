@@ -2545,7 +2545,7 @@ fn spawn_cursor_monitor(app: AppHandle) {
 }
 
 fn open_studio(app: &AppHandle, state: &AppState) {
-    if let Some(main) = app.get_webview_window("main") {
+    if let Some(main) = crate::main_window(app) {
         let _ = main.show();
         let _ = main.unminimize();
         let _ = main.set_focus();

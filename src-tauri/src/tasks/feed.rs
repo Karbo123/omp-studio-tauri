@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 /// 窗口藏着时压下的批次：任务 → 压下的第一条和最后一条消息的序号。
 #[derive(Clone, Copy)]
@@ -195,8 +195,9 @@ pub fn init(app: &AppHandle) -> Arc<TspFeed> {
         Arc::new(TspFeed::new(
             move |batch| crate::events::emit(&emit_app, "tspBatch", batch),
             move || {
-                hidden_app
-                    .get_webview_window("main")
+                // 不用 get_webview_window("main")：浏览器子 WebView 一存在它就返回 None，
+                // 会被当成“窗口隐藏”把全部批次压住（见 crate::main_window 的注释）。
+                crate::main_window(&hidden_app)
                     .map(|window| {
                         !window.is_visible().unwrap_or(true)
                             || window.is_minimized().unwrap_or(false)
