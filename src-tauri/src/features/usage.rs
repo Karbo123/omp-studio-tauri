@@ -6,7 +6,7 @@ use chrono::{Local, TimeZone};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::features::omp_config::{omp_ready, require_success, run_omp, service_cwd};
+use crate::features::omp_config::{require_success, run_omp, service_cwd};
 use crate::process::CommandOutput;
 use crate::state::AppState;
 

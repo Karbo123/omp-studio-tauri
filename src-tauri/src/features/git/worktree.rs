@@ -9,7 +9,7 @@ use serde_json::Value;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
-use crate::settings::{read_json_file, write_json_atomic};
+use crate::settings::write_json_atomic;
 use crate::state::AppState;
 use crate::tasks::registry::path_key;
 

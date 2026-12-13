@@ -643,8 +643,8 @@ fn show_main_window(window: &tauri::WebviewWindow) {
             use windows::Win32::Foundation::HWND;
             use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
             if let Ok(raw) = window.hwnd() {
-                let _ = unsafe {
-                    ShowWindow(HWND(raw.0 as *mut core::ffi::c_void), SW_SHOWNOACTIVATE);
+                unsafe {
+                    let _ = ShowWindow(HWND(raw.0 as *mut core::ffi::c_void), SW_SHOWNOACTIVATE);
                 };
                 return;
             }
