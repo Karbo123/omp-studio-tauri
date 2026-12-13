@@ -1411,9 +1411,8 @@ fn show_file_context_menu(
     let cwd = target_cwd(state, target)?;
     let rel = string_arg(path, "path", 1024)?;
     let file = resolve_inside(Path::new(&cwd), &rel)?;
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "main window is not available".to_string())?;
+    let window =
+        crate::main_window(app).ok_or_else(|| "main window is not available".to_string())?;
     let zh = state.locale().starts_with("zh");
     let copy = MenuItem::with_id(
         app,
