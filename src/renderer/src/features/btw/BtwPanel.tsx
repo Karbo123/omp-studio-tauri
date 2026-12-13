@@ -3,17 +3,19 @@
 // 记录在 store/btw-store.ts（主进程事件的投影），界面状态在 btw-ui-store.ts。
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { btwTurns, isBtwRunning, latestTurn, type BtwHistoryTurn } from "../../../../shared/btw.ts";
-import type { TaskId } from "../../../../shared/ipc.ts";
+import type { ModelKey, TaskId, TaskThinkingLevel } from "../../../../shared/ipc.ts";
+import { clampThinkingLevel, thinkingLevelOptions } from "../../../../shared/ui/new-task-default.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { ArrowUp, Close, Plus } from "../../icons.tsx";
 import { Markdown } from "../../markdown/index.ts";
-import { useBtwRecords } from "../../store/index.ts";
+import { useBtwRecords, useTask } from "../../store/index.ts";
 import { Badge, Button, IconButton, Tabs } from "../../ui/controls.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { Reveal } from "../../ui/Reveal.tsx";
 import { CopyGlyph, useCopy } from "../../ui/CopyGlyph.tsx";
+import { ModelChip } from "../composer/ModelChip.tsx";
 import { askBtwQuestion, cancelBtwQuestion } from "./btw-actions.ts";
-import { closeBtw, selectBtwTopic, useBtwUi } from "./btw-ui-store.ts";
+import { closeBtw, currentBtwModel, selectBtwTopic, setBtwModel, useBtwUi } from "./btw-ui-store.ts";
 import { activeTopic, canAsk, NEW_TOPIC, topicLabel } from "./btw-view.ts";
 import "./btw.css";
 
@@ -47,6 +49,35 @@ function BtwPanelBody({ taskId, open }: { taskId: TaskId; open: boolean }) {
   const panelRef = useRef<HTMLElement>(null);
   const stuck = useRef(true);
   const answerCopy = useCopy();
+
+  // 面板里的模型胶囊：选了就只给这一问用（主进程先换会话模型，问完换回）；没选就显示会话当前的。
+  const task = useTask(taskId);
+  const choice = ui.model;
+  const chipModel = choice?.option ?? task?.model ?? null;
+  const chipLevel = choice === null ? (task?.thinkingLevel ?? null) : choice.thinkingLevel;
+  const chipLevels = thinkingLevelOptions(chipModel, choice === null ? (task?.thinkingLevels ?? null) : null);
+  const chooseModel = (key: ModelKey) => {
+    window.studio
+      .listTaskModels(taskId)
+      .then((models) => {
+        const option = models.find(
+          (model) => model.key.provider === key.provider && model.key.modelId === key.modelId,
+        );
+        if (option === undefined) return;
+        // 档位钳到这个模型支持的档位（omp 自己也会钳，这里让胶囊显示的就是实际会用的）。
+        const level = clampThinkingLevel(
+          currentBtwModel(taskId)?.thinkingLevel ?? task?.thinkingLevel ?? "auto",
+          thinkingLevelOptions(option, null),
+        );
+        setBtwModel(taskId, { option, thinkingLevel: level });
+      })
+      .catch((error: unknown) => reportError(t, error));
+  };
+  const chooseThinking = (level: TaskThinkingLevel) => {
+    // 选择器会先选模型再选档位：模型以 store 里刚写进去的为准，拿不到才退回会话的。
+    const option = currentBtwModel(taskId)?.option ?? task?.model ?? null;
+    if (option !== null) setBtwModel(taskId, { option, thinkingLevel: level });
+  };
 
   const topic = activeTopic(records, ui.selection);
   const running = isBtwRunning(records);
@@ -194,6 +225,34 @@ function BtwPanelBody({ taskId, open }: { taskId: TaskId; open: boolean }) {
           ask();
         }}
       >
+        <div className="btw-model">
+          <ModelChip
+            model={chipModel}
+            thinkingLevel={chipLevel}
+            thinkingLevels={chipLevels}
+            running={running}
+            projectId={task?.projectId ?? null}
+            loadModels={() => window.studio.listTaskModels(taskId)}
+            setModel={(key) => {
+              chooseModel(key);
+              return Promise.resolve();
+            }}
+            setThinking={(level) => {
+              chooseThinking(level);
+              return Promise.resolve();
+            }}
+            shortcuts={false}
+          />
+          {choice !== null && (
+            <IconButton
+              label={t("btw.modelReset")}
+              testId="btw-model-reset"
+              onClick={() => setBtwModel(taskId, null)}
+            >
+              <Close size={12} />
+            </IconButton>
+          )}
+        </div>
         <div className="btw-pill">
           <input
             ref={inputRef}

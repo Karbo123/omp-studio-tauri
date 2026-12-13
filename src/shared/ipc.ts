@@ -243,6 +243,12 @@ export interface ModelKey {
   modelId: string;
 }
 
+/** 旁路提问这一问用的模型和思考档位（面板里的胶囊）；不传 = 用会话当前的。 */
+export interface BtwAskModel {
+  key: ModelKey;
+  thinkingLevel: TaskThinkingLevel | null;
+}
+
 export interface StudioSettings {
   locale: LocalePreference;
   theme: ThemePreference;
@@ -1644,9 +1650,10 @@ export interface StudioInvokeApi {
   // 旁路提问（/btw）
   /**
    * 发一条旁路提问（`/btw`）：不进主对话流，主轮在跑时也能问。recordId 给了就是对那个话题追问。返回话题 id；答案经 btw 事件流回来。
+   * model 给了就先把会话换成它再问，问完（答完、取消、出错）换回会话原来的模型和档位；不传 = 用会话当前的。
    * omp 同一时刻只许一条在跑（再问会被拒绝）；问题限长（btwLimits.questionChars）；任务没有进程时先拉起。
    */
-  askBtw(taskId: TaskId, question: string, recordId?: string): Promise<string>;
+  askBtw(taskId: TaskId, question: string, recordId?: string, model?: BtwAskModel | null): Promise<string>;
   /** 取消在跑的旁路提问；recordId 省略时取消正在跑的那条。返回是否真的取消了。没有进程时返回 false。 */
   cancelBtw(taskId: TaskId, recordId?: string): Promise<boolean>;
   /** 旁路提问记录（新到旧，含追问；历史随会话落盘）。没有进程时返回主进程已知的部分，不拉起 omp。 */

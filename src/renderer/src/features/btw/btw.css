@@ -118,6 +118,17 @@
   padding: var(--space-2) var(--space-2-5);
   border-top: 1px solid var(--border-subtle);
 }
+/* 这一问用的模型胶囊：和输入框工具行上的那个同款（尺寸收一档；浮层里的胶囊不动），右边是"回到会话模型"的叉。 */
+.btw-model {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+.btw-model .ui-chip:not(.ui-popover .ui-chip) {
+  font-size: var(--fs-xs);
+  border-radius: var(--radius-md);
+}
 .btw-pill {
   display: flex;
   flex: 1;

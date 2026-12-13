@@ -80,11 +80,17 @@ layer.ov-<x>  overlay  role=omp.overlay.btwHistory  modal  head="BTW history"
 **动作**（都在任务的界面操作队列 `#exclusive` 里，期间 `#btwDriving`：`#awaitComposer` 等它结束，主会话不会收到别的消息）
 
 ```
-提问   send "/btw <问题>"（主输入框）→ 等新的弹窗（omp 18，第一问 = 问题）或新的便签（omp 19）出现 → 返回话题 id
+提问   [面板选了模型/档位就先换过去] → send "/btw <问题>"（主输入框）→ 等新的弹窗（omp 18，第一问 = 问题）或新的便签（omp 19）出现 → 返回话题 id
 追问   [裸 "/btw" 打开历史] → [select 话题] → action follow-up → 等输入框 → edit 填字 → action send → 等新的一问
 取消   action stop（弹窗）；omp 19 的便签：action btw-stop
-收尾   一问不再 running、没有在写追问 → action close（sync 里自动，驱动期间不关）
+收尾   一问不再 running、没有在写追问 → action close（sync 里自动，驱动期间不关）；面板换过模型时同时换回
 ```
+
+**面板里的模型胶囊**（2026-12-14，仓库所有者要求）：omp 的旁路提问用会话当前的模型，所以面板选了别的模型/档位时，提问前先经 omp 的模型选择器换过去（`set_model` / `set_thinking_level`，和输入框上的胶囊同一套），问完（答完、取消、出错）再换回会话原来的模型和档位——只影响这一问，不动会话的模型设置。
+
+- `askBtw(taskId, question, recordId?, model?)` 的 `model` 是面板胶囊的值（`{ key, thinkingLevel }`，档位可空 = 不指定）；不传 = 用会话当前的，一个字节都不换（缺省行为）。
+- 换回由提问收尾时的后台线程做（等记录不再 running，超时上限见 `BTW_RESTORE_GIVE_UP_SECS`）；换回前先比较当前模型还是不是我们换上去的那个：用户自己改过（点了输入框上的胶囊）就尊重他的选择，不动。下一次提问也会先补上没轮上的换回。
+- 换模型失败时整个提问失败（错误照抛，不偷偷用别的模型）；只换档位时不重新选模型；会话还没有明确模型（全新会话）时没有可换回的原值，问完就用选的这个。
 
 出错一律以 omp 没有响应的具体步骤为错误文字 reject（`omp did not open the side question…`、`omp did not select the side-question topic`…），超时见 `BTW_OPEN_TIMEOUT_MS` / `BTW_STEP_TIMEOUT_MS`，不吞。本地先拒绝：空问题、不认识的话题（`Unknown /btw topic: <id>`）、已有一个在跑（`A /btw question is still running; cancel it first`，和 rpc 同一句）。
 
@@ -104,9 +110,11 @@ role `omp.overlay.btwHistory` / `omp.btw.*` / `omp.btw.note*` / `omp.btn`、按�
 - 终端里的 omp 在 studio 之外追问同一个话题（另一个进程）：磁盘上问答更多时以磁盘为准，实时流式看不到。
 - **停止**：弹窗开着时 Esc 只会落在弹窗上，停不了主轮（实测 omp 18.12.5，录制 `btw-stop.jsonl`；只发 Esc 时弹窗被关掉、主轮继续跑）。所以 `TspRunner.stop()` 在主轮 working 时先 `TspBtw.yieldToMain()`：回答中先 `action stop` → 等这一问收尾 → `action close`（`sync` 已自动发过就不重发）→ 等弹窗撤掉，然后才发 Esc、再走排队消息取回（`hasQueuedMessages` 在让开弹窗之后读）。实测这个顺序下主轮的助手消息 `stopReason: "aborted"`。让开失败（omp 没响应）只记日志，照常发 Esc。测试：`test/tsp-btw-driver.test.ts`（yieldToMain 事件和录制逐字相同）、`test/task-tsp-btw.test.ts`（stop 后 fake omp 收到的事件顺序）。
 - 没有实测 `Interrupted` 状态词（按 omp 文档推断，进程退出时 studio 自己也会标）。
-- omp 19 的便签：头上画的是 `record.title ?? 第一问`。带标题的话题（omp 的 `/sitrep` 这类命令开的）按文字对不上，回答中面板不实时更新，收尾后读磁盘才有。答案里的 `<inject>` 块（`btw.inject` 打开时）按普通文字读，没有实测。omp 超过 `BTW_OPEN_TIMEOUT_MS` 才画出便签时提问已经报错、便签没有绑定，之后按文字找；镜像里恰好只有一条同样问题的旧话题时，旧话题会被这张便签的内容盖掉（实测 omp 19.0.1 画便签在 1 秒内，没有处理）。
+- omp 19 的便签：头上画的是 `record.title ?? 第一问`。带标题的话题（omp 的 `/sitrep` 这类命令开的）按文字对不上，回答中面板不实时更新，收尾后读磁盘才有。答案里的 `<inject>` 块（`btw.inject` 打开时）按普通文字读，没有实测。提问等的是**新出现**的便签或弹窗（`sf:id` / `overlayId` 和提问前比对，参考版 `#askNew`）：omp 超过 `BTW_OPEN_TIMEOUT_MS` 才画出来时提问已经报错、便签没有绑定，之后按文字找——镜像里恰好只有一条同样问题的记录时认它，多条就不读（等磁盘对齐），不会把旧话题盖掉。
 - **没有"丢弃话题"**：omp 的 `discard` 只丢掉追问输入框里还没发的草稿（studio 在追问前、让开弹窗前用它关掉残留的输入框，见 `#askFollowUp` / `yieldToMain`），**不删话题**，omp 也没有别的删除话题的按钮（实测 omp 18.12.6，2026-10-23：点 `discard` 后弹窗和话题都在，`btw-history/` 里的文件不变；`fixtures/tsp/btw.jsonl` 里 `discard` 同样只在追问输入框那一行出现）。studio 也不该直接删 omp 的话题文件（studio 不写 omp 的存档）。要的话只能做 studio 自己的"隐藏这个话题"（不动磁盘），没做，等仓库所有者决定。
 - **复制答案**：面板头部的按钮（`btw-copy-answer`）把当前话题最新一问的答案文字写进系统剪贴板（渲染进程 `navigator.clipboard`），出 `common.copied` toast；不驱动 omp 弹窗里的 `copy-answer` 按钮（那是 omp 往它自己的终端剪贴板写，studio 拿不到结果，而答案文字本来就在镜像里）。没有答案时按钮不出现。
+- **面板换模型的影响面**：omp 一个会话同时只有一个"当前模型"。选了别的模型提问时，提问期间主轮的下一次请求也会用这个模型（收尾换回后恢复），输入框上的胶囊在此期间显示临时模型；选的就是会话当前的模型和档位时什么都不换。
+- **面板换模型不跨进程**：临时模型只在内存里记着（进程退出时如果提问还在跑，记录里留下的是临时模型）。重载渲染进程不影响（选择在渲染进程，跟随面板）。
 
 ## 5. 测试
 
@@ -115,3 +123,4 @@ role `omp.overlay.btwHistory` / `omp.btw.*` / `omp.btw.note*` / `omp.btn`、按�
 - `test/tsp-btw-history.test.ts`：磁盘读取。
 - `test/task-tsp-btw.test.ts`：任务池 + `TspRunner` + fake-tsp-omp 在伪终端里回放 `btw.jsonl`，`btw` 事件推到渲染进程。
 - `test/e2e/tsp.e2e.ts`「旁路提问面板(TSP)」：真实 App，面板里问 / 再问 / 追问 / 取消，omp 的弹窗一次也没画，假 omp 收到的事件和录制逐字相同；「旁路提问面板(TSP,omp 19 便签)」同样走 `btw-19.jsonl`，便签和弹窗一次也没画。
+- `src-tauri/src/tasks/runner.rs` 的 `real_omp_tests`（`STUDIO_REAL_OMP=1` 才跑）：`completes_a_prompt_and_btw_with_real_omp` 走一遍真实 omp 的提问和追问；`btw_model_choice_switches_and_restores_with_real_omp` 验证面板选了别的模型后提问期间会话就是它、答完换回原来的。

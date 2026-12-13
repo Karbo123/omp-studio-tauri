@@ -2,6 +2,7 @@
 // 真实 omp 冒烟：隔离 userData / agent 目录启动 release，经 CDP 走一遍
 // ensureChatsProject → createTask → listTaskModels → sendPrompt → 等 lastTurn 完成 → deleteTask。
 // 发一条短请求，再走一遍 /btw 第一问 + 追问（回归：临时话题 id 没换成磁盘真 id 时第二问发不出去）；
+// 再从输入框打 /btw 打开面板，用面板里的模型胶囊选另一个模型提问（提问期间会话换成它、答完换回原来的）；
 // 不读用户真实会话，结束时按进程树收掉应用。
 //
 // 用法：node test/parity/real-omp-smoke.mjs [--exe <path>]
@@ -63,6 +64,44 @@ async function evaluate(expression) {
 }
 evaluate.seq = 0;
 
+/** 通用 CDP 调用（输入事件等 evaluate 表达不了的）。 */
+async function call(method, params) {
+  const id = ++call.seq;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 30_000);
+    const listener = (event) => {
+      const message = JSON.parse(event.data);
+      if (message.id !== id) return;
+      clearTimeout(timer);
+      ws.removeEventListener("message", listener);
+      if (message.error) return reject(new Error(message.error.message));
+      resolve(message.result);
+    };
+    ws.addEventListener("message", listener);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+}
+call.seq = 0;
+
+/** 往当前焦点里打一段字（输入法路径：insertText，keydown 拦不住的那种）。 */
+async function type(text) {
+  await call("Input.insertText", { text });
+}
+
+async function pressEnter() {
+  // `keyDown` + `text` 才会走默认动作（表单提交）；只有 rawKeyDown 时旁路面板的输入框不提交。
+  const key = {
+    key: "Enter",
+    code: "Enter",
+    text: "\r",
+    unmodifiedText: "\r",
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13,
+  };
+  await call("Input.dispatchKeyEvent", { type: "keyDown", ...key });
+  await call("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+}
+
 try {
   if (!fs.existsSync(exe)) throw new Error(`missing binary: ${exe}`);
 
@@ -97,7 +136,15 @@ try {
       }
       if (request.method === "GET" && request.url?.endsWith("/models")) {
         response.writeHead(200, { "Content-Type": "application/json" });
-        response.end(JSON.stringify({ object: "list", data: [{ id: "deepseek-v4.1-flash", object: "model" }] }));
+        response.end(
+          JSON.stringify({
+            object: "list",
+            data: [
+              { id: "deepseek-v4.1-flash", object: "model" },
+              { id: "deepseek-v4.1-flash-1017", object: "model" },
+            ],
+          }),
+        );
         return;
       }
       response.writeHead(404).end();
@@ -115,6 +162,8 @@ try {
     models:
       - id: deepseek-v4.1-flash
         name: DeepSeek V4.1 Flash
+      - id: deepseek-v4.1-flash-1017
+        name: DeepSeek V4.1 Flash 1017
 `,
   );
   console.log(`[real-omp] fake model backend on ${fakeModel.port}`);
@@ -233,6 +282,138 @@ try {
     followState?.followUps?.at(-1)?.status === "complete",
     "追问回答完成（第二问能发出去）",
     followState?.followUps?.length,
+  );
+
+  // 面板里的模型胶囊（owner request）：输入框里打 /btw 打开面板 → 胶囊里选另一个模型 → 提问期间会话就是它、答完换回。
+  // IPC 建的任务不会自动选中：侧栏切到"对话"模式，点这一行把它的标签页打开。
+  await evaluate(`(() => {
+    document.querySelector('[data-testid="sidebar-history-by-chats"]')?.click();
+    return true;
+  })()`);
+  let selected = false;
+  const selectDeadline = Date.now() + 15_000;
+  while (Date.now() < selectDeadline) {
+    selected = await evaluate(`(() => {
+      const row = document.querySelector('[data-testid="task-row"][data-flip-key=${JSON.stringify(created.taskId)}]');
+      const button = row?.querySelector('.sb-row-main') ?? row;
+      button?.click();
+      return Boolean(row);
+    })()`);
+    if (selected) break;
+    await sleep(300);
+  }
+  check(selected === true, "侧栏里选中这个任务", selected);
+  await sleep(1200);
+  await evaluate(`(() => {
+    const input = document.querySelector('[data-testid="composer-input"]');
+    input?.focus();
+    return document.activeElement === input;
+  })()`);
+  await type("/btw");
+  await pressEnter();
+  await sleep(400);
+  await pressEnter();
+  let panel = null;
+  const panelDeadline = Date.now() + 20_000;
+  while (Date.now() < panelDeadline) {
+    panel = await evaluate(`(() => {
+      const panel = document.querySelector('[data-testid="btw-panel"]');
+      const chip = panel?.querySelector('[data-testid="model-chip"]');
+      return { open: Boolean(panel), chip: chip?.textContent?.trim() ?? null };
+    })()`);
+    if (panel.open) break;
+    await sleep(300);
+  }
+  check(panel?.open === true, "/btw 打开旁路面板（输入框里打的）", panel);
+  check(
+    typeof panel?.chip === "string" && panel.chip.includes("DeepSeek V4.1 Flash"),
+    "面板里画出了模型胶囊",
+    panel?.chip,
+  );
+
+  await evaluate(`document.querySelector('[data-testid="btw-panel"] [data-testid="model-chip"]')?.click()`);
+  let options = [];
+  const optionDeadline = Date.now() + 15_000;
+  while (Date.now() < optionDeadline) {
+    options = await evaluate(
+      `Array.from(document.querySelectorAll('[data-testid="model-option"]')).map((row) => row.textContent?.trim() ?? "")`,
+    );
+    if (options.some((text) => text.includes("1017"))) break;
+    await sleep(300);
+  }
+  check(options.some((text) => text.includes("1017")), "模型选择器里能看到第二个模型", options);
+  const applied = await evaluate(`(() => {
+    const row = Array.from(document.querySelectorAll('[data-testid="model-option"]')).find((row) => (row.textContent ?? "").includes("1017"));
+    if (!row) return "no row";
+    // 列表是"点一下记住、双击应用"（和手动用一样）。
+    row.click();
+    row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    return "applied";
+  })()`);
+  check(applied === "applied", "在列表里应用第二个模型", applied);
+  let chosenChip = null;
+  const chosenDeadline = Date.now() + 15_000;
+  while (Date.now() < chosenDeadline) {
+    chosenChip = await evaluate(`(() => {
+      const panel = document.querySelector('[data-testid="btw-panel"]');
+      return {
+        chip: panel?.querySelector('[data-testid="model-chip"]')?.textContent?.trim() ?? null,
+        reset: Boolean(panel?.querySelector('[data-testid="btw-model-reset"]')),
+      };
+    })()`);
+    if (typeof chosenChip.chip === "string" && chosenChip.chip.includes("1017")) break;
+    await sleep(300);
+  }
+  check(typeof chosenChip?.chip === "string" && chosenChip.chip.includes("1017"), "胶囊换成面板选的模型", chosenChip);
+  check(chosenChip?.reset === true, "出现重置按钮（回到会话模型）", chosenChip?.reset);
+
+  await evaluate(`(() => {
+    const input = document.querySelector('[data-testid="btw-input"]');
+    input?.focus();
+    return document.activeElement === input;
+  })()`);
+  await type("Reply with exactly: chip");
+  await pressEnter();
+  let switched = null;
+  const switchedDeadline = Date.now() + 30_000;
+  while (Date.now() < switchedDeadline) {
+    switched = await evaluate(task(created.taskId));
+    if (switched?.model?.key?.modelId === "deepseek-v4.1-flash-1017") break;
+    await sleep(300);
+  }
+  check(
+    switched?.model?.key?.modelId === "deepseek-v4.1-flash-1017",
+    "提问期间会话换成面板选的模型",
+    switched?.model?.key,
+  );
+  let chipTurn = null;
+  const chipDeadline = Date.now() + 90_000;
+  while (Date.now() < chipDeadline) {
+    const records = await evaluate(`window.studio.getBtw(${JSON.stringify(created.taskId)})`);
+    // 面板选中的话题默认是最近那个：这一问会落成它的追问，所以第一问和追问都要看。
+    chipTurn = null;
+    for (const record of records) {
+      if ((record.question ?? "").includes("chip")) chipTurn = { question: record.question, status: record.status };
+      for (const turn of record.followUps ?? []) {
+        if ((turn.question ?? "").includes("chip")) chipTurn = { question: turn.question, status: turn.status };
+      }
+      if (chipTurn) break;
+    }
+    if (["complete", "error", "cancelled", "interrupted"].includes(chipTurn?.status)) break;
+    await sleep(300);
+  }
+  check(chipTurn?.status === "complete", "面板里问的回答完成", chipTurn?.status);
+  let restoredAgain = null;
+  const backDeadline = Date.now() + 60_000;
+  while (Date.now() < backDeadline) {
+    restoredAgain = await evaluate(task(created.taskId));
+    if (restoredAgain?.model?.key?.modelId === "deepseek-v4.1-flash") break;
+    await sleep(300);
+  }
+  check(
+    restoredAgain?.model?.key?.modelId === "deepseek-v4.1-flash",
+    "答完换回会话原来的模型",
+    restoredAgain?.model?.key,
   );
 
   await evaluate(`window.studio.deleteTask(${JSON.stringify(created.taskId)})`);

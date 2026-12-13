@@ -438,10 +438,17 @@ pub fn dispatch(
             } else {
                 Some(arg::string(&record_id, "recordId")?)
             };
+            let model = at(args, 3);
+            let model = if model.is_null() {
+                None
+            } else {
+                Some(crate::tasks::runner::BtwAskModel::from_value(&model)?)
+            };
             Ok(json!(pool(state)?.ask_btw(
                 &task_id,
                 &question,
-                record_id.as_deref()
+                record_id.as_deref(),
+                model.as_ref()
             )?))
         }
         "cancelBtw" => {

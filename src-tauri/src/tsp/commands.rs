@@ -41,7 +41,7 @@ const DETAIL_SETTLE_MS: u64 = 120;
 /// 单条全文的上限（字符）：再长就截断并留提示，免得 IPC 和 DOM 被撑爆。
 const DETAIL_TEXT_MAX_CHARS: usize = 200_000;
 
-const THINKING_LEVELS: [&str; 8] = [
+pub(crate) const THINKING_LEVELS: [&str; 8] = [
     "auto", "off", "minimal", "low", "medium", "high", "xhigh", "max",
 ];
 

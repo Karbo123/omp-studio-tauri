@@ -19,8 +19,8 @@ use crate::tsp::session::LaunchSpec;
 
 use super::registry::{path_key, Project, TaskRecord, TaskRegistry};
 use super::runner::{
-    looks_like_console_title, title_from_prompt, NewTaskDefaults, RunnerHost, SessionFileResolver,
-    TspRunner,
+    looks_like_console_title, title_from_prompt, BtwAskModel, NewTaskDefaults, RunnerHost,
+    SessionFileResolver, TspRunner,
 };
 
 /// 对账时会话文件不在，隔这么久再看一次（Windows 上原子重写时文件可能短暂不在）。
@@ -997,8 +997,9 @@ impl TaskPool {
         id: &str,
         question: &str,
         record_id: Option<&str>,
+        model: Option<&BtwAskModel>,
     ) -> Result<String, String> {
-        self.runner(id)?.ask_btw(question, record_id)
+        self.runner(id)?.ask_btw(question, record_id, model)
     }
 
     pub fn cancel_btw(&self, id: &str, record_id: Option<&str>) -> Result<bool, String> {

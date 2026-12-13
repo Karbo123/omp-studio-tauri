@@ -52,6 +52,10 @@ const CONFIRM_TIMEOUT_MS: u64 = 5_000;
 const TAKE_EDITOR_TIMEOUT_MS: u64 = 3_000;
 /// 按 Esc 后 omp 把排队消息写回自己输入框的上限。
 const QUEUE_RESTORE_MS: u64 = 3_000;
+/// 旁路提问选了别的模型时，问完换回前的宽限：刚发出去、状态还没变成 running 的一小段（免得提前换回，把提问换成旧模型）。
+const BTW_RESTORE_GRACE_MS: u64 = 1_500;
+/// 旁路提问卡死时等换回的上限：超过就放弃（真换回会把还在跑的提问打断），下次提问时兜底。
+const BTW_RESTORE_GIVE_UP_SECS: u64 = 2 * 60 * 60;
 /// 最近的终端标题留几条（PR 号只从 omp 自己的标题里取）。
 const TERMINAL_TITLES_KEPT: usize = 8;
 
@@ -467,7 +471,13 @@ pub struct TspRunner {
     btw_records: Mutex<Vec<Value>>,
     btw_seq: AtomicU64,
     btw_closed_overlay: Mutex<Option<String>>,
+    /// 便签（omp 19 的 `sf:id`）绑定的话题：提问时绑上（新出现的那张就是这一问），没绑过的按第一问的文字在镜像里找。
+    /// 存第一问，防止节点 id 被别的便签复用（参考版 `#noteRecords`）。
+    btw_note_records: Mutex<HashMap<String, (String, String)>>,
     btw_driving: AtomicBool,
+    /// 面板给旁路提问选的模型换上去之后、问完要换回的存档（一次提问一份）。
+    btw_restore: Mutex<Option<BtwModelRestore>>,
+    btw_restore_seq: AtomicU64,
     /// 界面操作对 omp 输入框的占用（自己读 / 写输入框时通用回填让开）。
     editor_claims: AtomicUsize,
     /// 通用回填正在取走 omp 输入框里的文字（取走 → 清空确认之间不重复触发）。
@@ -690,7 +700,10 @@ impl TspRunner {
             btw_records: Mutex::new(Vec::new()),
             btw_seq: AtomicU64::new(0),
             btw_closed_overlay: Mutex::new(None),
+            btw_note_records: Mutex::new(HashMap::new()),
             btw_driving: AtomicBool::new(false),
+            btw_restore: Mutex::new(None),
+            btw_restore_seq: AtomicU64::new(0),
             editor_claims: AtomicUsize::new(0),
             taking_editor: AtomicBool::new(false),
             ui_lock: Mutex::new(()),
@@ -3156,6 +3169,99 @@ fn btw_record_json(
     Some(record)
 }
 
+/// 面板给这一问选的模型和思考档位（IPC `askBtw` 的第四个参数）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct BtwAskModel {
+    pub provider: String,
+    pub model_id: String,
+    pub thinking_level: Option<String>,
+}
+
+impl BtwAskModel {
+    /// 校验渲染进程传来的选择（不可信输入）：键非空、无控制字符、长度有界；档位必须是 omp 认的。
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        let key = value
+            .get("key")
+            .ok_or_else(|| "model.key 必须是对象".to_string())?;
+        let provider = crate::commands::arg::string(
+            key.get("provider").unwrap_or(&Value::Null),
+            "model.key.provider",
+        )?;
+        let model_id = crate::commands::arg::string(
+            key.get("modelId").unwrap_or(&Value::Null),
+            "model.key.modelId",
+        )?;
+        for (name, text) in [("model.key.provider", &provider), ("model.key.modelId", &model_id)] {
+            if text.trim().is_empty() {
+                return Err(format!("{name} 不能为空"));
+            }
+            if crate::commands::arg::utf16_len(text) > 200 {
+                return Err(format!("{name} 超过 200 个字符"));
+            }
+            if text.chars().any(char::is_control) {
+                return Err(format!("{name} 含有控制字符"));
+            }
+        }
+        let thinking_level = match value.get("thinkingLevel") {
+            None | Some(Value::Null) => None,
+            Some(level) => {
+                let level = crate::commands::arg::string(level, "model.thinkingLevel")?;
+                if !crate::tsp::commands::THINKING_LEVELS.contains(&level.as_str()) {
+                    return Err(format!("model.thinkingLevel 不是已知的档位: {level}"));
+                }
+                Some(level)
+            }
+        };
+        Ok(Self {
+            provider,
+            model_id,
+            thinking_level,
+        })
+    }
+}
+
+/// 面板的选择换上去之后、问完要换回的原值。
+struct BtwModelRestore {
+    /// 每次换一个号：换回只认自己那一次（新的提问已经顶掉它就什么都不做）。
+    id: u64,
+    original_model: (String, String),
+    original_thinking: Option<String>,
+    /// 我们换上去的临时模型：换回前先比较，用户自己改过就不动。
+    temporary: (String, String),
+}
+
+/// 这条旁路提问还在跑（omp 同一时刻只许一条）：状态是 running，或最后一条追问是 running。
+fn btw_record_running(record: &Value) -> bool {
+    record
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| status == "running")
+        || record
+            .get("followUps")
+            .and_then(Value::as_array)
+            .and_then(|turns| turns.last())
+            .and_then(|turn| turn.get("status"))
+            .and_then(Value::as_str)
+            == Some("running")
+}
+
+/// 面板的选择和会话当前的一致时不用换（也就没有换回）：模型相同，且没选档位或选的档位就是当前档位。
+fn btw_switch_needed(
+    choice: &BtwAskModel,
+    current: Option<&(String, String)>,
+    current_level: Option<&str>,
+) -> bool {
+    let same_model =
+        current.is_some_and(|key| key.0 == choice.provider && key.1 == choice.model_id);
+    if !same_model {
+        return true;
+    }
+    choice
+        .thinking_level
+        .as_deref()
+        .is_some_and(|level| Some(level) != current_level)
+}
+
 struct BtwDriving<'a>(&'a AtomicBool);
 
 impl<'a> BtwDriving<'a> {
@@ -3262,52 +3368,88 @@ impl TspRunner {
         let now = now_ms();
         let view = crate::tsp::btw::find_btw_view(doc);
         let notes = crate::tsp::btw::find_btw_notes(doc);
-        let mut topics: Vec<(Option<String>, Vec<crate::tsp::btw::BtwTurnView>)> = Vec::new();
+        // 弹窗和便签合成话题列表：（便签的 `sf:id`，会话给的真实话题 id，各问）。
+        let mut topics: Vec<(
+            Option<String>,
+            Option<String>,
+            Vec<crate::tsp::btw::BtwTurnView>,
+        )> = Vec::new();
         if let Some(view) = &view {
             if !view.turns.is_empty() {
                 let selected = view.list.as_ref().and_then(|list| list.selected.clone());
-                topics.push((selected, view.turns.clone()));
+                topics.push((None, selected, view.turns.clone()));
             }
         }
         for note in &notes {
             if !note.turns.is_empty() {
-                topics.push((None, note.turns.clone()));
+                let key = format!("{}:{}", note.sf, note.id);
+                topics.push((Some(key), None, note.turns.clone()));
             }
         }
-        for (selected, turns) in topics {
+        for (note_key, selected, turns) in topics {
             let question = turns
                 .first()
                 .map(|turn| turn.question.clone())
                 .unwrap_or_default();
-            let base = self.btw_record_by_question(&question);
-            let base_id = base
-                .as_ref()
-                .and_then(|base| base.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            // 会话给出了真实话题 ID（selected）时以它为准；旧的内存临时 ID 不能再并排存在。
-            let id = match (base_id.as_deref(), selected) {
-                (Some(base), Some(selected))
-                    if base.starts_with("live:") && !selected.starts_with("live:") =>
-                {
-                    SelectedBtwId::Real(selected)
+            let (id, base) = match note_key {
+                // 便签（omp 19 的新问题）：先看绑定；没绑定过的按"同问题的记录只有一条"认，提问期间不猜（参考版 #syncNote）。
+                Some(key) => {
+                    let wanted = normalize_question(&question);
+                    let bound = self.btw_note_records.lock().get(&key).cloned();
+                    let resolved = {
+                        let records = self.btw_records.lock();
+                        resolve_btw_note_id(
+                            bound.as_ref(),
+                            &wanted,
+                            self.btw_driving.load(Ordering::SeqCst),
+                            &records,
+                        )
+                    };
+                    let Some(id) = resolved else { continue };
+                    let base = self
+                        .btw_records
+                        .lock()
+                        .iter()
+                        .find(|record| btw_id(record) == id)
+                        .cloned();
+                    self.btw_note_records
+                        .lock()
+                        .insert(key, (id.clone(), wanted));
+                    (id, base)
                 }
-                (Some(base), _) => SelectedBtwId::Real(base.to_string()),
-                (None, Some(selected)) => SelectedBtwId::Real(selected),
-                _ => SelectedBtwId::Live,
-            };
-            let id = match id {
-                SelectedBtwId::Real(id) => id,
-                SelectedBtwId::Live => {
-                    format!("live:{}", self.btw_seq.fetch_add(1, Ordering::SeqCst) + 1)
+                // 弹窗：会话给出了真实话题 ID（selected）时以它为准；旧的内存临时 ID 不能再并排存在。
+                None => {
+                    let base = self.btw_record_by_question(&question);
+                    let base_id = base
+                        .as_ref()
+                        .and_then(|base| base.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let id = match (base_id.as_deref(), selected) {
+                        (Some(base), Some(selected))
+                            if base.starts_with("live:") && !selected.starts_with("live:") =>
+                        {
+                            SelectedBtwId::Real(selected)
+                        }
+                        (Some(base), _) => SelectedBtwId::Real(base.to_string()),
+                        (None, Some(selected)) => SelectedBtwId::Real(selected),
+                        _ => SelectedBtwId::Live,
+                    };
+                    let id = match id {
+                        SelectedBtwId::Real(id) => id,
+                        SelectedBtwId::Live => {
+                            format!("live:{}", self.btw_seq.fetch_add(1, Ordering::SeqCst) + 1)
+                        }
+                    };
+                    if base_id.as_deref().is_some_and(|base| base != id) {
+                        let base = base_id.clone();
+                        self.btw_records.lock().retain(|record| {
+                            record.get("id").and_then(Value::as_str) != base.as_deref()
+                        });
+                    }
+                    (id, base)
                 }
             };
-            if base_id.as_deref().is_some_and(|base| base != id) {
-                let base = base_id.clone();
-                self.btw_records
-                    .lock()
-                    .retain(|record| record.get("id").and_then(Value::as_str) != base.as_deref());
-            }
             if let Some(record) = btw_record_json(&id, &turns, base.as_ref(), now) {
                 self.btw_upsert(record);
             }
@@ -3342,6 +3484,7 @@ impl TspRunner {
         self: &Arc<Self>,
         question: &str,
         record_id: Option<&str>,
+        model: Option<&BtwAskModel>,
     ) -> Result<String, String> {
         let question = question.trim().to_string();
         if question.is_empty() {
@@ -3371,51 +3514,108 @@ impl TspRunner {
                 return Err(format!("Unknown /btw topic: {id}"));
             }
         }
-        if self.btw_records.lock().iter().any(|record| {
-            record
-                .get("status")
-                .and_then(Value::as_str)
-                .is_some_and(|status| status == "running")
-                || record
-                    .get("followUps")
-                    .and_then(Value::as_array)
-                    .and_then(|turns| turns.last())
-                    .and_then(|turn| turn.get("status"))
-                    .and_then(Value::as_str)
-                    == Some("running")
-        }) {
+        if self.btw_records.lock().iter().any(btw_record_running) {
             return Err("A /btw question is still running; cancel it first".into());
         }
+        // 上一问问完时没轮上换回（比如界面一直占着）：这里补上。此时没有提问在跑，换回不会打断谁。
+        self.settle_btw_restore_locked(None);
         // `await_composer` deliberately refuses to use the composer while `btw_driving` is set:
         // find the main composer first, then mark the side question as driving (reference `#host.composer()` order).
         let (sf, id) = self.await_composer(&session, false)?;
+        // 面板给这一问选了别的模型：omp 的旁路提问用会话当前的模型，所以先换过去（换不过去就整个失败，不偷偷用别的）。
+        let restore = match model {
+            Some(choice) => self.switch_btw_model_locked(choice)?,
+            None => None,
+        };
         let _driving = BtwDriving::new(&self.btw_driving);
-        if let Some(record_id) = record_id.as_deref() {
-            return self.follow_up_btw(&session, &sf, &id, record_id, &question);
+        let result = self.ask_btw_driving(&session, &sf, &id, record_id.as_deref(), &question);
+        match (result, restore) {
+            (Ok(id), Some(restore)) => {
+                self.spawn_btw_restore_watch(restore);
+                Ok(id)
+            }
+            (Err(error), Some(restore)) => {
+                // 提问没起来：别把会话留在临时模型上（换回要经 omp 的输入框，先放开驱动标记）。
+                drop(_driving);
+                self.settle_btw_restore_locked(Some(restore));
+                Err(error)
+            }
+            (result, _) => result,
         }
+    }
+
+    /// ask_btw 的后半段（输入框已找到、驱动标记已立、模型已换好）：开新话题或追问，返回话题 id。
+    fn ask_btw_driving(
+        &self,
+        session: &Arc<TspSession>,
+        sf: &str,
+        id: &str,
+        record_id: Option<&str>,
+        question: &str,
+    ) -> Result<String, String> {
+        if let Some(record_id) = record_id {
+            return self.follow_up_btw(session, sf, id, record_id, question);
+        }
+        // 先记下当下的弹窗和便签：等的是"新出现的"那个（参考版 #askNew）。只看第一张便签不够——
+        // omp 19 的新问题往后加便签，同一个问题问第二次时按文字又会认成上一张。
+        let prior = session
+            .probe(|doc| {
+                Some((
+                    crate::tsp::btw::find_btw_view(doc).map(|view| view.overlay_id),
+                    crate::tsp::btw::find_btw_notes(doc)
+                        .into_iter()
+                        .map(|note| format!("{}:{}", note.sf, note.id))
+                        .collect::<HashSet<String>>(),
+                ))
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let (prior_overlay, prior_notes) = prior;
         let text = format!("/btw {question}");
         session.send_event(json!({ "ev": "send", "sf": sf, "id": id, "text": text }));
-        let wanted = normalize_question(&question);
-        session.wait_for(
+        let wanted = normalize_question(question);
+        let wait_wanted = wanted.clone();
+        let opened = session.wait_for(
             move |doc| {
-                let view = crate::tsp::btw::find_btw_view(doc);
-                let note = crate::tsp::btw::find_btw_notes(doc);
-                let found = view
-                    .as_ref()
-                    .and_then(|view| view.turns.first())
-                    .or_else(|| note.first().and_then(|note| note.turns.first()))
-                    .is_some_and(|turn| normalize_question(&turn.question) == wanted);
-                found.then_some(())
+                let asked = |turns: &[crate::tsp::btw::BtwTurnView]| {
+                    turns
+                        .first()
+                        .is_some_and(|turn| normalize_question(&turn.question) == wait_wanted)
+                };
+                if let Some(view) = crate::tsp::btw::find_btw_view(doc) {
+                    // omp 18：新弹窗（overlayId 变了）。
+                    if prior_overlay.as_deref() != Some(view.overlay_id.as_str())
+                        && asked(&view.turns)
+                    {
+                        return Some(None);
+                    }
+                }
+                // omp 19：main 里新加的便签。
+                crate::tsp::btw::find_btw_notes(doc)
+                    .into_iter()
+                    .find(|note| {
+                        !prior_notes.contains(&format!("{}:{}", note.sf, note.id))
+                            && asked(&note.turns)
+                    })
+                    .map(Some)
             },
             Duration::from_secs(8),
             "omp did not open the /btw panel",
         )?;
+        if let Some(note) = opened {
+            // 新出现的这张便签就是这一问：绑一个临时 id（参考版 #askNew）。同一个问题问第二次时不按文字猜。
+            let id = format!("live:{}", self.btw_seq.fetch_add(1, Ordering::SeqCst) + 1);
+            self.btw_note_records
+                .lock()
+                .insert(format!("{}:{}", note.sf, note.id), (id, wanted));
+        }
         if let Ok(Some(doc)) = session.probe(|doc| Some(doc.clone())) {
             self.sync_btw(&doc);
         }
         // 参考版 #realId：等磁盘记录落下来，把临时 id 换成真 id（最多 6 次 × 150ms；等不到先用临时的）。
         for attempt in 0..=6 {
-            let current = self.btw_record_by_question(&question);
+            let current = self.btw_record_by_question(question);
             if let Some(record) = current {
                 let id = btw_id(&record).to_string();
                 if !id.starts_with("live:") || attempt >= 6 || self.current_session_file().is_none()
@@ -3601,6 +3801,169 @@ impl TspRunner {
         Ok(record_id.to_string())
     }
 
+    /// 把会话换成面板给这一问选的模型（调用方已持有 ui_lock）。和会话当前一致时什么都不做；
+    /// 返回换回时要用的存档号（会话还没有明确模型、没有可换回的原值时是 None，问完就用选的这个）。
+    fn switch_btw_model_locked(self: &Arc<Self>, choice: &BtwAskModel) -> Result<Option<u64>, String> {
+        let current = self.current_model_key();
+        let current_level = self
+            .composer
+            .lock()
+            .as_ref()
+            .and_then(|info| info.effort.clone());
+        if !btw_switch_needed(choice, current.as_ref(), current_level.as_deref()) {
+            return Ok(None);
+        }
+        let target = (choice.provider.clone(), choice.model_id.clone());
+        self.switch_model_locked(&target, choice.thinking_level.as_deref())?;
+        let Some(original_model) = current else {
+            // 全新会话、omp 用配置默认：没有可换回的原值，问完就用选的这个。
+            return Ok(None);
+        };
+        let restore = self.btw_restore_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.btw_restore.lock() = Some(BtwModelRestore {
+            id: restore,
+            original_model,
+            original_thinking: current_level,
+            temporary: target,
+        });
+        Ok(Some(restore))
+    }
+
+    /// 换会话模型 + 档位（调用方已持有 ui_lock）：和 `set_model` / `set_thinking_level` 一样把选择写回任务记录。
+    /// 模型没变（只换档位）时不动模型选择器；档位换不过去不算失败（omp 用这个模型的默认档位）。
+    fn switch_model_locked(
+        self: &Arc<Self>,
+        model: &(String, String),
+        level: Option<&str>,
+    ) -> Result<(), String> {
+        let mut patch = json!({});
+        if self.current_model_key().as_ref() != Some(model) {
+            self.commands().set_model(&model.0, &model.1)?;
+            patch["model"] = json!({ "provider": model.0, "modelId": model.1 });
+        }
+        if let Some(level) = level {
+            match self.commands().set_thinking_level(level) {
+                Ok(()) => {
+                    let effective = self
+                        .composer
+                        .lock()
+                        .as_ref()
+                        .and_then(|info| info.effort.clone())
+                        .unwrap_or_else(|| level.to_string());
+                    patch["thinkingLevel"] = json!(effective);
+                }
+                Err(error) => log::warn!(
+                    "task {} switching the thinking level to {level} failed: {error}",
+                    self.id
+                ),
+            }
+        }
+        if patch.as_object().is_some_and(|fields| fields.is_empty()) {
+            return Ok(());
+        }
+        if let Ok(record) = self.host.persist(&self.id, patch) {
+            *self.record.lock() = record;
+            self.publish();
+        }
+        Ok(())
+    }
+
+    /// 换回会话原来的模型和档位（调用方已持有 ui_lock）。只有当前模型还是我们换上去的临时模型才换：
+    /// 用户自己改过就尊重他的选择。`id` 给了只处理那一次换（新的提问已经顶掉它就什么都不做）。
+    fn settle_btw_restore_locked(self: &Arc<Self>, id: Option<u64>) -> bool {
+        let pending = {
+            let mut slot = self.btw_restore.lock();
+            match slot.as_ref() {
+                Some(pending) if id.is_none_or(|wanted| wanted == pending.id) => slot.take(),
+                _ => None,
+            }
+        };
+        let Some(pending) = pending else {
+            return false;
+        };
+        if self.current_model_key().as_ref() != Some(&pending.temporary) {
+            return false;
+        }
+        // 会话还在就经 omp 换回去；不在了至少把记录改回原值，别让下次 `--resume` 用临时模型。
+        let switched = self.session.lock().is_some()
+            && self
+                .switch_model_locked(&pending.original_model, pending.original_thinking.as_deref())
+                .is_ok();
+        if !switched {
+            let mut patch = json!({
+                "model": { "provider": pending.original_model.0, "modelId": pending.original_model.1 }
+            });
+            if let Some(level) = pending.original_thinking.as_deref() {
+                patch["thinkingLevel"] = json!(level);
+            }
+            if let Ok(record) = self.host.persist(&self.id, patch) {
+                *self.record.lock() = record;
+                self.publish();
+            }
+        }
+        switched
+    }
+
+    /// 提问跑完后换回：起一个线程轮询记录状态，等它不再是 running（答完、取消、出错都算）再换回。
+    fn spawn_btw_restore_watch(self: &Arc<Self>, restore: u64) {
+        let runner = Arc::clone(self);
+        let name = format!("btw-restore-{}", self.id);
+        if let Err(error) = std::thread::Builder::new()
+            .name(name)
+            .spawn(move || runner.watch_btw_restore(restore))
+        {
+            log::warn!(
+                "task {} spawning the /btw model restore failed: {error}",
+                self.id
+            );
+        }
+    }
+
+    fn watch_btw_restore(self: Arc<Self>, restore: u64) {
+        let started = Instant::now();
+        let mut saw_running = false;
+        loop {
+            {
+                let slot = self.btw_restore.lock();
+                if slot.as_ref().map(|pending| pending.id) != Some(restore) {
+                    // 已经被别的路径处理（下一次提问先换回、用户自己改了模型、会话关了兜底）。
+                    return;
+                }
+            }
+            // 进程没了就当提问已经结束：兜底只把记录改回原值。
+            let running = self.session.lock().is_some()
+                && self.btw_records.lock().iter().any(btw_record_running);
+            if running {
+                saw_running = true;
+            } else if saw_running || started.elapsed() >= Duration::from_millis(BTW_RESTORE_GRACE_MS)
+            {
+                break;
+            }
+            if started.elapsed() >= Duration::from_secs(BTW_RESTORE_GIVE_UP_SECS) {
+                // 提问卡死太久：放弃换回（真换回会把还在跑的提问打断），下次提问时兜底。
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let _guard = self.ui_lock.lock();
+        self.settle_btw_restore_locked(Some(restore));
+    }
+
+    /// 会话当前的模型：刚手选的键（omp 已确认）优先，其次会话文件里读到的，最后任务记录里的。
+    fn current_model_key(&self) -> Option<(String, String)> {
+        self.chosen_key
+            .lock()
+            .clone()
+            .or_else(|| self.session_model.lock().clone())
+            .or_else(|| {
+                self.record
+                    .lock()
+                    .model
+                    .as_ref()
+                    .map(|model| (model.provider.clone(), model.model_id.clone()))
+            })
+    }
+
     pub fn cancel_btw(&self, record_id: Option<&str>) -> Result<bool, String> {
         let _lock = self.ui_lock.lock();
         let _driving = BtwDriving::new(&self.btw_driving);
@@ -3772,11 +4135,9 @@ mod real_omp_tests {
         assert_eq!(btw_question(&records[0]), "q3");
     }
 
-    #[test]
-    fn completes_a_prompt_and_btw_with_real_omp() {
-        if std::env::var("STUDIO_REAL_OMP").as_deref() != Ok("1") {
-            return;
-        }
+    /// 真实 omp 的探针跑法：临时目录里起一个任务（启动参数钉在 DeepSeek 的小模型上），先发一条小 prompt 等它跑完。
+    /// 调用方跑完记得 `close()` + 删目录。
+    fn real_omp_runner() -> (Arc<TspRunner>, Arc<Host>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("omp-studio-real-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let project = Project {
@@ -3832,8 +4193,17 @@ mod real_omp_tests {
             assert!(Instant::now() < deadline, "prompt did not finish: {state}");
             std::thread::sleep(Duration::from_millis(200));
         }
+        (runner, host, dir)
+    }
+
+    #[test]
+    fn completes_a_prompt_and_btw_with_real_omp() {
+        if std::env::var("STUDIO_REAL_OMP").as_deref() != Ok("1") {
+            return;
+        }
+        let (runner, _host, dir) = real_omp_runner();
         let id = runner
-            .ask_btw("Reply with exactly the word: ping", None)
+            .ask_btw("Reply with exactly the word: ping", None, None)
             .expect("ask btw");
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
@@ -3852,7 +4222,7 @@ mod real_omp_tests {
             "ask_btw should return the disk id, got {id}"
         );
         let follow = runner
-            .ask_btw("Reply with exactly the word: pong", Some(&id))
+            .ask_btw("Reply with exactly the word: pong", Some(&id), None)
             .expect("follow-up btw");
         assert_eq!(follow, id);
         let deadline = Instant::now() + Duration::from_secs(120);
@@ -3879,6 +4249,147 @@ mod real_omp_tests {
             );
             std::thread::sleep(Duration::from_millis(200));
         }
+        runner.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 面板给这一问选了别的模型：问之前换过去，问完（答完、出错、取消）换回会话原来的。
+    #[test]
+    fn btw_model_choice_switches_and_restores_with_real_omp() {
+        if std::env::var("STUDIO_REAL_OMP").as_deref() != Ok("1") {
+            return;
+        }
+        let (runner, _host, dir) = real_omp_runner();
+        let original = runner.current_model_key().expect("the session model");
+        let choice = BtwAskModel {
+            provider: "local".into(),
+            model_id: "deepseek-v4.1-flash-1017".into(),
+            thinking_level: Some("low".into()),
+        };
+        let chosen = (choice.provider.clone(), choice.model_id.clone());
+        assert_ne!(chosen, original);
+        runner
+            .ask_btw("Reply with exactly the word: ping", None, Some(&choice))
+            .expect("ask btw with a model choice");
+        // 提问刚跑起来：会话就是面板选的模型（答完会换回原来的）。
+        assert_eq!(runner.current_model_key(), Some(chosen.clone()));
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            if runner.current_model_key() == Some(original.clone()) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the session model was not restored: {:?}",
+                runner.current_model_key()
+            );
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        runner.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 旁路提问的上下文：问的是"提问那一刻"的主会话（不是第一问时的快照）。
+    /// 第一问只见过 APPLE；主会话再说一句 BANANA 之后，第二问必须看到 BANANA。
+    #[test]
+    fn btw_sees_the_live_main_session_with_real_omp() {
+        if std::env::var("STUDIO_REAL_OMP").as_deref() != Ok("1") {
+            return;
+        }
+        let (runner, host, dir) = real_omp_runner();
+        // 上一次收尾的时刻：`send_prompt` 之后要等一个"更新的"收尾，不然会拿上一次的状态当这一轮跑完。
+        let last_ended = |host: &Arc<Host>| {
+            host.state
+                .lock()
+                .get("lastTurn")
+                .and_then(|turn| turn.get("endedAt"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+        };
+        let wait_prompt = |host: &Arc<Host>, after: i64| {
+            let deadline = Instant::now() + Duration::from_secs(120);
+            loop {
+                let state = host.state.lock().clone();
+                let ended = state
+                    .get("lastTurn")
+                    .and_then(|turn| turn.get("endedAt"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                if ended > after
+                    && state.get("status").and_then(Value::as_str) == Some("idle")
+                    && state
+                        .get("lastTurn")
+                        .and_then(|turn| turn.get("status"))
+                        .and_then(Value::as_str)
+                        == Some("completed")
+                {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "prompt did not finish: {state}");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        };
+        let wait_btw = |runner: &Arc<TspRunner>, id: &str| -> String {
+            let deadline = Instant::now() + Duration::from_secs(120);
+            loop {
+                let records = runner.btw_records();
+                if let Some(record) = records
+                    .iter()
+                    .find(|record| btw_id(record) == id)
+                    .filter(|record| !btw_record_running(record))
+                {
+                    return record
+                        .get("answer")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string();
+                }
+                assert!(Instant::now() < deadline, "btw did not finish: {records:?}");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        };
+        // 主会话的第一句：只有 APPLE。
+        let before = last_ended(&host);
+        runner
+            .send_prompt(
+                "Remember the word: APPLE. Reply with exactly: ok".into(),
+                "steer",
+            )
+            .expect("send prompt");
+        wait_prompt(&host, before);
+        let id = runner
+            .ask_btw(
+                "Quote the most recent user message verbatim, wrapped in <q></q> tags.",
+                None,
+                None,
+            )
+            .expect("ask btw");
+        let answer = wait_btw(&runner, &id);
+        assert!(
+            answer.to_uppercase().contains("APPLE"),
+            "the side question did not see the main session: {answer}"
+        );
+        // 主会话再说一句 BANANA：第二问看到的是当下的会话，不是第一问时的快照。
+        let before = last_ended(&host);
+        runner
+            .send_prompt(
+                "Now remember the word: BANANA. Reply with exactly: ok".into(),
+                "steer",
+            )
+            .expect("send prompt");
+        wait_prompt(&host, before);
+        let id = runner
+            .ask_btw(
+                "What is the most recent user message in this conversation? Quote it verbatim, wrapped in <q></q> tags.",
+                None,
+                None,
+            )
+            .expect("ask btw");
+        let answer = wait_btw(&runner, &id);
+        assert!(
+            answer.to_uppercase().contains("BANANA"),
+            "the side question did not see the newest main-session message: {answer}"
+        );
         runner.close();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3965,6 +4476,7 @@ impl TspRunner {
     /// 进程退出 / 新进程：把还在跑的一问记成 interrupted，清掉已关闭弹窗的记录。
     fn reset_btw(&self) {
         *self.btw_closed_overlay.lock() = None;
+        self.btw_note_records.lock().clear();
         let now = now_ms();
         let mut changed = false;
         let records = {
@@ -4017,6 +4529,15 @@ impl TspRunner {
                 "taskId": self.id,
                 "event": { "type": "records", "records": records },
             }));
+        }
+        // 绑定里的临时 id 换成磁盘真 id（参考版 #reload）。
+        if !remap.is_empty() {
+            let mut bindings = self.btw_note_records.lock();
+            for (id, _) in bindings.values_mut() {
+                if let Some(real) = remap.get(id) {
+                    *id = real.clone();
+                }
+            }
         }
         remap
     }
@@ -4154,17 +4675,33 @@ fn merge_btw_disk(mirror: &[Value], disk: &[Value]) -> (Vec<Value>, HashMap<Stri
     (records, remap)
 }
 
+/// 便签（omp 19 的新问题）对应的话题 id（参考版 `#syncNote`）：绑定过且第一问没变就用绑定；没绑定过的
+/// 按第一问的文字在镜像里找，但只认"同问题的记录恰好一条"。提问期间新出现的便签由 `ask_btw` 绑定，
+/// 这里不猜——同一个问题问第二次时，按文字会认成上一次的话题、把它盖成"回答中"。认不出就不读，等磁盘对齐。
+fn resolve_btw_note_id(
+    bound: Option<&(String, String)>,
+    wanted: &str,
+    driving: bool,
+    records: &[Value],
+) -> Option<String> {
+    if let Some((id, question)) = bound {
+        if question == wanted {
+            return Some(id.clone());
+        }
+    }
+    if driving {
+        return None;
+    }
+    let mut matches = records
+        .iter()
+        .filter(|record| btw_question(record) == wanted)
+        .map(|record| btw_id(record).to_string());
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
 fn btw_running(records: &[Value]) -> bool {
-    records.iter().any(|record| {
-        record.get("status").and_then(Value::as_str) == Some("running")
-            || record
-                .get("followUps")
-                .and_then(Value::as_array)
-                .and_then(|turns| turns.last())
-                .and_then(|turn| turn.get("status"))
-                .and_then(Value::as_str)
-                == Some("running")
-    })
+    records.iter().any(btw_record_running)
 }
 
 /// 停止前让开旁路提问弹窗的宿主实现（用会话自己的探测和等待）。
@@ -4347,6 +4884,147 @@ mod runtime_tests {
             json!("C:/sessions/current.jsonl")
         );
         assert_eq!(make_runner(None).state_json()["sessionFile"], Value::Null);
+    }
+
+    #[test]
+    fn btw_ask_model_validates_the_panel_choice() {
+        let value = json!({
+            "key": { "provider": "local", "modelId": "deepseek-v4.1-flash" },
+            "thinkingLevel": "high",
+        });
+        assert_eq!(
+            BtwAskModel::from_value(&value),
+            Ok(BtwAskModel {
+                provider: "local".into(),
+                model_id: "deepseek-v4.1-flash".into(),
+                thinking_level: Some("high".into()),
+            })
+        );
+        // 档位缺省（null / 没有这个字段）都当"不指定"。
+        let no_level = json!({ "key": { "provider": "local", "modelId": "m" }, "thinkingLevel": null });
+        assert_eq!(
+            BtwAskModel::from_value(&no_level).map(|model| model.thinking_level),
+            Ok(None)
+        );
+        let missing_level = json!({ "key": { "provider": "local", "modelId": "m" } });
+        assert_eq!(
+            BtwAskModel::from_value(&missing_level).map(|model| model.thinking_level),
+            Ok(None)
+        );
+        // 不可信输入：缺 key、空键、控制字符、超长、未知档位都拒绝。
+        assert!(BtwAskModel::from_value(&json!({})).is_err());
+        assert!(BtwAskModel::from_value(&json!({ "key": { "provider": "", "modelId": "m" } })).is_err());
+        assert!(
+            BtwAskModel::from_value(&json!({ "key": { "provider": "p\u{7}", "modelId": "m" } }))
+                .is_err()
+        );
+        assert!(
+            BtwAskModel::from_value(&json!({ "key": { "provider": "p", "modelId": "x".repeat(201) } }))
+                .is_err()
+        );
+        assert!(
+            BtwAskModel::from_value(
+                &json!({ "key": { "provider": "p", "modelId": "m" }, "thinkingLevel": "ultra" })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn btw_switch_needed_only_for_a_different_choice() {
+        let choice = |provider: &str, id: &str, level: Option<&str>| BtwAskModel {
+            provider: provider.into(),
+            model_id: id.into(),
+            thinking_level: level.map(str::to_string),
+        };
+        let current = ("local".to_string(), "deepseek-v4.1-flash".to_string());
+        // 一样（模型相同，且没选档位或选的档位就是当前档位）不用换。
+        assert!(!btw_switch_needed(
+            &choice("local", "deepseek-v4.1-flash", None),
+            Some(&current),
+            Some("high")
+        ));
+        assert!(!btw_switch_needed(
+            &choice("local", "deepseek-v4.1-flash", Some("high")),
+            Some(&current),
+            Some("high")
+        ));
+        // 模型不同、档位不同、会话模型未知都要换。
+        assert!(btw_switch_needed(
+            &choice("local", "deepseek-v4-pro", None),
+            Some(&current),
+            Some("high")
+        ));
+        assert!(btw_switch_needed(
+            &choice("local", "deepseek-v4.1-flash", Some("low")),
+            Some(&current),
+            Some("high")
+        ));
+        assert!(btw_switch_needed(
+            &choice("local", "deepseek-v4.1-flash", None),
+            None,
+            None
+        ));
+    }
+
+    #[test]
+    fn btw_running_covers_follow_ups() {
+        assert!(btw_running(&[json!({ "status": "running" })]));
+        assert!(!btw_running(&[json!({ "status": "complete" })]));
+        // 追问在跑：记录自己的状态是第一问的（已经答完），看最后一条追问。
+        assert!(btw_running(&[json!({
+            "status": "complete",
+            "followUps": [{ "status": "complete" }, { "status": "running" }],
+        })]));
+        assert!(!btw_running(&[json!({
+            "status": "complete",
+            "followUps": [{ "status": "complete" }],
+        })]));
+    }
+
+    #[test]
+    fn btw_note_id_binds_and_never_guesses_during_an_ask() {
+        let record = |id: &str, question: &str| json!({ "id": id, "question": question });
+        let records = vec![
+            record("a", "Same question"),
+            record("b", "Same question"),
+            record("c", "Another question"),
+        ];
+        let same = normalize_question("Same question");
+        let another = normalize_question("Another question");
+        // 绑定过、第一问没变：用绑定（提问期间也一样）。
+        let bound = ("live:1".to_string(), same.clone());
+        assert_eq!(
+            resolve_btw_note_id(Some(&bound), &same, true, &records),
+            Some("live:1".to_string())
+        );
+        // 便签节点 id 被复用（第一问变了）：绑定作废，按"唯一一条"认。
+        assert_eq!(
+            resolve_btw_note_id(Some(&bound), &another, false, &records),
+            Some("c".to_string())
+        );
+        // 没绑定、同问题两条：不猜（提问期间更不猜）。
+        assert_eq!(resolve_btw_note_id(None, &same, false, &records), None);
+        assert_eq!(resolve_btw_note_id(None, &another, true, &records), None);
+        // 没绑定、唯一一条：认。
+        assert_eq!(
+            resolve_btw_note_id(None, &another, false, &records),
+            Some("c".to_string())
+        );
+    }
+
+    #[test]
+    fn current_model_key_prefers_chosen_then_session_then_record() {
+        let runner = make_runner(None);
+        // 任务记录里创建时的模型是最后的兜底。
+        assert_eq!(
+            runner.current_model_key(),
+            Some(("deepseek".into(), "deepseek-v4-flash".into()))
+        );
+        *runner.session_model.lock() = Some(("session".into(), "model".into()));
+        assert_eq!(runner.current_model_key(), Some(("session".into(), "model".into())));
+        *runner.chosen_key.lock() = Some(("chosen".into(), "model".into()));
+        assert_eq!(runner.current_model_key(), Some(("chosen".into(), "model".into())));
     }
 
     #[test]

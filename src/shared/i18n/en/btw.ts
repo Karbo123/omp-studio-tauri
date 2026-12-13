@@ -11,6 +11,7 @@ export const btw = {
   close: "Close side question",
   newTopic: "New topic",
   copyAnswer: "Copy answer",
+  modelReset: "Use the session's model",
   topics: "Side-question topics",
   "status.running": "Answering",
   "status.cancelled": "Cancelled",

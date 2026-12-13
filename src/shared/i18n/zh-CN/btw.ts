@@ -10,6 +10,7 @@ export const btw = {
   close: "关闭旁路提问",
   newTopic: "新话题",
   copyAnswer: "复制答案",
+  modelReset: "用会话当前的模型",
   topics: "旁路提问的话题",
   "status.running": "回答中",
   "status.cancelled": "已取消",

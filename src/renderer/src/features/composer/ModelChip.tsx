@@ -25,12 +25,17 @@ export interface ModelChipProps extends Omit<ModelPickerProps, "onClose"> {
   emptyLabel?: string;
   /** 在用的 omp 备用模型（TaskState.fallbackModel）：模型名后面挂一个警告色的"备用"徽标。 */
   fallbackModel?: string | null;
+  /**
+   * 是否接管 Alt M / Alt T 和命令面板的 model / thinking 命令（缺省接管）。输入框那个胶囊管；
+   * 面板里的第二个胶囊（旁路提问）关掉，快捷键只归输入框那个。
+   */
+  shortcuts?: boolean;
 }
 
 export function ModelChip(task: ModelChipProps) {
   const t = useT();
   const report = (error: unknown) => reportError(t, error);
-  const { emptyLabel, fallbackModel = null, ...pickerProps } = task;
+  const { emptyLabel, fallbackModel = null, shortcuts = true, ...pickerProps } = task;
   const [open, setOpen] = useState(false);
   // `/model sonnet`、`/model @task` 带来的搜索词和范围；点胶囊打开时没有。
   const [request, setRequest] = useState<ModelPickerRequest | null>(null);
@@ -80,16 +85,18 @@ export function ModelChip(task: ModelChipProps) {
   }
 
   // 命令面板 / Alt M / Alt T。
-  useEffect(() =>
-    onStudioCommand((command, arg) => {
+  useEffect(() => {
+    if (!shortcuts) return;
+    return onStudioCommand((command, arg) => {
       if (command === "model") {
         setRequest(arg ?? null);
         setOpen(true);
       }
       if (command === "thinking") cycleThinking();
-    }),
-  );
+    });
+  });
   useEffect(() => {
+    if (!shortcuts) return;
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (!event.altKey || event.ctrlKey || event.metaKey) return;
       if (isLetterKey(event, "m")) {
