@@ -12,6 +12,16 @@ Thumbs.db
 
 *.tsbuildinfo
 
+# 本地截图 / UI 导出目录
+/shots/
+/omp-studio-ui-*/
+
+# Tauri 构建时重新生成的 ACL schema
+/src-tauri/gen/schemas/
+
+# parity 审计输出（node test/parity/audit.mjs 生成）
+/test/parity/audit.json
+
 # 本地更新签名密钥；只放仓库外或 CI secret
 *.key
 *.key.pub
