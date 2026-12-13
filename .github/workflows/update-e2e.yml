@@ -27,7 +27,17 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - run: npm ci
+      # GitHub 的 Windows runner 是提权会话：WebView2 150+ 会丢掉 CDP 环境变量，
+      # updater 的 ShellExecute 在提权进程里也会卡住。用 gsudo 以 Medium 完整性跑整条 e2e。
+      - name: Install gsudo
+        shell: pwsh
+        run: |
+          winget install gerardog.gsudo --accept-source-agreements --accept-package-agreements --disable-interactivity
+          $env:PATH = [Environment]::GetEnvironmentVariable('PATH','Machine') + ';' + [Environment]::GetEnvironmentVariable('PATH','User')
+          Split-Path (Get-Command gsudo -ErrorAction Stop).Source | Add-Content -Path $env:GITHUB_PATH
+          icacls "$env:GITHUB_WORKSPACE" /grant "Everyone:(OI)(CI)F" | Out-Null
       - name: Run the update e2e
+        shell: pwsh
         env:
           STUDIO_E2E_CDP_PORT: "9222"
-        run: node test/parity/update-feed-e2e.mjs
+        run: gsudo --integrity Medium pwsh -NoProfile -Command "node test/parity/update-feed-e2e.mjs"

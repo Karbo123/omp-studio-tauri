@@ -416,6 +416,14 @@ try {
     while (Date.now() < markerDeadline && !fs.existsSync(marker)) await sleep(200);
     if (!fs.existsSync(marker)) {
       console.error(`[update-e2e] app log tail:\n${app.log.join("").slice(-4000)}`);
+      try {
+        const logDir = path.join(app.userData, "logs");
+        for (const name of fs.readdirSync(logDir).slice(-2)) {
+          console.error(`[update-e2e] own ${name}:\n${fs.readFileSync(path.join(logDir, name), "utf8").slice(-4000)}`);
+        }
+      } catch (logError) {
+        console.error(`[update-e2e] no own logs: ${logError.message}`);
+      }
       if (alive(app.child.pid)) {
         const state = await Promise.race([
           app.page.evaluate("window.studio.getUpdateState()").catch(() => null),
