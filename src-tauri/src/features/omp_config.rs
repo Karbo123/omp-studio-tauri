@@ -31,6 +31,14 @@ pub struct OmpReady {
 /// error / unusable 立即报错；missing 也等用户点安装（调用方在后台线程里等）。
 pub fn wait_omp_ready(state: &AppState) -> Result<OmpReady, String> {
     loop {
+        // 退出 / 安装更新时不能再等发现流程：service.close() 会拿连接锁，
+        // 等 omp 的线程必须立刻放手，否则整个关机卡在 service.close。
+        if state
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("the application is quitting".into());
+        }
         let status = state.omp.read().clone();
         match status.get("state").and_then(Value::as_str) {
             Some("ready") => return omp_ready(state),
