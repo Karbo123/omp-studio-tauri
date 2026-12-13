@@ -349,8 +349,13 @@ impl TspSession {
         self.tx
             .send(Command::Snapshot(tx))
             .map_err(|_| "the omp process has exited".to_string())?;
-        rx.recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "tsp snapshot timed out".to_string())
+        // 命令和 pty 数据走同一条队列：重放 / 大输出期间队列里全是 Data，Snapshot 排在后面，
+        // 5 秒的旧上限会让快照在忙的时候超时。渲染进程重拉快照失败后会丢掉拉取期间攒的批次，
+        // 于是下一批又是空档、再拉、再超时——画面会一直停在旧文档（参考版是同步快照，不会失败）。
+        rx.recv_timeout(Duration::from_secs(30)).map_err(|_| {
+            log::warn!("tsp snapshot timed out: the session thread is still draining its input");
+            "tsp snapshot timed out".to_string()
+        })
     }
 
     /// 在会话线程里对活文档跑一次检查（不复制整篇文档）。
@@ -365,8 +370,9 @@ impl TspSession {
                 tx,
             ))
             .map_err(|_| "the omp process has exited".to_string())?;
+        // 同 snapshot：探针也排在 pty 数据后面，忙的时候 5 秒不够（见 snapshot 的注释）。
         let value = rx
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .map_err(|_| "tsp document probe timed out".to_string())?;
         value
             .downcast::<T>()

@@ -57,6 +57,12 @@ const SEP = "\u0000";
 const mirrors = new Map<TaskId, Mirror>();
 /** 正在拉快照的任务：期间到达的批次先攒在这里。 */
 const fetching = new Map<TaskId, TspFeedBatch[]>();
+/** 拉快照失败后的重试：忙时快照会超时（命令排在 pty 数据后面，见 main 的 tsp/session.rs），拉不到就过几秒再拉，
+ * 否则画面会一直停在旧文档（参考版的快照是同步的，不会失败）。 */
+const fetchRetries = new Map<TaskId, number>();
+const retryTimers = new Map<TaskId, ReturnType<typeof setTimeout>>();
+const FETCH_RETRY_DELAY_MS = 2000;
+const FETCH_RETRY_LIMIT = 10;
 /** 等镜像追上某个序号的（endTspDrive）：镜像每次前进、被丢掉或拉快照失败时检查。 */
 const seqWaiters = new Map<TaskId, { seq: number; resolve: () => void }[]>();
 const listeners = new Map<string, Set<() => void>>();
@@ -220,6 +226,12 @@ function fetchSnapshot(taskId: TaskId): void {
       if (!replay(taskId, mirror, pending)) fetchSnapshot(taskId);
       // 已经挂着的图片（镜像换了、组件没重新订阅）：现在就取（攒着的批次里刚送到的已经在 replay 里取了）。
       for (const id of remoteBlobs) if (listeners.has(blobKey(taskId, id))) requestBlob(taskId, id);
+      fetchRetries.delete(taskId);
+      const retry = retryTimers.get(taskId);
+      if (retry !== undefined) {
+        clearTimeout(retry);
+        retryTimers.delete(taskId);
+      }
       releaseSeqWaiters(taskId);
     },
     (error: unknown) => {
@@ -228,6 +240,19 @@ function fetchSnapshot(taskId: TaskId): void {
       console.error("getTspSnapshot 失败", error);
       // 追不上了：不让等它的驱动一直挂着。
       releaseSeqWaiters(taskId, true);
+      // 忙时快照会超时（命令排在 pty 数据后面）：过几秒重拉，别让画面一直停在旧文档。
+      // 重试期间视图被释放（forgetMirror）会清掉这里的计时器。
+      const attempt = (fetchRetries.get(taskId) ?? 0) + 1;
+      if (attempt > FETCH_RETRY_LIMIT) return;
+      fetchRetries.set(taskId, attempt);
+      retryTimers.set(
+        taskId,
+        setTimeout(() => {
+          retryTimers.delete(taskId);
+          if (fetching.has(taskId) || mirrors.has(taskId)) return;
+          fetchSnapshot(taskId);
+        }, FETCH_RETRY_DELAY_MS),
+      );
     },
   );
 }
@@ -302,6 +327,12 @@ function forgetMirror(taskId: TaskId): void {
   forgetBirths(taskId);
   mirrors.delete(taskId);
   fetching.delete(taskId);
+  const retry = retryTimers.get(taskId);
+  if (retry !== undefined) {
+    clearTimeout(retry);
+    retryTimers.delete(taskId);
+  }
+  fetchRetries.delete(taskId);
   cachedSurfaces.delete(taskId);
   derivedCache.delete(taskId);
   drives.delete(taskId);
