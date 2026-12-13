@@ -212,6 +212,21 @@ async function launch(exePath) {
     page = await connect(port);
   } catch (error) {
     console.error(`[update-e2e] app log:\n${log.join("")}`);
+    console.error(`[update-e2e] app alive=${alive(child.pid)} exitCode=${child.exitCode} signal=${child.signalCode}`);
+    try {
+      const logDir = path.join(userData, "logs");
+      for (const name of fs.readdirSync(logDir).slice(-3)) {
+        console.error(`[update-e2e] ${name}:\n${fs.readFileSync(path.join(logDir, name), "utf8").slice(-4000)}`);
+      }
+    } catch (logError) {
+      console.error(`[update-e2e] no app logs: ${logError.message}`);
+    }
+    const webview2 = spawnSync(
+      "reg",
+      ["query", "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}", "/v", "pv"],
+      { encoding: "utf8" },
+    );
+    console.error(`[update-e2e] webview2: ${webview2.status} ${(webview2.stdout || webview2.stderr || "").trim()}`);
     throw error;
   }
   console.log(`[update-e2e] app ${child.pid} cdp ${port}`);
