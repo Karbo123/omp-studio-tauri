@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import type { ProjectChatGraphLayoutNode } from "../../../../shared/project-chat-graph-layout.ts";
 import { useTaskIdle, useTaskRunning } from "../../store/tasks-store.ts";
-import { Close, CopyIcon, Dots, Rewind, Tag } from "../../icons.tsx";
+import { Branch, Close, CopyIcon, Dots, Rewind, Tag } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
 import { Badge, Button, IconButton, TextField } from "../../ui/controls.tsx";
 import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
@@ -254,6 +254,7 @@ export function ChatGraphCard({
           <Button
             size="sm"
             variant="primary"
+            icon={<Branch size={14} />}
             testId="chat-graph-fork-before"
             disabled={forkBusy}
             title={t("tree.forkUserTip")}
@@ -264,6 +265,7 @@ export function ChatGraphCard({
         ) : (
           <SplitAction
             variant="primary"
+            icon={<Branch size={14} />}
             label={t("tree.forkInclude")}
             tip={t("tree.forkIncludeTip")}
             excludeLabel={t("tree.forkExclude")}
@@ -280,6 +282,7 @@ export function ChatGraphCard({
           variant="quiet"
           testId={node.taskId === null ? "chat-graph-open" : "chat-graph-jump"}
           disabled={openBusy}
+          title={t("tree.menuJumpNote")}
           onClick={() => onOpen(node)}
         >
           {node.taskId === null ? t("tree.chatGraphOpen") : t("tree.jumpToMessage")}

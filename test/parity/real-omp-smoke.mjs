@@ -416,6 +416,130 @@ try {
     restoredAgain?.model?.key,
   );
 
+  // 会话图卡片：三个动作（回溯 / 分叉 / 在对话中查看）的措辞和图标（owner request，2026-12-14）。
+  // 默认文件夹的任务不在"项目"分段里（没有文件夹行的图入口），入口用任务行的右键菜单（和手动操作一致）。
+  const clickAt = async (point, button = "left") => {
+    if (!point) return false;
+    await call("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, clickCount: 1 });
+    await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, clickCount: 1 });
+    return true;
+  };
+  const rowPoint = await evaluate(`(() => {
+    const row = document.querySelector('[data-testid="task-row"][data-flip-key=${JSON.stringify(created.taskId)}]');
+    if (!row) return null;
+    const box = row.getBoundingClientRect();
+    return { x: box.x + Math.min(80, box.width / 2), y: box.y + box.height / 2 };
+  })()`);
+  check(await clickAt(rowPoint, "right"), "右键任务行", rowPoint);
+  let menuOpen = false;
+  const menuDeadline = Date.now() + 15_000;
+  while (Date.now() < menuDeadline) {
+    menuOpen = await evaluate(`Boolean(document.querySelector('[data-testid="task-menu-chat-graph"]'))`);
+    if (menuOpen) break;
+    await sleep(200);
+  }
+  check(menuOpen === true, "任务菜单里有会话图入口", menuOpen);
+  await evaluate(`document.querySelector('[data-testid="task-menu-chat-graph"]')?.click()`);
+  let graph = null;
+  const graphDeadline = Date.now() + 30_000;
+  while (Date.now() < graphDeadline) {
+    graph = await evaluate(`(() => {
+      const dialog = document.querySelector('[data-testid="chat-graph-dialog"]');
+      const ticks = dialog ? Array.from(dialog.querySelectorAll('[data-testid="chat-graph-tick"]')) : [];
+      return { open: Boolean(dialog), ticks: ticks.length };
+    })()`);
+    if (graph.open && graph.ticks > 0) break;
+    await sleep(300);
+  }
+  check(graph?.open === true, "会话图打开", graph);
+  // 曲线路径（含两端）+ 先点一下选中分支：未选中分支时不画普通刻度，刻度点击也只在有选中分支时生效。
+  const curvePoints = await evaluate(`(() => {
+    const path = document.querySelector('[data-testid="chat-graph-dialog"] [data-testid="chat-graph-curve"] path');
+    if (!path) return null;
+    const ctm = path.getScreenCTM();
+    const total = path.getTotalLength();
+    const points = [];
+    for (let index = 0; index <= 40; index += 1) {
+      const point = path.getPointAtLength((total * index) / 40).matrixTransform(ctm);
+      points.push({ x: point.x, y: point.y });
+    }
+    return points;
+  })()`);
+  check(curvePoints !== null, "会话图里有分支曲线", curvePoints?.length ?? null);
+  await clickAt(curvePoints?.[0]);
+  // 沿着曲线扫一遍：指针靠近刻度时才会画出普通刻度（悬停波包）。
+  let ticks = 0;
+  let curveSelected = false;
+  for (const point of curvePoints ?? []) {
+    await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y });
+    curveSelected = await evaluate(
+      `Boolean(document.querySelector('[data-testid="chat-graph-dialog"] [data-testid="chat-graph-curve"][data-selected]'))`,
+    );
+    ticks = await evaluate(
+      `document.querySelectorAll('[data-testid="chat-graph-dialog"] [data-testid="chat-graph-tick"]').length`,
+    );
+    if (ticks > 0) break;
+  }
+  check(curveSelected === true, "点曲线选中分支", curveSelected);
+  check(ticks > 0, "选中分支后画出刻度", ticks);
+  const tickPoint = (index) =>
+    evaluate(`(() => {
+      const ticks = Array.from(document.querySelectorAll('[data-testid="chat-graph-dialog"] [data-testid="chat-graph-tick"]'));
+      const tick = ticks[${index} < 0 ? ticks.length + ${index} : ${index}];
+      if (!tick) return null;
+      const box = tick.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    })()`);
+  const cardInfo = () =>
+    evaluate(`(() => {
+      const card = document.querySelector('[data-testid="chat-graph-card"]');
+      if (!card) return null;
+      const label = (node) => node?.textContent?.trim() ?? null;
+      const rewind = card.querySelector('[data-testid="chat-graph-rewind"]');
+      const fork = card.querySelector('[data-testid="chat-graph-fork-before"], [data-testid="chat-graph-fork-after"]');
+      const view = card.querySelector('[data-testid="chat-graph-jump"], [data-testid="chat-graph-open"]');
+      return {
+        kind: card.getAttribute("data-node-kind"),
+        rewind: { text: label(rewind), icon: Boolean(rewind?.querySelector("svg")) },
+        fork: { text: label(fork), icon: Boolean(fork?.querySelector("svg")) },
+        view: {
+          text: label(view),
+          icon: Boolean(view?.querySelector("svg")),
+          title: view?.getAttribute("title") ?? null,
+        },
+      };
+    })()`);
+  await clickAt(await tickPoint(0));
+  let card = null;
+  const cardDeadline = Date.now() + 15_000;
+  while (Date.now() < cardDeadline) {
+    card = await cardInfo();
+    if (card !== null) break;
+    await sleep(200);
+  }
+  check(card?.kind === "user", "点刻度出现用户消息卡片", card);
+  check(card?.rewind?.icon === true, "回溯按钮带图标", card?.rewind);
+  check(card?.fork?.icon === true, "分叉按钮带图标", card?.fork);
+  check(
+    typeof card?.view?.text === "string" && card.view.text.length > 0 && card.view.text !== card.rewind?.text,
+    "查看按钮的措辞与回溯不同（不再都叫跳转）",
+    card?.view,
+  );
+  check(typeof card?.view?.title === "string" && card.view.title.length > 0, "查看按钮带说明（不回溯、不改历史）", card?.view);
+  // 点最后一个刻度（AI 回答）：锁定的卡片切到 AI 节点（分叉是"含/不含"拆分按钮）。
+  await clickAt(await tickPoint(-1));
+  let aiCard = null;
+  const aiDeadline = Date.now() + 15_000;
+  while (Date.now() < aiDeadline) {
+    aiCard = await cardInfo();
+    if (aiCard?.kind === "assistant") break;
+    await sleep(200);
+  }
+  check(aiCard?.kind === "assistant", "点最后一个刻度出现 AI 回答卡片", aiCard);
+  check(aiCard?.fork?.icon === true, "AI 卡片的分叉主按钮也带图标", aiCard?.fork);
+  await evaluate(`document.querySelector('[data-testid="chat-graph-dialog-close"]')?.click()`);
+  await sleep(500);
+
   await evaluate(`window.studio.deleteTask(${JSON.stringify(created.taskId)})`);
   const tasks = await evaluate("window.studio.listTasks()");
   check(!tasks.some((task) => task.id === created.taskId), "deleteTask 移除了任务");
