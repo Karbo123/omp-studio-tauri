@@ -42,6 +42,19 @@ const feedDir = path.join(work, "feed");
 const keysDir = path.join(work, "keys");
 const marker = path.join(work, "installer-ran.txt");
 const failures = [];
+// WebView2 150+ 在提权进程里忽略 WEBVIEW2_* 环境变量；CI 用 HKLM 策略给出固定端口（见 workflow）。
+const fixedCdpPort = Number(process.env.STUDIO_E2E_CDP_PORT) || 0;
+async function waitPortClosed(port) {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    try {
+      await fetch(`http://127.0.0.1:${port}/json/version`);
+    } catch {
+      return;
+    }
+    await sleep(200);
+  }
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const check = (ok, message, detail) => {
@@ -189,7 +202,8 @@ async function connect(port) {
 async function launch(exePath) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), "omp-studio-update-user-"));
   const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-studio-update-agent-"));
-  const port = 9900 + Math.floor(Math.random() * 90);
+  const port = fixedCdpPort || 9900 + Math.floor(Math.random() * 90);
+  if (fixedCdpPort) await waitPortClosed(port);
   const child = spawn(exePath, [], {
     env: {
       ...process.env,
@@ -227,6 +241,18 @@ async function launch(exePath) {
       { encoding: "utf8" },
     );
     console.error(`[update-e2e] webview2: ${webview2.status} ${(webview2.stdout || webview2.stderr || "").trim()}`);
+    const processes = spawnSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        "Get-Process omp-studio,msedgewebview2 -ErrorAction SilentlyContinue | Select-Object Id,ProcessName,SessionId,MainWindowHandle | Format-Table -AutoSize | Out-String",
+      ],
+      { encoding: "utf8" },
+    );
+    console.error(`[update-e2e] processes:\n${(processes.stdout || processes.stderr || "").trim()}`);
+    const sessions = spawnSync("query", ["session"], { encoding: "utf8" });
+    console.error(`[update-e2e] sessions:\n${(sessions.stdout || sessions.stderr || "").trim()}`);
     throw error;
   }
   console.log(`[update-e2e] app ${child.pid} cdp ${port}`);

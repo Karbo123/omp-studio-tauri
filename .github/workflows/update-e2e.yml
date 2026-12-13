@@ -27,5 +27,13 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - run: npm ci
+      # WebView2 150 起，提权进程只认 HKLM 策略 / API 参数，忽略 WEBVIEW2_* 环境变量。
+      # GitHub 的 Windows runner 是提权会话，所以用策略给一个固定端口；本地不设这个变量。
+      - name: Allow CDP on the elevated runner
+        shell: pwsh
+        run: |
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2" /v AdditionalBrowserArguments /t REG_SZ /d "--remote-debugging-port=9222" /f
       - name: Run the update e2e
+        env:
+          STUDIO_E2E_CDP_PORT: "9222"
         run: node test/parity/update-feed-e2e.mjs
