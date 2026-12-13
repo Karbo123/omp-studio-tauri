@@ -3345,6 +3345,20 @@ impl TspRunner {
             .lock()
             .clone()
             .ok_or_else(|| "the omp process exited".to_string())?;
+        // 面板里的临时话题 id 只有磁盘上的真 id 才能用来追问；先并一次，再按映射翻译调用方传来的 id。
+        let remap = self.reload_btw();
+        let record_id =
+            record_id.map(|id| remap.get(id).cloned().unwrap_or_else(|| id.to_string()));
+        if let Some(id) = record_id.as_deref() {
+            if !self
+                .btw_records
+                .lock()
+                .iter()
+                .any(|record| btw_id(record) == id)
+            {
+                return Err(format!("Unknown /btw topic: {id}"));
+            }
+        }
         if self.btw_records.lock().iter().any(|record| {
             record
                 .get("status")
@@ -3387,14 +3401,22 @@ impl TspRunner {
         if let Ok(Some(doc)) = session.probe(|doc| Some(doc.clone())) {
             self.sync_btw(&doc);
         }
-        let record = self
-            .btw_record_by_question(&question)
-            .ok_or_else(|| "the /btw record did not appear".to_string())?;
-        Ok(record
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string())
+        // 参考版 #realId：等磁盘记录落下来，把临时 id 换成真 id（最多 6 次 × 150ms；等不到先用临时的）。
+        for attempt in 0..=6 {
+            let current = self.btw_record_by_question(&question);
+            if let Some(record) = current {
+                let id = btw_id(&record).to_string();
+                if !id.starts_with("live:") || attempt >= 6 || self.current_session_file().is_none()
+                {
+                    return Ok(id);
+                }
+            } else if attempt >= 6 {
+                return Err("omp did not record the side question".into());
+            }
+            self.reload_btw();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        Err("omp did not record the side question".into())
     }
 
     /// 追问：参考版 #askFollowUp 的步骤——先让开自动关掉的弹窗 / 没写完的追问框，再打开历史、选中话题、
@@ -3407,50 +3429,99 @@ impl TspRunner {
         record_id: &str,
         question: &str,
     ) -> Result<String, String> {
-        session.send_event(json!({ "ev": "send", "sf": sf, "id": composer_id, "text": "/btw" }));
-        let wanted = record_id.to_string();
-        session.wait_for(
-            move |doc| {
-                let view = crate::tsp::btw::find_btw_view(doc)?;
-                let list = view.list?;
-                list.items
-                    .iter()
-                    .any(|item| item.record_id == wanted)
-                    .then_some(())
-            },
-            Duration::from_secs(8),
-            "omp did not open the /btw history",
-        )?;
-        let view = session
-            .probe(|doc| crate::tsp::btw::find_btw_view(doc))?
-            .ok_or_else(|| "the /btw panel closed".to_string())?;
-        let list = view
+        let probe_view =
+            |session: &Arc<TspSession>| -> Result<Option<crate::tsp::btw::BtwView>, String> {
+                session.probe(|doc| crate::tsp::btw::find_btw_view(doc))
+            };
+        let mut view = probe_view(session)?;
+        let closed = self.btw_closed_overlay.lock().clone();
+        if view
+            .as_ref()
+            .is_some_and(|view| closed.as_deref() == Some(view.overlay_id.as_str()))
+        {
+            // 上一问收尾时 sync 已经发过 close，omp 还没撤掉弹窗：等它撤掉再开历史。
+            session.wait_for(
+                |doc| crate::tsp::btw::find_btw_view(doc).is_none().then_some(()),
+                Duration::from_secs(6),
+                "omp did not close the side-question window",
+            )?;
+            view = None;
+        }
+        if let Some(current) = view.as_ref() {
+            if current.composer.is_some() {
+                let discard = current
+                    .buttons
+                    .get("discard")
+                    .cloned()
+                    .ok_or_else(|| "omp's follow-up box has no discard button".to_string())?;
+                session.send_event(json!({
+                    "ev": "action", "sf": current.sf, "id": discard, "act": "discard",
+                }));
+                session.wait_for(
+                    |doc| {
+                        crate::tsp::btw::find_btw_view(doc)
+                            .is_some_and(|view| view.composer.is_none())
+                            .then_some(())
+                    },
+                    Duration::from_secs(6),
+                    "omp did not close the follow-up box",
+                )?;
+                view = probe_view(session)?;
+            }
+        }
+        if view.is_none() {
+            session
+                .send_event(json!({ "ev": "send", "sf": sf, "id": composer_id, "text": "/btw" }));
+            session.wait_for(
+                |doc| crate::tsp::btw::find_btw_view(doc),
+                Duration::from_secs(8),
+                "omp did not open the side-question history",
+            )?;
+            view = probe_view(session)?;
+        }
+        let mut view = view.ok_or_else(|| "the /btw panel closed".to_string())?;
+        let current_id = view
             .list
-            .clone()
-            .ok_or_else(|| "the /btw history has no list".to_string())?;
-        let item = list
-            .items
-            .iter()
-            .find(|item| item.record_id == record_id)
-            .ok_or_else(|| "the /btw topic is not listed".to_string())?;
-        session.send_event(
-            json!({ "ev": "select", "sf": view.sf, "id": list.id, "item": item.node_id }),
-        );
-        let wanted = record_id.to_string();
-        session.wait_for(
-            move |doc| {
-                let view = crate::tsp::btw::find_btw_view(doc)?;
-                (view.list.as_ref().and_then(|list| list.selected.as_deref())
-                    == Some(wanted.as_str())
-                    && view.buttons.contains_key("follow-up"))
-                .then_some(())
-            },
-            Duration::from_secs(6),
-            "the /btw topic could not be selected",
-        )?;
-        let view = session
-            .probe(|doc| crate::tsp::btw::find_btw_view(doc))?
-            .ok_or_else(|| "the /btw panel closed".to_string())?;
+            .as_ref()
+            .and_then(|list| list.selected.clone())
+            .or_else(|| {
+                let first = view.turns.first()?;
+                let wanted = normalize_question(&first.question);
+                self.btw_records
+                    .lock()
+                    .iter()
+                    .filter(|record| btw_question(record) == wanted)
+                    .max_by_key(|record| btw_created_at(record))
+                    .map(|record| btw_id(record).to_string())
+            });
+        if current_id.as_deref() != Some(record_id) {
+            let list = view
+                .list
+                .as_ref()
+                .ok_or_else(|| "the /btw history has no list".to_string())?;
+            let item = list
+                .items
+                .iter()
+                .find(|item| item.record_id == record_id)
+                .ok_or_else(|| format!("Unknown /btw topic: {record_id}"))?;
+            session.send_event(json!({
+                "ev": "select", "sf": view.sf, "id": list.id, "item": item.node_id,
+            }));
+            let wanted = record_id.to_string();
+            session.wait_for(
+                move |doc| {
+                    crate::tsp::btw::find_btw_view(doc)
+                        .is_some_and(|view| {
+                            view.list.and_then(|list| list.selected).as_deref()
+                                == Some(wanted.as_str())
+                        })
+                        .then_some(())
+                },
+                Duration::from_secs(6),
+                "the /btw topic could not be selected",
+            )?;
+            view = probe_view(session)?.ok_or_else(|| "the /btw panel closed".to_string())?;
+        }
         let follow = view
             .buttons
             .get("follow-up")
@@ -3764,6 +3835,38 @@ mod real_omp_tests {
             assert!(Instant::now() < deadline, "btw did not finish: {records:?}");
             std::thread::sleep(Duration::from_millis(200));
         }
+        assert!(
+            !id.starts_with("live:"),
+            "ask_btw should return the disk id, got {id}"
+        );
+        let follow = runner
+            .ask_btw("Reply with exactly the word: pong", Some(&id))
+            .expect("follow-up btw");
+        assert_eq!(follow, id);
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let records = runner.btw_records();
+            let done = records
+                .iter()
+                .find(|record| record.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                .is_some_and(|record| {
+                    record
+                        .get("followUps")
+                        .and_then(Value::as_array)
+                        .and_then(|turns| turns.last())
+                        .is_some_and(|turn| {
+                            turn.get("status").and_then(Value::as_str) == Some("complete")
+                        })
+                });
+            if done {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "btw follow-up did not finish: {records:?}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
         runner.close();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3911,6 +4014,132 @@ impl TspRunner {
         self.reload_btw();
         self.btw_records()
     }
+}
+
+const BTW_CLOCK_SKEW_MS: i64 = 10_000;
+
+fn btw_id(record: &Value) -> &str {
+    record.get("id").and_then(Value::as_str).unwrap_or_default()
+}
+
+fn btw_question(record: &Value) -> String {
+    record
+        .get("question")
+        .and_then(Value::as_str)
+        .map(normalize_question)
+        .unwrap_or_default()
+}
+
+fn btw_created_at(record: &Value) -> i64 {
+    record
+        .get("createdAt")
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_f64().map(|number| number as i64))
+        })
+        .unwrap_or(0)
+}
+
+fn btw_turn_count(record: &Value) -> usize {
+    1 + record
+        .get("followUps")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0)
+}
+
+fn btw_latest_status(record: &Value) -> Option<&str> {
+    record
+        .get("followUps")
+        .and_then(Value::as_array)
+        .and_then(|turns| turns.last())
+        .unwrap_or(record)
+        .get("status")
+        .and_then(Value::as_str)
+}
+
+fn upsert_btw_record(
+    records: &mut Vec<Value>,
+    positions: &mut HashMap<String, usize>,
+    id: String,
+    record: Value,
+) {
+    match positions.get(&id) {
+        Some(&index) => records[index] = record,
+        None => {
+            positions.insert(id, records.len());
+            records.push(record);
+        }
+    }
+}
+
+/// 磁盘记录并进镜像（参考版 mergeBtwDisk）：临时 id 按第一问 + 创建时间换成磁盘 id；镜像里最新一问还在跑或比磁盘新时
+/// 以镜像为准，只借磁盘的 createdAt / leafId；磁盘多一问以磁盘为准；磁盘独有的 running 视为写它的进程已退出。
+/// 返回 live id → 真 id 的映射。
+fn merge_btw_disk(mirror: &[Value], disk: &[Value]) -> (Vec<Value>, HashMap<String, String>) {
+    let mirror_ids: HashSet<&str> = mirror.iter().map(btw_id).collect();
+    let mut remap = HashMap::new();
+    let mut claimed: HashSet<String> = HashSet::new();
+    for record in mirror
+        .iter()
+        .filter(|record| btw_id(record).starts_with("live:"))
+    {
+        let wanted = btw_question(record);
+        let created = btw_created_at(record);
+        if let Some(hit) = disk.iter().find(|candidate| {
+            !mirror_ids.contains(btw_id(candidate))
+                && !claimed.contains(btw_id(candidate))
+                && btw_question(candidate) == wanted
+                && btw_created_at(candidate) >= created - BTW_CLOCK_SKEW_MS
+        }) {
+            remap.insert(btw_id(record).to_string(), btw_id(hit).to_string());
+            claimed.insert(btw_id(hit).to_string());
+        }
+    }
+    let mut records: Vec<Value> = Vec::new();
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    for record in mirror {
+        let id = remap
+            .get(btw_id(record))
+            .cloned()
+            .unwrap_or_else(|| btw_id(record).to_string());
+        let Some(on_disk) = disk.iter().find(|candidate| btw_id(candidate) == id) else {
+            let mut record = record.clone();
+            record["id"] = json!(id);
+            upsert_btw_record(&mut records, &mut positions, id, record);
+            continue;
+        };
+        let mirror_turns = btw_turn_count(record);
+        let disk_turns = btw_turn_count(on_disk);
+        let merged = if disk_turns > mirror_turns {
+            on_disk.clone()
+        } else if disk_turns < mirror_turns
+            || btw_latest_status(record) == Some("running")
+            || btw_latest_status(on_disk) == Some("running")
+        {
+            let mut merged = record.clone();
+            merged["id"] = json!(id);
+            merged["createdAt"] = on_disk.get("createdAt").cloned().unwrap_or(Value::Null);
+            merged["leafId"] = on_disk.get("leafId").cloned().unwrap_or(Value::Null);
+            merged
+        } else {
+            on_disk.clone()
+        };
+        upsert_btw_record(&mut records, &mut positions, id, merged);
+    }
+    for record in disk {
+        let id = btw_id(record).to_string();
+        if positions.contains_key(&id) {
+            continue;
+        }
+        let mut record = record.clone();
+        crate::tsp::btw_history::interrupt_running(&mut record);
+        upsert_btw_record(&mut records, &mut positions, id, record);
+    }
+    records.sort_by_key(|record| std::cmp::Reverse(btw_created_at(record)));
+    records.truncate(50);
+    (records, remap)
 }
 
 fn btw_running(records: &[Value]) -> bool {
