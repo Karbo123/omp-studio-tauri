@@ -201,6 +201,6 @@
 - 模型选择器：每次打开都经 `RunnerHost::model_catalog(true)` 现读目录，失败（空）回退上次目录；`refreshModels` 成功后清 startup / `fetch_models` 缓存并防抖推默认模型。单测 `task_picker_refreshes_the_catalog_on_every_list`（撤掉修复会失败）；`test/parity/model-refresh-smoke.mjs` 用隔离 release + CDP：已缓存 provider A 的任务里加 provider B，修复前 `listTaskModels` 只有 1 个模型（4 项断言失败），修复后 2 个，broken models.yml 时保留旧列表。
 - 启动门：`startup_gate.rs` 在账号扩展部署 + 登录 PATH 完成前拦住 omp / git / 终端 / TSP / 服务等 spawn；`login_path.rs` 用 `-ilc` + 标记取登录 shell PATH（3s 超时）；`process.rs` 共享 `process_alive` / `parent_process_id`。
 - orphan guard：未打包 + `STUDIO_USER_DATA` 时 2s 轮询父 PID，`run_shutdown` 后 15s 强退。`test/parity/orphan-guard-smoke.mjs`：关掉 guard 时「应用自己退出 / 日志文案」两项失败；打开后应用与 omp 子进程都退出。
-- 自动更新：`STUDIO_UPDATE_URL` 支持本机目录（回环静态服务）和 http(s)（endpoint 就是 manifest 地址）；显式 feed 的 404 报错；macOS `manual-only`。`test/parity/update-feed-e2e.mjs`（CI `update-e2e.yml`）：404 / 签名错误 / 版本变化 / 正确下载 + dummy 安装器 + 应用退出全部通过。
+- 自动更新：`STUDIO_UPDATE_URL` 支持本机目录（回环静态服务）和 http(s)（endpoint 就是 manifest 地址）；显式 feed 的 404 报错；macOS `manual-only`。`test/parity/update-feed-e2e.mjs`（本机）：404 / 签名错误 / 版本变化 / 正确下载 + dummy 安装器 + 应用退出全部通过。
 - 平台：Unix 登录 PATH、orphan guard 的 `getppid`/`kill`、POSIX 看门狗（`start_watchdog` + spawn 点 `process_group(0)`）已写，Windows 分支不变；`.github/workflows/check.yml` 在 ubuntu / macos 上 `cargo check --workspace --all-targets`。本机只验证 Windows 编译。
-- 六切片 Astra 审计：计划模型 404；第二轮用同一模型的 `yushi/gpt-6.3-astra:max` 回退重跑并完成，记录在 `parity-audit-d985.md`。
+- 六切片 Astra 审计：计划模型 404，按计划停止；同模型回退跑过的一次只读对照仅作参考，不作为计划验收，记录在 `parity-audit-d985.md`。

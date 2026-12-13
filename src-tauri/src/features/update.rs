@@ -658,14 +658,9 @@ pub fn install(app: &AppHandle, state: &AppState) -> Result<(), String> {
             finish(&state);
             return;
         };
-        log::info!(
-            "update install: pending {} taken; running shutdown",
-            pending.version
-        );
         // Windows 的 updater 会启动安装器后直接退出进程：和托盘退出走同一套全量收尾
         // （任务池、终端、浏览器、窗口状态、设置、预览都落盘 / 关闭）。
         crate::run_shutdown(&handle);
-        log::info!("update install: shutdown done; handing over to the installer");
         // install 按值消费字节；失败时用备份还原，让用户不用重新下载。
         let backup = pending.bytes.clone();
         match update.install(pending.bytes) {

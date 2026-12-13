@@ -213,9 +213,7 @@ async function launch(exePath) {
       STUDIO_UPDATE_FEED_PORT: String(currentFeedPort),
       STUDIO_E2E_NO_AUTO_UPDATE: "1",
       STUDIO_E2E_NO_PET: "1",
-      // 非提权：环境变量就够；提权（CI）：测试构建把同一端口经 WebView2 API 传进去。
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-      STUDIO_E2E_WEBVIEW_CDP_PORT: String(port),
     },
     detached: process.platform !== "win32",
     stdio: ["ignore", "pipe", "pipe"],
@@ -315,8 +313,6 @@ try {
         cli,
         "build",
         "--no-bundle",
-        "--features",
-        "update-e2e-cdp",
         "--config",
         path.join(repoRoot, "src-tauri/tauri.test.conf.json"),
         "--config",

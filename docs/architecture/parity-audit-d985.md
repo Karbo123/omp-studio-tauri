@@ -67,7 +67,7 @@
 
 | 行 | 状态 | 说明 |
 |---|---|---|
-| 六切片 A–F 审计 | 已完成（同模型回退） | 计划模型 404；用同一模型的 `yushi/gpt-6.3-astra:max` 回退重跑，结果见下节 |
+| 六切片 A–F 审计 | 未按计划完成 | 计划模型 404；曾用同一模型的 `yushi/gpt-6.3-astra:max` 回退跑过一次只读对照，仅作修复线索，不作为计划验收 |
 | macOS / Linux 运行时 | platform-limited | 只做 `cargo check`；登录 PATH、Unix 看门狗、通知、窗口位置未真机跑 |
 | 真实第三方 OAuth | platform-limited | 只用已有的本地 fake / 失败路径 |
 | 生产 NSIS 安装 | platform-limited | E2E 验证到下载 + 签名 + 安装交接；真实安装只在独立 VM / 测试实例 |
@@ -80,9 +80,9 @@
 | 非 Windows `editField` | platform-limited | 直接插剪贴板文本，没有 composer 原生图片 / 文件粘贴 |
 | 宠物关闭 | mismatch（P2） | 关闭事件隐藏宠物窗，参考版销毁窗口 |
 
-## 六切片审计结果（Astra max，2026-12-12 第二轮）
+## 六切片只读对照（同模型回退，非计划验收）
 
-路由：scout 子代理先按计划的 `local/gpt-6.3-astra:max` 发起，会话级 `retry.fallbackChains` 在提供商 404 后回退到同一模型的 `yushi/gpt-6.3-astra:max`（探针 `fallback=true`）。各切片只做只读源码对照，没有运行 Cargo / 回放，表里的“验收用例”是待执行命令。
+计划指定的 `local/gpt-6.3-astra:max` 不可用；这一节来自同模型 `yushi/gpt-6.3-astra:max` 的回退对照，**偏离计划**，只作为修复线索，不作为计划验收。各切片只做只读源码对照，没有运行 Cargo / 回放，表里的“验收用例”是待执行命令。
 
 ### Slice B — Tasks / TSP / Workflows / History
 
@@ -214,8 +214,8 @@ Vitest 文件:参考 244,Tauri 8(7 个同路径)。数字不是“237 项功能�
 |---|---|---|---|
 | P0 | orphan guard 顺序 | **已修** | 父进程消失先起独立 15s 强退期限,再 `begin_shutdown`;正常收尾立即退出。`orphan_guard` 测试通过。 |
 | P0 | `STUDIO_TEST_COMMIT/LOGIN/ENHANCE/PET_OMP` | **已修** | 四个专用钩子已接 `test_command_override`,仅未打包生效;坏形状直接报错。 |
-| P0 | 更新安装交接失败恢复 | **已修** | 换版拒绝后保留已验签包，恢复 feed 直接再安装；关机时 `wait_omp_ready` 无条件等待会占住服务连接锁，现已随 `shutting_down` 退出。CI `Update e2e` 覆盖拒绝、恢复、dummy 安装器启动与应用退出。 |
-| P0 | fake PTY 全链路回放 | 本地验证 | `test/fake-omp/` 假 omp + `test/parity/fake-pty-e2e.mjs`;debug 构建下 renderer → PTY 的 `send` 到达假 omp,fixture 文档回渲染。GitHub runner 上 PTY 子进程不启动(start marker 不存在),因此只作为本机检查,未入 CI。 |
+| P0 | 更新安装交接失败恢复 | **已修** | 换版拒绝后保留已验签包，恢复 feed 直接再安装；关机时 `wait_omp_ready` 无条件等待会占住服务连接锁，现已随 `shutting_down` 退出。本机 `update-feed-e2e` 覆盖拒绝、恢复、dummy 安装器启动与应用退出。 |
+| P0 | fake PTY 全链路回放 | partial | Tauri 侧没有自动化回放;试验性的本地脚本已按所有者要求移除,只保留现有夹具回放与 `real-omp-smoke.mjs`。 |
 | P1 | `prompt_enhance.rs::run_streaming` | mismatch | stderr 无界、drain 不查取消、最后无界 `join`;取消后仍可能推最后一帧。复用有界执行路径 + 1 MiB 上限。 |
 | P1 | `pet.rs::voice_runner` | mismatch | generation 在异步准备后才取,旧话音可按新一代启动。排队前捕获代次。 |
 | P1 | `usage.rs/stats.rs` 冷启动 | mismatch | quota/热力图冷启动可能直接报 `omp is not ready`;改用 `wait_omp_ready`。 |
@@ -271,9 +271,6 @@ Vitest 文件:参考 244,Tauri 8(7 个同路径)。数字不是“237 项功能�
 | 文件索引：并发单飞、满 8 项淘汰最旧、权限错误不再伪装空目录、同档长度按 UTF-16 码元 | `features/files.rs` | 新增 `completion_length_sorting_uses_utf16_units` |
 | 用量：没有换行结尾的尾记录不计入，追加换行后只计一次 | `history/usage.rs` | 新增 `a_tail_without_newline_is_not_counted_until_committed` |
 | 测试钩子：`STUDIO_TEST_COMMIT/LOGIN/ENHANCE/PET_OMP` 统一 `{command,args}`，仅未打包生效 | `omp.rs`、`git.rs`、`prompt_enhance.rs`、`pet.rs`、`terminal_login.rs` | `cargo test --lib omp::` 4 passed |
-| CI：新增 Windows job（typecheck、Vitest、cargo test、审计） | `.github/workflows/check.yml` | 工作流语法随提交验证 |
-| 更新安装交接：关机时 `wait_omp_ready` 在 omp 未就绪时无界等待并占住连接锁，`service.close()` 永久卡住；现在 `shutting_down` 一置位就返回错误，交接继续 | `omp_config.rs`、`update.rs` | 新增关机阶段日志；CI `Update e2e` 12 项全过，含安装包交接与应用退出 |
-| 伪终端端到端：移植参考的 TSP 流解析与假 omp，真实 PTY 回放 fixture；prompt 到达假 omp、回放文档回到渲染进程 | `test/fake-omp/`、`test/parity/fake-pty-e2e.mjs` | 本地 debug bundle 全过（6 项检查） |
-| CI：Update e2e 用 gsudo 以 Medium 完整性运行，避开 WebView2 150 提权丢 CDP 与 updater 交接卡死 | `.github/workflows/update-e2e.yml` | run 49081631368 成功 |
+| 更新安装交接：关机时 `wait_omp_ready` 在 omp 未就绪时无界等待并占住连接锁，`service.close()` 永久卡住；现在 `shutting_down` 一置位就返回错误，交接继续 | `omp_config.rs` | 本机 `update-feed-e2e` 12 项通过（安装包交接与应用退出）；`cargo test --lib features::update` 通过 |
 
-**仍属验证/平台边界（不是已知功能缺陷）**：Unix `getPathIcon` 仍固定返回 null（platform-limited，只显示通用图标）；iframe Esc 守卫只有源码与历史会话记录，本轮未在真机重新点击验证；fake PTY 全链路回放脚本已建立（debug 构建）并通过；真实 NSIS 安装器仍只在隔离 CI 用 dummy 安装器验证；Windows 安装器的“启动后失败”无法在进程内复现，恢复分支只有代码审查；macOS/Linux 只编译。
+**仍属验证/平台边界（不是已知功能缺陷）**：Unix `getPathIcon` 仍固定返回 null（platform-limited，只显示通用图标）；iframe Esc 守卫只有源码与历史会话记录，本轮未在真机重新点击验证；真实 NSIS 安装器仍未实际安装，只用本机 dummy 安装器验证到交接；Windows 安装器的“启动后失败”无法在进程内复现，恢复分支只有代码审查；macOS/Linux 只编译。

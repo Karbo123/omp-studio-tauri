@@ -520,7 +520,6 @@ mod tests {
     #[test]
     fn returns_when_a_grandchild_keeps_the_pipe_open() {
         // Start-Process -NoNewWindow 让 ping 继承 stdout/stderr 继续跑；没有限时收尾时这里会等 ping 自己结束。
-        // 子进程跑 120 秒，断言只等 25 秒：CI 冷启动 powershell 本身可能十几秒，30 秒的 ping 余量不够。
         let started = Instant::now();
         let output = run_with(
             RunOptions {
@@ -528,13 +527,13 @@ mod tests {
                 args: vec![
                     "-NoProfile".into(),
                     "-Command".into(),
-                    "Write-Output 'parent-done'; Start-Process -NoNewWindow ping -ArgumentList '-n','120','127.0.0.1'; exit 0"
+                    "Write-Output 'parent-done'; Start-Process -NoNewWindow ping -ArgumentList '-n','30','127.0.0.1'; exit 0"
                         .into(),
                 ],
                 cwd: None,
                 env: Vec::new(),
                 input: None,
-                timeout: Duration::from_secs(120),
+                timeout: Duration::from_secs(30),
                 stdout_cap: DEFAULT_STDOUT_CAP,
                 cancel: None,
             },
@@ -549,7 +548,7 @@ mod tests {
             String::from_utf8_lossy(&output.stdout)
         );
         assert!(
-            started.elapsed() < Duration::from_secs(25),
+            started.elapsed() < Duration::from_secs(10),
             "the pipe drain waited for the grandchild: {:?}",
             started.elapsed()
         );

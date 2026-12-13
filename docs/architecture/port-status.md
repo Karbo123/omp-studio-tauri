@@ -176,9 +176,9 @@
 
 - 模型选择器：`listTaskModels` 每次都经 `RunnerHost::model_catalog(true)` 现读；空结果回退上次目录。新增单测（撤掉修复会失败）与隔离 release CDP 冒烟（修复前 4 项失败）。
 - 启动门 / orphan guard / 测试钩子：新增 `startup_gate.rs`、`login_path.rs`，共享 `process_alive` / `parent_process_id`；`STUDIO_TEST_OMP`、`STUDIO_E2E_BACKGROUND` 只在未打包构建生效。父进程被杀冒烟通过（关掉 guard 时断言失败）。
-- 自动更新：`STUDIO_UPDATE_URL` 支持本机目录与 http(s)；显式 feed 404 报错；macOS manual-only；`tauri.test.conf.json` + `test/parity/update-feed-e2e.mjs` + CI `update-e2e.yml`。
+- 自动更新：`STUDIO_UPDATE_URL` 支持本机目录与 http(s)；显式 feed 404 报错；macOS manual-only；`tauri.test.conf.json` + `test/parity/update-feed-e2e.mjs`（本机）。
 - 平台：Unix 登录 PATH、orphan guard 分支、POSIX 看门狗与 spawn 点进程组；`.github/workflows/check.yml` 在 ubuntu / macos 上只编译。
 - 验证：`cargo test --lib` **509 passed, 1 ignored**；`npm run typecheck`、`npm test`（8 文件 128 用例）、`npm run build` 通过；`node test/parity/audit.mjs` 退出码 0（39 个批准差异，参考侧缺失命令/事件为 0）。
 - 产物：`src-tauri/target/release/omp-studio.exe` 41,640,448 B；NSIS `omp-studio_0.13.8_x64-setup.exe` 16,751,499 B。本机没有签名私钥，0.13.8 未生成 `.sig`（由 CI 生成）。
 - 真实 omp 冒烟：隔离 `STUDIO_USER_DATA` + 临时 agent 目录，模型后端为本进程内的 OpenAI 兼容 SSE 假服务（模型 id 仍是 `local/deepseek-v4.1-flash`，无真实模型请求、无费用）；createTask → listTaskModels → sendPrompt → `lastTurn=completed` → 会话文件写入 → deleteTask 全过。
-- 六切片 Astra 审计：计划模型 404；第二轮用同一模型的 `yushi/gpt-6.3-astra:max` 回退重跑并完成，证据在 `parity-audit-d985.md`。
+- 六切片 Astra 审计：计划模型 404，按计划停止；同模型回退的只读对照仅作参考，不作为计划验收，证据在 `parity-audit-d985.md`。

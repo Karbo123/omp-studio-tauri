@@ -52,7 +52,7 @@ GitHub Releases 可以同时充当 1 和 3，但 `latest.json` 和签名不会�
 
 ## 自动化验收
 
-`test/parity/update-feed-e2e.mjs`（CI：`.github/workflows/update-e2e.yml`）：
+`test/parity/update-feed-e2e.mjs`（本机；需要非提权会话）：
 
 1. 临时目录生成 minisign 测试密钥，编译一个写 marker 的 dummy 安装器并签名。
 2. 用 `src-tauri/tauri.test.conf.json` + 临时公钥覆盖构建测试版（`identifier=dev.omp-studio.update-e2e`、`dangerousInsecureTransportProtocol=true`、私有 `CARGO_TARGET_DIR`），不覆盖用户安装。

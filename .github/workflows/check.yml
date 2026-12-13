@@ -1,7 +1,7 @@
 name: Check
 
-# Windows：类型检查 + 前端单测 + Rust 单测 + 只读对照审计。
 # macOS / Linux：只做编译检查（不跑 GUI / 运行时测试）；Windows-only CDP 的明确不支持分支保留，不新增 Chromium/CEF。
+# Windows 自动检查已按所有者要求移除；类型检查 / 单测 / 审计在本地按 AGENTS.md 跑。
 
 on:
   push:
@@ -10,39 +10,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  windows-check:
-    name: windows check
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check out the pinned Electron reference
-        uses: actions/checkout@v4
-        with:
-          repository: Karbo123/omp-studio
-          ref: d735985ffc89525e828022989fa4089783ecf785
-          path: reference
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-      - run: npm ci
-      - name: Typecheck and frontend tests
-        run: |
-          npm run typecheck
-          npm test
-      - name: Rust tests
-        run: cargo test --lib
-        working-directory: src-tauri
-      - name: Contract audit (commands / events / renderer diffs)
-        run: node test/parity/audit.mjs
-        env:
-          STUDIO_REFERENCE_ROOT: ${{ github.workspace }}/reference
-
   unix-check:
     name: cargo check (${{ matrix.os }})
     strategy:
