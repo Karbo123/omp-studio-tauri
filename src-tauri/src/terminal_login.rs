@@ -43,6 +43,8 @@ pub struct TerminalLogin {
     seq_base: u64,
     last_seq: AtomicU64,
     grace_started: AtomicBool,
+    /// 宽限计时器代次：登录窗重新变成 running 时加一，旧计时器醒来后不能再判失败。
+    grace_generation: AtomicU64,
     /// 进程关掉、序号记账完成后置位：新的登录要等旧的真正结束才能开始。
     done: Mutex<bool>,
     done_cv: Condvar,
@@ -64,6 +66,7 @@ impl TerminalLogin {
             seq_base,
             last_seq: AtomicU64::new(0),
             grace_started: AtomicBool::new(false),
+            grace_generation: AtomicU64::new(0),
             done: Mutex::new(false),
             done_cv: Condvar::new(),
             settled: Mutex::new(true),
@@ -98,6 +101,8 @@ impl TerminalLogin {
         match derive_login_flow(document) {
             LoginFlow::Running => {
                 self.saw_overlay.store(true, Ordering::SeqCst);
+                // 窗口回来了：作废上一轮 Idle 起的宽限计时器。
+                self.grace_generation.fetch_add(1, Ordering::SeqCst);
                 self.grace_started.store(false, Ordering::SeqCst);
             }
             LoginFlow::Success => self.finish(true, String::new()),
@@ -108,11 +113,15 @@ impl TerminalLogin {
                 if self.saw_overlay.load(Ordering::SeqCst)
                     && !self.grace_started.swap(true, Ordering::SeqCst)
                 {
+                    let generation = self.grace_generation.fetch_add(1, Ordering::SeqCst) + 1;
                     let weak = Arc::downgrade(self);
                     thread::spawn(move || {
                         thread::sleep(RESULT_GRACE);
                         if let Some(login) = weak.upgrade() {
-                            if !login.finished() {
+                            // 期间窗口又出现（Running 加过代次）：这一轮宽限已经失效。
+                            if !login.finished()
+                                && login.grace_generation.load(Ordering::SeqCst) == generation
+                            {
                                 login.finish(
                                     false,
                                     "omp closed the sign-in window without reporting a result"
@@ -399,20 +408,30 @@ pub fn start_terminal_login(
         on_cwd: Box::new(|_| {}),
         on_run_status: Box::new(|_| {}),
     };
-    let options = TspSessionOptions {
-        launch: LaunchSpec {
+    let login_env = {
+        let mut env: HashMap<String, String> = std::env::vars().collect();
+        env.insert("TERM_PROGRAM".into(), "tern".into());
+        env.insert("TERM_PROGRAM_VERSION".into(), state.app_version.clone());
+        env.insert("TERM".into(), "xterm-256color".into());
+        env.insert("COLORTERM".into(), "truecolor".into());
+        env
+    };
+    let launch = match crate::omp::test_command_override("STUDIO_TEST_LOGIN_OMP")? {
+        Some(over) => LaunchSpec {
+            command: over.command,
+            args: over.args,
+            cwd: cwd.to_string_lossy().into_owned(),
+            env: login_env,
+        },
+        None => LaunchSpec {
             command: ready.path,
             args: vec!["--no-session".into()],
             cwd: cwd.to_string_lossy().into_owned(),
-            env: {
-                let mut env: HashMap<String, String> = std::env::vars().collect();
-                env.insert("TERM_PROGRAM".into(), "tern".into());
-                env.insert("TERM_PROGRAM_VERSION".into(), state.app_version.clone());
-                env.insert("TERM".into(), "xterm-256color".into());
-                env.insert("COLORTERM".into(), "truecolor".into());
-                env
-            },
+            env: login_env,
         },
+    };
+    let options = TspSessionOptions {
+        launch,
         cols: 80,
         rows: 40,
         app_version: state.app_version.clone(),

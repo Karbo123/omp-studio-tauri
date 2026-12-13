@@ -544,6 +544,9 @@ enum ManagedReason {
 }
 
 fn scan_path() -> Result<PathScan, String> {
+    // 参考版在扫描前等账号扩展和登录 shell PATH 准备完；否则登录 shell 才有的 omp
+    // 会被判成缺失/旧版本，事后给 spawn 加门也纠正不了已经选出的路径。
+    crate::startup_gate::spawns_ready();
     match crate::omp::find_omp_on_path() {
         Err(unsupported) => Ok(PathScan {
             kind: ScanKind::Script(unsupported.path),
@@ -659,6 +662,29 @@ pub fn ensure_ready(app: &AppHandle) -> Result<Value, String> {
 }
 
 fn run_discovery(app: &AppHandle, state: &AppState) {
+    // 未打包的测试可以指定假 omp：当作"别人管理的 omp"，不查 PATH、不跑 --version。
+    match crate::omp::test_omp_override() {
+        Err(error) => {
+            set_error(app, state, "discover", &error);
+            return;
+        }
+        Ok(Some(test)) => {
+            set_status(
+                app,
+                state,
+                json!({
+                    "state": "ready",
+                    "source": { "kind": "managed_by_other", "managerName": "test" },
+                    "path": test.command,
+                    "version": crate::omp::MIN_OMP_VERSION,
+                    "belowMinimum": false,
+                    "stagedUpdate": Value::Null,
+                }),
+            );
+            return;
+        }
+        Ok(None) => {}
+    }
     set_status(app, state, json!({ "state": "discovering" }));
     let root = managed_root(state);
     sweep_old_binaries(&root);
@@ -1286,29 +1312,8 @@ impl UpdateLock {
     }
 }
 
-#[cfg(windows)]
 fn process_alive(pid: u32) -> bool {
-    use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE,
-    };
-    use windows::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
-    match handle {
-        Ok(handle) => {
-            let mut code = 0u32;
-            let ok = unsafe { GetExitCodeProcess(handle, &mut code) };
-            let _ = unsafe { CloseHandle(handle) };
-            ok.is_ok() && code == STILL_ACTIVE.0 as u32
-        }
-        Err(_) => (unsafe { GetLastError() }) == ERROR_ACCESS_DENIED,
-    }
-}
-
-#[cfg(not(windows))]
-fn process_alive(pid: u32) -> bool {
-    Path::new("/proc").join(pid.to_string()).exists()
+    crate::process::process_alive(pid)
 }
 
 // ---------- 命令入口 ----------
@@ -1553,6 +1558,7 @@ pub fn upgrade_path(app: &AppHandle, state: &AppState) -> Result<Value, String> 
 }
 
 fn run_omp_update(path: &str) -> Result<(i32, String), String> {
+    crate::startup_gate::spawns_ready();
     let mut command = Command::new(path);
     command
         .arg("update")
@@ -1564,6 +1570,12 @@ fn run_omp_update(path: &str) -> Result<(i32, String), String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // 自己的进程组：看门狗按组收尾，不会连带 studio 自己。
+        command.process_group(0);
     }
     let mut child = command
         .spawn()

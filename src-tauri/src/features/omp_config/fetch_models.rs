@@ -773,7 +773,7 @@ mod tests {
 
 const MODELS_CACHE_TTL: Duration = Duration::from_secs(30);
 
-type ModelsCache = Option<(std::time::Instant, Vec<Value>)>;
+type ModelsCache = Option<(std::time::Instant, String, u64, Vec<Value>)>;
 static MODELS_CACHE: OnceLock<Mutex<ModelsCache>> = OnceLock::new();
 
 fn models_cache() -> &'static Mutex<ModelsCache> {
@@ -791,6 +791,15 @@ fn finite(value: Option<&Value>) -> Option<f64> {
         .filter(|number| number.is_finite())
 }
 
+/// ModelOption 的数值字段只接受正整数；omp 目录里的字符串/0/null 一律为 null。
+fn positive_int(value: Option<&Value>) -> Value {
+    value
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite() && *number > 0.0)
+        .map(|number| json!(number as i64))
+        .unwrap_or(Value::Null)
+}
+
 fn model_option(model: &Value) -> Option<Value> {
     let provider = model.get("provider")?.as_str()?;
     let id = model.get("id")?.as_str()?;
@@ -799,29 +808,34 @@ fn model_option(model: &Value) -> Option<Value> {
         return None;
     }
     let cost = model.get("cost").cloned().unwrap_or_else(|| json!({}));
+    // wire 的 ModelInfo.thinking 是 ThinkingConfig 对象（efforts 在 .efforts），不是数组；
+    // 契约里的 thinkingEfforts 不含 off，空列表按 null。
     let thinking = model
         .get("thinking")
+        .and_then(|thinking| thinking.get("efforts"))
         .and_then(Value::as_array)
         .map(|efforts| {
-            Value::Array(
-                efforts
-                    .iter()
-                    .filter_map(|effort| effort.as_str().map(|text| json!(text)))
-                    .collect(),
-            )
+            efforts
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|effort| *effort != "off")
+                .map(|effort| json!(effort))
+                .collect::<Vec<_>>()
         })
+        .filter(|efforts| !efforts.is_empty())
+        .map(Value::Array)
         .unwrap_or(Value::Null);
     Some(json!({
         "key": { "provider": provider, "modelId": id },
         "name": model.get("name").and_then(Value::as_str).unwrap_or(id),
-        "contextWindow": model.get("contextWindow").cloned().unwrap_or(Value::Null),
+        "contextWindow": positive_int(model.get("contextWindow")),
         "reasoning": model.get("reasoning").and_then(Value::as_bool).unwrap_or(false),
         "acceptsImages": model
             .get("input")
             .and_then(Value::as_array)
             .map(|inputs| inputs.iter().any(|input| input.as_str() == Some("image")))
             .unwrap_or(false),
-        "maxTokens": model.get("maxTokens").cloned().unwrap_or(Value::Null),
+        "maxTokens": positive_int(model.get("maxTokens")),
         "thinkingEfforts": thinking,
         "cost": {
             "input": finite(cost.get("input")).unwrap_or(0.0),
@@ -829,13 +843,55 @@ fn model_option(model: &Value) -> Option<Value> {
             "cacheRead": finite(cost.get("cacheRead")).unwrap_or(0.0),
             "cacheWrite": finite(cost.get("cacheWrite")).unwrap_or(0.0),
         },
-        "intelligence": model
-            .get("int")
-            .or_else(|| model.get("intelligence"))
-            .cloned()
+        "intelligence": finite(model.get("int").or_else(|| model.get("intelligence")))
+            .map(Value::from)
             .unwrap_or(Value::Null),
         "catalogTps": finite(model.get("tps")).filter(|tps| *tps > 0.0).map(Value::from).unwrap_or(Value::Null),
     }))
+}
+
+#[cfg(test)]
+mod catalog_contract_tests {
+    use super::*;
+
+    #[test]
+    fn model_options_match_the_shared_contract() {
+        let mapped = model_option(&json!({
+            "provider": "p",
+            "id": "m",
+            "kind": "chat",
+            "name": "M",
+            "contextWindow": 200000,
+            "maxTokens": "8192",
+            "reasoning": true,
+            "input": ["text", "image"],
+            "cost": { "input": 1.5, "output": 2, "cacheRead": "x", "cacheWrite": 0.25 },
+            "thinking": { "mode": "levels", "efforts": ["low", "off", "max"] },
+            "int": "7",
+            "tps": 42.0
+        }))
+        .expect("chat model");
+        assert_eq!(mapped["contextWindow"], json!(200000));
+        assert!(mapped["maxTokens"].is_null());
+        assert_eq!(mapped["thinkingEfforts"], json!(["low", "max"]));
+        assert!(mapped["intelligence"].is_null());
+        assert_eq!(mapped["catalogTps"], 42.0);
+        assert_eq!(mapped["cost"]["input"], 1.5);
+        assert_eq!(mapped["cost"]["cacheRead"], 0.0);
+        assert_eq!(mapped["acceptsImages"], true);
+
+        let empty = model_option(&json!({
+            "provider": "p",
+            "id": "m",
+            "contextWindow": 0,
+            "maxTokens": -1,
+            "thinking": { "mode": "auto" }
+        }))
+        .unwrap();
+        assert!(empty["contextWindow"].is_null());
+        assert!(empty["maxTokens"].is_null());
+        assert!(empty["thinkingEfforts"].is_null());
+    }
 }
 
 /// `--json` 命令的 stdout 已经是一份完整的顶层 JSON 对象：后缀是 `}` 且整份能解析就收工。
@@ -860,6 +916,7 @@ fn run_models_json(
 
     let ready = super::omp_ready(state)?;
     let cwd = super::service_cwd(state)?;
+    crate::startup_gate::spawns_ready();
     let mut command = Command::new(&ready.path);
     command
         .args(&args)
@@ -962,19 +1019,24 @@ fn run_models_json(
 
 /// 输入框模型选择器的目录：`omp models --json`。refresh = false 时 30 秒内复用上次结果。
 pub fn handle_list(state: &AppState, refresh: bool) -> Result<Value, String> {
+    let stamp = super::catalog_stamp(state);
+    let generation = crate::startup_cache::catalog_generation();
     if !refresh {
-        if let Some((at, models)) = models_cache().lock().as_ref() {
-            if at.elapsed() < MODELS_CACHE_TTL {
+        // 30 秒缓存也必须绑定 stamp / generation：凭据或 models 文件变了以后，
+        // 旧请求不能在失效后还把旧目录塞回内存。
+        if let Some((at, cached_stamp, cached_generation, models)) = models_cache().lock().as_ref()
+        {
+            if at.elapsed() < MODELS_CACHE_TTL
+                && cached_stamp == &stamp
+                && *cached_generation == generation
+            {
                 return Ok(Value::Array(models.clone()));
             }
         }
-        let stamp = super::catalog_stamp(state);
         if let Some(models) = crate::startup_cache::fresh_models(&stamp) {
             return Ok(models);
         }
     }
-    let stamp = super::catalog_stamp(state);
-    let generation = crate::startup_cache::catalog_generation();
     let value = run_models_json(
         state,
         vec!["models".into(), "--json".into()],
@@ -986,9 +1048,17 @@ pub fn handle_list(state: &AppState, refresh: bool) -> Result<Value, String> {
         .and_then(Value::as_array)
         .map(|models| models.iter().filter_map(model_option).collect())
         .unwrap_or_default();
-    *models_cache().lock() = Some((std::time::Instant::now(), models.clone()));
-    let value = Value::Array(models);
-    crate::startup_cache::set_models(&value, &stamp, generation);
+    // 运行期间凭据 / models 文件变了：结果可能已经过期，不进任何缓存。
+    let value = Value::Array(models.clone());
+    if super::catalog_stamp(state) == stamp
+        && crate::startup_cache::catalog_generation() == generation
+    {
+        *models_cache().lock() =
+            Some((std::time::Instant::now(), stamp.clone(), generation, models));
+        crate::startup_cache::set_models(&value, &stamp, generation);
+    } else {
+        log::info!("omp models changed while the catalog was read; not caching this result");
+    }
     Ok(value)
 }
 

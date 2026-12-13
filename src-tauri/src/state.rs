@@ -44,8 +44,15 @@ pub struct AppState {
     pub omp_install_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 应用自身的更新状态和已下载的安装包。
     pub update_state: Mutex<Value>,
-    pub pending_update: Mutex<Option<Vec<u8>>>,
+    /// 已下载并通过签名校验的安装包；版本与字节必须一起持有，避免把旧包当成新版本安装。
+    pub pending_update: Mutex<Option<PendingUpdate>>,
     pub update_busy: std::sync::atomic::AtomicBool,
+}
+
+/// 已下载的更新包。
+pub struct PendingUpdate {
+    pub version: String,
+    pub bytes: Vec<u8>,
 }
 
 impl AppState {

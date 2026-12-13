@@ -8,6 +8,63 @@ use serde_json::Value;
 /// 支持的最低 omp 版本：`omp session lease` 从 18.14.1 起才有。
 pub const MIN_OMP_VERSION: &str = "18.14.1";
 
+/// 未打包时 `STUDIO_TEST_OMP`（JSON `{command,args}`）指向假 omp：发现流程把它当作"别人管理的 omp"，
+/// 不查 PATH；TSP 启动时把它的参数放到 omp 自己的参数前面。参考版 launch-args.ts / omp-manager。
+pub struct TestOmpOverride {
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+/// 读 `STUDIO_TEST_OMP`；形状不对直接报错（不悄悄退回真实 omp）。只有未打包的构建认这个变量。
+pub fn test_omp_override() -> Result<Option<TestOmpOverride>, String> {
+    test_command_override("STUDIO_TEST_OMP")
+}
+
+/// 同一套 `{command,args}` 覆盖：提交信息、终端登录、提示词增强、宠物语音各读自己的变量。
+pub fn test_command_override(variable: &str) -> Result<Option<TestOmpOverride>, String> {
+    if !cfg!(debug_assertions) {
+        return Ok(None);
+    }
+    let Some(raw) = std::env::var_os(variable) else {
+        return Ok(None);
+    };
+    let raw = raw.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    parse_test_override(variable, &raw).map(Some)
+}
+
+fn parse_test_override(variable: &str, raw: &str) -> Result<TestOmpOverride, String> {
+    let value: Value =
+        serde_json::from_str(raw).map_err(|error| format!("{variable} is not JSON: {error}"))?;
+    let command = value
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|command| !command.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "{variable} must be JSON like {{\"command\": \"node\", \"args\": [\"fake-tsp-omp.ts\"]}}"
+            )
+        })?;
+    let args = value
+        .get("args")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("{variable} is missing the args array"))?;
+    let mut parsed = Vec::with_capacity(args.len());
+    for arg in args {
+        parsed.push(
+            arg.as_str()
+                .ok_or_else(|| format!("{variable} args must be strings"))?
+                .to_string(),
+        );
+    }
+    Ok(TestOmpOverride {
+        command: command.to_string(),
+        args: parsed,
+    })
+}
+
 pub struct OmpInstall {
     pub path: String,
     pub version: String,
@@ -73,6 +130,7 @@ pub fn find_omp_on_path() -> Result<Option<String>, UnsupportedLauncher> {
 
 /// 起子进程并收集输出；超过 timeout 当作失败（子进程留给它自己退出，`omp --version` 的输出很小）。
 fn run_capture(program: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
+    crate::startup_gate::spawns_ready();
     let mut command = Command::new(program);
     command
         .args(args)
@@ -269,6 +327,23 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_studio_test_omp_override_and_rejects_bad_shapes() {
+        let parsed = parse_test_override(
+            "STUDIO_TEST_OMP",
+            r#"{"command":"node","args":["fake-omp.mjs","task"]}"#,
+        )
+        .expect("valid override");
+        assert_eq!(parsed.command, "node");
+        assert_eq!(parsed.args, ["fake-omp.mjs", "task"]);
+        assert!(parse_test_override("STUDIO_TEST_OMP", "not json").is_err());
+        assert!(parse_test_override("STUDIO_TEST_OMP", r#"{"args":[]}"#).is_err());
+        assert!(parse_test_override("STUDIO_TEST_OMP", r#"{"command":"node"}"#).is_err());
+        assert!(
+            parse_test_override("STUDIO_TEST_OMP", r#"{"command":"node","args":[1]}"#).is_err()
+        );
+    }
 
     #[test]
     fn manager_json_errors_are_not_treated_as_unmanaged() {

@@ -41,6 +41,8 @@ pub struct TaskPool {
     resolve_session_file: SessionFileResolver,
     /// 正在跑的对账（pruneMissingSessions）；同时只跑一次。
     pruning: AtomicBool,
+    /// 临时删除进程（不进任务表的 TspRunner）：退出时要一起收掉，不能只靠自己的超时。
+    temporary: Mutex<Vec<Arc<TspRunner>>>,
     /// tasks.json 载入失败的原因（损坏、版本不支持、I/O 错）：读操作当空表，任何写盘都报它，启动时弹给用户看。
     tasks_load_error: Option<String>,
     self_weak: OnceLock<Weak<TaskPool>>,
@@ -145,11 +147,11 @@ impl RunnerHost for PoolHost {
         events::emit(&self.app, "composerPrefill", draft);
     }
 
-    fn model_catalog(&self) -> Vec<Value> {
+    fn model_catalog(&self, refresh: bool) -> Vec<Value> {
         let Some(state) = self.app.try_state::<AppState>() else {
             return Vec::new();
         };
-        crate::features::omp_config::fetch_models::handle_list(&state, false)
+        crate::features::omp_config::fetch_models::handle_list(&state, refresh)
             .ok()
             .and_then(|value| value.as_array().cloned())
             .unwrap_or_default()
@@ -189,6 +191,7 @@ impl RunnerHost for PoolHost {
     }
 
     fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String> {
+        crate::startup_gate::spawns_ready();
         let mut status = self.omp.read().clone();
         // 发现 / 等接管 / 下载安装期间先等（参考版 ensureReady）；error / unusable 立即失败。
         let path = match status.get("state").and_then(Value::as_str) {
@@ -279,8 +282,18 @@ impl RunnerHost for PoolHost {
                 );
             }
         }
+        // 未打包的测试可以指定假 omp：命令和它的参数放到 omp 自己的参数前面。
+        let (command, args) = match crate::omp::test_omp_override() {
+            Ok(Some(test)) => {
+                let mut with_override = test.args;
+                with_override.extend(args);
+                (test.command, with_override)
+            }
+            Ok(None) => (path, args),
+            Err(error) => return Err(error),
+        };
         Ok(LaunchSpec {
-            command: path,
+            command,
             args,
             cwd,
             env,
@@ -576,6 +589,7 @@ impl TaskPool {
             gate,
             resolve_session_file,
             pruning: AtomicBool::new(false),
+            temporary: Mutex::new(Vec::new()),
             tasks_load_error,
             self_weak: OnceLock::new(),
         });
@@ -1115,17 +1129,26 @@ impl TaskPool {
             .ok_or_else(|| format!("unknown task {id}"))?;
         let runner = self.runners.lock().get(id).cloned();
         let live = runner.filter(|runner| runner.has_process_or_starting());
-        if let Some(file) = record.session_file.clone() {
+        if let Some(runner) = &live {
+            // 活进程只认它当前打开的会话；记录里的旧路径可能已经被 OSC 换掉了。
+            if let Some(file) = runner.current_session_file() {
+                if !session_file_missing(&file) {
+                    crate::features::history::mutations::delete_session_file(
+                        Path::new(&file),
+                        |_| runner.delete_current_session(&file),
+                    )?;
+                }
+            }
+        } else if let Some(file) = record.session_file.clone() {
             if !session_file_missing(&file) {
                 crate::features::history::mutations::delete_session_file(
                     Path::new(&file),
-                    |file| match &live {
-                        Some(runner) => runner.delete_session(&file.to_string_lossy()),
-                        None => self.delete_with_temporary_process(
+                    |file| {
+                        self.delete_with_temporary_process(
                             file,
                             Some(&record),
                             record.cwd.as_deref(),
-                        ),
+                        )
                     },
                 )?;
             }
@@ -1137,7 +1160,23 @@ impl TaskPool {
     pub fn delete_session(&self, session_file: &str, cwd: &str) -> Result<(), String> {
         let existing = self.registry.lock().find_task_by_session_file(session_file);
         if let Some(existing) = existing {
-            return self.delete_task(&existing.id);
+            let current = self
+                .runners
+                .lock()
+                .get(&existing.id)
+                .and_then(|runner| runner.current_session_file());
+            if live_session_matches(current.as_deref(), session_file) {
+                return self.delete_task(&existing.id);
+            }
+            // 请求的是该任务的旧会话：活进程正开着另一份文件，不能拿它去执行 `/delete`
+            // （omp 会删当前会话）。按文件走带租约的临时进程删除，任务本身保留。
+            if session_file_missing(session_file) {
+                return Ok(());
+            }
+            return crate::features::history::mutations::delete_session_file(
+                Path::new(session_file),
+                |file| self.delete_with_temporary_process(file, Some(&existing), Some(cwd)),
+            );
         }
         if session_file_missing(session_file) {
             return Ok(());
@@ -1218,7 +1257,11 @@ impl TaskPool {
         };
         let host = self.temporary_host(record.clone());
         let runner = TspRunner::new(record, project, host);
+        self.temporary.lock().push(Arc::clone(&runner));
         let result = runner.delete_session(&file.to_string_lossy());
+        self.temporary
+            .lock()
+            .retain(|entry| !Arc::ptr_eq(entry, &runner));
         runner.dispose();
         result
     }
@@ -1426,7 +1469,8 @@ impl TaskPool {
 
     pub fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
-        let runners: Vec<Arc<TspRunner>> = self.runners.lock().values().cloned().collect();
+        let mut runners: Vec<Arc<TspRunner>> = self.runners.lock().values().cloned().collect();
+        runners.extend(std::mem::take(&mut *self.temporary.lock()));
         if runners.is_empty() {
             return;
         }
@@ -1465,6 +1509,16 @@ impl TaskPool {
         self.runners.lock().clear();
         *self.foreground.lock() = None;
         self.init();
+    }
+
+    /// 活任务当前打开的会话（omp OSC 报的优先）；树 / 压缩前历史必须和动作目标用同一份。
+    pub fn current_session_file_of(&self, id: &str) -> Result<Option<String>, String> {
+        if let Some(runner) = self.runners.lock().get(id).cloned() {
+            if let Some(file) = runner.current_session_file() {
+                return Ok(Some(file));
+            }
+        }
+        self.session_file_of(id)
     }
 
     pub fn session_file_of(&self, id: &str) -> Result<Option<String>, String> {
@@ -1512,6 +1566,13 @@ pub fn emit_task_removed(app: &AppHandle, id: &str) {
     }
     crate::pet::on_task_removed(app, id);
     let _ = app.emit("studio:event:taskRemoved", id);
+}
+
+/// 活进程当前文件与请求删除的文件是否一致；没有活进程时按记录删除。
+fn live_session_matches(current: Option<&str>, requested: &str) -> bool {
+    current
+        .map(|current| path_key_of(current) == path_key_of(requested))
+        .unwrap_or(true)
 }
 
 fn session_file_missing(file: &str) -> bool {
@@ -1826,6 +1887,20 @@ impl TaskPool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_session_comparison_uses_path_keys() {
+        assert!(live_session_matches(None, "C:\\x\\a.jsonl"));
+        #[cfg(windows)]
+        assert!(live_session_matches(
+            Some("C:\\X\\S.JSONL"),
+            "c:\\x\\s.jsonl"
+        ));
+        assert!(!live_session_matches(
+            Some("C:\\x\\a.jsonl"),
+            "C:\\x\\b.jsonl"
+        ));
+    }
     use crate::features::history::session_tree::{
         parse_session_entries, prepare_fork, read_session_entries,
     };

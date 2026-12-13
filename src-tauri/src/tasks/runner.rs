@@ -354,7 +354,8 @@ pub trait RunnerHost: Send + Sync {
     fn on_composer_prefill(&self, draft: Value);
     fn build_launch(&self, record: &TaskRecord, project: &Project) -> Result<LaunchSpec, String>;
     /// 模型目录（omp models --json），任务状态里的模型名按它换成完整 ModelOption。
-    fn model_catalog(&self) -> Vec<Value>;
+    /// refresh = true 时绕过缓存现读：打开模型选择器时用，新登录 / 新加的 provider 要出现。
+    fn model_catalog(&self, refresh: bool) -> Vec<Value>;
     /// 启动缓存里上次的模型目录：活的目录还没读到时按它认模型（参考版 `knownModels`）；默认没有。
     fn known_models(&self) -> Vec<Value> {
         Vec::new()
@@ -394,6 +395,10 @@ pub struct TspRunner {
     seq_base: AtomicU64,
     /// 进程代数：每次启动 / 关闭都加一；旧进程的批次和退出回调按代数丢弃。
     generation: AtomicU64,
+    /// 关闭代次：start 进来时记下，close 一旦发生就作废尚未落地的启动（提前等闸门 / 握手）。
+    closed_at: AtomicU64,
+    /// 队列提交在途：文本 / 带图 prompt 和“处理队列”共用，后到的发送等前一次 /submit 落定。
+    submit_gate: Mutex<()>,
     last_active: AtomicI64,
     run_started_at: AtomicI64,
     stop_requested: AtomicBool,
@@ -631,6 +636,8 @@ impl TspRunner {
             final_snapshot: Mutex::new(None),
             seq_base: AtomicU64::new(0),
             generation: AtomicU64::new(0),
+            closed_at: AtomicU64::new(0),
+            submit_gate: Mutex::new(()),
             last_active: AtomicI64::new(last_active),
             run_started_at: AtomicI64::new(0),
             stop_requested: AtomicBool::new(false),
@@ -765,6 +772,15 @@ impl TspRunner {
 
     pub fn working(&self) -> bool {
         self.machine.lock().working
+    }
+
+    /// OSC 7 的目录等于任务默认根（项目 / worktree）时不是覆盖：存 null，回到默认根。
+    fn cwd_override_for(incoming: &str, default: &str) -> Option<String> {
+        if crate::tasks::pool::path_key_of(incoming) == crate::tasks::pool::path_key_of(default) {
+            None
+        } else {
+            Some(incoming.to_string())
+        }
     }
 
     pub fn cwd(&self) -> String {
@@ -1110,17 +1126,23 @@ impl TspRunner {
         if let Err(error) = self.host.assert_can_start() {
             return Err(error);
         }
+        // close() 可能在等启动闸门 / 握手时发生；用代次把这次启动作废，不能关完标签再拉起进程。
+        let closed_at = self.closed_at.load(Ordering::SeqCst);
         self.starting.store(true, Ordering::SeqCst);
-        let result = self.start_locked();
+        let result = self.start_locked(closed_at);
         self.starting.store(false, Ordering::SeqCst);
         result
     }
 
-    fn start_locked(self: &Arc<Self>) -> Result<(), String> {
+    fn start_cancelled(&self, closed_at: u64) -> bool {
+        self.closed_at.load(Ordering::SeqCst) != closed_at
+    }
+
+    fn start_locked(self: &Arc<Self>, closed_at: u64) -> Result<(), String> {
         self.apply(MachineInput::Start);
         self.publish();
         if self.catalog.lock().is_empty() {
-            let catalog = self.host.model_catalog();
+            let catalog = self.host.model_catalog(false);
             if !catalog.is_empty() {
                 *self.catalog.lock() = catalog;
                 self.publish();
@@ -1189,6 +1211,9 @@ impl TspRunner {
         }
         // omp 的启动默认值（goal 自动推进、首次引导）要在任务进程用到它之前写完。
         self.host.await_startup_defaults(Duration::from_secs(15));
+        if self.start_cancelled(closed_at) {
+            return Err("the task was closed while starting".into());
+        }
         let launch = match self.host.build_launch(&record, &self.project) {
             Ok(launch) => launch,
             Err(message) => {
@@ -1295,6 +1320,9 @@ impl TspRunner {
             callbacks,
         };
 
+        if self.start_cancelled(closed_at) {
+            return Err("the task was closed while starting".into());
+        }
         let session = match TspSession::start(options) {
             Ok(session) => session,
             Err(message) => {
@@ -1308,10 +1336,10 @@ impl TspRunner {
         };
 
         // 先记下会话（退出回调据此处理），再等握手。
-        if self.disposed.load(Ordering::SeqCst) {
+        if self.disposed.load(Ordering::SeqCst) || self.start_cancelled(closed_at) {
             // close()/dispose() 在起进程期间跑过：它拿不到这个刚建好的会话，这里自己收掉。
             session.close(Duration::from_secs(5));
-            return Err("task was removed".into());
+            return Err("the task was closed while starting".into());
         }
         *self.final_snapshot.lock() = None;
         *self.session.lock() = Some(session.clone());
@@ -1340,6 +1368,14 @@ impl TspRunner {
             return Err(message);
         }
 
+        // 握手期间 close() 可能已经收掉了会话、把状态落到 stopped；别再发布 idle。
+        if self.start_cancelled(closed_at) {
+            let current = self.session.lock().take();
+            if let Some(current) = current {
+                current.close(Duration::from_secs(5));
+            }
+            return Err("the task was closed while starting".into());
+        }
         // `/slow`、刚选的模型是会话（进程）级的：新进程从记录里的模型和"关"开始。
         *self.chosen_key.lock() = None;
         self.slow_enabled.store(false, Ordering::SeqCst);
@@ -1369,6 +1405,10 @@ impl TspRunner {
     }
 
     pub fn close(&self) {
+        // 额外工作目录属于这一代进程：正常关闭也要清，不能只等 handle_exit。
+        self.workspace_dirs.lock().clear();
+        // 作废尚未落地的启动：关标签 / dispose 之后，正在等闸门或握手的 start 不能再起进程。
+        self.closed_at.fetch_add(1, Ordering::SeqCst);
         // 作废这个进程的批次和退出回调：close 自己会把状态落到 stopped；旧退出回调只会在新进程上捣乱。
         self.generation.fetch_add(1, Ordering::SeqCst);
         // 启动进行中（omp 启动默认值闸门、握手）时不能无限等 start_lock：退出和关标签要在几秒内完成。
@@ -1855,10 +1895,16 @@ impl TspRunner {
     }
 
     fn handle_cwd(&self, cwd: String) {
-        if self.record.lock().cwd.as_deref() == Some(cwd.as_str()) {
+        let record = self.record.lock().clone();
+        let default = record
+            .worktree_path
+            .clone()
+            .unwrap_or_else(|| self.project.path.clone());
+        let next = TspRunner::cwd_override_for(&cwd, &default);
+        if record.cwd == next {
             return;
         }
-        if let Ok(record) = self.host.persist(&self.id, json!({ "cwd": cwd })) {
+        if let Ok(record) = self.host.persist(&self.id, json!({ "cwd": next })) {
             *self.record.lock() = record;
             self.publish();
         }
@@ -1938,11 +1984,31 @@ impl TspRunner {
             (!provider.is_empty() && !model_id.is_empty())
                 .then(|| (provider.to_string(), model_id.to_string()))
         });
-        {
+        let observed = {
             let mut stored = self.session_model.lock();
             if *stored != model {
-                *stored = model;
+                *stored = model.clone();
                 changed = true;
+            }
+            model
+        };
+        // 会话里确认的模型写回任务记录（omp 内换模型 / 恢复后模型名相同的情况）：
+        // 只有没有“刚手选、等会话确认”的键时才写，避免旧会话快照把刚选项盖回去。
+        if let Some((provider, model_id)) = observed {
+            if self.chosen_key.lock().is_none() {
+                let current = self.record.lock().clone();
+                let already = current.model.as_ref().is_some_and(|stored| {
+                    stored.provider == provider && stored.model_id == model_id
+                });
+                if !already {
+                    if let Ok(record) = self.host.persist(
+                        &self.id,
+                        json!({ "model": { "provider": provider, "modelId": model_id } }),
+                    ) {
+                        *self.record.lock() = record;
+                        changed = true;
+                    }
+                }
             }
         }
         self.on_session_title(snapshot.title);
@@ -2091,6 +2157,8 @@ impl TspRunner {
             .clone()
             .ok_or_else(|| "the omp process exited".to_string())?;
         let target = self.await_composer(&session, true)?;
+        // 等前一次 /submit 落定，避免队列操作和紧接着的发送交错。
+        let _submit = self.submit_gate.lock();
         self.set_provisional_title(&text);
         let at = now_ms();
         self.touch(at);
@@ -2124,6 +2192,7 @@ impl TspRunner {
             .clone()
             .ok_or_else(|| "the omp process exited".to_string())?;
         let target = self.await_composer(&session, true)?;
+        let _submit = self.submit_gate.lock();
         self.set_provisional_title(&text);
         let at = now_ms();
         self.touch(at);
@@ -2325,6 +2394,23 @@ impl TspRunner {
         self.commands().delete_session(file)
     }
 
+    /// 删除活进程**当前**会话：在 UI 独占内核对调用者看到的文件仍是当前文件，
+    /// 再发 `/delete`。omp 的 `/delete` 只删它自己当前打开的会话，记录里的旧路径不能当目标。
+    pub fn delete_current_session(self: &Arc<Self>, expected: &str) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        match self.current_session_file() {
+            Some(current)
+                if crate::tasks::registry::path_key(&current)
+                    == crate::tasks::registry::path_key(expected) =>
+            {
+                self.commands().delete_session(&current)
+            }
+            Some(_) => Err("the running session changed; retry from the current session".into()),
+            None => Ok(()),
+        }
+    }
+
     pub fn set_model(self: &Arc<Self>, provider: &str, model_id: &str) -> Result<(), String> {
         if provider.trim().is_empty() || model_id.trim().is_empty() {
             return Err("model key is empty".into());
@@ -2477,6 +2563,7 @@ impl TspRunner {
         let last_entry_id = entries.last().map(|entry| entry.id.clone());
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
+        self.ensure_rewind_target(&file)?;
         self.commands().rewind_to(entry_id, summarize)?;
         self.set_leaf_override(last_entry_id, parent);
         Ok(())
@@ -2513,6 +2600,7 @@ impl TspRunner {
             let last_entry_id = entries.last().map(|entry| entry.id.clone());
             let _guard = self.ui_lock.lock();
             let _claim = self.claim_editor();
+            self.ensure_rewind_target(&file)?;
             self.commands().rewind_to(entry_id, summarize)?;
             self.set_leaf_override(last_entry_id, parent);
             return Ok((text, summarize));
@@ -2533,6 +2621,8 @@ impl TspRunner {
         let override_value = self.leaf_override_for_file();
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
+        // 排队等 UI 独占期间会话可能已经换文件或开始新一轮：旧目标不能再驱动 /tree。
+        self.ensure_rewind_target(&file)?;
         if !target.at_file_leaf || override_value.is_some() {
             self.commands().rewind_to(&target.entry_id, summarize)?;
             if target.at_file_leaf || target.last_entry_id.is_none() {
@@ -2542,6 +2632,21 @@ impl TspRunner {
             }
         }
         Ok((String::new(), summarize))
+    }
+
+    /// 拿到 UI 独占后核实：会话文件没换、现在确实空闲。读树是在锁外做的，
+    /// 排队期间换文件 / 后台工作开始时必须拒绝，而不是用旧目标发 /tree。
+    fn ensure_rewind_target(&self, file: &str) -> Result<(), String> {
+        self.assert_turn_finished()?;
+        match self.current_session_file() {
+            Some(current)
+                if crate::tasks::pool::path_key_of(&current)
+                    == crate::tasks::pool::path_key_of(file) =>
+            {
+                Ok(())
+            }
+            _ => Err("the session changed while the tree was open; reopen the tree".into()),
+        }
     }
 
     /// 给会话树里的一个条目打标签 / 清掉标签（label 为 None 或空 = 清除）：活进程走 omp 的 `/tree`。
@@ -2586,6 +2691,7 @@ impl TspRunner {
         {
             return Err(TSP_COMPOSER_UNAVAILABLE.into());
         }
+        let _submit = self.submit_gate.lock();
         self.commands().submit_queued_messages()
     }
 
@@ -2632,16 +2738,13 @@ impl TspRunner {
         }
     }
 
-    /// 模型目录（omp models --json 的缓存；还没读过时现读一次）。
+    /// 模型选择器打开时现读一次目录，失败（空）时用上次的：参考版 `listModels()` → `#refreshCatalog(true)`。
     pub fn list_models(&self) -> Vec<Value> {
-        let cached = self.catalog.lock().clone();
-        if !cached.is_empty() {
-            return cached;
+        let catalog = self.host.model_catalog(true);
+        if catalog.is_empty() {
+            return self.catalog.lock().clone();
         }
-        let catalog = self.host.model_catalog();
-        if !catalog.is_empty() {
-            *self.catalog.lock() = catalog.clone();
-        }
+        *self.catalog.lock() = catalog.clone();
         catalog
     }
 
@@ -2917,6 +3020,28 @@ fn clean_omp_title(raw: &str) -> String {
 }
 
 #[cfg(test)]
+mod cwd_tests {
+    use super::*;
+
+    #[test]
+    fn default_cwd_is_not_persisted_as_an_override() {
+        assert_eq!(
+            TspRunner::cwd_override_for("/work/project", "/work/project"),
+            None
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            TspRunner::cwd_override_for("C:\\Work\\Project", "c:\\work\\project"),
+            None
+        );
+        assert_eq!(
+            TspRunner::cwd_override_for("/work/project/sub", "/work/project"),
+            Some("/work/project/sub".into())
+        );
+    }
+}
+
+#[cfg(test)]
 mod title_tests {
     use super::*;
 
@@ -2932,6 +3057,11 @@ mod title_tests {
 }
 
 // ───── /btw 旁路提问 ─────
+
+enum SelectedBtwId {
+    Real(String),
+    Live,
+}
 
 fn normalize_question(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -3138,15 +3268,34 @@ impl TspRunner {
                 .map(|turn| turn.question.clone())
                 .unwrap_or_default();
             let base = self.btw_record_by_question(&question);
-            let id = base
+            let base_id = base
                 .as_ref()
                 .and_then(|base| base.get("id"))
                 .and_then(Value::as_str)
-                .map(str::to_string)
-                .or(selected)
-                .unwrap_or_else(|| {
+                .map(str::to_string);
+            // 会话给出了真实话题 ID（selected）时以它为准；旧的内存临时 ID 不能再并排存在。
+            let id = match (base_id.as_deref(), selected) {
+                (Some(base), Some(selected))
+                    if base.starts_with("live:") && !selected.starts_with("live:") =>
+                {
+                    SelectedBtwId::Real(selected)
+                }
+                (Some(base), _) => SelectedBtwId::Real(base.to_string()),
+                (None, Some(selected)) => SelectedBtwId::Real(selected),
+                _ => SelectedBtwId::Live,
+            };
+            let id = match id {
+                SelectedBtwId::Real(id) => id,
+                SelectedBtwId::Live => {
                     format!("live:{}", self.btw_seq.fetch_add(1, Ordering::SeqCst) + 1)
-                });
+                }
+            };
+            if base_id.as_deref().is_some_and(|base| base != id) {
+                let base = base_id.clone();
+                self.btw_records
+                    .lock()
+                    .retain(|record| record.get("id").and_then(Value::as_str) != base.as_deref());
+            }
             if let Some(record) = btw_record_json(&id, &turns, base.as_ref(), now) {
                 self.btw_upsert(record);
             }
@@ -3370,9 +3519,29 @@ impl TspRunner {
         let Some(doc) = session.probe(|doc| Some(doc.clone())).ok().flatten() else {
             return Ok(false);
         };
+        let wanted = match record_id {
+            Some(id) => self
+                .btw_records
+                .lock()
+                .iter()
+                .find(|record| record.get("id").and_then(Value::as_str) == Some(id))
+                .and_then(|record| record.get("question"))
+                .and_then(Value::as_str)
+                .map(normalize_question)
+                .or_else(|| {
+                    // 旧的内存记录可能已经换成磁盘 ID：按传入 ID 找不到时不能取消别的话题。
+                    None
+                }),
+            None => None,
+        };
         let view = crate::tsp::btw::find_btw_view(&doc);
         if let Some(view) = &view {
-            if crate::tsp::btw::btw_view_running(view) {
+            let matches = wanted.as_ref().is_none_or(|wanted| {
+                view.turns
+                    .first()
+                    .is_some_and(|turn| &normalize_question(&turn.question) == wanted)
+            });
+            if matches && crate::tsp::btw::btw_view_running(view) {
                 if let Some(id) = view.buttons.get("stop") {
                     session.send_event(
                         json!({ "ev": "action", "sf": view.sf, "id": id, "act": "stop" }),
@@ -3394,11 +3563,19 @@ impl TspRunner {
                 }
             }
         }
+        if matches!(record_id, Some(_)) && wanted.is_none() {
+            // 传入的 ID 不属于任何已知话题：拒绝，而不是停掉当前正在跑的那个。
+            return Ok(false);
+        }
         let notes = crate::tsp::btw::find_btw_notes(&doc);
-        if let Some(note) = notes
-            .iter()
-            .find(|note| note.turns.iter().any(|turn| turn.status == "running"))
-        {
+        if let Some(note) = notes.iter().find(|note| {
+            note.turns.iter().any(|turn| turn.status == "running")
+                && wanted.as_ref().is_none_or(|wanted| {
+                    note.turns
+                        .first()
+                        .is_some_and(|turn| &normalize_question(&turn.question) == wanted)
+                })
+        }) {
             session.send_event(json!({
                 "ev": "action", "sf": note.sf, "id": note.id, "act": crate::tsp::btw::NOTE_STOP_ACT,
             }));
@@ -3456,7 +3633,7 @@ mod real_omp_tests {
                 env,
             })
         }
-        fn model_catalog(&self) -> Vec<Value> {
+        fn model_catalog(&self, _refresh: bool) -> Vec<Value> {
             Vec::new()
         }
         fn new_task_defaults(&self, _project: &Project) -> Option<NewTaskDefaults> {
@@ -3752,8 +3929,50 @@ mod runtime_tests {
         ) -> Result<LaunchSpec, String> {
             Err("launch is not used in these tests".into())
         }
-        fn model_catalog(&self) -> Vec<Value> {
+        fn model_catalog(&self, _refresh: bool) -> Vec<Value> {
             Vec::new()
+        }
+        fn assert_can_start(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn appearance(&self) -> (bool, bool) {
+            (true, false)
+        }
+    }
+
+    /// 目录按 refresh 参数返回不同结果的假 Host：测选择器每次打开都现读。
+    struct CatalogHost {
+        initial: Vec<Value>,
+        refreshed: Vec<Value>,
+        refresh_calls: AtomicUsize,
+    }
+
+    impl RunnerHost for CatalogHost {
+        fn persist(&self, _id: &str, _patch: Value) -> Result<TaskRecord, String> {
+            Err("persist is not used in these tests".into())
+        }
+        fn is_foreground(&self, _id: &str) -> bool {
+            false
+        }
+        fn on_state(&self, _state: Value) {}
+        fn on_batch(&self, _batch: Value) {}
+        fn on_btw(&self, _payload: Value) {}
+        fn on_notice(&self, _notice: Value) {}
+        fn on_composer_prefill(&self, _draft: Value) {}
+        fn build_launch(
+            &self,
+            _record: &TaskRecord,
+            _project: &Project,
+        ) -> Result<LaunchSpec, String> {
+            Err("launch is not used in these tests".into())
+        }
+        fn model_catalog(&self, refresh: bool) -> Vec<Value> {
+            if refresh {
+                self.refresh_calls.fetch_add(1, Ordering::SeqCst);
+                self.refreshed.clone()
+            } else {
+                self.initial.clone()
+            }
         }
         fn assert_can_start(&self) -> Result<(), String> {
             Ok(())
@@ -3815,6 +4034,36 @@ mod runtime_tests {
             json!("C:/sessions/current.jsonl")
         );
         assert_eq!(make_runner(None).state_json()["sessionFile"], Value::Null);
+    }
+
+    #[test]
+    fn task_picker_refreshes_the_catalog_on_every_list() {
+        let model = |id: &str| json!({ "key": { "provider": "test", "modelId": id }, "name": id });
+        let initial = vec![model("model-a")];
+        let refreshed = vec![model("model-b")];
+        let host = Arc::new(CatalogHost {
+            initial: initial.clone(),
+            refreshed: refreshed.clone(),
+            refresh_calls: AtomicUsize::new(0),
+        });
+        let runner = TspRunner::new(task_record(None), project(), host.clone());
+        // start_locked 的启动目录读取：这里直接写缓存，不起 omp 进程。
+        *runner.catalog.lock() = runner.host.model_catalog(false);
+        assert_eq!(runner.list_models(), refreshed);
+        assert_eq!(runner.list_models(), refreshed);
+        assert_eq!(host.refresh_calls.load(Ordering::SeqCst), 2);
+
+        // 现读失败（空）时保留上次的目录，不清空选择器。
+        let stale_host = Arc::new(CatalogHost {
+            initial: initial.clone(),
+            refreshed: Vec::new(),
+            refresh_calls: AtomicUsize::new(0),
+        });
+        let runner = TspRunner::new(task_record(None), project(), stale_host.clone());
+        *runner.catalog.lock() = runner.host.model_catalog(false);
+        assert_eq!(runner.list_models(), initial);
+        assert_eq!(runner.list_models(), initial);
+        assert_eq!(stale_host.refresh_calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -3916,7 +4165,7 @@ mod runtime_tests {
             ) -> Result<LaunchSpec, String> {
                 Err("launch is not used in these tests".into())
             }
-            fn model_catalog(&self) -> Vec<Value> {
+            fn model_catalog(&self, _refresh: bool) -> Vec<Value> {
                 Vec::new()
             }
             fn assert_can_start(&self) -> Result<(), String> {

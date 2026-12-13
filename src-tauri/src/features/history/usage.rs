@@ -331,7 +331,12 @@ pub fn read_session_usage(file: Option<&Path>) -> Result<SessionModelUsage, Stri
     let Some(text) = read_session_text(file)? else {
         return Ok(SessionModelUsage::default());
     };
-    let summary = summarize_session_usage(&text);
+    // 只有以换行结束的行才算已落盘：omp 正在写的半行即便已经是合法 JSON 也不能先计入。
+    let complete = match text.rfind('\n') {
+        Some(end) => &text[..=end],
+        None => "",
+    };
+    let summary = summarize_session_usage(complete);
     if let Ok(mut cache) = cache.lock() {
         cache.insert(file.to_path_buf(), (size, mtime, summary.clone()));
     }
@@ -381,6 +386,21 @@ mod tests {
 
     fn summarize(lines: &[String]) -> SessionModelUsage {
         summarize_session_usage(&lines.join("\n"))
+    }
+
+    #[test]
+    fn a_tail_without_newline_is_not_counted_until_committed() {
+        let dir = std::env::temp_dir().join(format!("omp-studio-usage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("session.jsonl");
+        let body = [user("u1", None), reply("a1", Some("u1"), "opus", 10.0, 0.1)].join("\n");
+        std::fs::write(&file, &body).unwrap();
+        assert!(read_session_usage(Some(&file)).unwrap().models.is_empty());
+        std::fs::write(&file, format!("{body}\n")).unwrap();
+        let committed = read_session_usage(Some(&file)).unwrap();
+        assert_eq!(committed.models.len(), 1);
+        assert_eq!(committed.models[0].total, 10.0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

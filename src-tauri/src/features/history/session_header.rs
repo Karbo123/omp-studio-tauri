@@ -74,9 +74,12 @@ pub fn read_session_header(file: &Path) -> Result<Option<SessionHeader>, String>
     };
     let (text, truncated) = read_prefix(file, metadata.len(), PREFIX_BYTES)?;
     if truncated {
-        // 前缀被截断时最后一行可能不完整：丢掉它（头在前面，不受影响）。
-        let cut = text.rfind('\n').unwrap_or(text.len().saturating_sub(1));
-        Ok(parse_session_header(&text[..cut]))
+        // 前缀被截断时最后一行可能不完整：只解析最后一个完整换行之前的内容。
+        // 没有完整行就返回 None；不要按 len()-1 切字节，末尾多字节字符会让切片 panic。
+        match text.rfind('\n') {
+            Some(cut) => Ok(parse_session_header(&text[..cut])),
+            None => Ok(None),
+        }
     } else {
         Ok(parse_session_header(&text))
     }
@@ -87,6 +90,21 @@ mod tests {
     use super::*;
 
     const LINEAR: &str = include_str!("../../../../fixtures/omp-session/linear.jsonl");
+
+    #[test]
+    fn truncated_without_a_complete_line_returns_none() {
+        let dir = std::env::temp_dir().join(format!("omp-studio-header-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("session.jsonl");
+        // 超过 32 KiB、没有换行，且截断点落在多字节字符中间。
+        let mut data = vec![b'{'];
+        for _ in 0..(PREFIX_BYTES / 3 + 8) {
+            data.extend_from_slice("界".as_bytes());
+        }
+        std::fs::write(&file, &data).unwrap();
+        assert!(read_session_header(&file).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn fixture_header_has_id_cwd_and_version() {

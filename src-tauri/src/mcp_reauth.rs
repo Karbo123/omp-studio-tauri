@@ -64,6 +64,7 @@ pub fn start(
         None => state.paths.user_data.join("service"),
     };
     std::fs::create_dir_all(&cwd).map_err(|error| error.to_string())?;
+    crate::startup_gate::spawns_ready();
     let mut child = Command::new(&ready.path)
         .args(["--mode", "rpc-ui", "--no-session"])
         .current_dir(&cwd)

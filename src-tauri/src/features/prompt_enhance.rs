@@ -852,7 +852,14 @@ fn run_request(
     flag: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
     let (cwd, session_file) = target_env(state, &request.target)?;
-    let omp = crate::features::omp_config::omp_ready(state)?.path;
+    // 未打包的测试可以指向假 omp；坏 JSON 直接报错，不退回真实 omp。
+    let (omp, prefix) = match crate::omp::test_command_override("STUDIO_TEST_ENHANCE_OMP")? {
+        Some(over) => (over.command, over.args),
+        None => (
+            crate::features::omp_config::omp_ready(state)?.path,
+            Vec::new(),
+        ),
+    };
     let roles_value =
         match crate::features::omp_config::model_roles::read_model_roles(state, Some(cwd.as_str()))
         {
@@ -878,7 +885,8 @@ fn run_request(
         &request.style,
         &request.custom_instruction,
     );
-    let args = enhance_args(&model, &system);
+    let mut args = prefix;
+    args.extend(enhance_args(&model, &system));
     let input = user_message(&request.draft, &context);
     let output = run_streaming(
         app,
@@ -997,6 +1005,7 @@ fn run_streaming(
     if cancel.load(Ordering::SeqCst) {
         return Err("cancelled".into());
     }
+    crate::startup_gate::spawns_ready();
     let mut command = Command::new(program);
     command
         .args(args)
@@ -1010,6 +1019,12 @@ fn run_streaming(
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // 自己的进程组：看门狗按组收尾，不会连带 studio 自己。
+        command.process_group(0);
     }
     let mut child = command
         .spawn()

@@ -327,7 +327,8 @@ fn get_task_session_trace(
 fn get_session_tree(state: &AppState, task_id: &Value) -> Result<Value, String> {
     let task_id = parse_string(task_id, "taskId", 200)?;
     let pool = pool(state)?;
-    let Some(file) = pool.session_file_of(&task_id)? else {
+    // 活 runner 的 OSC 可能已经换到新文件；树和回溯 / 标签动作必须读同一份。
+    let Some(file) = pool.current_session_file_of(&task_id)? else {
         return Ok(json!({ "nodes": [] }));
     };
     let entries = session_tree::read_session_entries(Path::new(&file))?;
@@ -343,7 +344,7 @@ fn get_session_tree(state: &AppState, task_id: &Value) -> Result<Value, String> 
 fn get_pre_compaction_history(state: &AppState, task_id: &Value) -> Result<Value, String> {
     let task_id = parse_string(task_id, "taskId", 200)?;
     let pool = pool(state)?;
-    let Some(file) = pool.session_file_of(&task_id)? else {
+    let Some(file) = pool.current_session_file_of(&task_id)? else {
         log::info!("pre-compaction history skipped: no session file yet");
         return Ok(json!({ "nodes": [] }));
     };

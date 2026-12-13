@@ -1,0 +1,47 @@
+{
+  "files": {
+    "renderer/src/app/WindowControls.tsx": "Tauri-only: self-drawn window controls (no Electron titleBarOverlay).",
+    "renderer/src/features/composer/context-entries.ts": "Tauri-only: context entry adaptation used by the composer.",
+    "renderer/src/app/AboutDialog.tsx": "Runtime info shows Tauri/WebView2/Rust instead of Electron/Chromium/Node.",
+    "renderer/src/app/App.tsx": "Backdrop images use the Tauri protocol URL (http://<scheme>.localhost).",
+    "renderer/src/app/TopBar.tsx": "Toolbar layout for self-drawn window controls.",
+    "renderer/src/app/app.css": "Layout/styles for self-drawn window controls and the workflow panel.",
+    "renderer/src/features/browser/browser-store.ts": "Closes the workflows panel when the browser panel opens (Tauri panel layout).",
+    "renderer/src/features/composer/ContextDetails.tsx": "Port feature: context details split into by-type / by-order tabs.",
+    "renderer/src/features/composer/composer.css": "Styles for the context tab layout and window controls.",
+    "renderer/src/features/composer/context-groups.ts": "Context grouping for the by-type / by-order tabs.",
+    "renderer/src/features/omp-setup/OmpSetupView.tsx": "Tauri setup states: script launchers are the only unusable case.",
+    "renderer/src/features/omp-setup/omp-setup.css": "Setup view styling for the Tauri states.",
+    "renderer/src/features/settings/GeneralSection.tsx": "Port feature: Dynamic Workflow toggle (no Electron equivalent).",
+    "renderer/src/features/settings/OmpSection.tsx": "Wording: editing installs a separate managed copy instead of replacing omp.",
+    "renderer/src/features/tabs/tabs-store.tsx": "Workflow-running indicator in tabs.",
+    "renderer/src/features/tsp/nodes/web.tsx": "WebView2 script injection against every embedded frame.",
+    "renderer/src/features/workflows/WorkflowsToggle.tsx": "Panel visibility tied to the Dynamic Workflow setting + plugin discovery.",
+    "renderer/src/features/workflows/workflows-store.ts": "Dynamic Workflow enablement and panel interlocks.",
+    "renderer/src/main.tsx": "Imports the Tauri bridge before the renderer boots.",
+    "renderer/src/pet/main.tsx": "Pet bridge lives in src/bridge/pet.ts.",
+    "renderer/src/ui/Popover.tsx": "WebView2 clipping/animation adaptation.",
+    "renderer/src/ui/Reveal.tsx": "Reduced-motion handling for WebView2.",
+    "renderer/src/ui/presence.ts": "Reduced-motion timing for WebView2 animations.",
+    "shared/i18n/en/composer.ts": "Extra keys for context tabs and Dynamic Workflow.",
+    "shared/i18n/en/integrations.ts": "Extra keys for mcp read-failed (Tauri file read errors).",
+    "shared/i18n/en/omp.ts": "Wording: separate managed copy.",
+    "shared/i18n/en/settings.ts": "Extra key for the Dynamic Workflow setting.",
+    "shared/i18n/zh-CN/composer.ts": "Extra keys for context tabs and Dynamic Workflow.",
+    "shared/i18n/zh-CN/integrations.ts": "Extra keys for mcp read-failed (Tauri file read errors).",
+    "shared/i18n/zh-CN/omp.ts": "Wording: separate managed copy.",
+    "shared/i18n/zh-CN/settings.ts": "Extra key for the Dynamic Workflow setting.",
+    "shared/ipc.ts": "Contract additions: Tauri runtime info shape, setDynamicWorkflowEnabled; Electron-only fields removed.",
+    "shared/mcp-edit.ts": "Adds the read-failed outcome code for Tauri file read errors.",
+    "shared/ui/sidebar-model.ts": "Sidebar shows running workflows.",
+    "shared/workflows.ts": "Run-status helpers shared by tabs/tray/workflows."
+  },
+  "invoke": {
+    "setDynamicWorkflowEnabled": "Port feature: Dynamic Workflow toggle; reference has no equivalent command.",
+    "adoptClipboardFiles": "Bridge-only command (Tauri path channel); called by src/bridge/studio.ts, not part of the Electron contract.",
+    "readDroppedImages": "Bridge-only command (Tauri drag/drop path channel); called by src/bridge/studio.ts."
+  },
+  "events": {
+    "titleBarDimmed": "Tauri-only event for the self-drawn window controls (reference uses native titleBarOverlay)."
+  }
+}

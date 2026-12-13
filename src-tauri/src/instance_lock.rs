@@ -84,6 +84,13 @@ pub fn plugin() -> TauriPlugin<Wry> {
                 )
             };
 
+            if mutex.is_null() {
+                log::error!(
+                    "single-instance: CreateMutexW failed (error {})",
+                    unsafe { GetLastError() }
+                );
+                return Err("the single-instance lock could not be created".into());
+            }
             if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
                 unsafe {
                     // The first instance publishes the mutex before creating its target window.
@@ -143,6 +150,10 @@ pub fn plugin() -> TauriPlugin<Wry> {
                 app: app.clone(),
             }));
             let window = create_event_target_window(&class_name, &window_name, userdata);
+            if window.is_null() {
+                unsafe { CloseHandle(mutex as _) };
+                return Err("the single-instance window could not be created".into());
+            }
             app.manage(InstanceLock {
                 mutex: mutex as _,
                 window: window as _,

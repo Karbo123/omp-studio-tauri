@@ -331,6 +331,7 @@ fn spawn_session(
             command.env("PATH", value);
         }
     }
+    crate::startup_gate::spawns_ready();
     let mut child = pair
         .slave
         .spawn_command(command)

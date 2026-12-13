@@ -172,6 +172,7 @@ fn omp_env(omp_path: &str) -> Vec<(String, String)> {
 pub fn generate_commit_message(
     cwd: &str,
     omp_path: &str,
+    prefix: &[String],
     task_id: &str,
 ) -> Result<GitCommitMessageResult, String> {
     let root = require_repo_root(cwd)?;
@@ -182,13 +183,15 @@ pub fn generate_commit_message(
     }) {
         return Ok(GitCommitMessageResult::NothingStaged);
     }
+    let mut args = prefix.to_vec();
+    args.extend([
+        "commit".to_string(),
+        "--dry-run".to_string(),
+        "--no-changelog".to_string(),
+    ]);
     let output = exec::run(RunOptions {
         program: omp_path,
-        args: vec![
-            "commit".to_string(),
-            "--dry-run".to_string(),
-            "--no-changelog".to_string(),
-        ],
+        args,
         cwd: Some(&root),
         env: omp_env(omp_path),
         input: None,

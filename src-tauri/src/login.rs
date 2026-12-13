@@ -60,6 +60,7 @@ struct LoginProcess {
 enum StartError {
     /// omp 一个可用模型都没有就退出了：带占位模型重试。
     NoModel,
+    Cancelled,
     Failed(String),
 }
 
@@ -88,6 +89,10 @@ pub fn start_login(
             cancelled: Arc::new(AtomicBool::new(false)),
         });
     }
+    let cancelled = {
+        let slot = state.login.lock();
+        Arc::clone(&slot.as_ref().expect("login session").cancelled)
+    };
     let clear_slot = |state: &AppState| {
         let mut slot = state.login.lock();
         if slot.as_ref().is_some_and(|active| active.token == token) {
@@ -106,11 +111,24 @@ pub fn start_login(
         Ok(ready) => ready,
         Err(error) => return finish_err(state, error),
     };
-    let process = match open_login_process(app, &ready.path, &cwd, None) {
+    // 等 omp 就绪期间用户可能已经取消；不能等完再拉起进程和登录窗。
+    let cancelled_outcome = |state: &AppState| {
+        clear_slot(state);
+        Ok(LoginOutcome {
+            ok: false,
+            message: "cancelled".into(),
+        })
+    };
+    if cancelled.load(Ordering::SeqCst) {
+        return cancelled_outcome(state);
+    }
+    let process = match open_login_process(app, &ready.path, &cwd, None, &cancelled) {
         Ok(process) => process,
+        Err(StartError::Cancelled) => return cancelled_outcome(state),
         Err(StartError::NoModel) => {
-            match open_login_process(app, &ready.path, &cwd, Some(PLACEHOLDER_MODEL)) {
+            match open_login_process(app, &ready.path, &cwd, Some(PLACEHOLDER_MODEL), &cancelled) {
                 Ok(process) => process,
+                Err(StartError::Cancelled) => return cancelled_outcome(state),
                 Err(error) => return finish_err(state, start_error_message(error)),
             }
         }
@@ -179,6 +197,7 @@ pub fn start_login(
 fn start_error_message(error: StartError) -> String {
     match error {
         StartError::NoModel => "omp started without a model".into(),
+        StartError::Cancelled => "cancelled".into(),
         StartError::Failed(message) => message,
     }
 }
@@ -189,7 +208,9 @@ fn open_login_process(
     path: &str,
     cwd: &Path,
     model: Option<&str>,
+    cancelled: &AtomicBool,
 ) -> Result<LoginProcess, StartError> {
+    crate::startup_gate::spawns_ready();
     let mut command = Command::new(path);
     command
         .args(["--mode", "rpc-ui", "--no-session"])
@@ -216,6 +237,10 @@ fn open_login_process(
     #[cfg(windows)]
     if job.is_none() {
         log::warn!("login: could not assign omp to the job object");
+    }
+    if cancelled.load(Ordering::SeqCst) {
+        kill_tree(&mut child);
+        return Err(StartError::Cancelled);
     }
     let stdin = child
         .stdin
@@ -261,12 +286,16 @@ fn open_login_process(
             let mut line = String::new();
             loop {
                 line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) => {
+                match crate::service::read_line_bounded(&mut reader, &mut line, 64 * 1024 * 1024) {
+                    Ok((0, _)) => {
                         let _ = tx.send(Err("omp exited".into()));
                         break;
                     }
-                    Ok(_) => {
+                    Ok((_, false)) => {
+                        let _ = tx.send(Err("omp stdout ended inside a frame".into()));
+                        break;
+                    }
+                    Ok((_, true)) => {
                         let text = line.trim_end_matches(['\r', '\n']);
                         match decoder.push_line(text) {
                             Err(error) => {
@@ -314,6 +343,11 @@ fn open_login_process(
         job,
     };
     match handshake(app, &mut process) {
+        Ok(()) if cancelled.load(Ordering::SeqCst) => {
+            // 握手期间被取消：进程还没登记进会话，必须在这里收掉，不能再发 login。
+            kill_tree(&mut process.child.lock());
+            Err(StartError::Cancelled)
+        }
         Ok(()) => Ok(process),
         Err(error) => {
             kill_tree(&mut process.child.lock());

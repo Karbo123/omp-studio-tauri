@@ -199,6 +199,7 @@ impl TspSession {
             })
             .map_err(|error| format!("openpty failed: {error}"))?;
 
+        crate::startup_gate::spawns_ready();
         let mut command = CommandBuilder::new(&options.launch.command);
         command.args(&options.launch.args);
         command.cwd(&options.launch.cwd);
@@ -1152,13 +1153,7 @@ pub fn kill_tree(pid: u32) {
         return;
     }
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &pid.to_string()])
-            .creation_flags(0x0800_0000)
-            .output();
-    }
+    crate::process::kill_tree_bounded(pid);
     #[cfg(not(windows))]
     {
         // 参考版 platform/posix/process-tree.ts：先列全表，再 SIGKILL 整棵树（根进程最后杀）。
@@ -1192,6 +1187,12 @@ pub fn kill_tree(pid: u32) {
             }
         }
     }
+}
+
+/// POSIX：给子进程的进程组起看门狗（主进程被强杀时由它回收整组）。
+#[cfg(unix)]
+pub fn assign_to_own_job(pid: u32) -> Option<()> {
+    crate::process::start_watchdog(pid)
 }
 
 /// 把子进程放进它自己的 KILL_ON_JOB_CLOSE Job（主进程被强杀时由系统回收）。
@@ -1243,7 +1244,7 @@ impl Drop for JobHandle {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 pub fn assign_to_own_job(_pid: u32) -> Option<()> {
     None
 }

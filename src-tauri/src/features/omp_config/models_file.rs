@@ -1490,14 +1490,17 @@ where
         if let Some(text) = &next_env {
             let file = env_file_path(agent_dir);
             if env_text.is_some() {
-                let _ = std::fs::copy(&file, backup_path(&file));
+                // 备份失败必须阻止写入：覆盖掉唯一一份 .env 比这次编辑失败严重得多。
+                std::fs::copy(&file, backup_path(&file))
+                    .map_err(|error| format!("backing up {} failed: {error}", file.display()))?;
             }
             crate::settings::write_text_atomic(&file, text).map_err(|error| error.to_string())?;
             log::info!("custom provider {id}: .env updated");
         }
     }
     if located.text.is_some() {
-        let _ = std::fs::copy(&located.file, backup_path(&located.file));
+        std::fs::copy(&located.file, backup_path(&located.file))
+            .map_err(|error| format!("backing up {} failed: {error}", located.file.display()))?;
     }
     crate::settings::write_text_atomic(&located.file, &result)
         .map_err(|error| error.to_string())?;

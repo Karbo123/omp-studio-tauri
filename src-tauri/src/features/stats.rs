@@ -282,7 +282,11 @@ pub fn session_trace(state: &AppState, session_file: &str) -> Result<Value, Stri
 }
 
 fn sync_stats_once(state: &AppState) -> Result<(), String> {
-    let ready = crate::features::omp_config::omp_ready(state)?;
+    // 和用量卡共用同一个有界、可中断的就绪等待。
+    let ready = crate::features::omp_config::wait_omp_ready_bounded(
+        state,
+        std::time::Duration::from_secs(30),
+    )?;
     let cwd = crate::features::omp_config::service_cwd(state)?;
     let output = crate::features::omp_config::run_omp(
         &ready.path,

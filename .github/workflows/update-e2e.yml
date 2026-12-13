@@ -1,0 +1,31 @@
+name: Update e2e
+
+# 自动更新的可重复验收：测试签名密钥、本地 feed（127.0.0.1 回环）、dummy 安装器、私有 target。
+# 不发布、不安装任何东西；生产的 NSIS 安装在独立实例验收。
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  update-e2e:
+    name: Update feed + dummy installer (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: npm ci
+      - name: Run the update e2e
+        run: node test/parity/update-feed-e2e.mjs

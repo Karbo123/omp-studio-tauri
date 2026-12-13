@@ -57,7 +57,9 @@ fn integer(value: Option<&Value>) -> Option<i64> {
 }
 
 fn run_output(state: &AppState, args: &[&str], timeout_secs: u64) -> Result<CommandOutput, String> {
-    let ready = omp_ready(state)?;
+    // 冷启动点用量卡时等发现 / 安装完成，而不是立刻报 "omp is not ready"。
+    let ready =
+        crate::features::omp_config::wait_omp_ready_bounded(state, Duration::from_secs(30))?;
     let cwd = service_cwd(state)?;
     run_omp(
         &ready.path,

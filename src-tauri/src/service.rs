@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -64,6 +64,13 @@ struct PoolEntry {
 }
 
 impl PoolEntry {
+    fn has_placeholder_model(&self) -> bool {
+        self.connection
+            .lock()
+            .as_ref()
+            .is_some_and(|connection| connection.placeholder_model)
+    }
+
     fn new(cwd: PathBuf, service: bool) -> Self {
         Self {
             key: crate::tasks::pool::path_key_of(&cwd.to_string_lossy()),
@@ -85,7 +92,11 @@ impl PoolEntry {
     }
 
     fn take_connection(&self) {
-        *self.connection.lock() = None;
+        // 池里摘掉不等于结束：进行中的请求还持有 Arc，必须主动关掉子进程并让等待方结算。
+        let connection = self.connection.lock().take();
+        if let Some(connection) = connection {
+            connection.shutdown();
+        }
     }
 
     fn use_connection(
@@ -117,8 +128,10 @@ impl PoolEntry {
             };
             connection.request(command, params, timeout, collect)
         })();
-        self.busy.fetch_sub(1, Ordering::SeqCst);
+        // 先记时间再降 busy：反过来的话，回收线程可能在这个窗口里看到
+        // “不忙 + 旧时间” 把刚完成的连接摘掉。
         *self.last_used.lock() = Instant::now();
+        self.busy.fetch_sub(1, Ordering::SeqCst);
         match result {
             Ok(frames) => Ok(frames),
             Err(RequestFailure::Command(message)) => Err(message),
@@ -144,17 +157,24 @@ impl ServiceClient {
         thread::spawn(move || loop {
             thread::sleep(Duration::from_secs(1));
             let Some(inner) = weak.upgrade() else { return };
-            if let Some(entry) = inner.service.lock().as_ref().cloned() {
-                if !entry.is_busy() && entry.idle_for() >= SERVICE_IDLE {
-                    entry.take_connection();
-                    let mut service = inner.service.lock();
-                    if service
-                        .as_ref()
-                        .is_some_and(|current| Arc::ptr_eq(current, &entry))
-                    {
-                        *service = None;
-                    }
+            // 必须一次持锁完成“判忙闲 + 摘除”。写成
+            // `if let Some(entry) = inner.service.lock().as_ref()` 会把 guard 延长到整个
+            // 分支体，分支里再锁同一把 std::Mutex 就是自锁：空闲回收线程永久挂起，
+            // 而且它手里的 guard 会让之后每个请求都卡死。
+            let expired_service = {
+                let mut service = inner.service.lock();
+                if service
+                    .as_ref()
+                    .is_some_and(|entry| !entry.is_busy() && entry.idle_for() >= SERVICE_IDLE)
+                {
+                    service.take()
+                } else {
+                    None
                 }
+            };
+            // 锁外关连接：关闭要等子进程，不能挡住新请求建连。
+            if let Some(entry) = expired_service {
+                entry.take_connection();
             }
             let mut projects = inner.projects.lock();
             let expired: Vec<String> = projects
@@ -168,6 +188,15 @@ impl ServiceClient {
             projects.retain(|entry| !expired.contains(&entry.key));
         });
         Self { inner }
+    }
+
+    /// 当前服务连接是否用占位模型起的；没有连接时为 false（下次请求会重新起进程）。
+    pub fn has_placeholder_model(&self) -> bool {
+        self.inner
+            .service
+            .lock()
+            .as_ref()
+            .is_some_and(|entry| entry.has_placeholder_model())
     }
 
     /// 项目 rpc-ui 主动推来 `available_commands_update` 时调用；cwd 是这条连接的项目目录。
@@ -339,12 +368,21 @@ impl ServiceClient {
 
     /// 关掉中性目录的服务进程（登录、改 key 后 omp 的注册表要重读）；项目目录进程留着。
     pub fn close_service(&self) {
-        *self.inner.service.lock() = None;
+        let entry = self.inner.service.lock().take();
+        if let Some(entry) = entry {
+            entry.take_connection();
+        }
     }
 
     pub fn close(&self) {
-        *self.inner.service.lock() = None;
-        self.inner.projects.lock().clear();
+        let service = self.inner.service.lock().take();
+        if let Some(service) = service {
+            service.take_connection();
+        }
+        let projects: Vec<_> = self.inner.projects.lock().drain(..).collect();
+        for entry in projects {
+            entry.take_connection();
+        }
     }
 
     /// 关掉 `root` 及其子目录里的项目进程：删 worktree 之前调用（Windows 上进程的 cwd 占着目录删不掉）。
@@ -352,13 +390,22 @@ impl ServiceClient {
         let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
         let root_key = crate::tasks::pool::path_key_of(&root.to_string_lossy());
         let mut projects = self.inner.projects.lock();
+        let mut closed = Vec::new();
         projects.retain(|entry| {
             let under = entry.key == root_key
                 || entry
                     .key
                     .starts_with(&format!("{root_key}{}", std::path::MAIN_SEPARATOR));
+            if under {
+                closed.push(Arc::clone(entry));
+            }
             !under
         });
+        drop(projects);
+        // 锁外关连接：关进程要等子进程，不能挡住其它请求建连。
+        for entry in closed {
+            entry.take_connection();
+        }
     }
 }
 
@@ -398,6 +445,8 @@ struct ServiceConnection {
     next_id: AtomicU64,
     max_frame_bytes: Mutex<Option<usize>>,
     decoder_limit: Arc<AtomicUsize>,
+    /// 这条连接是用占位模型起的（没有任何可用模型）：它回答的 `get_state` 不是用户的默认模型。
+    placeholder_model: bool,
 }
 
 impl Drop for ServiceConnection {
@@ -407,6 +456,20 @@ impl Drop for ServiceConnection {
 }
 
 impl ServiceConnection {
+    /// 主动结束连接：先让所有等待中的请求结算，再收进程树。
+    fn shutdown(&self) {
+        {
+            let mut pending = self.pending.lock();
+            for (_, entry) in pending.drain() {
+                let _ = entry
+                    .tx
+                    .send(Err("the service connection was closed".into()));
+            }
+        }
+        let mut child = self.child.lock();
+        kill_tree(&mut child);
+    }
+
     fn spawn_at(
         state: &AppState,
         cwd: &Path,
@@ -418,7 +481,6 @@ impl ServiceConnection {
             return Self::try_spawn(state, &ready.path, cwd, None, listener)
                 .map_err(|(error, _)| error);
         }
-        SERVICE_HAS_NO_MODEL.store(false, Ordering::SeqCst);
         match Self::try_spawn(state, &ready.path, cwd, None, listener.clone()) {
             Ok(connection) => Ok(connection),
             Err((error, stderr)) => {
@@ -426,10 +488,10 @@ impl ServiceConnection {
                     return Err(error);
                 }
                 // 一个可用模型都没有时 rpc-ui 握手前就退出；带占位模型再起一次。
-                let connection =
+                let mut connection =
                     Self::try_spawn(state, &ready.path, cwd, Some(PLACEHOLDER_MODEL), listener)
                         .map_err(|(error, _)| error)?;
-                SERVICE_HAS_NO_MODEL.store(true, Ordering::SeqCst);
+                connection.placeholder_model = true;
                 Ok(connection)
             }
         }
@@ -442,6 +504,7 @@ impl ServiceConnection {
         model: Option<&str>,
         listener: Option<CommandsListener>,
     ) -> Result<Self, (String, String)> {
+        crate::startup_gate::spawns_ready();
         let mut command = Command::new(path);
         command
             .args(["--mode", "rpc-ui", "--no-session"])
@@ -459,6 +522,12 @@ impl ServiceConnection {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // 自己的进程组：看门狗按组收尾，不会连带 studio 自己。
+            command.process_group(0);
         }
         let mut child = command
             .spawn()
@@ -516,12 +585,13 @@ impl ServiceConnection {
                     let _ = backlog_tx.send(Err(error));
                 };
                 let mut reader = BufReader::new(stdout);
-                let mut decoder = FrameDecoder::with_limit(limit);
+                let mut decoder = FrameDecoder::with_limit(Arc::clone(&limit));
                 let mut line = String::new();
                 loop {
-                    line.clear();
-                    match reader.read_line(&mut line) {
-                        Ok(0) => {
+                    // 有界读行：read_line 会在换行前无限扩容，一个坏帧就能把内存吃光。
+                    let max_line = limit.load(Ordering::SeqCst).saturating_add(64 * 1024);
+                    match read_line_bounded(&mut reader, &mut line, max_line) {
+                        Ok((0, _)) => {
                             report_fatal(if decoder.unfinished_chunk() {
                                 "omp stdout ended inside an rpc_chunk sequence".into()
                             } else {
@@ -529,7 +599,12 @@ impl ServiceConnection {
                             });
                             break;
                         }
-                        Ok(_) => {
+                        Ok((_, false)) => {
+                            // EOF 时没有换行：半帧不是帧，不能当完整消息处理。
+                            report_fatal("omp stdout ended inside a frame".into());
+                            break;
+                        }
+                        Ok((_, true)) => {
                             let text = line.trim_end_matches(['\r', '\n']);
                             match decoder.push_line(text) {
                                 Err(error) => {
@@ -587,6 +662,7 @@ impl ServiceConnection {
             next_id: AtomicU64::new(1),
             max_frame_bytes: Mutex::new(None),
             decoder_limit: Arc::clone(&limit),
+            placeholder_model: false,
         };
         if let Err(error) = connection.wait_ready() {
             // omp 因一个可用模型都没有退出时，错误文字在 stderr 里；等一小会儿让 stderr 线程读完再判断。
@@ -877,27 +953,13 @@ fn no_model_exit(stderr: &str) -> bool {
     stderr.contains("No default model selected") || stderr.contains("No models available")
 }
 
-static SERVICE_HAS_NO_MODEL: AtomicBool = AtomicBool::new(false);
-
-/// 当前服务进程是不是用占位模型起的：是的话 `get_state` 的模型不是用户的默认模型。
-pub fn service_has_no_model() -> bool {
-    SERVICE_HAS_NO_MODEL.load(Ordering::SeqCst)
-}
-
 pub(crate) fn kill_tree_handle(child: &Arc<Mutex<Child>>) {
     kill_tree(&mut child.lock());
 }
 
 pub(crate) fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let pid = child.id().to_string();
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid, "/T", "/F"])
-            .creation_flags(0x0800_0000)
-            .status();
-    }
+    crate::process::kill_tree_bounded(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -917,6 +979,39 @@ struct PendingChunk {
 }
 
 /// 一行一个逻辑帧；`rpc_chunk` 序列在收齐前返回 None。
+/// 读一行，最多 max 字节；返回 (读了几个字节, 是否以换行结束)。
+/// EOF 时没有换行会返回 false，让调用方把半帧当错误，而不是当完整消息。
+pub(crate) fn read_line_bounded(
+    reader: &mut impl std::io::BufRead,
+    line: &mut String,
+    max: usize,
+) -> std::io::Result<(usize, bool)> {
+    line.clear();
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            *line = String::from_utf8_lossy(&bytes).into_owned();
+            return Ok((bytes.len(), false));
+        }
+        if let Some(position) = available.iter().position(|byte| *byte == b'\n') {
+            bytes.extend_from_slice(&available[..=position]);
+            reader.consume(position + 1);
+            *line = String::from_utf8_lossy(&bytes).into_owned();
+            return Ok((bytes.len(), true));
+        }
+        bytes.extend_from_slice(available);
+        let taken = available.len();
+        reader.consume(taken);
+        if bytes.len() > max {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "frame line exceeds the limit",
+            ));
+        }
+    }
+}
+
 pub(crate) struct FrameDecoder {
     chunk: Option<PendingChunk>,
     limit: Arc<AtomicUsize>,
@@ -968,6 +1063,12 @@ impl FrameDecoder {
         }
         if self.chunk.is_some() {
             return Err("an rpc_chunk sequence was interrupted by another frame".into());
+        }
+        if !value.is_object() {
+            return Err("frame is not a JSON object".into());
+        }
+        if value.get("type").and_then(Value::as_str).is_none() {
+            return Err("frame has no string type".into());
         }
         Ok(Some(value))
     }
@@ -1246,5 +1347,44 @@ impl SlashCache {
                 self.entries.remove(&old);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn reads_only_newline_terminated_lines_within_the_limit() {
+        let mut line = String::new();
+        let mut reader = Cursor::new(b"{\"type\":\"ready\"}\nnext".to_vec());
+        assert_eq!(
+            read_line_bounded(&mut reader, &mut line, 1024).unwrap(),
+            (17, true)
+        );
+        assert_eq!(line, "{\"type\":\"ready\"}\n");
+
+        let mut partial = String::new();
+        let mut eof = Cursor::new(b"{\"type\":\"ready\"}".to_vec());
+        assert_eq!(
+            read_line_bounded(&mut eof, &mut partial, 1024).unwrap(),
+            (16, false)
+        );
+
+        let mut long = String::new();
+        let mut huge = Cursor::new(vec![b'x'; 64]);
+        assert!(read_line_bounded(&mut huge, &mut long, 16).is_err());
+    }
+
+    #[test]
+    fn rejects_frames_that_are_not_objects_with_a_string_type() {
+        let mut decoder = FrameDecoder::new(4096);
+        assert!(decoder.push_line("[]").is_err());
+        assert!(decoder.push_line("{\"id\":\"1\"}").is_err());
+        assert!(decoder
+            .push_line("{\"type\":\"event\",\"event\":\"x\"}")
+            .unwrap()
+            .is_some());
     }
 }

@@ -232,33 +232,11 @@ fn safe_session_file_name(session_id: &str) -> String {
     name
 }
 
-#[cfg(windows)]
 fn process_alive(pid: i64) -> bool {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     if pid <= 0 || pid > u32::MAX as i64 {
         return false;
     }
-    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) } {
-        Ok(handle) => {
-            let _ = unsafe { CloseHandle(handle) };
-            true
-        }
-        // ERROR_ACCESS_DENIED 也说明进程还在（Windows 上对某些进程只能问到这个）。
-        Err(_) => std::io::Error::last_os_error().raw_os_error() == Some(5),
-    }
-}
-
-#[cfg(unix)]
-fn process_alive(pid: i64) -> bool {
-    // 参考版 `process.kill(pid, 0)`：0 = 活着；EPERM = 进程在但没权限（也算活着）。
-    if pid <= 0 {
-        return false;
-    }
-    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    crate::process::process_alive(pid as u32)
 }
 
 /// Web 控制台是 omp 插件在任务进程里起的临时 HTTP 服务；任务退出后端口就关了，
@@ -796,6 +774,37 @@ mod tests {
         assert_eq!(view["durationMs"], 2500.0);
         assert_eq!(view["graph"]["nodes"].as_array().unwrap().len(), 1);
         assert_eq!(view["graph"]["edges"][0]["id"], "n1->n1#0");
+    }
+
+    #[test]
+    fn running_run_without_duration_stays_unknown() {
+        let base = json!({
+            "runId": "r2",
+            "workflowName": "flow",
+            "startedAt": "2026-12-11T00:00:00.000Z",
+            "updatedAt": "2026-12-11T00:00:05.000Z",
+            "status": "running"
+        });
+        assert!(run_view(&base).unwrap()["durationMs"].is_null());
+        let done = json!({
+            "runId": "r2",
+            "workflowName": "flow",
+            "startedAt": "2026-12-11T00:00:00.000Z",
+            "updatedAt": "2026-12-11T00:00:05.000Z",
+            "completedAt": "2026-12-11T00:00:05.000Z",
+            "status": "completed"
+        });
+        assert_eq!(run_view(&done).unwrap()["durationMs"], 5000.0);
+        let explicit = json!({
+            "runId": "r2",
+            "workflowName": "flow",
+            "startedAt": "2026-12-11T00:00:00.000Z",
+            "updatedAt": "2026-12-11T00:00:05.000Z",
+            "completedAt": "2026-12-11T00:00:05.000Z",
+            "durationMs": 0,
+            "status": "completed"
+        });
+        assert_eq!(run_view(&explicit).unwrap()["durationMs"], 0.0);
     }
 
     #[test]
@@ -1346,7 +1355,9 @@ fn run_view(value: &Value) -> Option<Value> {
     let updated_at = text(value.get("updatedAt")).unwrap_or_else(|| started_at.clone());
     let completed_at = text(value.get("completedAt"));
     let duration_ms = number(value.get("durationMs")).or_else(|| {
-        // 和 shared/workflows.ts 一致：没有 durationMs 时用 updatedAt - startedAt（不是 completedAt）。
+        // 和 shared/workflows.ts 一致：只有已完成（completedAt）才用 updatedAt - startedAt；
+        // 进行中的 run 没有显式时长时是 null，不是“已经跑了多久”。
+        value.get("completedAt").and_then(Value::as_str)?;
         let start = chrono::DateTime::parse_from_rfc3339(&started_at)
             .ok()?
             .timestamp_millis();

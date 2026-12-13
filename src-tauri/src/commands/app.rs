@@ -274,11 +274,12 @@ pub fn set_dynamic_workflow_enabled(
             settings.dynamic_workflow_enabled = true
         })
     } else {
-        let next = update_settings(app, state, |settings| {
-            settings.dynamic_workflow_enabled = false
-        })?;
+        // 先改插件登记，再落设置并广播：反过来时改登记失败，界面已经显示“关”，
+        // Promise 再拒绝也拉不回开关（用户看到的状态是假的）。
         crate::features::dynamic_workflow::set_enabled(state, false)?;
-        Ok(next)
+        update_settings(app, state, |settings| {
+            settings.dynamic_workflow_enabled = false
+        })
     }
 }
 
@@ -512,9 +513,7 @@ static WINDOW_REVEALED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 pub fn window_ready(app: &AppHandle) -> Result<Value, String> {
     if !WINDOW_REVEALED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         if let Some(window) = app.get_webview_window("main") {
-            let _ = window.show();
-            crate::window_state::apply_pending(&window);
-            let _ = window.set_focus();
+            crate::reveal_main_window(&window);
         }
     }
     Ok(Value::Null)
@@ -532,7 +531,9 @@ pub fn choose_backdrop_image(app: &AppHandle, state: &AppState) -> Result<Value,
 /// 新任务实际会用的默认模型：服务进程 `get_state` 读出的当前 model 和 thinkingLevel。
 /// 读不到（omp 没就绪、服务起不来、没有可用模型）一律返回 null；界面按"没有默认模型"处理。
 pub fn get_default_model(state: &AppState) -> Value {
-    if crate::service::service_has_no_model() {
+    // 只有“当前活着的服务连接是用占位模型起的”才跳过；连接已经关掉时标志随连接一起消失，
+    // 下次请求会重新起进程、重新读真实默认模型（登录后不必重启应用）。
+    if state.service.has_placeholder_model() {
         return Value::Null;
     }
     match read_default_model(state) {
@@ -551,6 +552,10 @@ fn read_default_model(state: &AppState) -> Result<Value, String> {
         return Ok(cached.unwrap_or(Value::Null));
     }
     let data = state.service.request(state, "get_state", Value::Null)?;
+    if state.service.has_placeholder_model() {
+        // 这次请求可能刚把占位连接拉起来；它回答的 model 不是用户的默认模型。
+        return Ok(Value::Null);
+    }
     let value = (|| -> Value {
         let Some(model) = data.get("model").filter(|model| !model.is_null()) else {
             return Value::Null;

@@ -1,7 +1,7 @@
 // window.studio 的 Tauri 适配层：把 Electron preload 暴露的同一套函数换成 Tauri 命令 / 事件。
 // 渲染进程的代码不改：它只认 StudioApi（src/shared/ipc.ts）。
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   eventNames,
@@ -10,20 +10,10 @@ import {
   type StudioEventPayloads,
   type TspBlobBytes,
 } from "../shared/ipc.ts";
+import { createSubscriptions, type Listener } from "./subscriptions.ts";
 
-type Listener = (payload: unknown) => void;
-
-const subscriptions = new Map<string, Set<Listener>>();
-
-function dispatchEvent(name: string, payload: unknown): void {
-  for (const listener of subscriptions.get(name) ?? []) {
-    try {
-      listener(payload);
-    } catch (error) {
-      console.error(`studio event ${name} listener failed`, error);
-    }
-  }
-}
+// 同一个回调订阅两次 = 两份独立注册；退订只移除自己那份（Electron ipcRenderer.on 的语义）。
+const { subscribe: addSubscription, dispatch: dispatchEvent } = createSubscriptions();
 
 async function call(name: string, args: unknown[]): Promise<unknown> {
   try {
@@ -41,27 +31,32 @@ for (const name of Object.keys(invokeNames)) {
 }
 
 for (const name of Object.keys(eventNames) as (keyof StudioEventPayloads)[]) {
-  const subscribe = (listener: (payload: StudioEventPayloads[typeof name]) => void): (() => void) => {
-    let set = subscriptions.get(name);
-    if (set === undefined) {
-      set = new Set();
-      subscriptions.set(name, set);
-    }
-    set.add(listener as Listener);
-    return () => {
-      set?.delete(listener as Listener);
-    };
-  };
+  const subscribe = (listener: (payload: StudioEventPayloads[typeof name]) => void): (() => void) =>
+    addSubscription(name, listener as Listener);
   api[`on${name.charAt(0).toUpperCase()}${name.slice(1)}`] = subscribe;
 }
 
-// Tauri 的事件监听是异步的：订阅时挂一个，取消时如果还没挂上就等挂上后立刻取消。
-const listening = new Map<string, Promise<UnlistenFn>>();
+// Tauri 的事件监听是异步的：每个事件只挂一个原生监听，所有 JS 订阅都走这张表。
+// 注册失败不能留一个 rejected Promise：记录并退避重试，否则这个事件整个会话都收不到。
+const listening = new Map<string, Promise<void>>();
 
-function ensureEventBridge(name: string): void {
-  if (listening.has(name)) return;
-  const ready = listen(`studio:event:${name}`, (event) => dispatchEvent(name, event.payload));
+async function ensureEventBridge(name: string): Promise<void> {
+  const existing = listening.get(name);
+  if (existing !== undefined) return existing;
+  const ready = (async () => {
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      try {
+        await listen(`studio:event:${name}`, (event) => dispatchEvent(name, event.payload));
+        return;
+      } catch (error) {
+        console.error(`studio event ${name} listen failed (attempt ${attempt})`, error);
+        await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
+      }
+    }
+    console.error(`studio event ${name} listener could not be registered`);
+  })();
   listening.set(name, ready);
+  return ready;
 }
 
 for (const name of Object.keys(eventNames)) ensureEventBridge(name);
@@ -227,7 +222,12 @@ dropView
         if (dropped.length === 0) return;
         const transfer = new DataTransfer();
         for (const file of dropped) transfer.items.add(file);
-        dispatchDrag("drop", target, point.x, point.y, transfer);
+        // 读取是异步的：输入框可能已经 unmount / 切任务；别把附件投给一个已脱离文档的节点。
+        const live =
+          target instanceof Node && target.isConnected
+            ? target
+            : document.querySelector("[data-composer-drop]") ?? document;
+        dispatchDrag("drop", live, point.x, point.y, transfer);
       })
       .catch((error: unknown) => console.error("readDroppedImages failed", error));
   })
@@ -243,7 +243,9 @@ window.addEventListener(
     if (!(target instanceof HTMLElement) || !target.hasAttribute("data-composer-input")) return;
     const files = [...(event.clipboardData?.files ?? [])];
     if (!files.some((file) => !file.type.startsWith("image/"))) return;
-    event.preventDefault();
+    // 不要在这里 preventDefault：参考版是确认 native 路径列表非空后才拦截。
+    // WebView2 的 adoptClipboardFiles 是异步的，提前拦截会在原生列表为空 / 调用失败时
+    // 把整次粘贴吞掉；文件粘贴默认不会往 textarea 写文字，放行更安全。
     void call("adoptClipboardFiles", [])
       .then((value) => {
         const rest = Array.isArray(value)

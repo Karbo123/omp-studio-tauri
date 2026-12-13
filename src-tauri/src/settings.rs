@@ -257,16 +257,17 @@ pub fn write_text_atomic(file: &Path, text: &str) -> std::io::Result<()> {
         match fs::rename(&temp, file) {
             Ok(()) => return Ok(()),
             Err(error) => {
-                let transient = matches!(
-                    error.kind(),
-                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Other
-                );
+                // 只重试占用 / 权限类错误；ErrorKind::Other 会把磁盘错误也拖成 8 次无谓重试。
+                let transient = matches!(error.raw_os_error(), Some(5 | 13 | 16 | 32 | 33))
+                    || error.kind() == std::io::ErrorKind::PermissionDenied;
                 if !transient {
                     let _ = fs::remove_file(&temp);
                     return Err(error);
                 }
                 last_error = Some(error);
-                std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
+                if attempt < 8 {
+                    std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
+                }
             }
         }
     }

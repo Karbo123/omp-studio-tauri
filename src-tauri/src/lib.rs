@@ -11,6 +11,7 @@ mod input_history;
 mod instance_lock;
 mod logging;
 mod login;
+mod login_path;
 mod mcp_reauth;
 mod omp;
 mod paths;
@@ -21,6 +22,7 @@ mod service;
 mod settings;
 mod shell_state;
 mod startup_cache;
+mod startup_gate;
 mod state;
 mod system_proxy;
 mod tasks;
@@ -73,6 +75,27 @@ pub fn run() {
             let is_packaged = !cfg!(debug_assertions);
             let state = AppState::new(paths, app.package_info().version.to_string(), is_packaged);
             app.manage(state);
+            // 先登记启动默认闸门，再允许任务启动：omp 还在发现时任务也必须等默认值写完。
+            crate::features::omp_config::prepare_startup_defaults_gate();
+            // 账号扩展部署和登录 shell PATH 补全完成前，所有子进程等这道门；窗口照常先建。
+            crate::startup_gate::hold_spawns_until({
+                let handle = app.handle().clone();
+                move || {
+                    let Some(state) = handle.try_state::<AppState>() else {
+                        return;
+                    };
+                    if let Err(error) =
+                        crate::features::client_accounts::deploy(&state.paths.omp_agent_dir)
+                    {
+                        log::error!("account provider extension: deploy failed: {error}");
+                    }
+                    crate::login_path::fix();
+                }
+            });
+            // 测试隔离模式（未打包 + STUDIO_USER_DATA）：启动应用的进程没了，应用就退出，不留后台 omp / 终端。
+            if !is_packaged && std::env::var_os("STUDIO_USER_DATA").is_some() {
+                install_orphan_guard(app.handle());
+            }
             // TSP 批次推给渲染进程前先过推送门控（镜像登记、窗口藏着时压着）；池和登录会话共用这一份。
             crate::tasks::feed::init(app.handle());
             {
@@ -97,10 +120,6 @@ pub fn run() {
             let state = app.state::<AppState>();
             if let Err(error) = crate::features::dynamic_workflow::ensure_if_enabled(&state) {
                 log::warn!("ensuring the bundled Dynamic Workflow plugin failed: {error}");
-            }
-            if let Err(error) = crate::features::client_accounts::deploy(&state.paths.omp_agent_dir)
-            {
-                log::error!("account provider extension: deploy failed: {error}");
             }
             let _ = std::fs::remove_dir_all(state.paths.user_data.join("omp-extensions"));
             let pool = tasks::pool::TaskPool::new(
@@ -307,6 +326,11 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         Some(_) => builder.data_directory(app.state::<AppState>().paths.user_data.join("webview2")),
         None => builder,
     };
+    let builder = if e2e_background() {
+        builder.skip_taskbar(true)
+    } else {
+        builder
+    };
     builder
         .on_navigation(move |url| is_app_url(&nav_app, url))
         .on_permission_request(|_webview, _kind| PermissionResponse::Deny)
@@ -331,6 +355,10 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         .build()
         .map(|window| {
             #[cfg(windows)]
+            if e2e_background() {
+                cloak_window(&window);
+            }
+            #[cfg(windows)]
             install_logoff_hook(app, &window);
             #[cfg(windows)]
             install_frame_navigation_guard(app, &window);
@@ -338,6 +366,29 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
             install_frame_escape_relay(&window);
             window
         })
+}
+
+/// Windows：DWM cloak 让窗口系统不画、点不到，页面照常绘制（e2e 后台模式）。
+#[cfg(windows)]
+fn cloak_window(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+    let Ok(raw) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(raw.0 as *mut core::ffi::c_void);
+    let cloak: i32 = 1;
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            &cloak as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+    if result.is_err() {
+        log::warn!("cloaking the e2e main window failed: {result:?}");
+    }
 }
 
 /// 应用自己的页面：打包后是 tauri://localhost（Windows 也认 http://tauri.localhost），开发时认 dev server 的源。
@@ -578,6 +629,39 @@ fn release_previews(app: &AppHandle) {
     }
 }
 
+/// e2e 在后台跑（`STUDIO_E2E_BACKGROUND=1`，仅未打包）：窗口不进任务栏，显示时不抢焦点，
+/// Windows 上再 cloak 掉（系统不画、点不到，页面照常绘制）。参考版 src/main/window/main-window.ts。
+fn e2e_background() -> bool {
+    cfg!(debug_assertions) && std::env::var("STUDIO_E2E_BACKGROUND").ok().as_deref() == Some("1")
+}
+
+/// 显示主窗口；后台模式不激活窗口（用户正在打字时不打断）。
+fn show_main_window(window: &tauri::WebviewWindow) {
+    if e2e_background() {
+        #[cfg(windows)]
+        {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+            if let Ok(raw) = window.hwnd() {
+                let _ = unsafe {
+                    ShowWindow(HWND(raw.0 as *mut core::ffi::c_void), SW_SHOWNOACTIVATE);
+                };
+                return;
+            }
+        }
+    }
+    let _ = window.show();
+}
+
+/// 显示主窗口并应用待生效的位置；非后台模式顺带抢焦点。
+pub(crate) fn reveal_main_window(window: &tauri::WebviewWindow) {
+    show_main_window(window);
+    window_state::apply_pending(window);
+    if !e2e_background() {
+        let _ = window.set_focus();
+    }
+}
+
 /// 主窗口按 tauri.conf.json 的配置建出来，再套上持久化的位置、最大化和字号缩放。
 fn create_configured_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     let window = create_main_window(app)?;
@@ -612,9 +696,7 @@ fn schedule_startup_fallback(app: &AppHandle) {
             return;
         }
         log::warn!("windowReady did not arrive within 10s; showing the main window");
-        let _ = window.show();
-        window_state::apply_pending(&window);
-        let _ = window.set_focus();
+        reveal_main_window(&window);
         if let Some(feed) = crate::tasks::feed::tsp_feed() {
             feed.sync_hidden();
         }
@@ -627,8 +709,10 @@ fn show_main(app: &AppHandle) -> bool {
             if window.is_minimized().unwrap_or(false) {
                 let _ = window.unminimize();
             }
-            let _ = window.show();
-            let _ = window.set_focus();
+            show_main_window(&window);
+            if !e2e_background() {
+                let _ = window.set_focus();
+            }
             false
         }
         None => {
@@ -638,9 +722,7 @@ fn show_main(app: &AppHandle) -> bool {
             if let Err(error) = app.run_on_main_thread(move || {
                 match create_configured_main_window(&handle) {
                     Ok(window) => {
-                        let _ = window.show();
-                        window_state::apply_pending(&window);
-                        let _ = window.set_focus();
+                        reveal_main_window(&window);
                         // focusTask 等页面加载完由 on_page_load 的 Finished 分支统一补发。
                     }
                     Err(error) => log::error!("recreating the main window failed: {error}"),
@@ -1138,6 +1220,54 @@ fn begin_shutdown(app: &AppHandle) {
     });
 }
 
+/// 测试隔离模式（未打包 + `STUDIO_USER_DATA`）下的兜底：启动应用的进程（测试脚本、Playwright worker）没了，
+/// 应用就退出，不留后台 omp / 终端。参考版 src/main/window/orphan-guard.ts。
+/// 正常用户启动的应用不装这个：从资源管理器、开始菜单启动时父进程本来就会先退出。
+fn install_orphan_guard(app: &AppHandle) {
+    let Some(parent) = crate::process::parent_process_id() else {
+        return;
+    };
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        watch_parent_with(
+            parent,
+            Duration::from_secs(2),
+            crate::process::process_alive,
+            || {
+                log::warn!("the launching process exited; quitting (test isolation mode)");
+                // 强退期限必须在收尾之前起：run_shutdown 自己卡住时，旧写法永远走不到 sleep。
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(15));
+                    if !SHUTDOWN_FINISHED.load(Ordering::SeqCst) {
+                        log::warn!(
+                            "quit did not finish in time; forcing exit (test isolation mode)"
+                        );
+                        std::process::exit(0);
+                    }
+                });
+                // 走正常退出流程（结束 omp、终端等子进程树），完成即退，不白等 15 秒。
+                begin_shutdown(&handle);
+            },
+        );
+    });
+}
+
+/// 轮询父进程，没了就调一次 `on_exit`。`alive` 注入方便单测，不碰真实进程。
+fn watch_parent_with<A, E>(parent: u32, interval: Duration, mut alive: A, mut on_exit: E)
+where
+    A: FnMut(u32) -> bool,
+    E: FnMut(),
+{
+    loop {
+        std::thread::sleep(interval);
+        if alive(parent) {
+            continue;
+        }
+        on_exit();
+        return;
+    }
+}
+
 pub(crate) fn run_shutdown(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
@@ -1177,6 +1307,30 @@ mod tests {
         let counts = tray_counts(&tasks);
         assert_eq!(counts.running, 1);
         assert_eq!(counts.waiting, 1);
+    }
+
+    #[test]
+    fn orphan_guard_quits_once_when_the_parent_disappears() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = std::sync::Arc::clone(&calls);
+        let mut ticks = 0;
+        watch_parent_with(
+            4242,
+            Duration::from_millis(5),
+            move |_| {
+                ticks += 1;
+                ticks < 3
+            },
+            move || {
+                seen.fetch_add(1, Ordering::SeqCst);
+            },
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn process_liveness_sees_the_current_process() {
+        assert!(crate::process::process_alive(std::process::id()));
     }
 
     #[test]

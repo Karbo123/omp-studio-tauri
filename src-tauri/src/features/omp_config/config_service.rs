@@ -5,7 +5,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -385,6 +385,8 @@ fn list_cache() -> &'static Mutex<IndexMap<String, (String, Value)>> {
 
 pub fn clear_config_lists() {
     list_cache().lock().clear();
+    // 已经在跑（写前开始）的读不能再被写后的调用加入，也不能把旧值写回缓存。
+    list_in_flight().clear();
 }
 
 fn is_system_variable(name: &str) -> bool {
@@ -429,6 +431,7 @@ fn run_isolated_config(
     args: &[&str],
     env: &[(String, String)],
 ) -> Result<CommandOutput, String> {
+    crate::startup_gate::spawns_ready();
     let mut command = Command::new(program);
     command
         .arg("config")
@@ -446,6 +449,12 @@ fn run_isolated_config(
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // 自己的进程组：看门狗按组收尾，不会连带 studio 自己。
+        command.process_group(0);
     }
     let mut child = command
         .spawn()
@@ -613,12 +622,14 @@ type ListSlot = (Mutex<Option<Result<Value, String>>>, Condvar);
 
 struct InFlight {
     stamp: String,
+    epoch: u64,
     slot: Arc<ListSlot>,
 }
 
 struct SingleFlight {
     entries: Mutex<IndexMap<String, InFlight>>,
     followers: AtomicUsize,
+    epoch: AtomicU64,
 }
 
 impl SingleFlight {
@@ -626,18 +637,33 @@ impl SingleFlight {
         Self {
             entries: Mutex::new(IndexMap::new()),
             followers: AtomicUsize::new(0),
+            epoch: AtomicU64::new(0),
         }
     }
 
-    fn run<F>(&self, key: &str, stamp: &str, run: F) -> Result<Value, String>
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    fn clear(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// 返回 (结果, 是否是 leader)：只有 leader 落缓存，而且调用方要再核对 epoch，
+    /// 防止写前开始的读在写后覆盖新值。
+    fn run<F>(&self, key: &str, stamp: &str, run: F) -> Result<(Value, bool), String>
     where
         F: FnOnce() -> Result<Value, String>,
     {
+        let epoch = self.epoch();
         let (slot, leader) = {
             let mut entries = self.entries.lock();
-            let reusable = entries
-                .get(key)
-                .map(|entry| (entry.stamp == stamp, Arc::clone(&entry.slot)));
+            let reusable = entries.get(key).map(|entry| {
+                (
+                    entry.stamp == stamp && entry.epoch == epoch,
+                    Arc::clone(&entry.slot),
+                )
+            });
             match reusable {
                 Some((true, slot)) => (slot, false),
                 _ => {
@@ -646,6 +672,7 @@ impl SingleFlight {
                         key.to_string(),
                         InFlight {
                             stamp: stamp.to_string(),
+                            epoch,
                             slot: Arc::clone(&slot),
                         },
                     );
@@ -655,7 +682,7 @@ impl SingleFlight {
         };
         if !leader {
             self.followers.fetch_add(1, Ordering::SeqCst);
-            return wait_for_slot(&slot);
+            return wait_for_slot(&slot).map(|value| (value, false));
         }
         let result = run();
         *slot.0.lock() = Some(result.clone());
@@ -670,7 +697,7 @@ impl SingleFlight {
                 entries.shift_remove(key);
             }
         }
-        result
+        result.map(|value| (value, true))
     }
 
     fn follower_count(&self) -> usize {
@@ -704,6 +731,7 @@ pub fn config_list(state: &AppState, cwd: Option<&str>) -> Result<Value, String>
     };
     let key = crate::tasks::registry::path_key(&dir.to_string_lossy());
     let stamp = stamp(&ready, &dir, &agent_dir(state));
+    let epoch = list_in_flight().epoch();
     {
         let mut cache = list_cache().lock();
         if let Some((cached_stamp, value)) = cache.get(&key) {
@@ -716,29 +744,30 @@ pub fn config_list(state: &AppState, cwd: Option<&str>) -> Result<Value, String>
             }
         }
     }
-    list_in_flight().run(&key, &stamp, || {
+    let (value, leader) = list_in_flight().run(&key, &stamp, || {
         let output = run_config(&ready, &dir, &["list", "--json"], super::standard_env())?;
         if output.code != 0 {
             return Err(failure_message(&output));
         }
-        let value: Value = serde_json::from_str(&output.stdout_text())
-            .map_err(|_| "`omp config list --json` did not print JSON".to_string())?;
-        {
-            let mut cache = list_cache().lock();
-            cache.shift_remove(&key);
-            cache.insert(key.clone(), (stamp.clone(), value.clone()));
-            while cache.len() > 8 {
-                let oldest = cache.keys().next().cloned();
-                match oldest {
-                    Some(oldest) => {
-                        cache.shift_remove(&oldest);
-                    }
-                    None => break,
+        serde_json::from_str(&output.stdout_text())
+            .map_err(|_| "`omp config list --json` did not print JSON".to_string())
+    })?;
+    // 写前开始、写后才结束的读不能把旧值写回缓存。
+    if leader && list_in_flight().epoch() == epoch {
+        let mut cache = list_cache().lock();
+        cache.shift_remove(&key);
+        cache.insert(key.clone(), (stamp.clone(), value.clone()));
+        while cache.len() > 8 {
+            let oldest = cache.keys().next().cloned();
+            match oldest {
+                Some(oldest) => {
+                    cache.shift_remove(&oldest);
                 }
+                None => break,
             }
         }
-        Ok(value)
-    })
+    }
+    Ok(value)
 }
 
 fn entry_for<'a>(schema: &'a ConfigSchema, key: &str) -> Result<&'a SchemaEntry, String> {
@@ -1089,18 +1118,53 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(2));
             }
             release_tx.send(()).unwrap();
-            let leader_value = leader
+            let (leader_value, leader_owned) = leader
                 .join()
                 .expect("leader thread")
                 .expect("leader result");
-            let follower_value = follower
+            let (follower_value, follower_owned) = follower
                 .join()
                 .expect("follower thread")
                 .expect("follower result");
             assert_eq!(leader_value, follower_value);
+            assert!(leader_owned);
+            assert!(!follower_owned);
         });
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(flight.follower_count(), 1);
+    }
+
+    #[test]
+    fn clearing_the_cache_detaches_an_in_flight_read() {
+        let flight = Arc::new(SingleFlight::new());
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let leader_flight = Arc::clone(&flight);
+            let leader = scope.spawn(move || {
+                leader_flight.run("key", "stamp", || {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Ok(json!({ "value": "before" }))
+                })
+            });
+            started_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("leader starts");
+            flight.clear();
+            let (value, owned) = flight
+                .run("key", "stamp", || Ok(json!({ "value": "after" })))
+                .expect("post-clear read");
+            assert!(owned, "a write must not join the pre-write read");
+            assert_eq!(value["value"], "after");
+            release_tx.send(()).unwrap();
+            let (old, old_owned) = leader
+                .join()
+                .expect("leader thread")
+                .expect("leader result");
+            assert_eq!(old["value"], "before");
+            assert!(old_owned);
+        });
     }
 
     #[test]
@@ -1115,8 +1179,8 @@ mod tests {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(json!(2))
         });
-        assert_eq!(first.unwrap(), json!(1));
-        assert_eq!(second.unwrap(), json!(2));
+        assert_eq!(first.unwrap().0, json!(1));
+        assert_eq!(second.unwrap().0, json!(2));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 

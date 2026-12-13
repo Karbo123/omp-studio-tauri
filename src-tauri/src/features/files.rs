@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -537,7 +537,7 @@ fn git_files(cwd: &Path) -> Option<Vec<String>> {
     Some(files)
 }
 
-fn walk_files(cwd: &Path) -> Vec<String> {
+fn walk_files(cwd: &Path) -> Result<Vec<String>, String> {
     // 广度优先：浅层文件先收满上限（和 Electron 版 files/project-files.ts 的 walkFiles 一致）。
     let mut files = Vec::new();
     let mut queue: std::collections::VecDeque<String> = std::collections::VecDeque::new();
@@ -553,8 +553,22 @@ fn walk_files(cwd: &Path) -> Vec<String> {
         } else {
             cwd.join(&rel)
         };
-        let Ok(read) = std::fs::read_dir(&dir) else {
-            continue;
+        let read = match std::fs::read_dir(&dir) {
+            Ok(read) => read,
+            // 根目录消失按空目录；权限 / I/O 错误不能再伪装成“这里没有文件”。
+            Err(error)
+                if rel.is_empty()
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+            {
+                return Ok(Vec::new())
+            }
+            Err(error) if rel.is_empty() => {
+                return Err(format!("reading {} failed: {error}", dir.display()))
+            }
+            Err(_) => continue,
         };
         let mut names: Vec<String> = Vec::new();
         for entry in read.flatten() {
@@ -587,30 +601,78 @@ fn walk_files(cwd: &Path) -> Vec<String> {
             }
         }
     }
-    files
+    Ok(files)
 }
 
 type FileCache = HashMap<String, (Instant, Vec<String>)>;
 static FILE_CACHE: OnceLock<Mutex<FileCache>> = OnceLock::new();
 
-fn indexed_files(cwd: &Path) -> Vec<String> {
+struct IndexSlot {
+    result: Mutex<Option<Result<Vec<String>, String>>>,
+    ready: parking_lot::Condvar,
+}
+
+fn index_in_flight() -> &'static Mutex<HashMap<String, Arc<IndexSlot>>> {
+    static IN_FLIGHT: std::sync::LazyLock<Mutex<HashMap<String, Arc<IndexSlot>>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+    &IN_FLIGHT
+}
+
+fn indexed_files(cwd: &Path) -> Result<Vec<String>, String> {
     let key = cwd.to_string_lossy().to_string();
     let cache = FILE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     {
         let cache = cache.lock();
         if let Some((at, files)) = cache.get(&key) {
             if at.elapsed() < Duration::from_secs(10) {
-                return files.clone();
+                return Ok(files.clone());
             }
         }
     }
-    let files = git_files(cwd).unwrap_or_else(|| walk_files(cwd));
-    let mut cache = cache.lock();
-    if cache.len() >= 8 {
-        cache.clear();
+    // 同一目录并发补全只建一次索引：后来的等同一个结果。
+    let (slot, leader) = {
+        let mut in_flight = index_in_flight().lock();
+        match in_flight.get(&key) {
+            Some(slot) => (Arc::clone(slot), false),
+            None => {
+                let slot = Arc::new(IndexSlot {
+                    result: Mutex::new(None),
+                    ready: parking_lot::Condvar::new(),
+                });
+                in_flight.insert(key.clone(), Arc::clone(&slot));
+                (slot, true)
+            }
+        }
+    };
+    if !leader {
+        let mut result = slot.result.lock();
+        while result.is_none() {
+            slot.ready.wait(&mut result);
+        }
+        return result.clone().unwrap_or_else(|| Ok(Vec::new()));
     }
-    cache.insert(key, (Instant::now(), files.clone()));
-    files
+    let result = match git_files(cwd) {
+        Some(files) => Ok(files),
+        None => walk_files(cwd),
+    };
+    *slot.result.lock() = Some(result.clone());
+    slot.ready.notify_all();
+    index_in_flight().lock().remove(&key);
+    if let Ok(files) = &result {
+        let mut cache = cache.lock();
+        // 满 8 项淘汰最久没用的一个，不能整表清空。
+        if cache.len() >= 8 {
+            if let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(oldest, _)| oldest.clone())
+            {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(key, (Instant::now(), files.clone()));
+    }
+    result
 }
 
 fn subsequence(haystack: &str, needle: &str) -> bool {
@@ -623,7 +685,7 @@ fn score_file(path: &str, query: &str) -> Option<(u8, usize, usize)> {
     let name = path_lower.rsplit('/').next().unwrap_or(&path_lower);
     let depth = path_lower.matches('/').count();
     if query.is_empty() {
-        return Some((0, path_lower.len(), depth));
+        return Some((0, path_lower.encode_utf16().count(), depth));
     }
     let rank = if path_lower.starts_with(query) {
         0
@@ -638,7 +700,8 @@ fn score_file(path: &str, query: &str) -> Option<(u8, usize, usize)> {
     } else {
         return None;
     };
-    Some((rank, path_lower.len(), depth))
+    // 参考版按 JS 字符串长度（UTF-16 码元）排同档候选，不是 UTF-8 字节数。
+    Some((rank, path_lower.encode_utf16().count(), depth))
 }
 
 fn list_project_files(state: &AppState, target: &Value, query: &Value) -> Result<Value, String> {
@@ -648,7 +711,7 @@ fn list_project_files(state: &AppState, target: &Value, query: &Value) -> Result
     if !root.is_dir() {
         return Ok(json!([]));
     }
-    let files = indexed_files(root);
+    let files = indexed_files(root)?;
     let mut scored: Vec<(u8, usize, usize, String)> = files
         .into_iter()
         .filter_map(|file| {
@@ -978,7 +1041,7 @@ fn read_linked_preview_file(
         let indexed: Vec<Vec<String>> = roots
             .iter()
             .map(|root| indexed_files(Path::new(root)))
-            .collect();
+            .collect::<Result<_, _>>()?;
         for length in (shortest..=segments.len()).rev() {
             let suffix = segments[segments.len() - length..].join("/").to_lowercase();
             let mut hits: Vec<String> = Vec::new();
@@ -1401,6 +1464,15 @@ pub fn handle_context_menu_event(_app: &AppHandle, id: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn completion_length_sorting_uses_utf16_units() {
+        // 和渲染进程一致：JS 的 String.length 是 UTF-16 码元，不是 UTF-8 字节。
+        let path = "智能/文件.txt";
+        let (_, len, _) = score_file(path, "").expect("empty query matches");
+        assert_eq!(len, path.encode_utf16().count());
+        assert_ne!(len, path.len());
+    }
+
     use super::*;
 
     #[test]

@@ -49,6 +49,41 @@ pub fn wait_omp_ready(state: &AppState) -> Result<OmpReady, String> {
     }
 }
 
+/// 有界、可中断的就绪等待：用量 / stats 这类用户主动触发的读数，冷启动时等一小会儿，
+/// 但 omp 缺失或应用正在退出时必须返回错误，不能永远挂在发现流程上。
+pub fn wait_omp_ready_bounded(
+    state: &AppState,
+    timeout: std::time::Duration,
+) -> Result<OmpReady, String> {
+    use std::sync::atomic::Ordering;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if state.shutting_down.load(Ordering::SeqCst) {
+            return Err("the application is quitting".into());
+        }
+        let status = state.omp.read().clone();
+        match status.get("state").and_then(Value::as_str) {
+            Some("ready") => return omp_ready(state),
+            Some("error") => {
+                return Err(status
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("omp is not ready")
+                    .to_string())
+            }
+            Some("unusable") => {
+                return Err("omp on PATH is a script launcher that omp-studio cannot start".into())
+            }
+            Some("missing") => return Err("omp is not installed".into()),
+            _ => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("omp did not become ready in time".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 // ---------- 启动默认的等待闸门 ----------
 
 struct StartupDefaultsGate {
@@ -85,6 +120,13 @@ pub fn register_startup_defaults() {
     if !gate.done {
         gate.pending = true;
     }
+}
+
+/// 在任何任务可能启动之前登记闸门（只登记，不起工作线程）。
+/// 参考版 applyOmpStartupDefaults 在 omp ready 时写默认值；不提前登记的话，
+/// discovering 期间启动的任务会以为没有闸门，直接起进程、看到重复的首次引导。
+pub fn prepare_startup_defaults_gate() {
+    register_startup_defaults();
 }
 
 /// 启动默认做完了（成功或放弃）：放行等在闸门上的任务。
@@ -450,7 +492,7 @@ fn schedule_model_refresh(app: &AppHandle) {
     });
 }
 
-fn invalidate_models(app: &AppHandle) {
+pub(crate) fn invalidate_models(app: &AppHandle) {
     crate::startup_cache::forget_catalog();
     fetch_models::clear_cache();
     schedule_model_refresh(app);
@@ -459,6 +501,17 @@ fn invalidate_models(app: &AppHandle) {
 fn reload_models(app: &AppHandle, state: &AppState) {
     state.service.close_service();
     invalidate_models(app);
+}
+
+/// 自定义模型编辑返回的对象里 ok:false 是领域拒绝（unsafe-env、legacy-json…），
+/// 和 Err 一样不能触发关闭服务 / 清缓存。
+fn edit_confirmed(result: &Result<Value, String>) -> bool {
+    result
+        .as_ref()
+        .ok()
+        .and_then(|value| value.get("ok"))
+        .and_then(Value::as_bool)
+        == Some(true)
 }
 
 pub fn dispatch(
@@ -519,21 +572,21 @@ pub fn dispatch(
         "listCustomProviders" => models_file::handle_list(state),
         "saveCustomProvider" => {
             let result = models_file::handle_save(state, args);
-            if result.is_ok() {
+            if edit_confirmed(&result) {
                 reload_models(app, state);
             }
             result
         }
         "deleteCustomProvider" => {
             let result = models_file::handle_delete(state, args);
-            if result.is_ok() {
+            if edit_confirmed(&result) {
                 reload_models(app, state);
             }
             result
         }
         "saveProviderOverride" => {
             let result = models_file::handle_save_override(state, args);
-            if result.is_ok() {
+            if edit_confirmed(&result) {
                 reload_models(app, state);
             }
             result
@@ -543,7 +596,13 @@ pub fn dispatch(
         "openModelsFile" => models_file::handle_open_models(state),
         "openEnvFile" => models_file::handle_open_env(state),
         "envKeySource" => models_file::handle_env_key_source(state, args),
-        "refreshModels" => fetch_models::handle_refresh(state),
+        "refreshModels" => {
+            let result = fetch_models::handle_refresh(state);
+            if result.is_ok() {
+                invalidate_models(app);
+            }
+            result
+        }
 
         // 集成：Skills / MCP / SSH / 插件
         "listSkills" => skills::handle_list(state, args),
@@ -652,6 +711,15 @@ pub fn apply_startup_defaults(state: &AppState) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejected_model_edits_do_not_reload() {
+        assert!(edit_confirmed(&Ok(json!({ "ok": true }))));
+        assert!(!edit_confirmed(&Ok(
+            json!({ "ok": false, "code": "unsafe-env" })
+        )));
+        assert!(!edit_confirmed(&Err("write failed".into())));
+    }
     use serde_json::json;
 
     #[test]

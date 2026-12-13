@@ -199,10 +199,18 @@ fn consent_file(state: &AppState) -> std::path::PathBuf {
     state.paths.user_data.join("setup-consent.json")
 }
 
-fn read_consent(state: &AppState) -> ConsentRecords {
-    let Some(value) = read_json_file(&consent_file(state)) else {
-        return HashMap::new();
+fn read_consent(state: &AppState) -> Result<ConsentRecords, String> {
+    read_consent_file(&consent_file(state))
+}
+
+fn read_consent_file(file: &std::path::Path) -> Result<ConsentRecords, String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) => return Err(format!("reading {} failed: {error}", file.display())),
     };
+    let value: Value = serde_json::from_str(&text)
+        .map_err(|error| format!("{} is not valid JSON: {error}", file.display()))?;
     let mut records = ConsentRecords::new();
     if let Some(object) = value.as_object() {
         for (key, value) in object {
@@ -215,19 +223,25 @@ fn read_consent(state: &AppState) -> ConsentRecords {
             }
         }
     }
-    records
+    Ok(records)
 }
 
 pub fn setup_approved(state: &AppState, project_path: &str, sha256: &str) -> bool {
     read_consent(state)
-        .get(&path_key(project_path))
-        .is_some_and(|hashes| hashes.iter().any(|hash| hash == sha256))
+        .map(|records| {
+            records
+                .get(&path_key(project_path))
+                .is_some_and(|hashes| hashes.iter().any(|hash| hash == sha256))
+        })
+        // 读失败按“未确认”处理（安全方向），但不会在写入时覆盖文件。
+        .unwrap_or(false)
 }
 
 /// 记下这个项目的这份脚本内容已确认（写入串行，原子替换）。
 pub fn approve_setup(state: &AppState, project_path: &str, sha256: &str) -> Result<(), String> {
     let _guard = consent_lock().lock();
-    let mut records = read_consent(state);
+    // 坏文件 / I/O 失败必须原样保留，不能被下一次确认覆盖成空表。
+    let mut records = read_consent(state)?;
     let key = path_key(project_path);
     let known = records.entry(key).or_default();
     if known.iter().any(|hash| hash == sha256) {
@@ -635,29 +649,33 @@ fn remove_dir_retry(path: &str) -> Result<(), String> {
 /// 移除 worktree（含未提交改动）和分支；目录已经不在也清理分支。
 pub fn remove_worktree(repo_root: &str, worktree_path: &str, branch: &str) -> Result<(), String> {
     if registered_worktree(repo_root, worktree_path, branch)? {
-        let _ = exec::git_raw(
+        // git 执行失败（启动失败 / 超时）时不能继续删目录：删除没被确认。
+        exec::git_raw(
             repo_root,
             &["worktree", "remove", "--force", worktree_path],
             None,
             exec::DEFAULT_TIMEOUT,
             exec::DEFAULT_STDOUT_CAP,
-        );
-        let _ = exec::git_raw(
+        )
+        .map_err(|error| error.message())?;
+        exec::git_raw(
             repo_root,
             &["worktree", "prune"],
             None,
             exec::DEFAULT_TIMEOUT,
             exec::DEFAULT_STDOUT_CAP,
-        );
+        )
+        .map_err(|error| error.message())?;
         remove_dir_retry(worktree_path)?;
     }
-    let _ = exec::git_raw(
+    exec::git_raw(
         repo_root,
         &["worktree", "prune"],
         None,
         exec::DEFAULT_TIMEOUT,
         exec::DEFAULT_STDOUT_CAP,
-    );
+    )
+    .map_err(|error| error.message())?;
     let exists = exec::git_raw(
         repo_root,
         &[
@@ -671,7 +689,7 @@ pub fn remove_worktree(repo_root: &str, worktree_path: &str, branch: &str) -> Re
         exec::DEFAULT_STDOUT_CAP,
     )
     .map(|output| output.code == 0)
-    .unwrap_or(false);
+    .map_err(|error| error.message())?;
     if exists {
         let output = exec::git_raw(
             repo_root,
@@ -694,13 +712,14 @@ pub fn cleanup_orphan_worktrees(
     repo_root: &str,
     referenced: &[String],
 ) -> Result<crate::features::git::types::WorktreeCleanupResult, String> {
-    let _ = exec::git_raw(
+    exec::git_raw(
         repo_root,
         &["worktree", "prune"],
         None,
         exec::DEFAULT_TIMEOUT,
         exec::DEFAULT_STDOUT_CAP,
-    );
+    )
+    .map_err(|error| error.message())?;
     let used: std::collections::HashSet<String> =
         referenced.iter().map(|path| path_identity(path)).collect();
     let mut result = crate::features::git::types::WorktreeCleanupResult::default();
@@ -725,15 +744,17 @@ pub fn cleanup_orphan_worktrees(
             });
             continue;
         }
-        let merged = exec::git_raw(
+        let merged = match exec::git_raw(
             repo_root,
             &["merge-base", "--is-ancestor", &branch, "HEAD"],
             None,
             exec::DEFAULT_TIMEOUT,
             exec::DEFAULT_STDOUT_CAP,
-        )
-        .map(|output| output.code == 0)
-        .unwrap_or(false);
+        ) {
+            Ok(output) => output.code == 0,
+            // 执行失败不是“未合入”：不能把错误伪装成保留理由。
+            Err(error) => return Err(error.message()),
+        };
         if !merged {
             result.kept.push(crate::features::git::types::WorktreeKept {
                 name,

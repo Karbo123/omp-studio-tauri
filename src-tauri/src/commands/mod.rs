@@ -781,9 +781,12 @@ pub fn dispatch(
                 json!({ "providerId": provider_id }),
             )?;
             let accounts = data.get("accounts").cloned().unwrap_or_else(|| json!([]));
+            // 订阅只认 OAuth 账户；只有 API key 的 provider 不能显示 "(sub)"。
             crate::startup_cache::set_subscription(
                 &provider_id,
-                accounts.as_array().is_some_and(|list| !list.is_empty()),
+                accounts
+                    .as_array()
+                    .is_some_and(|list| accounts_include_subscription(list)),
             );
             Ok(accounts)
         }
@@ -1066,10 +1069,28 @@ fn run_builtin(state: &AppState, command: &Value, scope: &Value) -> Result<Value
     Ok(json!({ "text": output.join("\n") }))
 }
 
+fn accounts_include_subscription(accounts: &[Value]) -> bool {
+    accounts
+        .iter()
+        .any(|account| account.get("type").and_then(Value::as_str) == Some("oauth"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn subscription_requires_an_oauth_account() {
+        assert!(!accounts_include_subscription(&[]));
+        assert!(!accounts_include_subscription(&[
+            json!({ "type": "api_key" })
+        ]));
+        assert!(accounts_include_subscription(&[
+            json!({ "type": "api_key" }),
+            json!({ "type": "oauth" })
+        ]));
+    }
 
     #[test]
     fn accepts_only_renderer_tsp_events() {

@@ -263,20 +263,24 @@ fn send_review_comments(state: &AppState, args: &[Value]) -> Result<Value, Strin
 fn generate_commit_message(state: &AppState, task: &Value) -> Result<Value, String> {
     let task_id = validate::task_id(task)?;
     let cwd = task_cwd(pool(state)?, &task_id)?;
-    let omp_path = {
-        let status = state.omp.read();
-        if status.get("state").and_then(Value::as_str) != Some("ready") {
-            None
-        } else {
-            status
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::to_string)
+    let (omp_path, prefix) = match crate::omp::test_command_override("STUDIO_TEST_COMMIT_OMP")? {
+        Some(over) => (over.command, over.args),
+        None => {
+            let status = state.omp.read();
+            let path = if status.get("state").and_then(Value::as_str) == Some("ready") {
+                status
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            } else {
+                None
+            }
+            .ok_or_else(|| "omp is not ready".to_string())?;
+            (path, Vec::new())
         }
-    }
-    .ok_or_else(|| "omp is not ready".to_string())?;
+    };
     json_value(commit_message::generate_commit_message(
-        &cwd, &omp_path, &task_id,
+        &cwd, &omp_path, &prefix, &task_id,
     )?)
 }
 

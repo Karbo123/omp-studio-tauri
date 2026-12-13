@@ -1728,7 +1728,13 @@ fn run_voice_process(
     if voice_generation() != runner.generation {
         return Err("cancelled".into());
     }
-    let args = vec![
+    // 未打包的测试可以指向假 omp（宠物语音回放）。
+    let (program, prefix) = match crate::omp::test_command_override("STUDIO_TEST_PET_OMP")? {
+        Some(over) => (over.command, over.args),
+        None => (runner.omp.clone(), Vec::new()),
+    };
+    let mut args = prefix;
+    args.extend([
         "-p".to_string(),
         "--no-session".into(),
         "--tools=".into(),
@@ -1743,8 +1749,9 @@ fn run_voice_process(
         system.to_string(),
         "--mode".into(),
         "json".into(),
-    ];
-    let mut command = Command::new(&runner.omp);
+    ]);
+    crate::startup_gate::spawns_ready();
+    let mut command = Command::new(&program);
     command
         .args(&args)
         .current_dir(&runner.cwd)
@@ -1758,6 +1765,12 @@ fn run_voice_process(
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // 自己的进程组：看门狗按组收尾，不会连带 studio 自己。
+        command.process_group(0);
     }
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     let pid = child.id();

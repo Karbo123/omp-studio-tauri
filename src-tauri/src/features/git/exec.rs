@@ -101,6 +101,7 @@ pub fn run_tail(
 }
 
 fn run_with(options: RunOptions<'_>, keep_tail: Option<usize>) -> Result<Output, RunError> {
+    crate::startup_gate::spawns_ready();
     let mut command = Command::new(options.program);
     #[cfg(windows)]
     {
@@ -142,6 +143,12 @@ fn run_with(options: RunOptions<'_>, keep_tail: Option<usize>) -> Result<Output,
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // 自己的进程组：看门狗按组收尾，不会连带 studio 自己。
+        command.process_group(0);
     }
     let mut child = command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {

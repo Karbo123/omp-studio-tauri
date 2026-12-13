@@ -521,19 +521,27 @@ impl TspCommands {
             }
             None
         };
-        session
-            .wait_for(
-                check,
-                Duration::from_millis(CONFIRM_TIMEOUT_MS),
-                "omp did not confirm creating the goal",
-            )
-            .map_err(|error| {
+        let outcome = session.wait_for(
+            check,
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            "omp did not confirm creating the goal",
+        );
+        // wait_for 是双层 Result：内层是 omp 的拒绝原话，外层是超时 / 进程退出。
+        // 两层都要走同一失败清理，不能把内层 Err 当成创建成功。
+        match outcome {
+            Ok(inner) => inner.map_err(|error| {
                 if !had_goal {
                     self.host.expect_goal_objective("");
                 }
                 error
-            })
-            .map(|_| ())
+            }),
+            Err(error) => {
+                if !had_goal {
+                    self.host.expect_goal_objective("");
+                }
+                Err(error)
+            }
+        }
     }
 
     fn drop_goal(&self) -> Result<(), String> {
