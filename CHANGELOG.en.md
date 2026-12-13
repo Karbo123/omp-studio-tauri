@@ -8,6 +8,12 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.12] - 2026-12-13
+
+### Fixed
+
+- History sessions whose project folder no longer exists now open a session menu (archive, copy session ID, delete session) when you click ⋯ or right-click them, with the reason the full task menu is unavailable on the first row; previously they only raised an error toast that looked like nothing happened.
+
 ## [0.13.11] - 2026-12-13
 
 ### Fixed

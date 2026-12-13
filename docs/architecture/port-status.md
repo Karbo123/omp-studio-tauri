@@ -193,3 +193,9 @@
 
 - 主窗、内嵌浏览器子 WebView、宠物窗在创建后统一 `SetAreDefaultContextMenusEnabled(false)`；页面自己的 `contextmenu`、输入框自绘编辑菜单、文件和任务菜单不受影响。
 - 验证：隔离 release 启动时从日志读到设置回读 `enabled=false`；原生菜单本身是 WebView2 弹窗，合成鼠标事件不会触发，无法在自动化里做菜单出现 / 消失的 A/B。
+
+## 2026-12-13 第十三轮（目录已不存在的历史会话菜单）
+
+- 现象：历史会话行的 cwd 已删（如 `PAGE: Open example.com page title`，目录在 Temp 下）时，点 ⋯ / 右键先经 `resumeSession` 恢复任务，主进程按参考版语义报「会话的项目目录已不存在」；界面只弹一个错误 toast，看起来像"点了没反应"。
+- 修复：`useSidebarMenus` 在恢复失败时回退为会话自己的菜单（重开会话灰显并写明原因、归档、复制会话 ID、删除会话）；⋯ 与右键走同一条路径，正常会话行仍是完整任务菜单。
+- 验证（0.13.12 隔离 release + 真实 userData 副本，CDP 真实输入事件）：目录已删的会话行 ⋯ 与右键都弹回退菜单；点"归档"后 `listSessions` 返回 `archived: true`；正常会话行 ⋯ 仍弹完整任务菜单；任务行右键仍弹完整菜单。

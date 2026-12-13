@@ -3,9 +3,14 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import type { Project, SessionSummary, TaskId, TaskState } from "../../../../shared/ipc.ts";
-import { Branch, Close, Folder } from "../../icons.tsx";
+import { errorDetail } from "../../../../shared/ui/errors.ts";
+import { sessionTitle } from "../../../../shared/ui/sidebar-model.ts";
+import { Branch, Close, CopyIcon, Folder, Restart, Trash } from "../../icons.tsx";
 import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
+import { pushToast } from "../dialogs/index.ts";
 import { cleanupOrphans } from "../git/git-actions.ts";
+import { confirmDelete } from "./delete-session.tsx";
+import { ArchiveIcon } from "./icons.tsx";
 import { refreshProjects } from "./projects-store.ts";
 import { attempt, buildTaskMenu } from "./task-menu.tsx";
 import { isTaskPinned, refreshHistorySessions } from "./use-history-sessions.ts";
@@ -22,6 +27,50 @@ interface MenusOptions {
   onRename(task: TaskState): void;
   /** 从任务菜单打开项目级 Chat Graph。 */
   onOpenChatGraph(task: TaskState): void;
+}
+
+/** 会话恢复不成任务时（目录没了、会话文件不在）的菜单：只放不依赖任务的动作，第一项写明原因。
+ *  以前这里只弹一个 toast，用户看到的是一行"⋯ 点了没反应"。 */
+function buildSessionFallbackMenu(t: TFunction, session: SessionSummary, reason: string): MenuEntry[] {
+  return [
+    {
+      id: "restart",
+      label: t("task.restart"),
+      icon: <Restart />,
+      disabled: true,
+      disabledReason: reason,
+      onSelect: () => {},
+    },
+    {
+      id: "archive",
+      label: t("task.archive"),
+      icon: <ArchiveIcon />,
+      onSelect: () =>
+        void attempt(t, async () => {
+          await window.studio.archiveSession(session.id);
+          refreshHistorySessions();
+        }),
+    },
+    {
+      id: "copyId",
+      label: t("task.copyId"),
+      icon: <CopyIcon />,
+      onSelect: () =>
+        void attempt(t, async () => {
+          await navigator.clipboard.writeText(session.id);
+          pushToast({ message: t("common.copied") });
+        }),
+    },
+    { kind: "separator", id: "sep-delete" },
+    {
+      id: "delete",
+      label: t("task.delete"),
+      icon: <Trash />,
+      tone: "danger",
+      testId: "task-menu-delete",
+      onSelect: () => confirmDelete({ kind: "session", sessionId: session.id, title: sessionTitle(session) ?? "" }),
+    },
+  ];
 }
 
 export function useSidebarMenus({ t, selectedTaskId, onRename, onOpenChatGraph }: MenusOptions): {
@@ -51,6 +100,7 @@ export function useSidebarMenus({ t, selectedTaskId, onRename, onOpenChatGraph }
 
   // 历史会话/归档行没有任务 id。要显示与任务行相同的完整菜单，先把会话恢复成任务；
   // 恢复是幂等的（已有任务会直接复用），菜单里的重命名、重开、会话树、请求记录等都依赖任务。
+  // 恢复不了（目录没了、会话文件不在）就退到会话自己的菜单：归档、复制 ID、删除仍然能用。
   const openSessionMenu = (session: SessionSummary, anchor: MenuAnchor) => {
     if (resuming.current.has(session.id)) return;
     resuming.current.add(session.id);
@@ -62,6 +112,12 @@ export function useSidebarMenus({ t, selectedTaskId, onRename, onOpenChatGraph }
           await refreshProjects();
         });
         openTaskMenu(task, anchor);
+      } catch (error) {
+        setOpen({
+          anchor,
+          label: t("task.more"),
+          items: buildSessionFallbackMenu(t, session, errorDetail(error)),
+        });
       } finally {
         resuming.current.delete(session.id);
       }
