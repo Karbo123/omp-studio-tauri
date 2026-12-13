@@ -112,7 +112,7 @@ Rust 侧没有 Playwright / Electron 的 `test/fake-omp`，可重复验收放在
 | `node test/parity/audit.mjs --write` | 参考 vs Tauri 的 renderer/shared/design/fixtures 路径与哈希、IPC 命令/事件集合、Rust 分发与 emit 字面量 | 参考 worktree；批准差异在 `test/parity/allowlist.json` |
 | `node test/parity/model-refresh-smoke.mjs` | 已打开任务的模型选择器每次打开都现读；新增 provider 立刻可见；现读失败保留旧列表 | release 构建（`npm run tauri:build -- --no-bundle`） |
 | `node test/parity/orphan-guard-smoke.mjs` | 启动者退出后测试隔离实例自己退出，带走 omp 子进程，日志含固定文案 | debug 构建（`cargo build --features custom-protocol`） |
-| `node test/parity/update-feed-e2e.mjs` | 本地 feed：404 / 签名错误 / 版本变化 / 下载 + dummy 安装器 + 应用退出 | 测试签名密钥（脚本临时生成）、`src-tauri/tauri.test.conf.json`；CI 是提权会话，WebView2 150+ 只认 HKLM `AdditionalBrowserArguments` 策略（workflow 已设） |
+| `node test/parity/update-feed-e2e.mjs` | 本地 feed：404 / 签名错误 / 版本变化 / 下载 + dummy 安装器 + 应用退出 | 测试签名密钥（脚本临时生成）、`src-tauri/tauri.test.conf.json`；CI 是提权会话，WebView2 150+ 忽略 `WEBVIEW2_*` 环境变量，脚本用 `--features update-e2e-cdp` 构建、经 WebView2 API 传 CDP 端口 |
 | `node test/parity/fake-pty-e2e.mjs` | 渲染进程 → bridge → Rust TspSession → PTY → 假 omp：prompt 以 `send` 事件到达假 omp，回放 fixture 文档回到渲染进程；默认 `composer-modes` | debug bundle（`npm run tauri:build -- --debug --no-bundle`）；release 不认 `STUDIO_TEST_OMP` |
 | `node test/parity/real-omp-smoke.mjs` | 真实 omp：建任务、模型选择器、发 prompt、lastTurn 完成、会话文件、删除任务。模型后端是本进程内的 OpenAI 兼容假服务（模型 id 仍是 `local/deepseek-v4.1-flash`），不花钱 | release 构建 |
 

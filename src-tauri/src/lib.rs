@@ -326,6 +326,15 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         Some(_) => builder.data_directory(app.state::<AppState>().paths.user_data.join("webview2")),
         None => builder,
     };
+    // 测试构建专用（feature 只在 test/parity/update-feed-e2e.mjs 的构建里打开）：
+    // 提权进程忽略 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS，CDP 参数必须经 WebView2 API 传进去。
+    #[cfg(feature = "update-e2e-cdp")]
+    let builder = match std::env::var("STUDIO_E2E_WEBVIEW_CDP_PORT") {
+        Ok(port) if !port.is_empty() => builder.additional_browser_args(&format!(
+            "--remote-debugging-port={port} --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+        )),
+        _ => builder,
+    };
     let builder = if e2e_background() {
         builder.skip_taskbar(true)
     } else {

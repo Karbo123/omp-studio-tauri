@@ -88,3 +88,6 @@ libc = "0.2"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+# 只给自动更新 e2e 的测试构建用：把 CDP 参数经 WebView2 API 传进去。
+# WebView2 150 起，提权进程忽略 WEBVIEW2_* 环境变量，只有代码参数 / HKLM 策略生效。
+update-e2e-cdp = []
