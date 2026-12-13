@@ -1030,13 +1030,19 @@ fn serve_websocket(stream: TcpStream, server: Arc<CdpServer>) -> Result<(), Stri
         json!(server.bridge.task_id),
     );
     let mut writer = stream.try_clone().map_err(|error| error.to_string())?;
-    std::thread::spawn(move || {
-        while let Ok(text) = rx.recv() {
-            if write_ws_text(&mut writer, &text).is_err() {
-                break;
+    // 写线程和 Ping 应答共用一把锁：两处同时写会把 WebSocket 帧交错。
+    let write_lock = Arc::new(parking_lot::Mutex::new(()));
+    {
+        let write_lock = Arc::clone(&write_lock);
+        std::thread::spawn(move || {
+            while let Ok(text) = rx.recv() {
+                let _guard = write_lock.lock();
+                if write_ws_text(&mut writer, &text).is_err() {
+                    break;
+                }
             }
-        }
-    });
+        });
+    }
     let mut reader = stream;
     let mut fragment: Vec<u8> = Vec::new();
     loop {
@@ -1058,6 +1064,7 @@ fn serve_websocket(stream: TcpStream, server: Arc<CdpServer>) -> Result<(), Stri
             }
             WsFrame::Ping(payload) => {
                 let mut stream = reader.try_clone().map_err(|error| error.to_string())?;
+                let _guard = write_lock.lock();
                 write_ws_frame(&mut stream, 0x0A, &payload).ok();
             }
             WsFrame::Continuation(bytes, fin) => {
