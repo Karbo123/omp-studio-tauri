@@ -21,6 +21,11 @@ import { formatCount } from "./usage-format.ts";
 
 type Tab = "groups" | "order";
 
+/** 子类在比例条 / 图例里的深浅：同一类色，越靠后越浅，5 项也还看得清。 */
+function subtypeOpacity(index: number): number {
+  return Math.max(0.4, 1 - index * 0.12);
+}
+
 function CopyEntryButton({
   copied,
   label,
@@ -183,6 +188,8 @@ export function ContextDetails({
             const entries = entriesByKey.get(row.key) ?? [];
             const raws = rawByGroup.get(row.key) ?? [];
             const showSubtypes = raws.length > 1 || (raws.length === 1 && raws[0]?.key !== row.key);
+            // 0 token 的子类只是噪音（例如没启用的自定义工具），不占位置。
+            const subtypes = raws.filter((raw) => raw.tokens > 0);
             return (
               <div key={row.key} className="ctx-detail-cat" data-group={row.key}>
                 <button
@@ -199,14 +206,36 @@ export function ContextDetails({
                   <span className="ctx-detail-tokens">{formatCount(row.tokens)}</span>
                   {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
                 </button>
-                {showSubtypes && (
+                {showSubtypes && subtypes.length > 0 && (
                   <div className="ctx-detail-sub" data-testid="context-detail-subtypes">
-                    {raws.map((raw) => (
-                      <span key={raw.key} className="ctx-detail-subitem">
-                        {contextPartLabel(t, raw)}
-                        <span className="ctx-detail-subtokens">{formatCount(raw.tokens)}</span>
-                      </span>
-                    ))}
+                    {subtypes.length > 1 && (
+                      <div className="ctx-sub-bar" aria-hidden="true">
+                        {subtypes.map((raw, index) => (
+                          <span
+                            key={raw.key}
+                            className="ctx-sub-seg"
+                            style={{ flexGrow: raw.tokens, opacity: subtypeOpacity(index) }}
+                          />
+                        ))}
+                      </div>
+                    )}
+                    <div className="ctx-sub-legend">
+                      {subtypes.map((raw, index) => (
+                        <span
+                          key={raw.key}
+                          className="ctx-sub-item"
+                          title={`${contextPartLabel(t, raw)} ${formatCount(raw.tokens)}`}
+                        >
+                          <span
+                            className="ctx-sub-dot"
+                            style={{ opacity: subtypeOpacity(index) }}
+                            aria-hidden="true"
+                          />
+                          <span className="ctx-sub-name">{contextPartLabel(t, raw)}</span>
+                          <span className="ctx-sub-tokens">{formatCount(raw.tokens)}</span>
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 )}
                 {open && (

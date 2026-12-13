@@ -438,9 +438,19 @@ button.usage-context:hover,
   min-height: 0;
   max-height: calc(min(92vh, var(--fit-room, 92vh)) - 2 * var(--space-1-5));
 }
-/* 详情打开后高度固定：左边分类再多也只在自己的列表里滚，不再把右侧撑出大片空白。 */
+/* 详情打开后高度仍由右侧构成决定：左侧详情绝对定位、只在自己内部滚动，不参与撑高。
+   展开分类 / 条目时浮层高度不变，右侧下方不会多出一片空白。 */
 .ctx-pop[data-detail] {
-  height: min(640px, calc(min(92vh, var(--fit-room, 92vh)) - 2 * var(--space-1-5)));
+  position: relative;
+}
+.ctx-pop[data-detail] .ctx-detail {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 380px;
+  height: 100%;
+}
+.ctx-pop[data-detail] .ctx-pop-main {
+  margin-left: 380px;
 }
 .ctx-pop-main {
   display: flex;
@@ -548,22 +558,59 @@ button.usage-context:hover,
   gap: 1px;
   padding: var(--space-1) var(--space-1) var(--space-2) calc(var(--space-2) + 18px);
 }
-/* 六类组头下的原始类型：omp 把消息 / 工具拆成的 userMessages、toolOutput 等都在这里列全。 */
+/* 六类组头下的原始类型：omp 把消息 / 工具拆成的 userMessages、toolOutput 等都在这里列全。
+   比例条给整体感觉，下面的网格把文字和 token 对齐；0 token 的子类不显示（否则只是噪音）。 */
 .ctx-detail-sub {
   display: flex;
-  flex-wrap: wrap;
-  gap: 2px var(--space-2);
-  padding: 0 var(--space-2) var(--space-1) calc(var(--space-2) + 18px);
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 var(--space-2) var(--space-1-5) calc(var(--space-2) + 18px);
+}
+.ctx-sub-bar {
+  display: flex;
+  gap: 1px;
+  height: 4px;
+  overflow: hidden;
+  background: var(--border-subtle);
+  border-radius: 999px;
+}
+.ctx-sub-seg {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-width: 2px;
+  background: var(--ctx-color);
+}
+.ctx-sub-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 2px var(--space-3);
+}
+.ctx-sub-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   font-size: var(--fs-xs);
   color: var(--text-3);
 }
-.ctx-detail-subitem {
+.ctx-sub-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  background: var(--ctx-color);
+  border-radius: 50%;
+}
+.ctx-sub-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ctx-detail-subtokens {
-  margin-left: var(--space-1);
+.ctx-sub-tokens {
+  margin-left: auto;
   font-variant-numeric: tabular-nums;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 /* 分类 / 顺序共用的单行条目：标签和内容都只占一行，换行在数据侧已换成 ↵。 */
 .ctx-entry-row {
