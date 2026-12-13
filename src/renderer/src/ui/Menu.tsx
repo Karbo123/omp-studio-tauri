@@ -1,11 +1,13 @@
 // 菜单（spec §4.23 Menu）：一种样式、一种键盘行为。项高 32，第一列 16px：动作菜单放图标，选择菜单放 ✓（当前项只靠 ✓，
 // 灰底只表示悬停 / 键盘焦点）；破坏性项红字、放最后、前面一条分隔线；不可用项灰字、原因写在第二行小字。
-// Menu：按锚点 fixed 弹出（右键菜单、⋯ 菜单），贴边时翻到锚点另一侧；Esc / 点外面关闭，焦点回到打开它的元素。
+// Menu：按锚点 fixed 弹出（右键菜单、⋯ 菜单）。右键菜单以鼠标为准：左上角贴鼠标，下方放不下就限高自己滚，
+// 只有鼠标贴近窗口底部才翻到鼠标上方（menu-place.ts）。Esc / 点外面关闭，焦点回到打开它的元素。
 // MenuList：嵌在 Popover 里的同一种菜单（审批模式等），外框由浮层给。
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check } from "../icons.tsx";
 import { floatingChanged } from "./floating.ts";
+import { menuGap, placeMenu } from "./menu-place.ts";
 import { usePresence } from "./presence.ts";
 
 export interface MenuAction {
@@ -54,42 +56,16 @@ export interface MenuAnchor {
   flipY?: number;
 }
 
-const edge = 8;
-const gap = 4;
-
 /** 在按钮下沿左对齐弹出（⋯ 按钮、胶囊）；下方放不下翻到按钮上方。 */
 export function anchorBelow(button: HTMLElement): MenuAnchor {
   const rect = button.getBoundingClientRect();
-  return { x: rect.left, y: rect.bottom + gap, flipY: rect.top - gap, returnFocus: button };
+  return { x: rect.left, y: rect.bottom + menuGap, flipY: rect.top - menuGap, returnFocus: button };
 }
 
 /** 在按钮下沿右对齐弹出：给窗口右侧的触发器（工具栏右端、卡片右上角的 ⋯）。 */
 export function anchorBelowEnd(button: HTMLElement): MenuAnchor {
   const rect = button.getBoundingClientRect();
-  return { x: rect.right, y: rect.bottom + gap, flipY: rect.top - gap, align: "end", returnFocus: button };
-}
-
-/**
- * 菜单盒子在窗口里的位置：四周至少留 edge；下方放不下翻到锚点上方。按钮弹出的菜单（有 flipY）上下都放不下时
- * 放在剩得多的那一侧、限高自己滚，不夹回窗口里盖住按钮（盖住了就点不到按钮关它）。
- */
-function place(
-  anchor: MenuAnchor,
-  width: number,
-  height: number,
-): { left: number; top: number; maxHeight: number | undefined } {
-  const left = Math.max(
-    edge,
-    Math.min(anchor.align === "end" ? anchor.x - width : anchor.x, window.innerWidth - width - edge),
-  );
-  const below = window.innerHeight - edge - anchor.y;
-  if (height <= below || anchor.flipY === undefined) {
-    const top = height <= below ? anchor.y : (anchor.flipY ?? anchor.y) - height;
-    return { left, top: Math.max(edge, Math.min(top, window.innerHeight - height - edge)), maxHeight: undefined };
-  }
-  const above = anchor.flipY - edge;
-  if (height <= above) return { left, top: anchor.flipY - height, maxHeight: undefined };
-  return above > below ? { left, top: edge, maxHeight: above } : { left, top: anchor.y, maxHeight: below };
+  return { x: rect.right, y: rect.bottom + menuGap, flipY: rect.top - menuGap, align: "end", returnFocus: button };
 }
 
 function isAction(entry: MenuEntry): entry is MenuAction {
@@ -230,13 +206,16 @@ export function Menu({
     setOpen(true);
   }
 
-  // 贴边时翻到锚点另一侧，四周至少留 edge；内容或窗口尺寸变了（字体、异步项）重新夹紧。
+  // 位置按 menu-place.ts：右键菜单贴鼠标、放不下自己滚；按钮菜单贴按钮、翻到另一侧；内容或窗口尺寸变了重新夹紧。
   // 量的是内容的整高（scrollHeight 加边框），不是限高后的盒子，限过一次高下次还能放回不限高。
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
     const update = () => {
-      const next = place(anchor, node.offsetWidth, node.scrollHeight + node.offsetHeight - node.clientHeight);
+      const next = placeMenu(anchor, node.offsetWidth, node.scrollHeight + node.offsetHeight - node.clientHeight, {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      });
       setPosition((prev) =>
         prev.left === next.left && prev.top === next.top && prev.maxHeight === next.maxHeight ? prev : next,
       );

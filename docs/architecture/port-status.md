@@ -199,3 +199,9 @@
 - 现象：历史会话行的 cwd 已删（如 `PAGE: Open example.com page title`，目录在 Temp 下）时，点 ⋯ / 右键先经 `resumeSession` 恢复任务，主进程按参考版语义报「会话的项目目录已不存在」；界面只弹一个错误 toast，看起来像"点了没反应"。
 - 修复：`useSidebarMenus` 在恢复失败时回退为会话自己的菜单（重开会话灰显并写明原因、归档、复制会话 ID、删除会话）；⋯ 与右键走同一条路径，正常会话行仍是完整任务菜单。
 - 验证（0.13.12 隔离 release + 真实 userData 副本，CDP 真实输入事件）：目录已删的会话行 ⋯ 与右键都弹回退菜单；点"归档"后 `listSessions` 返回 `archived: true`；正常会话行 ⋯ 仍弹完整任务菜单；任务行右键仍弹完整菜单。
+
+## 2026-12-14 第十四轮（右键菜单贴鼠标）
+
+- 右键菜单（任务 / 会话行、项目头、输入框编辑菜单等）改为左上角贴鼠标：下方放得下就原地展开；放不下就按剩余高度限高、菜单内部滚动；只有鼠标贴近窗口底部（下方不足 120px）才像 Windows 一样翻到鼠标上方、底边贴鼠标。按钮菜单（⋯、胶囊）保持贴按钮的行为不变。
+- 实现：位置计算从 `Menu.tsx` 抽到纯函数 `ui/menu-place.ts`（新增单测 `test/menu-place.test.ts`）；`Menu.tsx`、`menu-place.ts` 和上一轮的 `use-sidebar-menus.tsx` 与参考版的差异登记进 `test/parity/allowlist.json`。
+- 验证：`npm run typecheck`、`npm test`（10 文件 136 用例）、`node test/parity/audit.mjs`（42 批准 / 0 未批准）；隔离 release + CDP 实测：窗口中部右键 top=鼠标 y（507px 菜单限高到 447 滚动）、贴底右键底边=鼠标 y、⋯ 按钮菜单仍贴按钮下方（top=按钮底 +4）。

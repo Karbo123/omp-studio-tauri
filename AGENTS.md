@@ -26,8 +26,9 @@ Electron 版在 `C:\Users\Karbo\dev-omp-studio-dynamic-workflows\omp-studio-refe
 - 开发界面（Vite，端口 1420）：`npm run dev`
 - 开发整个应用：`npm run tauri:dev`（等价 `cargo tauri dev`）
 - 前端构建：`npm run build`（输出 `dist/`）
-- 类型检查：`npm run typecheck`（`tsc --noEmit`）
+- 类型检查：`npm run typecheck`（`tsc -b tsconfig.json`）
 - 前端单测：`npm test`（Vitest）
+- 对照审计：`node test/parity/audit.mjs`（渲染 / shared / design / fixtures 与参考的差异 + IPC 命令 / 事件差集；所有者批准的运行环境差异记在 `test/parity/allowlist.json`，其余视为回归，退出码非 0）
 - Rust 检查：`cd src-tauri && cargo check`
 - Rust 单测：`cd src-tauri && cargo test`
 - Rust 格式 / lint：`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`
@@ -39,7 +40,7 @@ Electron 版在 `C:\Users\Karbo\dev-omp-studio-dynamic-workflows\omp-studio-refe
 
 1. **契约不动**：`src/shared/ipc.ts` 的函数名、事件名、参数顺序、返回类型、错误文案是 Electron 版和 Rust 版的共同契约。Rust 命令按 `studio_invoke` 的名字分发，事件名是 `studio:event:<name>`。
 2. **行为对齐**：状态机、持久化文件格式（`settings.json`、`tasks.json`、`window-state.json`、`drafts.json`、`input-history.json`）和 `~/.omp` 的读写边界与 Electron 版一致；同一份 userData 两边可接续使用。
-3. **界面不改**：渲染进程从 `../omp-studio` 移植，除 Tauri 运行环境差异（拖放、窗口三键、文件协议）外不重排、不改文案。视觉以 `docs/design/spec.md` 为准。
+3. **界面不改**：渲染进程从 `../omp-studio` 移植，除 Tauri 运行环境差异（拖放、窗口三键、文件协议）外不重排、不改文案。视觉以 `docs/design/spec.md` 为准。所有者明确要求的界面差异可以改，但必须登记到 `test/parity/allowlist.json` 并写明原因，保证 `node test/parity/audit.mjs` 退出码为 0。
 4. **不留桩**：没有实现的命令返回明确的 `unknown command` / 错误，不返回假数据让界面看起来正常。每接入一个功能，同时接上它的测试。
 5. **一个功能一条路径**：渲染进程 → bridge → `studio_invoke` → Rust 模块；不要为单个功能另开一套 IPC 或事件。
 6. **删旧留新**：替换 Electron 实现时整段删除，不留兼容 shim；同一逻辑只有一份。
@@ -52,6 +53,12 @@ Electron 版在 `C:\Users\Karbo\dev-omp-studio-dynamic-workflows\omp-studio-refe
 - 不留孤儿进程：所有退出路径关掉 omp、终端、git 子进程；Windows 上任务进程进 Job Object。
 - 仓库公开：被跟踪的文件和提交信息里没有私人信息、密钥。
 - 多代理共用工作区时谁都不跑 `git checkout` / `restore` / `stash` / `reset` / `clean`；提交用 `commit` 工具，只提交自己改的行。
+
+## 发布（只有所有者明确要求才做）
+
+- 修完 bug 不等于要发版：不升版本号、不改 CHANGELOG 的版本段、不打 tag、不 push、不跑 GitHub Release。本地验证构建可以照常做（`npm run tauri:build -- --no-bundle`），但版本号不动。
+- 只有所有者明确说"push / 发版 / 编译一个新版本"时，才按顺序执行：升 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 的版本 → 写 CHANGELOG → 提交 → 打 tag → push → 等 CI 产物。
+- 没被要求发布时，改动提交到本地即可；交付说明里写清"未 push、未发版"。
 
 ## 怎么干活
 
