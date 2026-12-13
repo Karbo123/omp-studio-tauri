@@ -79,6 +79,8 @@ try {
       PI_CODING_AGENT_DIR: AGENT_DIR,
       STUDIO_E2E_NO_PET: "1",
       STUDIO_TEST_OMP: JSON.stringify(fakeOmp),
+      // 提权 runner 上 WebView2 会丢环境变量；测试构建经 WebView2 API 拿端口。
+      STUDIO_E2E_WEBVIEW_CDP_PORT: String(PORT),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
     },
     detached: process.platform !== "win32",

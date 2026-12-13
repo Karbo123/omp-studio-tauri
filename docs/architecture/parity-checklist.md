@@ -203,4 +203,4 @@
 - orphan guard：未打包 + `STUDIO_USER_DATA` 时 2s 轮询父 PID，`run_shutdown` 后 15s 强退。`test/parity/orphan-guard-smoke.mjs`：关掉 guard 时「应用自己退出 / 日志文案」两项失败；打开后应用与 omp 子进程都退出。
 - 自动更新：`STUDIO_UPDATE_URL` 支持本机目录（回环静态服务）和 http(s)（endpoint 就是 manifest 地址）；显式 feed 的 404 报错；macOS `manual-only`。`test/parity/update-feed-e2e.mjs`（CI `update-e2e.yml`）：404 / 签名错误 / 版本变化 / 正确下载 + dummy 安装器 + 应用退出全部通过。
 - 平台：Unix 登录 PATH、orphan guard 的 `getppid`/`kill`、POSIX 看门狗（`start_watchdog` + spawn 点 `process_group(0)`）已写，Windows 分支不变；`.github/workflows/check.yml` 在 ubuntu / macos 上 `cargo check --workspace --all-targets`。本机只验证 Windows 编译。
-- 六切片 Astra 审计：计划模型 `local/gpt-6.3-astra` 提供商 404、`agent://` 不接受模型 selector、无 dynamic workflow 路由；按计划停止并记录在 `parity-audit-d985.md`，未替换模型。
+- 六切片 Astra 审计：计划模型 404；第二轮用同一模型的 `yushi/gpt-6.3-astra:max` 回退重跑并完成，记录在 `parity-audit-d985.md`。

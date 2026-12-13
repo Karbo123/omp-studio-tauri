@@ -67,12 +67,18 @@
 
 | 行 | 状态 | 说明 |
 |---|---|---|
-| 六切片 A–F 审计 | 未完成 | 计划模型不可用（见上）；未用其它模型替代 |
+| 六切片 A–F 审计 | 已完成（同模型回退） | 计划模型 404；用同一模型的 `yushi/gpt-6.3-astra:max` 回退重跑，结果见下节 |
 | macOS / Linux 运行时 | platform-limited | 只做 `cargo check`；登录 PATH、Unix 看门狗、通知、窗口位置未真机跑 |
 | 真实第三方 OAuth | platform-limited | 只用已有的本地 fake / 失败路径 |
 | 生产 NSIS 安装 | platform-limited | E2E 验证到下载 + 签名 + 安装交接；真实安装只在独立 VM / 测试实例 |
-| 参考的 `STUDIO_TEST_COMMIT_OMP` / `STUDIO_TEST_LOGIN_OMP` | verification | 未实现；Rust 侧还没有需要它们的 e2e，新增时按 `STUDIO_TEST_OMP` 的 JSON 形状接 |
+| 测试 omp 钩子 | 已实现 | `STUDIO_TEST_OMP` / `STUDIO_TEST_COMMIT_OMP` / `STUDIO_TEST_LOGIN_OMP` / `STUDIO_TEST_ENHANCE_OMP` / `STUDIO_TEST_PET_OMP` 共用 `{command,args}`，仅未打包生效 |
 | 真实 DeepSeek prompt | 未跑 | 隔离 agent 目录没有 provider；冒烟改用本地假 OpenAI 后端（同一模型 id），因此没有产生真实模型请求 |
+| macOS Dock reopen / 宠物 Space panel | 未实现（仅编译） | 未接 `RunEvent::Reopen`；宠物窗仍是普通置顶窗，不是全屏 Space 面板 |
+| Linux `Ctrl+Q` | 未实现（仅编译） | 关闭提示文案承诺该快捷键；窗口没有应用级退出键处理 |
+| Unix 实例锁 key | mismatch（仅编译） | Linux/macOS 仍用插件的 bundle id，不使用 userData；隔离 profile 会互相转发 |
+| Linux userData 路径 | mismatch（仅编译） | 用 `$XDG_DATA_HOME`，Electron 用 `$XDG_CONFIG_HOME`；换装后设置看起来像被清空 |
+| 非 Windows `editField` | platform-limited | 直接插剪贴板文本，没有 composer 原生图片 / 文件粘贴 |
+| 宠物关闭 | mismatch（P2） | 关闭事件隐藏宠物窗，参考版销毁窗口 |
 
 ## 六切片审计结果（Astra max，2026-12-12 第二轮）
 
@@ -207,9 +213,9 @@ Vitest 文件:参考 244,Tauri 8(7 个同路径)。数字不是“237 项功能�
 | 优先级 | 主题 | 结论 | 需要收敛的点 |
 |---|---|---|---|
 | P0 | orphan guard 顺序 | **已修** | 父进程消失先起独立 15s 强退期限,再 `begin_shutdown`;正常收尾立即退出。`orphan_guard` 测试通过。 |
-| P0 | `STUDIO_TEST_COMMIT/LOGIN/ENHANCE/PET_OMP` | missing | 四个专用假 omp 钩子缺失;自动化可能走真实模型/OAuth。参数化现有 `{command,args}` 解析器,仅未打包启用,坏值报错。 |
+| P0 | `STUDIO_TEST_COMMIT/LOGIN/ENHANCE/PET_OMP` | **已修** | 四个专用钩子已接 `test_command_override`,仅未打包生效;坏形状直接报错。 |
 | P0 | 更新安装交接失败恢复 | **已修** | 换版拒绝后保留已验签包，恢复 feed 直接再安装；关机时 `wait_omp_ready` 无条件等待会占住服务连接锁，现已随 `shutting_down` 退出。CI `Update e2e` 覆盖拒绝、恢复、dummy 安装器启动与应用退出。 |
-| P0 | fake PTY 全链路回放 | partial | `STUDIO_TEST_OMP` 已接线,但没有从 Tauri renderer 经 PTY 发 `send` 的自动化;`real-omp-smoke.mjs` 不是无账号回放。 |
+| P0 | fake PTY 全链路回放 | **已修** | `test/fake-omp/` 假 omp + `test/parity/fake-pty-e2e.mjs`;debug 构建下 renderer → PTY 的 `send` 到达假 omp,fixture 文档回渲染;已接入 CI Windows job。 |
 | P1 | `prompt_enhance.rs::run_streaming` | mismatch | stderr 无界、drain 不查取消、最后无界 `join`;取消后仍可能推最后一帧。复用有界执行路径 + 1 MiB 上限。 |
 | P1 | `pet.rs::voice_runner` | mismatch | generation 在异步准备后才取,旧话音可按新一代启动。排队前捕获代次。 |
 | P1 | `usage.rs/stats.rs` 冷启动 | mismatch | quota/热力图冷启动可能直接报 `omp is not ready`;改用 `wait_omp_ready`。 |
@@ -220,7 +226,7 @@ Vitest 文件:参考 244,Tauri 8(7 个同路径)。数字不是“237 项功能�
 | P1 | Unix watchdog reap | partial | `start_watchdog` 丢弃 `Child`,不 `wait`;长期反复启动会留下已退出的 watchdog。 |
 | P1 | `login_path` 上限 | partial | 3s 只约束 shell;stdout reader `join` 无界,无 1 MiB 上限,启动门可能一直挡住。 |
 | P1 | Linux updater `Ok` | mismatch | AppImage 安装成功返回 `Ok`,当前只处理 `Err`,可能留下收尾后仍开着的应用。 |
-| P1 | `check.yml` 门禁 | partial | 有 Unix 编译矩阵;缺 Windows 类型检查 + Rust/Vitest + PTY 回放 + `audit.mjs`。 |
+| P1 | `check.yml` 门禁 | **已修** | Windows:typecheck、Vitest、cargo test、fake-PTY 回放、`audit.mjs`;Unix:编译矩阵。 |
 | P2 | 宠物关闭生命周期 | mismatch | 通用 CloseRequested 会隐藏宠物窗;参考原生关闭销毁窗口。 |
 | P2 | 非 Windows `editField` | mismatch | 直接插剪贴板文字,不走 composer 原生粘贴(图片/文件)。 |
 | P2 | stats / whats-new / tavily / diagnostics / export / share / plugins | verification | 已有实现,补临时 DB、跨启动 marker、CLI 失败传播、硬上限、绝对路径与 60s、本地假 CLI、真实样本动作等断言。 |

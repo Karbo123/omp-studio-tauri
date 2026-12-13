@@ -181,4 +181,4 @@
 - 验证：`cargo test --lib` **509 passed, 1 ignored**；`npm run typecheck`、`npm test`（8 文件 128 用例）、`npm run build` 通过；`node test/parity/audit.mjs` 退出码 0（39 个批准差异，参考侧缺失命令/事件为 0）。
 - 产物：`src-tauri/target/release/omp-studio.exe` 41,640,448 B；NSIS `omp-studio_0.13.8_x64-setup.exe` 16,751,499 B。本机没有签名私钥，0.13.8 未生成 `.sig`（由 CI 生成）。
 - 真实 omp 冒烟：隔离 `STUDIO_USER_DATA` + 临时 agent 目录，模型后端为本进程内的 OpenAI 兼容 SSE 假服务（模型 id 仍是 `local/deepseek-v4.1-flash`，无真实模型请求、无费用）；createTask → listTaskModels → sendPrompt → `lastTurn=completed` → 会话文件写入 → deleteTask 全过。
-- 六切片 Astra 审计未完成：计划模型 `local/gpt-6.3-astra` 提供商 404，`agent://` 不接受模型 selector，无 dynamic workflow 路由；按计划停止，证据在 `parity-audit-d985.md`。
+- 六切片 Astra 审计：计划模型 404；第二轮用同一模型的 `yushi/gpt-6.3-astra:max` 回退重跑并完成，证据在 `parity-audit-d985.md`。
