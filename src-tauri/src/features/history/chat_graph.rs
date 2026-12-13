@@ -772,6 +772,74 @@ mod tests {
     }
 
     #[test]
+    fn approved_plan_links_the_build_session_to_its_plan_session() {
+        let (dir, bucket) = temp_sessions();
+        let parent = bucket.join("2026-12-12T15-50-52-147Z_plan.jsonl");
+        std::fs::write(
+            &parent,
+            format!(
+                "{}{}{}",
+                session_line("plan", None, "2026-12-12T15:50:52.147Z"),
+                message(
+                    "p1",
+                    None,
+                    "user",
+                    "Write the plan",
+                    "2026-12-12T15:51:00.000Z"
+                ),
+                message(
+                    "p2",
+                    Some("p1"),
+                    "assistant",
+                    "plan ready",
+                    "2026-12-12T15:52:00.000Z"
+                ),
+            ),
+        )
+        .unwrap();
+        let child = bucket.join("2026-12-12T18-55-48-606Z_build.jsonl");
+        std::fs::write(
+            &child,
+            format!(
+                "{}{}{}{}",
+                session_line("build", None, "2026-12-12T18:55:48.606Z"),
+                "{\"type\":\"mode_change\",\"id\":\"m1\",\"parentId\":null,\"timestamp\":\"2026-12-12T18:55:49.000Z\",\"data\":{\"approvedPlanFilePath\":\"local://plan.md\"}}\n",
+                message("b1", None, "user", "Build it", "2026-12-12T18:56:00.000Z"),
+                message("b2", Some("b1"), "assistant", "done", "2026-12-12T18:57:00.000Z"),
+            ),
+        )
+        .unwrap();
+        let parent_dir = parent.with_extension("");
+        std::fs::create_dir_all(parent_dir.join("local")).unwrap();
+        std::fs::write(parent_dir.join("local").join("plan.md"), "the plan").unwrap();
+        let child_dir = child.with_extension("");
+        std::fs::create_dir_all(child_dir.join("local")).unwrap();
+        std::fs::write(child_dir.join("local").join("plan.md"), "the plan").unwrap();
+
+        let scan = scan_sessions(&dir.join("sessions"));
+        let graph =
+            build_project_chat_graph("C:/work/project", &scan.sessions, &[], &HashMap::new());
+        let sessions = graph["sessions"].as_array().unwrap();
+        let plan = sessions.iter().find(|row| row["id"] == "plan").unwrap();
+        let build = sessions.iter().find(|row| row["id"] == "build").unwrap();
+        assert_eq!(build["parentId"], plan["id"]);
+        let edges = graph["edges"].as_array().unwrap();
+        assert!(
+            edges.iter().any(|edge| {
+                edge["crossSession"] == true
+                    && edge["source"]
+                        .as_str()
+                        .is_some_and(|source| source.starts_with("plan:"))
+                    && edge["target"]
+                        .as_str()
+                        .is_some_and(|target| target.starts_with("build:"))
+            }),
+            "the build session should branch from the plan session: {edges:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn graph_links_messages_and_cross_session_forks() {
         let dir = std::env::temp_dir().join(format!("omp-studio-graph-{}", uuid::Uuid::new_v4()));
         let bucket = dir.join("sessions").join("bucket");
