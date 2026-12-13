@@ -387,9 +387,27 @@ try {
     // 已验签的包还在 pending 里。参考版手动检查在有 pending 包时直接跳过（保留“立即安装”），
     // 所以恢复 feed 后直接再安装；install 自己会重新核对 feed 版本。
     writeManifest(currentFeedPort, updateVersion, signature);
+    // 先从应用自己的更新服务读一次：确认磁盘上的恢复真的可见，再触发安装。
+    const served = await (async () => {
+      const deadline = Date.now() + 10_000;
+      let manifest = null;
+      while (Date.now() < deadline) {
+        try {
+          manifest = await (await fetch(`http://127.0.0.1:${currentFeedPort}/latest.json?t=${Date.now()}`)).json();
+        } catch {
+          manifest = null;
+        }
+        if (manifest?.version === updateVersion) return manifest;
+        writeManifest(currentFeedPort, updateVersion, signature);
+        await sleep(250);
+      }
+      return manifest;
+    })();
+    console.error(`[update-e2e] feed after restore serves ${served?.version}`);
     // CI 上 feed 的落盘 / 读取有细微时序；安装按用户的方式重试几次，每次都重新核对 feed。
     for (let attempt = 0; attempt < 3 && !fs.existsSync(marker) && alive(app.child.pid); attempt += 1) {
-      await app.page.evaluate("window.studio.installUpdate().catch(() => null)");
+      const retryError = await app.page.evaluate("window.studio.installUpdate().then(() => null, (error) => String(error))");
+      console.error(`[update-e2e] install attempt ${attempt + 1}: ${retryError ?? "ok"}`);
       const retryDeadline = Date.now() + 5_000;
       while (Date.now() < retryDeadline && !fs.existsSync(marker) && alive(app.child.pid)) await sleep(200);
     }
