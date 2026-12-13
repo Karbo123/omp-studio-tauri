@@ -140,7 +140,27 @@ try {
   while (Date.now() < helloDeadline && !logHas((record) => record?.kind === "tsp" && record?.verb === "r")) {
     await sleep(300);
   }
-  check(Boolean(logHas((record) => record?.kind === "tsp" && record?.verb === "r")), "假 omp 在 debug 构建里启动并回复 hello");
+  const helloSeen = Boolean(logHas((record) => record?.kind === "tsp" && record?.verb === "r"));
+  check(helloSeen, "假 omp 在 debug 构建里启动并回复 hello");
+  if (!helloSeen) {
+    console.error(`[fake-pty] fake log exists=${fs.existsSync(LOG_FILE)} path=${LOG_FILE}`);
+    try {
+      const logDir = path.join(USER_DATA, "logs");
+      for (const name of fs.readdirSync(logDir).slice(-2)) {
+        console.error(`[fake-pty] own ${name}:\n${fs.readFileSync(path.join(logDir, name), "utf8").slice(-6000)}`);
+      }
+    } catch (logError) {
+      console.error(`[fake-pty] no own logs: ${logError.message}`);
+    }
+    try {
+      const tasks = await evaluate("window.studio.listTasks()");
+      console.error(`[fake-pty] tasks: ${JSON.stringify(tasks)}`);
+    } catch (taskError) {
+      console.error(`[fake-pty] tasks unavailable: ${taskError.message}`);
+    }
+    const nodes = spawnSync("tasklist", ["/FI", "IMAGENAME eq node.exe", "/FO", "CSV"], { encoding: "utf8" });
+    console.error(`[fake-pty] node processes:\n${(nodes.stdout || "").trim()}`);
+  }
 
   // 等回放的 fixture 文档到达渲染进程（不要求具体节点，只证明 PTY 出站方向有内容）。
   const snapshotDeadline = Date.now() + 60_000;
