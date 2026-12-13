@@ -4,7 +4,7 @@ omp-studio-tauri：oh-my-pi（omp）桌面端 omp-studio 的 **Rust + Tauri 2** 
 
 ## 参考仓库（只读，固定 commit）
 
-Electron 版在 `C:\Users\Karbo\dev-omp-studio-dynamic-workflows\omp-studio-reference`，是一个 detach 的 git worktree，固定在 commit `fb33fdc047ab2e138c9e7a9e59fe563cd354bfb0`（2026-12-11）。所有者可能同时在 `omp-studio` 主工作区开发，那里的文件会变；**读参考代码、对照行为一律从这个 worktree 读**，不要读 `omp-studio`。worktree 里的文件只读，不改、不提交。
+Electron 版在 `C:\Users\Karbo\dev-omp-studio-dynamic-workflows\omp-studio-reference`，是一个 detach 的 git worktree，固定在 commit `d735985ffc89525e828022989fa4089783ecf785`（2026-12-12）。所有者可能同时在 `omp-studio` 主工作区开发，那里的文件会变；**读参考代码、对照行为一律从这个 worktree 读**，不要读 `omp-studio`。worktree 里的文件只读，不改、不提交。
 
 ## 仓库结构
 
