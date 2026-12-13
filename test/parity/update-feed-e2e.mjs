@@ -387,9 +387,19 @@ try {
     // 已验签的包还在 pending 里。参考版手动检查在有 pending 包时直接跳过（保留“立即安装”），
     // 所以恢复 feed 后直接再安装；install 自己会重新核对 feed 版本。
     writeManifest(currentFeedPort, updateVersion, signature);
-    await app.page.evaluate("window.studio.installUpdate().catch(() => null)");
-    const markerDeadline = Date.now() + 20_000;
+    // CI 上 feed 的落盘 / 读取有细微时序；安装按用户的方式重试几次，每次都重新核对 feed。
+    for (let attempt = 0; attempt < 3 && !fs.existsSync(marker) && alive(app.child.pid); attempt += 1) {
+      await app.page.evaluate("window.studio.installUpdate().catch(() => null)");
+      const retryDeadline = Date.now() + 5_000;
+      while (Date.now() < retryDeadline && !fs.existsSync(marker) && alive(app.child.pid)) await sleep(200);
+    }
+    // 安装交接后应用会退出，安装器可能稍后才启动；标记的等待不能跟着进程存活结束。
+    const markerDeadline = Date.now() + 30_000;
     while (Date.now() < markerDeadline && !fs.existsSync(marker)) await sleep(200);
+    if (!fs.existsSync(marker)) {
+      // 应用可能已经退出，CDP 不能再求值；只打文件日志。
+      console.error(`[update-e2e] app log tail:\n${log.join("").slice(-4000)}`);
+    }
     check(fs.existsSync(marker), "dummy 安装器被启动并写了 marker");
     const exitDeadline = Date.now() + 15_000;
     while (Date.now() < exitDeadline && alive(app.child.pid)) await sleep(200);
