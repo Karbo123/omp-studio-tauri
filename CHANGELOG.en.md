@@ -8,6 +8,24 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.13] - 2026-12-14
+
+### Added
+
+- Side questions (/btw) can pick the model and thinking level for that question: the session switches to it while answering and switches back when the answer finishes or is cancelled; without a choice it follows the session model.
+- The AI can now close pages it opened itself in the browser panel; pages you opened yourself are left alone.
+
+### Fixed
+
+- Right-click menus open from the cursor (bottom-right first, then top-right, bottom-left, top-left, scrolling when none fits); the web page context menu that could still appear right after an embedded browser page was created is now blocked from the moment it is created.
+- After an embedded browser page had been opened, the conversation view could stop updating and the file context menu could stop opening; fixed.
+- The conversation view could get stuck on old content under heavy output or long gaps (spinners stuck, new messages missing); it now retries and resyncs.
+- A second side question (especially the same question again) could fail to open the panel or show the previous answer; fixed.
+
+### Changed
+
+- In the Chat Graph and the session tree, rewind (changes the current conversation) and "View in conversation" (read-only) no longer share the word "jump"; the fork button got an icon so it reads differently from rewind.
+
 ## [0.13.12] - 2026-12-13
 
 ### Fixed
