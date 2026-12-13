@@ -1,7 +1,9 @@
 // 项目级 Chat Graph：把一个文件夹下所有未归档会话拼成一张跨会话的分叉图
 // （对应 Electron 版 src/main/history/project-chat-graph.ts）。
 // 每个节点是一条用户消息轮次（用户提问 + 它后面的工具调用和 AI 回答，直到下一条用户消息之前）；压缩点 / 分支摘要是树里的
-// 分隔节点，不单独画，它们所属的轮次仍然是最靠近的那条用户消息。跨会话连边只读会话头的 `parentSession`。
+// 分隔节点，不单独画，它们所属的轮次仍然是最靠近的那条用户消息。跨会话连边优先读会话头的 `parentSession`；
+// 计划审核的 “Approve and execute” 会开一个没有 `parentSession` 的新会话，此时按新会话里的 `approvedPlanFilePath`
+// 找到同项目里仍保存着这份 plan 文件的会话（plan 源会话）并把新会话画成它的分支。
 // `omp --fork` 会整份复制父会话文件：子会话里和父会话重名的条目是复制来的共享前缀，不画，只画子会话自己新产生的
 // 消息并挂到父会话真实的分叉点上；父会话自己把锚点当共享前缀去掉了就到更上面的祖先会话里找宿主（三级及以上分叉）。
 // 单个会话文件坏掉时跳过（计入 skippedSessions），其余会话照常返回。
@@ -94,6 +96,8 @@ struct BuiltSession {
     displayed: Vec<usize>,
     /// 树里的用户节点下标，先序；按时间找锚点时用。
     users: Vec<usize>,
+    /// 这个会话是从哪份 plan 文件 “Approve and execute” 开的（`local://` 路径，去掉前缀）；不是这种会话为 None。
+    approved_plan: Option<String>,
     raw_by_id: HashMap<String, serde_json::Map<String, Value>>,
     children_by_parent: HashMap<String, Vec<String>>,
     /// 条目 id → 树节点下标；合并 AI 节点的每个 entryIds 都指向同一个节点。
@@ -102,12 +106,60 @@ struct BuiltSession {
     parent_by_id: HashMap<String, Option<String>>,
 }
 
+/// “Approve and execute” 开的新会话在第一条 mode_change 里记 `data.approvedPlanFilePath = local://<plan>`。
+/// 会话条目累加器只保留消息 / 压缩点等节点，mode_change 不进去，所以在文件开头单独扫一遍（64 KiB 足够）。
+fn approved_plan(file: &str) -> Option<String> {
+    use std::io::Read;
+    let mut handle = std::fs::File::open(file).ok()?;
+    let mut bytes = vec![0u8; 64 * 1024];
+    let read = handle.read(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes[..read]);
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("mode_change") {
+            continue;
+        }
+        let Some(uri) = value
+            .get("data")
+            .and_then(|data| data.get("approvedPlanFilePath"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(path) = uri.strip_prefix("local://") else {
+            continue;
+        };
+        let path = Path::new(path);
+        if path.as_os_str().is_empty()
+            || path.is_absolute()
+            || path
+                .components()
+                .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            continue;
+        }
+        return Some(path.to_string_lossy().into_owned());
+    }
+    None
+}
+
+/// 这个会话目录里有没有同一份 plan 文件（`<会话文件去掉 .jsonl>/local/<plan>`）。
+fn session_has_plan(file: &str, plan: &str) -> bool {
+    let Some(dir) = file.strip_suffix(".jsonl") else {
+        return false;
+    };
+    Path::new(dir).join("local").join(plan).is_file()
+}
+
 fn built_session(
     session: &IndexedSession,
     task_id: Option<String>,
     override_value: Option<&LeafOverride>,
 ) -> Result<Option<BuiltSession>, String> {
     let entries: Vec<SessionEntry> = read_session_entries(Path::new(&session.file))?;
+    let approved_plan = approved_plan(&session.file);
     let tree = build_tree_from_entries(&entries, override_value);
     let users: Vec<usize> = tree
         .iter()
@@ -162,6 +214,7 @@ fn built_session(
         tree,
         displayed,
         users,
+        approved_plan,
         raw_by_id,
         children_by_parent,
         displayed_by_id,
@@ -509,6 +562,66 @@ pub fn build_project_chat_graph(
             .copied()
             .or_else(|| by_file.get(&path_key(&parent)).copied());
         built[index].parent = found.filter(|found| *found != index);
+    }
+    // 计划审核 “Approve and execute” 新开的会话头里没有 parentSession；同一份 plan 文件还留在源会话目录里，
+    // 用它在项目内按时间找最近的源会话，把 build 会话画成 plan 会话的分支（跨任务也成立）。
+    let approved: Vec<Option<String>> = built
+        .iter()
+        .map(|session| session.approved_plan.clone())
+        .collect();
+    for index in 0..built.len() {
+        if built[index].parent.is_some() {
+            continue;
+        }
+        let Some(plan) = approved[index].clone() else {
+            continue;
+        };
+        let started = built[index].started_at;
+        let mut best: Option<usize> = None;
+        for candidate in 0..built.len() {
+            if candidate == index
+                // 从同一份 plan 再次 build 出来的会话也带着这个路径，它不是源会话。
+                || approved[candidate].as_deref() == Some(plan.as_str())
+                || !session_has_plan(&built[candidate].session.file, &plan)
+            {
+                continue;
+            }
+            let candidate_started = built[candidate].started_at;
+            if let (Some(child_started), Some(candidate_started)) = (started, candidate_started) {
+                if candidate_started >= child_started {
+                    continue;
+                }
+            }
+            // 候选会话的祖先链里不能有这个会话（坏数据兜底，避免画成环）。
+            let mut cursor = built[candidate].parent;
+            let mut seen: HashSet<usize> = HashSet::new();
+            let mut cycles = false;
+            while let Some(parent) = cursor {
+                if parent == index {
+                    cycles = true;
+                    break;
+                }
+                if !seen.insert(parent) {
+                    break;
+                }
+                cursor = built[parent].parent;
+            }
+            if cycles {
+                continue;
+            }
+            let replace = match best {
+                None => true,
+                Some(current) => {
+                    candidate_started.unwrap_or(0) > built[current].started_at.unwrap_or(0)
+                }
+            };
+            if replace {
+                best = Some(candidate);
+            }
+        }
+        if let Some(candidate) = best {
+            built[index].parent = Some(candidate);
+        }
     }
 
     let mut plans: Vec<Option<Rc<SessionPlan>>> = vec![None; built.len()];

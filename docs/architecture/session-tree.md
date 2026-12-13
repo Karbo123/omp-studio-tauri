@@ -91,7 +91,8 @@
 
 侧栏会话 ⋯ 菜单的「会话图」把同一项目（会话头 `cwd` 相同）里未归档的会话拼成一张图（IPC `getProjectChatGraph`，`src-tauri/src/features/history/chat_graph.rs`；布局在 `src/shared/project-chat-graph-layout.ts`，界面在 `src/renderer/src/features/chat-graph/`）。
 
-- **节点**：用户消息和合并后的 AI Output（同会话树的 `entryIds` 口径），压缩点 / 分支摘要不单独画，父子链跳过它们；跨会话连边只读会话头的 `parentSession`（路径形态直接读文件，id 形态经会话索引换成文件）。
+- **节点**：用户消息和合并后的 AI Output（同会话树的 `entryIds` 口径），压缩点 / 分支摘要不单独画，父子链跳过它们；跨会话连边优先读会话头的 `parentSession`（路径形态直接读文件，id 形态经会话索引换成文件）。
+- **计划 → 构建**：omp 的 “Approve and execute” 会开一个**没有 `parentSession`** 的新会话（`/new` 也不写）。新会话开头的 `mode_change.data.approvedPlanFilePath` 指向它执行的 plan；图里在同一个项目内找启动更早、且 `<会话文件去掉 .jsonl>/local/<plan>` 仍存在这份文件的会话，把新会话画成它的分支（跨任务也成立）。同一份 plan 再次构建出来的会话带着同样的路径，不作为候选。
 - **fork 的共享前缀**：`omp --fork` 会整份复制父会话文件，子会话里和父会话同名的条目是复制来的共享前缀，不画；只画子会话自己新产生的消息，挂到父会话真实的分叉点上。父会话自己把锚点当共享前缀去掉了就到更上面的祖先会话里找宿主（三级及以上分叉），找不到时按时间取父会话里分叉前最后一条用户消息。
 - **回溯到第一条消息之前**：leaf override 的 `leafId` 为 null 时整条会话都不在当前分支上，会话行带 `ProjectChatGraphSession.rewoundToRoot: true`，布局不要把末尾节点兜底点亮。
 - **当前分支**：`SessionTreeNode.entryIds` 里任意一条在叶子上就算这个 AI Output 在当前分支；图里的 `onCurrentBranch` / `current` 因此能看见停在工具调用 / 工具结果上的叶子。
@@ -99,6 +100,7 @@
 
 ## 已知限制和没测的
 
+- **计划分支靠文件**：`approvedPlanFilePath` 的源会话目录里没有那份 plan 文件（被删 / 移走）时无法自动连线，新会话按根节点画；同一份 plan 的多个源会话取启动时间最晚的那个。
 - **回溯不持久**：叶子移动只在 omp 进程内存里。回溯后不发消息就关掉任务/退出应用，下次 `--resume` 回到文件最后一个条目，回溯丢了；在分叉出的新任务里回溯也一样。omp 终端版也是这样。studio 不该写文件让它持久。
 - **分叉文件是裁剪过的**：新任务的会话文件只保留 `root → 分叉点` 的父链（加上落在保留历史上的 `label`），父会话在分叉点之后的废弃分支不在里面；旧版本留下的整份复制 fork 文件在会话图里仍按共享前缀去重。
 - 运行中（或有未答对话框、在跑的工具/子代理）的任务不能回溯和分叉；分叉按钮置灰，回溯由主进程拒绝。
