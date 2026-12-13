@@ -1281,10 +1281,12 @@ pub(crate) fn run_shutdown(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
+    log::info!("shutdown: start");
     state.shutting_down.store(true, Ordering::SeqCst);
     if let Some(pool) = state.pool.get() {
         pool.shutdown();
     }
+    log::info!("shutdown: task pool closed");
     crate::features::browser::close_all();
     crate::features::omp_manager::cancel(&state);
     crate::mcp_reauth::cancel(&state);
@@ -1292,13 +1294,17 @@ pub(crate) fn run_shutdown(app: &AppHandle) {
     crate::features::prompt_enhance::cancel_all(&state);
     pet::shutdown(app);
     crate::terminal_login::cancel_terminal_login(&state);
+    log::info!("shutdown: background features cancelled");
     state.service.close();
+    log::info!("shutdown: service closed");
     if let Some(window) = app.get_webview_window("main") {
         // 没有单独的 flush：强制写一次窗口状态就是退出前的落盘。
         window_state::track(&window, true);
     }
+    log::info!("shutdown: window state saved");
     state.previews.release_all();
     state.settings.flush(Duration::from_secs(2));
+    log::info!("shutdown: done");
 }
 
 #[cfg(test)]
