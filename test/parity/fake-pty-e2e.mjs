@@ -21,6 +21,7 @@ const fixture = value("--fixture") ?? "composer-modes";
 const USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "omp-studio-fake-pty-user-"));
 const AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "omp-studio-fake-pty-agent-"));
 const LOG_FILE = path.join(USER_DATA, "fake-omp.log");
+const START_FILE = path.join(USER_DATA, "fake-omp-start.log");
 const PORT = 9980 + Math.floor(Math.random() * 9);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const failures = [];
@@ -65,7 +66,7 @@ try {
   const fakeOmp = {
     command: process.execPath,
     args: [
-      path.join(repoRoot, "test/fake-omp/fake-tsp-omp.ts"),
+      path.join(repoRoot, "test/fake-omp/fake-entry.ts"),
       fixture,
       "--speed=1000",
       `--log=${LOG_FILE}`,
@@ -79,6 +80,7 @@ try {
       PI_CODING_AGENT_DIR: AGENT_DIR,
       STUDIO_E2E_NO_PET: "1",
       STUDIO_TEST_OMP: JSON.stringify(fakeOmp),
+      FAKE_TSP_START_FILE: START_FILE,
       // 提权 runner 上 WebView2 会丢环境变量；测试构建经 WebView2 API 拿端口。
       STUDIO_E2E_WEBVIEW_CDP_PORT: String(PORT),
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
@@ -144,6 +146,7 @@ try {
   check(helloSeen, "假 omp 在 debug 构建里启动并回复 hello");
   if (!helloSeen) {
     console.error(`[fake-pty] fake log exists=${fs.existsSync(LOG_FILE)} path=${LOG_FILE}`);
+    console.error(`[fake-pty] start marker exists=${fs.existsSync(START_FILE)}: ${fs.existsSync(START_FILE) ? fs.readFileSync(START_FILE, "utf8").slice(-2000) : ""}`);
     try {
       const logDir = path.join(USER_DATA, "logs");
       for (const name of fs.readdirSync(logDir).slice(-2)) {
