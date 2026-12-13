@@ -466,6 +466,11 @@ impl ExitDrain {
     }
 }
 
+#[cfg(windows)]
+type JobGuard = JobHandle;
+#[cfg(not(windows))]
+type JobGuard = ();
+
 struct SessionInner {
     options: TspSessionOptions,
     rx: Receiver<Command>,
@@ -491,7 +496,7 @@ struct SessionInner {
     /// 退出收尾：进程退出后等读线程 EOF（有上限）再交付最后一帧。
     exitDrain: ExitDrain,
     events: std::sync::Arc<std::sync::Mutex<Vec<TspStreamEvent>>>,
-    _job: Option<JobHandle>,
+    _job: Option<JobGuard>,
 }
 
 impl SessionInner {
@@ -503,7 +508,7 @@ impl SessionInner {
         master: Box<dyn MasterPty + Send>,
         child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
         session: Arc<TspSession>,
-        job: Option<JobHandle>,
+        job: Option<JobGuard>,
     ) -> Self {
         let cols = options.cols;
         let appearance = options.appearance.clone();
