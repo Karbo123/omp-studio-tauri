@@ -24,6 +24,11 @@
 | 无边框窗口、三键、拖拽区、窗口位置记忆、托盘、任务栏进度 | `src-tauri/src/window_state.rs`、`src-tauri/src/lib.rs`、`src/renderer/src/app/WindowControls.tsx` | 界面里最大化和还原过；关闭隐藏到托盘；退出链统一；更新安装前同组清理登录类进程；git / 一次性命令进 Job；托盘左键只开窗且用 64px `tray.png`；通知点击聚焦并 `focusTask`；`WM_ENDSESSION` 注销钩子；默认 1200×800 / 最小 800×560 |
 | 主窗口导航 / 新窗拦截、Acrylic、具名主题同步到任务 | `src-tauri/src/lib.rs`、`commands/app.rs`、`settings.rs` | 代码路径 + 开发窗口检查；`glassSupported` 为真 |
 | 模型目录和默认模型 | `src-tauri/src/features/omp_config/fetch_models.rs`、`commands/app.rs` | `omp models --json` 36 个模型；默认模型来自服务进程 `get_state`（DeepSeek V4.1 Flash，thinking max） |
+| 模型选择器实时刷新 | `src-tauri/src/tasks/runner.rs`、`tasks/pool.rs`、`features/omp_config.rs` | 单测 `task_picker_refreshes_the_catalog_on_every_list`；隔离 release + CDP 冒烟（修复前 4 项断言失败，修复后新增 provider 立刻可见、现读失败保留旧列表） |
+| 启动门 + 登录 shell PATH | `src-tauri/src/startup_gate.rs`、`login_path.rs` | 部署 / 登录 PATH 完成前拦住 15 处 spawn；`parse_login_path` / `merge_paths` 单测；Unix 分支只编译 |
+| 测试隔离：orphan guard / `STUDIO_TEST_OMP` / `STUDIO_E2E_BACKGROUND` | `src-tauri/src/lib.rs`、`process.rs`、`omp.rs` | 单测 + 父进程被杀冒烟（应用与 omp 子进程都退出；关掉 guard 时断言失败） |
+| 自动更新本地 feed 与测试构建 | `src-tauri/src/features/update.rs`、`src-tauri/tauri.test.conf.json`、`test/parity/update-feed-e2e.mjs` | 5 个单测；update e2e：404 / 签名错误 / 版本变化 / 下载 + dummy 安装器 + 应用退出；macOS manual-only 单测 |
+| POSIX 进程组看门狗 | `src-tauri/src/process.rs`、`tsp/session.rs` | `start_watchdog` + spawn 点 `process_group(0)`；本机只编译，macOS/Linux CI |
 | omp 服务进程：protocol v2、rpc_chunk、连接池、扩展 UI、斜杠命令缓存 | `src-tauri/src/service.rs` | 真实 `omp --mode rpc-ui` 握手、`get_login_providers`、无效 provider 的登录失败路径验证过；斜杠命令写入启动缓存，重启后先查磁盘；服务连接持 `KILL_ON_JOB_CLOSE` Job（强杀 studio 时回收，单测 `closing_the_job_kills_the_child`） |
 | 登录 / 终端登录 | `src-tauri/src/login.rs`、`terminal_login.rs`、`tsp/login_flow.rs` | 2 个流程夹具单测；真实 omp 登录窗出现、取消返回 cancelled |
 | 任务级命令（切模型、思考强度、快慢模式、压缩、排队、斜杠命令、/context） | `src-tauri/src/tsp/commands.rs`、`src-tauri/src/tasks/runner.rs` | 33 个新单测；真实 omp 命令路径已接 |
@@ -127,9 +132,9 @@
 
 ## 仍未接 / 未验证
 
-- **macOS / Linux**：Windows 上编译、真实 omp 和界面冒烟通过；macOS / Linux 的 cfg 分支已保留，但没有真机验证。原生 CDP 目前只有 Windows WebView2 实现。
+- **macOS / Linux**：Windows 上编译、真实 omp 和界面冒烟通过；macOS / Linux 的 cfg 分支已保留，登录 PATH、orphan guard、POSIX 看门狗已写，`.github/workflows/check.yml` 只做编译检查，没有真机验证。原生 CDP 目前只有 Windows WebView2 实现。
 - **第三方 provider 的真实 OAuth 登录流程**：provider、账号、退出、斜杠命令、API key、OAuth、默认模型、命令列表推送已接；扩展的 notify / setStatus / setWidget 只写日志，select / confirm / input 这类后台 UI 请求没有界面可答。
-- **自动更新安装**：v0.13.4 检查并下载过 v0.13.5 签名包；没有在本机点安装（会替换当前应用）。
+- **自动更新安装**：本地 feed e2e 覆盖 404、签名错误、版本变化、下载、dummy 安装器启动和应用退出；真实 NSIS 安装仍未在本机点过（会替换当前应用），只在独立 VM / 测试实例验收。
 - **`saveApiKey` 的畸形 `.env` 行**：按计划回退 `omp auth import`；pinned Electron 在“这一行不能安全重写”时直接报错，这是有意保留的计划差异。
 - **宠物语音 / 目标完成通知 / 门通知**：代码路径和单测齐全；没有为每个弹窗做真机截图。
 - **子代理面板 / revival / workflow watch 的新行为**：单测覆盖候选会话文件回退、idle 5s 退避、id 形态 `parentSession`、终态 5 分钟跳过；没有在真实 omp 里制造后台子代理和 workflow run 做端到端回放。
@@ -166,3 +171,14 @@
 - 2026-12-13 PNG/SVG 预览（真实 WebView2，隔离实例，无任务）：`readPreviewFile` 返回 PNG `kind=image`，`studio-preview.localhost` 位图在页面里 `naturalWidth×Height = 1×1` 解码成功；SVG 以 `data:image/svg+xml` 解码为 40×20。
 - 2026-12-12 行级 git（真实 WebView2，临时仓库）：`Ctrl+Shift+D` 打开评审，`lines.txt` 的 `-two/+AAA` 两行点选后 `lines-stage`，`git diff --cached` 只有 `-two/+AAA`，未暂存只剩 `-three/+BBB`；评审分组同步变成 staged 1 / unstaged 1。
 - 2026-12-12 隐藏重开末帧（真实 Tauri release）：发送 1–50 + DONE 的流式提示后立即点关闭隐藏窗口；任务在后台完成，隐藏期间正文未渲染；用第二实例触发 `show_main` 恢复后，完整答案（含 DONE）出现，`lastTurn.status=completed`。任务/临时会话已删，应用已关。登录终端取图仍未验。
+
+## 2026-12-12 第十轮（模型刷新、启动门、自动更新、平台分支）
+
+- 模型选择器：`listTaskModels` 每次都经 `RunnerHost::model_catalog(true)` 现读；空结果回退上次目录。新增单测（撤掉修复会失败）与隔离 release CDP 冒烟（修复前 4 项失败）。
+- 启动门 / orphan guard / 测试钩子：新增 `startup_gate.rs`、`login_path.rs`，共享 `process_alive` / `parent_process_id`；`STUDIO_TEST_OMP`、`STUDIO_E2E_BACKGROUND` 只在未打包构建生效。父进程被杀冒烟通过（关掉 guard 时断言失败）。
+- 自动更新：`STUDIO_UPDATE_URL` 支持本机目录与 http(s)；显式 feed 404 报错；macOS manual-only；`tauri.test.conf.json` + `test/parity/update-feed-e2e.mjs` + CI `update-e2e.yml`。
+- 平台：Unix 登录 PATH、orphan guard 分支、POSIX 看门狗与 spawn 点进程组；`.github/workflows/check.yml` 在 ubuntu / macos 上只编译。
+- 验证：`cargo test --lib` **509 passed, 1 ignored**；`npm run typecheck`、`npm test`（8 文件 128 用例）、`npm run build` 通过；`node test/parity/audit.mjs` 退出码 0（39 个批准差异，参考侧缺失命令/事件为 0）。
+- 产物：`src-tauri/target/release/omp-studio.exe` 41,640,448 B；NSIS `omp-studio_0.13.8_x64-setup.exe` 16,751,499 B。本机没有签名私钥，0.13.8 未生成 `.sig`（由 CI 生成）。
+- 真实 omp 冒烟：隔离 `STUDIO_USER_DATA` + 临时 agent 目录，模型后端为本进程内的 OpenAI 兼容 SSE 假服务（模型 id 仍是 `local/deepseek-v4.1-flash`，无真实模型请求、无费用）；createTask → listTaskModels → sendPrompt → `lastTurn=completed` → 会话文件写入 → deleteTask 全过。
+- 六切片 Astra 审计未完成：计划模型 `local/gpt-6.3-astra` 提供商 404，`agent://` 不接受模型 selector，无 dynamic workflow 路由；按计划停止，证据在 `parity-audit-d985.md`。

@@ -102,3 +102,25 @@
 - 假 omp 的 e2e 测了 CDP / 协议转接之后，再用真实 omp 跑一次"刚建好、什么都没做"的状态：测试自己扮演的客户端只按我们以为的协议走，真实客户端（puppeteer）还有它自己的前提（[browser.md](browser.md)「CDP 转接」）。
 - 用 Electron 把静态 HTML（设计样张）渲染成 PNG：`webPreferences: { offscreen: true }` + `capturePage()`，一个进程只渲染一个文件，脚本里设硬超时。隐藏窗口（`show: false`）里页面不超过视口时不出新帧，`Page.captureScreenshot` 和 rAF 都一直不返回；同一进程第二次 `loadFile` 同一个文件报 `ERR_FAILED (-2)`。
 - 真实 omp 的盲区实测和方法：[tsp-real-omp-probes.md](tsp-real-omp-probes.md)。查卡顿和 CPU 的方法：[performance.md](performance.md)。
+
+## Tauri 版的测试脚本和钩子
+
+Rust 侧没有 Playwright / Electron 的 `test/fake-omp`，可重复验收放在 `test/parity/`（Node 24，无新依赖）：
+
+| 脚本 | 验什么 | 需要 |
+|---|---|---|
+| `node test/parity/audit.mjs --write` | 参考 vs Tauri 的 renderer/shared/design/fixtures 路径与哈希、IPC 命令/事件集合、Rust 分发与 emit 字面量 | 参考 worktree；批准差异在 `test/parity/allowlist.json` |
+| `node test/parity/model-refresh-smoke.mjs` | 已打开任务的模型选择器每次打开都现读；新增 provider 立刻可见；现读失败保留旧列表 | release 构建（`npm run tauri:build -- --no-bundle`） |
+| `node test/parity/orphan-guard-smoke.mjs` | 启动者退出后测试隔离实例自己退出，带走 omp 子进程，日志含固定文案 | debug 构建（`cargo build --features custom-protocol`） |
+| `node test/parity/update-feed-e2e.mjs` | 本地 feed：404 / 签名错误 / 版本变化 / 下载 + dummy 安装器 + 应用退出 | 测试签名密钥（脚本临时生成）、`src-tauri/tauri.test.conf.json` |
+| `node test/parity/real-omp-smoke.mjs` | 真实 omp：建任务、模型选择器、发 prompt、lastTurn 完成、会话文件、删除任务。模型后端是本进程内的 OpenAI 兼容假服务（模型 id 仍是 `local/deepseek-v4.1-flash`），不花钱 | release 构建 |
+
+测试专用环境变量（生产不依赖）：
+
+- `STUDIO_USER_DATA`：隔离 userData；未打包时同时启用 orphan guard、chats 目录放进 userData、WebView2 profile 跟着走。
+- `STUDIO_TEST_OMP`（仅未打包，JSON `{command,args}`）：发现流程把它当“别人管理的 omp”，TSP 启动时把参数前置。
+- `STUDIO_E2E_BACKGROUND=1`（仅未打包）：主窗口不进任务栏、显示不抢焦点、Windows 上 DWM cloak。
+- `STUDIO_UPDATE_URL`：本机目录（回环静态服务）或 http(s) manifest 地址，覆盖编译期 endpoint。
+- `STUDIO_UPDATE_FEED_PORT`：固定本地 feed 端口（让 `latest.json` 的绝对下载地址指回来）。
+- `STUDIO_E2E_NO_AUTO_UPDATE=1`：跳过启动 8 秒后的自动更新检查，让用例自己控制状态机。
+- `STUDIO_E2E_NO_PET=1`：不建宠物窗口（多一个窗口会干扰按“第一个窗口”取的用例）。

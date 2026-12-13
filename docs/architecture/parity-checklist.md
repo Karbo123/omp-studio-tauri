@@ -7,15 +7,15 @@
 | 项 | 值 |
 |---|---|
 | Electron 参考 | `../omp-studio-reference`，detached 在 `d735985ffc89525e828022989fa4089783ecf785`（工作区干净） |
-| Tauri 基线 | `e9723ff51e6958e4d1cfedb3f7bc587ae1e1bce1`（工作区干净） |
+| Tauri 基线 | `5e06dbe5636a93d6c4fd1a7b7bef677319946aaf` + 2026-12-12 本轮改动（工作树） |
 | 对照方法 | 逐路径 `diff -rq --strip-trailing-cr`（两边行尾不同，比较前统一）；IPC 名字用 `invokeNames` / `eventNames` 集合对 Rust 的 `match` 臂和 `events::emit` 字面量；渲染进程使用点用 `.name(` 反查 |
 
 ## 前端与共享代码
 
 | 范围 | Electron 路径数 | Tauri | 结论 |
 |---|---|---|---|
-| `src/renderer/` | 884 | 884 + `app/WindowControls.tsx` | 871 个文件逐字节相同；13 个不同（见下） |
-| `src/shared/` | 230 | 230 | 225 个相同；5 个不同（见下） |
+| `src/renderer/` | 884 | 886 | 861 个文件逐字节相同；21 个不同 + 2 个仅 Tauri（见下） |
+| `src/shared/` | 230 | 230 | 218 个相同；12 个不同（见下） |
 | `docs/design/` | 48 | 48 | 全部相同 |
 | `fixtures/` | 105 | 105 | 全部相同 |
 
@@ -30,7 +30,9 @@
 | `features/tabs/tabs-store.tsx` | `isBusy` 把在跑的 workflow 计入 | 保留（所有者要求的后台运行状态） |
 | `features/browser/browser-store.ts` | 打开浏览器面板时关掉 Workflow 面板 | 保留；并排/切换按 `docs/design/spec.md` 验收 |
 
-共享层 5 个差异：`ipc.ts`（`runtime` 字段、`OmpStatus.ask_takeover` 注释、分叉说明、`previewUrl`/`backdropUrl` 的 Tauri 地址）、两份 `i18n/*/omp.ts`（自装 omp 文案）、`ui/sidebar-model.ts`、`workflows.ts`（后台运行判断）。命令名与事件名两边完全一致（231 / 24）。
+共享层 12 个差异：`ipc.ts`（`runtime` 字段、`setDynamicWorkflowEnabled`、Tauri 地址）、4 组 `i18n/*`（Dynamic Workflow、上下文页签、mcp read-failed、自装文案）、`ui/sidebar-model.ts` 与 `workflows.ts`（后台运行判断）、`mcp-edit.ts`（read-failed）。逐条理由在 `test/parity/allowlist.json`。
+
+命令 / 事件：`invokeNames` 232（参考 231 + `setDynamicWorkflowEnabled`）、`eventNames` 24；Rust 分发 234 个名字（另有 bridge 专用的 `adoptClipboardFiles` / `readDroppedImages`）、emit 25 个（另有窗口三键的 `titleBarDimmed`）。参考有而 Tauri 没有的命令 / 事件为 0；多出的 4 个都写进 allowlist。`node test/parity/audit.mjs` 退出码 0。
 
 侧栏三文件（`Sidebar.tsx`、`TaskRow.tsx`、`use-sidebar-menus.tsx`）逐字节一致（比较时统一行尾）；历史会话行的完整菜单就是参考版实现。`test/sidebar-model.test.ts` 已恢复参考仓库的完整 559 行用例（项目标签、等待队列、文件夹/对话分组、归档、分叉收起、显示更多），并保留 Tauri 版"在跑的 workflow 打运行点"的 3 个扩展用例；`npm test` 121 个用例通过。
 
@@ -193,3 +195,12 @@
 - 真实 WebView2：PNG/SVG 预览**已验收**（2026-12-12，隔离 release：PNG 经 `studio-preview.localhost` 解码 1×1、SVG data URL 解码 40×20）；按行 git UI **已验收**（真实临时仓库，选中 `-two/+AAA` 后 `git diff --cached` 只有这两行）；隐藏后重开末帧**已验收**（流式答案在隐藏期间不渲染，第二实例 `show_main` 后完整出现）。登录终端取图仍未验。
 - 真实 omp：隔离 `STUDIO_USER_DATA` 发一条 `local/deepseek-v4.1-flash` 短 prompt，看到事件流完成（`/btw` 单独报告）。—— 已完成一轮（见 `port-status.md`「本轮实测」）。
 - IPC 校验首轮对表已完成（见上）；剩余：UTF-16 / bytes 边界与未逐一列出的命令。按行 git 已由真实临时仓库测试覆盖；OAuth / 自动更新安装 / macOS / Linux / 通知激活按实测条件记录。
+
+### 2026-12-12 第十轮（模型刷新、启动门、自动更新本地 feed）
+
+- 模型选择器：每次打开都经 `RunnerHost::model_catalog(true)` 现读目录，失败（空）回退上次目录；`refreshModels` 成功后清 startup / `fetch_models` 缓存并防抖推默认模型。单测 `task_picker_refreshes_the_catalog_on_every_list`（撤掉修复会失败）；`test/parity/model-refresh-smoke.mjs` 用隔离 release + CDP：已缓存 provider A 的任务里加 provider B，修复前 `listTaskModels` 只有 1 个模型（4 项断言失败），修复后 2 个，broken models.yml 时保留旧列表。
+- 启动门：`startup_gate.rs` 在账号扩展部署 + 登录 PATH 完成前拦住 omp / git / 终端 / TSP / 服务等 spawn；`login_path.rs` 用 `-ilc` + 标记取登录 shell PATH（3s 超时）；`process.rs` 共享 `process_alive` / `parent_process_id`。
+- orphan guard：未打包 + `STUDIO_USER_DATA` 时 2s 轮询父 PID，`run_shutdown` 后 15s 强退。`test/parity/orphan-guard-smoke.mjs`：关掉 guard 时「应用自己退出 / 日志文案」两项失败；打开后应用与 omp 子进程都退出。
+- 自动更新：`STUDIO_UPDATE_URL` 支持本机目录（回环静态服务）和 http(s)（endpoint 就是 manifest 地址）；显式 feed 的 404 报错；macOS `manual-only`。`test/parity/update-feed-e2e.mjs`（CI `update-e2e.yml`）：404 / 签名错误 / 版本变化 / 正确下载 + dummy 安装器 + 应用退出全部通过。
+- 平台：Unix 登录 PATH、orphan guard 的 `getppid`/`kill`、POSIX 看门狗（`start_watchdog` + spawn 点 `process_group(0)`）已写，Windows 分支不变；`.github/workflows/check.yml` 在 ubuntu / macos 上 `cargo check --workspace --all-targets`。本机只验证 Windows 编译。
+- 六切片 Astra 审计：计划模型 `local/gpt-6.3-astra` 提供商 404、`agent://` 不接受模型 selector、无 dynamic workflow 路由；按计划停止并记录在 `parity-audit-d985.md`，未替换模型。

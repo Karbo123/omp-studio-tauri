@@ -31,6 +31,18 @@ GitHub Releases 可以同时充当 1 和 3，但 `latest.json` 和签名不会�
 
 没有 Release 时 `check()` 返回 `ReleaseNotFound`，实现把它当成 `up-to-date`，不会让界面停在 `checking`。网络错误、签名错误显示 `error`，可以再点检查重试。
 
+## 更新源覆盖（本地测试 / 临时切换）
+
+`STUDIO_UPDATE_URL` 优先于编译进 `tauri.conf.json` 的 endpoints：
+
+- 本机目录（绝对路径或 `file://`）：应用在 127.0.0.1 随机端口起只读静态服务，只提供目录第一层普通文件（GET/HEAD，无 Range，子目录 / `..` / 盘符 404），endpoint 是 `http://127.0.0.1:<port>/latest.json`。
+- `http(s)` 地址：直接当 manifest 地址用；不是 `.json` 结尾时按 feed 目录处理，补 `/latest.json`。
+- 目录不存在、URL 非法：`check` 进 `error`，不悄悄退回正式源。
+- **显式指定了更新源时，404 就是配置错误**（`error`）；没有覆盖时 `ReleaseNotFound` 仍是 `up-to-date`（GitHub 还没有 Release 的正常状态）。
+- Tauri 的 updater 没有差分下载，本地目录也不需要额外关闭。
+
+测试钩子（只影响测试）：`STUDIO_UPDATE_FEED_PORT` 固定本地 feed 端口，让 `latest.json` 里的绝对下载地址能指回来；`STUDIO_E2E_NO_AUTO_UPDATE=1` 跳过启动 8 秒后的自动检查，让用例自己控制状态机。
+
 ## 发版顺序
 
 1. 改版本号：`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`（`Cargo.lock` 跟着 `cargo check` 更新）。
@@ -38,8 +50,14 @@ GitHub Releases 可以同时充当 1 和 3，但 `latest.json` 和签名不会�
 3. GitHub Actions 的 `Release` 工作流构建 NSIS、签名、生成 `latest.json`，创建/更新 Release；最后上传 feed。
 4. 已装旧版本的应用启动 8 秒后检查，之后手动检查也可以；下载完成显示“重启并安装”。
 
-## 本地验证
+## 自动化验收
 
-不要覆盖本机装着的正式版。用单独的 `productName` / 输出目录打两个测试版本，启动一个本地 HTTP 服务放 `latest.json` 和安装包，把测试版的 updater endpoint 指向它，走一遍检查 → 下载 → 安装。测完卸载测试版本、删掉测试目录和缓存。
+`test/parity/update-feed-e2e.mjs`（CI：`.github/workflows/update-e2e.yml`）：
+
+1. 临时目录生成 minisign 测试密钥，编译一个写 marker 的 dummy 安装器并签名。
+2. 用 `src-tauri/tauri.test.conf.json` + 临时公钥覆盖构建测试版（`identifier=dev.omp-studio.update-e2e`、`dangerousInsecureTransportProtocol=true`、私有 `CARGO_TARGET_DIR`），不覆盖用户安装。
+3. 隔离 userData / agent 目录启动，经 CDP 调 `checkForUpdate` / `installUpdate`，断言：404 → `error`；签名错误 → 下载被拒；正确签名 → `downloaded`；feed 版本变化 → 拒绝安装且应用 / 任务池可用；再次下载 → dummy 安装器写 marker → 应用按 updater 的 Windows 语义退出。
+
+测试私钥只在临时目录 / CI 生成，不进仓库；`tauri.test.conf.json` 里的 pubkey 是占位值，由测试脚本用 `--config` 覆盖。生产 NSIS 安装仍在独立 VM / 测试实例验收；本机不运行安装器。
 
 macOS / Linux 的签名和更新源不同，等对应平台开始发版再补；当前只保证 Windows。
