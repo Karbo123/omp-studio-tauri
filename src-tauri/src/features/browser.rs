@@ -25,6 +25,9 @@ struct BrowserEntry {
     visible: bool,
     /// 任务的 omp 进程在不在。
     omp_running: bool,
+    /// omp 用 `Target.createTarget` 打开过这个页面：之后它的 `Target.closeTarget` 才能真的关
+    /// （所有者要求的行为，偏离参考版；参考版一律拒绝）。随条目生灭，不会留给下一个页面。
+    omp_opened: bool,
     /// 页面因为没人用被关掉时的地址：下次建页面、about:blank 载完时载入，用过（或被别的跳转打断）就清掉。
     restore_url: Option<String>,
 }
@@ -325,6 +328,7 @@ pub fn ensure_child(app: &AppHandle, task_id: &str) -> Result<(tauri::Webview, V
             panel_open: false,
             visible: false,
             omp_running: omp,
+            omp_opened: false,
             restore_url,
         },
     );
@@ -465,6 +469,36 @@ pub fn place(
     Ok(state_of_task(task_id)
         .map(|state| ui_state(&state))
         .unwrap_or_else(|| empty_state(task_id)))
+}
+
+/// omp 打开页面（`Target.createTarget`）：记下"这一页是它开的"，之后它才能关。
+pub fn mark_omp_opened(task_id: &str) {
+    if let Some(entry) = browsers().lock().get_mut(task_id) {
+        entry.omp_opened = true;
+    }
+}
+
+/// 这一页是不是 omp 自己打开的（见 `BrowserEntry::omp_opened`）。
+pub fn omp_opened(task_id: &str) -> bool {
+    browsers()
+        .lock()
+        .get(task_id)
+        .map(|entry| entry.omp_opened)
+        .unwrap_or(false)
+}
+
+/// omp 关掉它自己打开的页面（`Target.closeTarget`）：销毁子 WebView、通知 CDP 客户端
+/// （`targetDestroyed`）、发 `browserClosed` 让界面收起面板。CDP 口保留，omp 下次连接会重新建页面。
+/// 返回 false = 没有页面可关。
+pub fn close_page(app: &AppHandle, task_id: &str) -> bool {
+    let entry = browsers().lock().remove(task_id);
+    let Some(entry) = entry else {
+        return false;
+    };
+    crate::features::browser_cdp::page_closed(task_id);
+    let _ = entry.webview.close();
+    crate::events::emit(app, "browserClosed", json!(task_id));
+    true
 }
 
 /// omp 进程不在、面板关着、没有 CDP 客户端：页面没人用，销毁它（省一个渲染进程），记下地址。

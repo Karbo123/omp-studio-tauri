@@ -21,6 +21,10 @@ export function setBrowserState(state: BrowserState): void {
 }
 
 window.studio.onBrowserState(setBrowserState);
+/** AI 关掉它自己打开的页面（`browserClosed`）：收起面板——页面已经没了，留着只会显示空白。 */
+window.studio.onBrowserClosed((taskId) => {
+  if (panel.get() === taskId) closeBrowserPanel();
+});
 window.studio.onTaskRemoved((taskId) => {
   if (panel.get() === taskId) panel.set(null);
   if (!states.get().has(taskId)) return;

@@ -95,6 +95,29 @@ const BLOCKED_METHODS: &[&str] = &[
     "Target.disposeBrowserContext",
 ];
 
+/// `Target.closeTarget` 的处置：omp 自己打开的页面真的关（所有者要求的行为，偏离参考版）；其余照旧拒绝。
+#[derive(Debug, PartialEq)]
+enum CloseTarget {
+    Close,
+    Refuse,
+}
+
+/// 参考版一律拒绝关闭（"面板里的页面归用户，omp 只能用、不能关"）；这里只放行 omp 自己打开的页面。
+fn plan_close_target(
+    target_id: Option<&str>,
+    tab_id: &str,
+    page_id: &str,
+    has_page: bool,
+    omp_opened: bool,
+) -> CloseTarget {
+    let ours = target_id == Some(tab_id) || target_id == Some(page_id);
+    if has_page && omp_opened && ours {
+        CloseTarget::Close
+    } else {
+        CloseTarget::Refuse
+    }
+}
+
 struct Bridge {
     app: AppHandle,
     task_id: String,
@@ -401,10 +424,11 @@ impl Bridge {
                 Ok(json!({}))
             }
             "Target.createTarget" => {
-                // 面板只有一个页面：新开页面就是在这个页面里打开地址。
+                // 面板只有一个页面：新开页面就是在这个页面里打开地址。这一页从此归 omp，它可以关。
                 let webview = browser::ensure_child(&self.app, &self.task_id)
                     .map_err(|error| CdpError::forward(error))?
                     .0;
+                browser::mark_omp_opened(&self.task_id);
                 if let Some(url) = params.get("url").and_then(Value::as_str) {
                     if !url.is_empty() && url != "about:blank" {
                         if let Ok(parsed) = url::Url::parse(url) {
@@ -463,6 +487,23 @@ impl Bridge {
             .cloned()
             .unwrap_or_else(|| json!({}));
         let session_id = value.get("sessionId").and_then(Value::as_str);
+
+        // 所有者要求：omp 能关掉它自己打开的页面。只有它自己打开的（`Target.createTarget` 过）
+        // 才放行，用户的页面、别的目标照旧拒绝。见 docs/architecture/browser.md。
+        if method == "Target.closeTarget"
+            && plan_close_target(
+                params.get("targetId").and_then(Value::as_str),
+                &self.tab_id,
+                &self.page_id,
+                has_page(&self.task_id),
+                browser::omp_opened(&self.task_id),
+            ) == CloseTarget::Close
+        {
+            // 先回包再销毁：Puppeteer 等 closeTarget 的结果，targetDestroyed 随后到。
+            self.reply(client, id, json!({ "success": true }), session_id);
+            browser::close_page(&self.app, &self.task_id);
+            return;
+        }
 
         if BLOCKED_METHODS.contains(&method) {
             self.error(
@@ -1200,6 +1241,39 @@ fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> Result<
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn close_target_only_closes_pages_omp_opened() {
+        let tab = "TAB";
+        let page = "PAGE";
+        // omp 自己打开的页面：tab 目标或 page 目标都放行。
+        assert_eq!(
+            plan_close_target(Some(page), tab, page, true, true),
+            CloseTarget::Close
+        );
+        assert_eq!(
+            plan_close_target(Some(tab), tab, page, true, true),
+            CloseTarget::Close
+        );
+        // 用户的页面（omp 没打开过）：照旧拒绝。
+        assert_eq!(
+            plan_close_target(Some(page), tab, page, true, false),
+            CloseTarget::Refuse
+        );
+        // 别的目标、没有页面：拒绝。
+        assert_eq!(
+            plan_close_target(Some("OTHER"), tab, page, true, true),
+            CloseTarget::Refuse
+        );
+        assert_eq!(
+            plan_close_target(None, tab, page, true, true),
+            CloseTarget::Refuse
+        );
+        assert_eq!(
+            plan_close_target(Some(page), tab, page, false, true),
+            CloseTarget::Refuse
+        );
+    }
 
     fn pair() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

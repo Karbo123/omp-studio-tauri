@@ -6,7 +6,7 @@
     "renderer/src/app/App.tsx": "Backdrop images use the Tauri protocol URL (http://<scheme>.localhost).",
     "renderer/src/app/TopBar.tsx": "Toolbar layout for self-drawn window controls.",
     "renderer/src/app/app.css": "Layout/styles for self-drawn window controls and the workflow panel.",
-    "renderer/src/features/browser/browser-store.ts": "Closes the workflows panel when the browser panel opens (Tauri panel layout).",
+    "renderer/src/features/browser/browser-store.ts": "Closes the workflows panel when the browser panel opens; closes the panel when the AI closes its own page (owner-requested).",
     "renderer/src/features/composer/ContextDetails.tsx": "Port feature: context details split into by-type / by-order tabs.",
     "renderer/src/features/composer/composer.css": "Styles for the context tab layout and window controls.",
     "renderer/src/features/composer/context-groups.ts": "Context grouping for the by-type / by-order tabs.",
@@ -16,6 +16,7 @@
     "renderer/src/features/settings/OmpSection.tsx": "Wording: editing installs a separate managed copy instead of replacing omp.",
     "renderer/src/features/tabs/tabs-store.tsx": "Workflow-running indicator in tabs.",
     "renderer/src/features/tsp/nodes/web.tsx": "WebView2 script injection against every embedded frame.",
+    "renderer/src/features/tsp/tsp-store.ts": "Port fix (owner-approved): watchdog that resyncs a silently stalled batch stream (no batch arrives, so the gap-driven resync cannot fire).",
     "renderer/src/features/workflows/WorkflowsToggle.tsx": "Panel visibility tied to the Dynamic Workflow setting + plugin discovery.",
     "renderer/src/features/workflows/workflows-store.ts": "Dynamic Workflow enablement and panel interlocks.",
     "renderer/src/main.tsx": "Imports the Tauri bridge before the renderer boots.",
@@ -34,7 +35,7 @@
     "shared/i18n/zh-CN/integrations.ts": "Extra keys for mcp read-failed (Tauri file read errors).",
     "shared/i18n/zh-CN/omp.ts": "Wording: separate managed copy.",
     "shared/i18n/zh-CN/settings.ts": "Extra key for the Dynamic Workflow setting.",
-    "shared/ipc.ts": "Contract additions: Tauri runtime info shape, setDynamicWorkflowEnabled; Electron-only fields removed.",
+    "shared/ipc.ts": "Contract additions: Tauri runtime info shape, setDynamicWorkflowEnabled, browserClosed event (owner request: the AI can close the page it opened). Electron-only fields removed.",
     "shared/mcp-edit.ts": "Adds the read-failed outcome code for Tauri file read errors.",
     "shared/ui/sidebar-model.ts": "Sidebar shows running workflows.",
     "shared/workflows.ts": "Run-status helpers shared by tabs/tray/workflows."
@@ -45,6 +46,7 @@
     "readDroppedImages": "Bridge-only command (Tauri drag/drop path channel); called by src/bridge/studio.ts."
   },
   "events": {
-    "titleBarDimmed": "Tauri-only event for the self-drawn window controls (reference uses native titleBarOverlay)."
+    "titleBarDimmed": "Tauri-only event for the self-drawn window controls (reference uses native titleBarOverlay).",
+    "browserClosed": "Owner request: the AI can close the browser page it opened itself (reference refuses every Target.closeTarget)."
   }
 }

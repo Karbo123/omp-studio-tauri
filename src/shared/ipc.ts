@@ -1972,6 +1972,8 @@ export interface StudioEventPayloads {
   browserState: BrowserState;
   /** omp 连上了这个任务的浏览器（AI 开始用它）：当前任务是它时，渲染进程打开浏览器面板。 */
   browserConnected: TaskId;
+  /** omp 关掉了它自己打开的浏览器页面（`Target.closeTarget`）：渲染进程收起这个任务的浏览器面板。 */
+  browserClosed: TaskId;
   /** 应用页面里一次 Ctrl+滚轮页面自己没处理（落在文件预览的网页 iframe 这类拦不到滚轮的地方）：整页缩放仍锁在字号档位上，渲染进程按光标位置（页面 CSS 像素）决定缩放什么。 */
   zoomGesture: { direction: "in" | "out"; x: number; y: number };
   /** 焦点在应用页面的子框架（回答里内嵌的网页）里时按了 Esc：子框架里的按键到不了应用页面，主进程看见后通知；焦点所在的内嵌网页退回不可交互的状态。 */
@@ -2331,6 +2333,7 @@ export const eventNames = {
   terminalExit: true,
   browserState: true,
   browserConnected: true,
+  browserClosed: true,
   zoomGesture: true,
   frameEscape: true,
   promptEnhanceStream: true,
