@@ -2744,7 +2744,19 @@ impl TspRunner {
         if catalog.is_empty() {
             return self.catalog.lock().clone();
         }
-        *self.catalog.lock() = catalog.clone();
+        let changed = {
+            let mut current = self.catalog.lock();
+            if *current == catalog {
+                false
+            } else {
+                *current = catalog.clone();
+                true
+            }
+        };
+        // 目录变了，任务胶囊的模型/思考强度也要跟着更新，不能等下一次 TSP 帧。
+        if changed {
+            self.publish();
+        }
         catalog
     }
 

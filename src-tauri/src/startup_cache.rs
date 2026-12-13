@@ -7,7 +7,8 @@ use std::sync::OnceLock;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 
-const FORMAT_VERSION: u64 = 2;
+// 3: model_option 开始接受 omp CLI 的 thinking 数组；旧目录里的 thinkingEfforts 是 null，必须作废。
+const FORMAT_VERSION: u64 = 3;
 const MAX_SLASH_DIRS: usize = 16;
 
 pub(crate) struct StartupCache {

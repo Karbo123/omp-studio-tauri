@@ -21,7 +21,7 @@
 > [!IMPORTANT]
 > **移植基线是官方 omp-studio [`v0.13.4`](https://github.com/DawnJson/omp-studio/releases/tag/v0.13.4)（`f679973a370`，2026-12-08）。**
 > 当前 `src/renderer`、`src/shared`、`docs/design` 和 `fixtures/` 与官方 `d735985f` 对齐（v0.13.4 之后 36 个提交，v0.13.5 之前的快照）。
-> 本仓库的 `0.13.9` 是独立发版序列，不是官方版本号；官方仓库目前最新为 `0.14.1`，这些后续版本尚未同步。
+> 本仓库的 `0.13.10` 是独立发版序列，不是官方版本号；官方仓库目前最新为 `0.14.1`，这些后续版本尚未同步。
 
 omp-studio 是 [oh-my-pi（omp）](https://github.com/can1357/oh-my-pi) 的桌面端。每个任务启动一个真正的 omp 进程，窗口只负责按 TSP 协议画它发来的节点树；登录、设置、会话文件沿用 `~/.omp` 和官方桌面版的 userData 格式。这个仓库保留同一套 React 界面和 `window.studio` 契约，把主进程从 Electron/Node 换成 Rust + Tauri 2 + WebView2。
 
@@ -42,7 +42,7 @@ omp-studio 是 [oh-my-pi（omp）](https://github.com/can1357/oh-my-pi) 的桌�
 | 移植基线 | 官方 omp-studio **v0.13.4**，commit `f679973a370`（2026-12-08） |
 | 当前对照快照 | 官方 `d735985f`（v0.13.4 后 36 个提交，2026-12-12；v0.13.5 之前） |
 | 官方当前版本 | `0.14.1`（截至 2026-12-13，未同步） |
-| 本仓库版本 | `0.13.9`（独立发版序列） |
+| 本仓库版本 | `0.13.10`（独立发版序列） |
 | 运行时 | Rust + Tauri 2 + WebView2（官方为 Electron + Node） |
 | 发布物 | NSIS 安装包 + portable exe + 签名自动更新 feed |
 
@@ -156,7 +156,7 @@ node test/parity/audit.mjs
 - **浏览器面板的帧内 Esc/CDP 注入目前是 Windows 实现**，非 Windows 没有等价的原生 relay。
 - **portable exe 不参与自动更新。**
 - 第三方 OAuth、生产环境 NSIS 安装和真实模型请求只在有限环境验证；完整证据和平台边界见 [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md)。
-- 版本号 `0.13.9` 是本仓库自己的发版序列，不代表官方 omp-studio 的版本。
+- 版本号 `0.13.10` 是本仓库自己的发版序列，不代表官方 omp-studio 的版本。
 
 ## 文档
 

@@ -21,7 +21,7 @@
 > [!IMPORTANT]
 > **Ported from official omp-studio [`v0.13.4`](https://github.com/DawnJson/omp-studio/releases/tag/v0.13.4) (`f679973a370`, 2026-12-08).**
 > `src/renderer`, `src/shared`, `docs/design` and `fixtures/` currently match official `d735985f` (36 commits after v0.13.4, the snapshot just before v0.13.5).
-> This repository's `0.13.9` is its own release sequence, not an official version number. Official is at `0.14.1`; those later releases are not synced yet.
+> This repository's `0.13.10` is its own release sequence, not an official version number. Official is at `0.14.1`; those later releases are not synced yet.
 
 omp-studio is the desktop app for [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi). Each task launches a real omp process; the window only renders the node tree it emits over TSP. Logins, settings and session files keep using `~/.omp` and the official desktop app's userData formats. This repository keeps the same React UI and `window.studio` contract, and replaces the Electron/Node main process with Rust + Tauri 2 + WebView2.
 
@@ -42,7 +42,7 @@ omp-studio is the desktop app for [oh-my-pi (omp)](https://github.com/can1357/oh
 | Port baseline | Official omp-studio **v0.13.4**, commit `f679973a370` (2026-12-08) |
 | Current reference snapshot | Official `d735985f` (36 commits after v0.13.4, 2026-12-12; just before v0.13.5) |
 | Official current release | `0.14.1` (as of 2026-12-13, not synced) |
-| This repository | `0.13.9` (independent release sequence) |
+| This repository | `0.13.10` (independent release sequence) |
 | Runtime | Rust + Tauri 2 + WebView2 (official: Electron + Node) |
 | Artifacts | NSIS installer + portable exe + signed updater feed |
 
@@ -156,7 +156,7 @@ node test/parity/audit.mjs
 - **The browser panel's in-frame Esc/CDP injection is Windows-only**; other platforms have no equivalent native relay.
 - **The portable exe does not auto-update.**
 - Third-party OAuth, production NSIS installation and real model requests have only been verified in limited environments; see [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md) for evidence and platform boundaries.
-- `0.13.9` is this repository's own release sequence, not the official omp-studio version.
+- `0.13.10` is this repository's own release sequence, not the official omp-studio version.
 
 ## Documentation
 

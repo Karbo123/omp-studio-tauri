@@ -8,6 +8,12 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.10] - 2026-12-13
+
+### Fixed
+
+- Fixed the missing thinking-effort control on existing tasks: newer omp lists model efforts as an array, while Studio read the old object shape, so the model chip lost its thinking-strength bars; they return after restarting the app or opening the model picker once.
+
 ## [0.13.9] - 2026-12-13
 
 ### Added

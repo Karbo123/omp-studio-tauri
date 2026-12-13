@@ -23,7 +23,7 @@
 | 文件树、`@` 补全、预览、路径链接、右键菜单 | `src-tauri/src/features/files.rs`、`src-tauri/src/previews.rs` | 单测；界面里读过目录和 AGENTS.md；预览按 `/token` 严格匹配并随导航释放；主窗口子框架导航守卫和每个文档注入的 Esc 转发已接，web 节点按焦点退出交互（合成 keydown 验证） |
 | 无边框窗口、三键、拖拽区、窗口位置记忆、托盘、任务栏进度 | `src-tauri/src/window_state.rs`、`src-tauri/src/lib.rs`、`src/renderer/src/app/WindowControls.tsx` | 界面里最大化和还原过；关闭隐藏到托盘；退出链统一；更新安装前同组清理登录类进程；git / 一次性命令进 Job；托盘左键只开窗且用 64px `tray.png`；通知点击聚焦并 `focusTask`；`WM_ENDSESSION` 注销钩子；默认 1200×800 / 最小 800×560 |
 | 主窗口导航 / 新窗拦截、Acrylic、具名主题同步到任务 | `src-tauri/src/lib.rs`、`commands/app.rs`、`settings.rs` | 代码路径 + 开发窗口检查；`glassSupported` 为真 |
-| 模型目录和默认模型 | `src-tauri/src/features/omp_config/fetch_models.rs`、`commands/app.rs` | `omp models --json` 36 个模型；默认模型来自服务进程 `get_state`（DeepSeek V4.1 Flash，thinking max） |
+| 模型目录和默认模型 | `src-tauri/src/features/omp_config/fetch_models.rs`、`commands/app.rs` | `omp models --json` 36 个模型；默认模型来自服务进程 `get_state`（DeepSeek V4.1 Flash，thinking max）；模型档位同时接受 CLI 的 `thinking: []` 数组和 wire 的 `{ efforts: [] }` 对象 |
 | 模型选择器实时刷新 | `src-tauri/src/tasks/runner.rs`、`tasks/pool.rs`、`features/omp_config.rs` | 单测 `task_picker_refreshes_the_catalog_on_every_list`；隔离 release + CDP 冒烟（修复前 4 项断言失败，修复后新增 provider 立刻可见、现读失败保留旧列表） |
 | 启动门 + 登录 shell PATH | `src-tauri/src/startup_gate.rs`、`login_path.rs` | 部署 / 登录 PATH 完成前拦住 15 处 spawn；`parse_login_path` / `merge_paths` 单测；Unix 分支只编译 |
 | 测试隔离：orphan guard / `STUDIO_TEST_OMP` / `STUDIO_E2E_BACKGROUND` | `src-tauri/src/lib.rs`、`process.rs`、`omp.rs` | 单测 + 父进程被杀冒烟（应用与 omp 子进程都退出；关掉 guard 时断言失败） |
@@ -182,3 +182,9 @@
 - 产物：`src-tauri/target/release/omp-studio.exe` 41,640,448 B；NSIS `omp-studio_0.13.8_x64-setup.exe` 16,751,499 B。本机没有签名私钥，0.13.8 未生成 `.sig`（由 CI 生成）。
 - 真实 omp 冒烟：隔离 `STUDIO_USER_DATA` + 临时 agent 目录，模型后端为本进程内的 OpenAI 兼容 SSE 假服务（模型 id 仍是 `local/deepseek-v4.1-flash`，无真实模型请求、无费用）；createTask → listTaskModels → sendPrompt → `lastTurn=completed` → 会话文件写入 → deleteTask 全过。
 - 六切片 Astra 审计：计划模型 404，按计划停止；同模型回退的只读对照仅作参考，不作为计划验收，证据在 `parity-audit-d985.md`。
+
+## 2026-12-13 第十一轮（模型档位数组形状）
+
+- 根因：`omp models --json` 的 `thinking` 是字符串数组，`model_option` 只读 `thinking.efforts`，导致启动缓存里所有 `thinkingEfforts` 为 null；已有任务的 `thinkingLevels` 变成空数组，模型胶囊不画思考强度。
+- 修复：两种形状都解析；启动缓存版本 2 → 3 作废旧目录；`TspRunner::list_models` 目录变化时 `publish()`，模型选择器打开后胶囊立即更新。
+- 验证：`cargo test --lib model_options_match_the_shared_contract`、`startup_cache`、`task_picker_refreshes_the_catalog_on_every_list`；真实 `omp models --json` 里 `local/deepseek-v4.1-flash` 映射为 `["low","high","max"]`。

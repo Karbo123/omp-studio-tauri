@@ -808,12 +808,18 @@ fn model_option(model: &Value) -> Option<Value> {
         return None;
     }
     let cost = model.get("cost").cloned().unwrap_or_else(|| json!({}));
-    // wire 的 ModelInfo.thinking 是 ThinkingConfig 对象（efforts 在 .efforts），不是数组；
+    // omp CLI `models --json` 把 thinking 写成字符串数组；服务 wire 的 ModelInfo.thinking
+    // 是 ThinkingConfig 对象（efforts 在 .efforts）。两种形状都接受，否则已有任务的
+    // thinkingEfforts 会一直是 null，模型胶囊永远不显示思考强度。
     // 契约里的 thinkingEfforts 不含 off，空列表按 null。
     let thinking = model
         .get("thinking")
-        .and_then(|thinking| thinking.get("efforts"))
-        .and_then(Value::as_array)
+        .and_then(|thinking| {
+            thinking
+                .get("efforts")
+                .and_then(Value::as_array)
+                .or_else(|| thinking.as_array())
+        })
         .map(|efforts| {
             efforts
                 .iter()
@@ -891,6 +897,17 @@ mod catalog_contract_tests {
         assert!(empty["contextWindow"].is_null());
         assert!(empty["maxTokens"].is_null());
         assert!(empty["thinkingEfforts"].is_null());
+
+        // omp CLI `models --json` 的实际形状：thinking 是数组，不是 { efforts } 对象。
+        let cli = model_option(&json!({
+            "provider": "local",
+            "id": "deepseek-v4.1-flash",
+            "kind": "chat",
+            "reasoning": true,
+            "thinking": ["low", "off", "high", "max"]
+        }))
+        .expect("chat model");
+        assert_eq!(cli["thinkingEfforts"], json!(["low", "high", "max"]));
     }
 }
 
