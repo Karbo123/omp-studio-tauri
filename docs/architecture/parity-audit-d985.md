@@ -2,7 +2,7 @@
 
 - 参考：`../omp-studio`（Electron 版）`d735985ffc89525e828022989fa4089783ecf785`，tree `3b5183589f6792a34811650ba417eabb123cd810`；`../omp-studio-reference` 与之为同一棵树。
 - Tauri 基线：`5e06dbe5636a93d6c4fd1a7b7bef677319946aaf`（本轮改动都在工作树，提交见 git 历史）。
-- 可重复产物：`node test/parity/audit.mjs --write` → `test/parity/audit.json`；批准清单 `test/parity/allowlist.json`。
+- 可重复产物：`node test/parity/audit.mjs --write` → `test/parity/audit.json`（生成物，不提交）；批准清单 `test/parity/allowlist.json`。
 
 结论取值：**ported**（有对应实现且已验证）、**mismatch**（行为不同）、**missing**（没有实现）、**verification**（等价但缺证据）、**platform-limited**（只能在目标平台验收）。
 

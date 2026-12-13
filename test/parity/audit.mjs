@@ -7,7 +7,7 @@
 // 3. 扫描 src-tauri/src 的分发字面量和事件 emit 字面量，报告 ipc.ts 里没有对应 Rust 处理的命令/事件，
 //    以及 Rust 有而 ipc.ts 没有的名字。
 //
-// 输出 test/parity/audit.json；存在未批准差异时退出码 1。脚本只读源码，不改工作树。
+// 输出 test/parity/audit.json（生成物，已 gitignore）；存在未批准差异时退出码 1。脚本只读源码，不改工作树。
 // 用法：node test/parity/audit.mjs [--write]（--write 才写审计 JSON；默认只打印摘要）
 import fs from "node:fs";
 import path from "node:path";

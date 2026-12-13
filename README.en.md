@@ -1,23 +1,110 @@
 <div align="center">
-  <img src="src-tauri/icons/icon.png" width="128" height="128" alt="omp-studio icon">
-  <h1>omp-studio-tauri</h1>
-  <p>A Rust + Tauri 2 port of <a href="../omp-studio">omp-studio</a>, the desktop app for <a href="https://github.com/can1357/oh-my-pi">oh-my-pi</a> (omp).</p>
-  <p><a href="README.md">简体中文</a> · <b>English</b></p>
+  <img src="src-tauri/icons/icon.png" width="112" height="112" alt="omp-studio icon">
+  <h1>omp-studio</h1>
+  <p><strong>The desktop client for omp, with its main process rewritten in Rust + Tauri 2.</strong></p>
+  <p>Every task runs the official, unmodified omp in a real PTY; the window renders the TSP node tree it emits. Logins, settings and sessions stay in <code>~/.omp</code>, shared with the terminal app.</p>
   <p>
-    <img src="https://img.shields.io/badge/Windows-x64-0078D4?logo=windows&logoColor=white" alt="Windows x64">
-    <img src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white" alt="Tauri 2">
-    <img src="https://img.shields.io/badge/Rust-stable-B7410E?logo=rust&logoColor=white" alt="Rust">
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"></a>
+    <a href="https://github.com/Karbo123/omp-studio-tauri/releases/latest"><strong>Download</strong></a> ·
+    <a href="CHANGELOG.en.md">Changelog</a> ·
+    <a href="docs/architecture/port-status.md">Port status</a> ·
+    <a href="README.md">简体中文</a>
+  </p>
+  <p>
+    <a href="https://github.com/Karbo123/omp-studio-tauri/releases/latest"><img src="https://img.shields.io/github/v/release/Karbo123/omp-studio-tauri?display_name=tag&sort=semver&style=flat-square" alt="Release"></a>
+    <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?logo=windows&logoColor=white&style=flat-square" alt="Windows 10/11 x64">
+    <img src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white&style=flat-square" alt="Tauri 2">
+    <img src="https://img.shields.io/badge/Rust-stable-B7410E?logo=rust&logoColor=white&style=flat-square" alt="Rust">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT"></a>
   </p>
 </div>
 
-omp-studio is a desktop app for omp: every task runs the official, unmodified omp in a pseudo-terminal, and the window renders the TSP node tree it emits. Logins, settings and sessions stay in `~/.omp`, shared with the terminal version. This repository rewrites the Electron / Node main process in Rust and swaps the shell for Tauri 2 + WebView2, while reusing the same React renderer and matching the visual and interaction spec (`docs/design/spec.md`). The reference implementation is pinned at `../omp-studio-reference` (commit fb33fdc0).
+> [!IMPORTANT]
+> **Ported from official omp-studio [`v0.13.4`](https://github.com/DawnJson/omp-studio/releases/tag/v0.13.4) (`f679973a370`, 2026-12-08).**
+> `src/renderer`, `src/shared`, `docs/design` and `fixtures/` currently match official `d735985f` (36 commits after v0.13.4, the snapshot just before v0.13.5).
+> This repository's `0.13.9` is its own release sequence, not an official version number. Official is at `0.14.1`; those later releases are not synced yet.
 
-## Why Rust + Tauri
+omp-studio is the desktop app for [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi). Each task launches a real omp process; the window only renders the node tree it emits over TSP. Logins, settings and session files keep using `~/.omp` and the official desktop app's userData formats. This repository keeps the same React UI and `window.studio` contract, and replaces the Electron/Node main process with Rust + Tauri 2 + WebView2.
 
-- **One exe, no Node runtime**: a smaller install and process model; omp child processes still run inside a Job Object, so quitting never leaves them behind.
-- **Same UI**: the renderer is ported as-is; `window.studio` is adapted to Tauri commands in `src/bridge/`. Same CSS, same TSP node components.
-- **Same data**: `settings.json`, `tasks.json`, `window-state.json`, `drafts.json` and `input-history.json` keep the Electron app's format and locations; `~/.omp` read/write boundaries are unchanged.
+## Why this port
+
+- **No Node runtime in the box.** The Electron main process is now Rust + Tauri 2. On Windows you can also use a single portable exe; WebView2 is the only runtime prerequisite.
+- **The UI is not reinvented.** The React renderer, CSS, TSP node components and design spec are ported from the official app. `src/bridge/` only adapts Tauri's runtime: command names, event names and error shapes stay identical to the Electron preload.
+- **Your data carries over.** `settings.json`, `tasks.json`, `window-state.json`, `drafts.json` and `input-history.json` keep their formats and locations; `~/.omp` stays shared with the terminal app. On the same Windows machine, the two desktop apps can read the same data.
+- **Child processes are contained.** On Windows, omp, terminal and git children run inside a Job Object, so quitting or crashing the app never leaves orphans behind.
+- **The port is auditable.** `test/parity/audit.mjs` reproducibly compares renderer/shared files, contracts, events and Rust dispatch. The current snapshot has no command or event that exists upstream but is missing here.
+
+## Baseline and what changed
+
+### Version relationship
+
+| Item | Value |
+|---|---|
+| Port baseline | Official omp-studio **v0.13.4**, commit `f679973a370` (2026-12-08) |
+| Current reference snapshot | Official `d735985f` (36 commits after v0.13.4, 2026-12-12; just before v0.13.5) |
+| Official current release | `0.14.1` (as of 2026-12-13, not synced) |
+| This repository | `0.13.9` (independent release sequence) |
+| Runtime | Rust + Tauri 2 + WebView2 (official: Electron + Node) |
+| Artifacts | NSIS installer + portable exe + signed updater feed |
+
+### Changes relative to official v0.13.4
+
+| Kind | Content |
+|---|---|
+| **Upstream additions already synced (not invented here)** | The session-graph rewrite (shared prefixes, branches, rename, auto-layout), full context details and copy, pre-compaction history by default, file-preview line numbers, workflow trigger editing, path links, subagent/workflow transcript styling, project-level session graph, and more. |
+| **Added by this port** | The native Rust/Tauri host and portable exe; **Dynamic Workflow bundled with the app** and enabled from one setting (official requires installing the plugin separately); **a plan → build session is connected back to its plan branch in the session graph**; fixed-height context details with per-subtype proportions. |
+| **Fixed by this port** | The model picker now refreshes live; BTW follow-ups send correctly; and parity-audit gaps such as event subscriptions, file drag-and-drop, process cleanup and update hand-off are closed. The full list and remaining platform boundaries are in [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md). |
+
+> "Upstream additions" are features official merged after v0.13.4 and before v0.13.5. They came over with the snapshot and are not claimed as original work of this port.
+
+## Features
+
+| Area | Capabilities |
+|---|---|
+| Tasks & TSP | Multiple tasks, real PTY, TSP node tree, pause/resume, plan/build, fork/branch, goals, BTW |
+| Sessions | History search, session graph, context details, pre-compaction history, drafts, export and share |
+| Models | Model picker, provider login, custom models, thinking/effort, usage and quotas |
+| Extensions | Subagents, Dynamic Workflow, todos, skills, MCP, plugins |
+| Tools | Built-in terminal, browser panel, file preview, Git/worktree, review comments |
+| Desktop | Tray, notifications, window state, themes/backdrop/glass, pet, auto-update |
+
+## Quick start
+
+### Download
+
+Get the latest [Release](https://github.com/Karbo123/omp-studio-tauri/releases/latest):
+
+- `omp-studio_<version>_x64_portable.exe`: standalone, run it directly.
+- `omp-studio_<version>_x64-setup.exe`: NSIS installer, participates in auto-update.
+
+Windows 10/11 x64 is required. Windows 11 normally ships WebView2; on Windows 10 install the Microsoft Edge WebView2 Runtime if it is missing. The portable exe does not auto-update; download a new one to upgrade.
+
+### Run from source
+
+Requires Node.js 24+, Rust stable, MSVC 2022 and WebView2.
+
+```powershell
+git clone https://github.com/Karbo123/omp-studio-tauri.git
+cd omp-studio-tauri
+npm ci
+npm run tauri:dev
+```
+
+### Build
+
+```powershell
+npm run tauri:build
+```
+
+Artifacts:
+
+- Standalone: `src-tauri/target/release/omp-studio.exe`
+- Installer: `src-tauri/target/release/bundle/nsis/`
+
+Pushing a `v*` tag triggers GitHub Actions to build and upload the NSIS installer, portable exe, signature and `latest.json`; auto-update only uses the NSIS installer.
+
+### Data
+
+The app's own `settings.json`, `tasks.json`, `window-state.json`, `drafts.json` and `input-history.json` live in Tauri's userData directory, with the same formats as the Electron app. `~/.omp` is shared with the terminal omp; apart from omp's own commands, this app treats it as read-only by default. Back up both directories before upgrading or switching back to the official app.
 
 ## Architecture
 
@@ -35,31 +122,62 @@ flowchart LR
   TASKS -->|studio:event:taskState / tspBatch| UI
 ```
 
-- `src/shared/`: contract and pure logic, shared with the Electron version.
-- `src/renderer/`: React UI; renders conversations, tool cards, gates, todos and subagents from the TSP node tree.
-- `src/bridge/`: Tauri implementation of `StudioApi` (255 commands, 24 events, drag-and-drop adaptation).
-- `src-tauri/`: the main process; module layout in `AGENTS.md`.
+- `src/shared/`: contract, TSP wire types and pure logic shared with the official app.
+- `src/renderer/`: React UI; renders conversations, tool cards, gates, todos, subagents and workflows from the TSP node tree.
+- `src/bridge/`: Tauri implementation of `StudioApi`, adapting commands, events, drag-and-drop and file channels.
+- `src-tauri/`: Rust main process: omp discovery, PTY/TSP, task pool, git, files, settings, windows, tray and updates.
+- `test/parity/`: reproducible comparison script and approval list against the official app.
 
-## Development
-
-Requires Node.js 24+, Rust stable, MSVC 2022 (Windows) and WebView2.
+## Development and verification
 
 ```powershell
-npm install
-npm run tauri:dev      # dev (Vite + Tauri)
-npm run typecheck      # TypeScript
-npm test               # renderer unit tests
-cd src-tauri; cargo test
-npm run tauri:build    # NSIS installer and standalone exe
+npm ci
+npm run typecheck
+npm test
+
+cd src-tauri
+cargo fmt --check
+cargo check
+cargo test --lib
+cd ..
+
+node test/parity/audit.mjs
 ```
 
-Artifacts:
+- Renderer unit tests use Vitest; Rust unit tests cover the task runtime, TSP parsing, git, updates, settings and platform branches.
+- `test/parity/audit.mjs` compares renderer/shared files, `invokeNames`, `eventNames`, Rust dispatch and emitted events; a non-zero exit means an unapproved difference.
+- `.github/workflows/check.yml` runs typecheck, Vitest, `cargo test` and the parity audit on Windows, and compile checks for macOS/Linux.
+- Real-omp smoke tests use a small DeepSeek request; test hooks only exist in unpackaged builds.
 
-- Standalone: `src-tauri/target/release/omp-studio.exe`
-- Installer: `src-tauri/target/release/bundle/nsis/`
+## Known limitations
 
-A release (any pushed `v*` tag) publishes both `omp-studio_<version>_x64-setup.exe` and the standalone `omp-studio_<version>_x64_portable.exe` to the GitHub Release; the standalone build does not participate in auto-update.
+- **Windows first.** macOS/Linux currently get compile checks and platform-code review only; runtime, installers and system integration are not verified on real machines. Remaining items are tracked in the audit document.
+- **The synced snapshot is older than official.** This port matches official `d735985f` (before v0.13.5); official 0.13.5–0.14.1 is not merged yet.
+- **The browser panel's in-frame Esc/CDP injection is Windows-only**; other platforms have no equivalent native relay.
+- **The portable exe does not auto-update.**
+- Third-party OAuth, production NSIS installation and real model requests have only been verified in limited environments; see [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md) for evidence and platform boundaries.
+- `0.13.9` is this repository's own release sequence, not the official omp-studio version.
+
+## Documentation
+
+- [Port status and verification log](docs/architecture/port-status.md)
+- [Full d735985f parity audit](docs/architecture/parity-audit-d985.md)
+- [UI specification](docs/design/spec.md)
+- [Changelog](CHANGELOG.en.md)
+- [Development conventions](AGENTS.md)
+
+## Credits
+
+- [oh-my-pi](https://github.com/can1357/oh-my-pi): omp itself; RPC/TSP wire types come from its repository (MIT, see `src/shared/oh-my-pi-LICENSE.txt`)
+- [omp-studio](https://github.com/DawnJson/omp-studio): source of truth for the product, UI spec and main-process behavior (MIT)
+- [Tern](https://docs.stencil.so/tern/protocol/): TSP protocol
+- [Tauri](https://tauri.app/) / [WebView2](https://learn.microsoft.com/microsoft-edge/webview2/)
+- [portable-pty](https://github.com/wez/wezterm/tree/main/pty): pseudo-terminals
+- [xterm.js](https://xtermjs.org/): built-in terminal
+- [markdown-it](https://github.com/markdown-it/markdown-it), [KaTeX](https://katex.org/), [Shiki](https://shiki.style/): Markdown, math and syntax highlighting
+- [Geist](https://vercel.com/font): UI font (SIL OFL 1.1)
+- Theme palettes: Dracula, Tokyo Night, Catppuccin, Nord, Rosé Pine (MIT, see `src/renderer/styles/themes-LICENSE.txt`)
 
 ## License
 
-[MIT](LICENSE). omp-studio-tauri is an independent third-party port; omp itself is a separate project.
+[MIT](LICENSE). omp-studio-tauri is an independent third-party port and is not affiliated with the maintainers of omp or omp-studio.

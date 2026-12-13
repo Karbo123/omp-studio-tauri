@@ -1,23 +1,110 @@
 <div align="center">
-  <img src="src-tauri/icons/icon.png" width="128" height="128" alt="omp-studio icon">
-  <h1>omp-studio-tauri</h1>
-  <p><a href="https://github.com/can1357/oh-my-pi">oh-my-pi</a>（omp）桌面端 <a href="../omp-studio">omp-studio</a> 的 Rust + Tauri 2 移植版。</p>
-  <p><b>简体中文</b> · <a href="README.en.md">English</a></p>
+  <img src="src-tauri/icons/icon.png" width="112" height="112" alt="omp-studio icon">
+  <h1>omp-studio</h1>
+  <p><strong>omp 的桌面客户端，主进程用 Rust + Tauri 2 重写。</strong></p>
+  <p>每个任务在真实 PTY 里运行官方、未修改的 omp；界面按 TSP 节点树渲染，登录、设置和会话留在 <code>~/.omp</code>，与终端版共用。</p>
   <p>
-    <img src="https://img.shields.io/badge/Windows-x64-0078D4?logo=windows&logoColor=white" alt="Windows x64">
-    <img src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white" alt="Tauri 2">
-    <img src="https://img.shields.io/badge/Rust-stable-B7410E?logo=rust&logoColor=white" alt="Rust">
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT"></a>
+    <a href="https://github.com/Karbo123/omp-studio-tauri/releases/latest"><strong>下载</strong></a> ·
+    <a href="CHANGELOG.md">更新日志</a> ·
+    <a href="docs/architecture/port-status.md">移植状态</a> ·
+    <a href="README.en.md">English</a>
+  </p>
+  <p>
+    <a href="https://github.com/Karbo123/omp-studio-tauri/releases/latest"><img src="https://img.shields.io/github/v/release/Karbo123/omp-studio-tauri?display_name=tag&sort=semver&style=flat-square" alt="Release"></a>
+    <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4?logo=windows&logoColor=white&style=flat-square" alt="Windows 10/11 x64">
+    <img src="https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white&style=flat-square" alt="Tauri 2">
+    <img src="https://img.shields.io/badge/Rust-stable-B7410E?logo=rust&logoColor=white&style=flat-square" alt="Rust">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT"></a>
   </p>
 </div>
 
-omp-studio 是 omp 的桌面端：每个任务在伪终端里跑官方、未修改的 omp，窗口按 TSP 协议画它发来的节点树；登录、设置、会话留在 `~/.omp`，和终端版共用。这个仓库把它的主进程从 Electron / Node 重写成 Rust，窗口换成 Tauri 2 + WebView2，界面沿用同一套 React 代码，视觉和交互按 `docs/design/spec.md` 对齐；参考实现固定在 `../omp-studio-reference`（commit fb33fdc0）。
+> [!IMPORTANT]
+> **移植基线是官方 omp-studio [`v0.13.4`](https://github.com/DawnJson/omp-studio/releases/tag/v0.13.4)（`f679973a370`，2026-12-08）。**
+> 当前 `src/renderer`、`src/shared`、`docs/design` 和 `fixtures/` 与官方 `d735985f` 对齐（v0.13.4 之后 36 个提交，v0.13.5 之前的快照）。
+> 本仓库的 `0.13.9` 是独立发版序列，不是官方版本号；官方仓库目前最新为 `0.14.1`，这些后续版本尚未同步。
 
-## 为什么是 Rust + Tauri
+omp-studio 是 [oh-my-pi（omp）](https://github.com/can1357/oh-my-pi) 的桌面端。每个任务启动一个真正的 omp 进程，窗口只负责按 TSP 协议画它发来的节点树；登录、设置、会话文件沿用 `~/.omp` 和官方桌面版的 userData 格式。这个仓库保留同一套 React 界面和 `window.studio` 契约，把主进程从 Electron/Node 换成 Rust + Tauri 2 + WebView2。
 
-- **一个 exe，没有 Node 运行时**：安装包和进程模型都更小；omp 子进程仍由同一个 Job Object 兜底，不会在应用退出后留下。
-- **界面不变**：渲染进程原样移植，`window.studio` 由 `src/bridge/` 适配到 Tauri 命令；同一份 CSS、同一套 TSP 节点组件。
-- **数据不变**：`settings.json`、`tasks.json`、`window-state.json`、`drafts.json`、`input-history.json` 的格式和路径与 Electron 版一致；`~/.omp` 的读写边界一致。
+## 为什么用这个版本
+
+- **不背 Node 运行时。** Electron 主进程换成 Rust + Tauri 2；Windows 上提供单文件 portable exe，装好 WebView2 就能直接运行。
+- **界面不重新发明。** React 渲染进程、CSS、TSP 节点组件和设计规格从官方版移植；`src/bridge/` 只做 Tauri 运行环境适配，命令名、事件名和错误形状与 Electron preload 一致。
+- **数据可以接续。** `settings.json`、`tasks.json`、`window-state.json`、`drafts.json`、`input-history.json` 的格式和路径不变；`~/.omp` 仍与终端版共用。在同一台 Windows 上，两个桌面版可以读同一份数据。
+- **进程收得干净。** Windows 上 omp、终端和 git 子进程进 Job Object，主进程退出或崩溃时不会留下孤儿进程。
+- **移植有据可查。** `test/parity/audit.mjs` 可重复比对渲染层、共享契约、事件和 Rust 分发；当前快照没有“官方有、这里没有”的命令或事件。
+
+## 基于哪个版本，新增了什么
+
+### 版本关系
+
+| 项目 | 内容 |
+|---|---|
+| 移植基线 | 官方 omp-studio **v0.13.4**，commit `f679973a370`（2026-12-08） |
+| 当前对照快照 | 官方 `d735985f`（v0.13.4 后 36 个提交，2026-12-12；v0.13.5 之前） |
+| 官方当前版本 | `0.14.1`（截至 2026-12-13，未同步） |
+| 本仓库版本 | `0.13.9`（独立发版序列） |
+| 运行时 | Rust + Tauri 2 + WebView2（官方为 Electron + Node） |
+| 发布物 | NSIS 安装包 + portable exe + 签名自动更新 feed |
+
+### 相对官方 v0.13.4 的增量
+
+| 类型 | 内容 |
+|---|---|
+| **官方上游新增（已同步，不是本仓库发明）** | 会话图改版（共享前缀、分支、改名、自动布局）、上下文详情全文与复制、压缩前历史默认保留、文件预览行号、工作流触发编辑、路径链接、子代理/工作流转录样式、项目级会话图等。 |
+| **本移植版新增** | Rust/Tauri 原生宿主和单文件 portable；**Dynamic Workflow 插件随应用打包**，设置里一键启用（官方版需要另行安装插件）；**plan → build 的新会话在会话图上连回 plan 分支**；上下文详情高度固定、按子类显示比例。 |
+| **本移植版修复** | 模型选择器实时刷新、BTW 追问发送，以及逐项 parity 审计中确认的移植缺口（如事件订阅、文件拖放、进程收尾、更新交接等）。完整清单和仍未验证的平台边界见 [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md)。 |
+
+> “上游新增”是官方在 v0.13.4 之后、v0.13.5 之前已经合入的功能，随快照一起移植；它们不列为本仓库的原创功能。
+
+## 功能
+
+| 领域 | 能力 |
+|---|---|
+| 任务与 TSP | 多任务、真实 PTY、TSP 节点树、暂停/继续、计划/构建、fork/branch、目标、BTW |
+| 会话 | 历史搜索、会话图、上下文详情、压缩前历史、草稿、导出与分享 |
+| 模型 | 模型选择器、provider 登录、自定义模型、thinking/effort、用量与额度 |
+| 扩展 | 子代理、Dynamic Workflow、待办、技能、MCP、插件 |
+| 工具 | 内置终端、浏览器面板、文件预览、Git/worktree、评审评论 |
+| 桌面 | 托盘、通知、窗口状态、主题/背景/玻璃、宠物、自动更新 |
+
+## 快速开始
+
+### 下载
+
+到 [最新 Release](https://github.com/Karbo123/omp-studio-tauri/releases/latest) 下载：
+
+- `omp-studio_<version>_x64_portable.exe`：免安装，双击运行。
+- `omp-studio_<version>_x64-setup.exe`：NSIS 安装包，参与自动更新。
+
+需要 Windows 10/11 x64。Windows 11 通常自带 WebView2；Windows 10 如果缺失，安装 Microsoft Edge WebView2 Runtime。portable exe 不参与自动更新，升级时重新下载即可。
+
+### 从源码运行
+
+需要 Node.js 24+、Rust stable、MSVC 2022 和 WebView2。
+
+```powershell
+git clone https://github.com/Karbo123/omp-studio-tauri.git
+cd omp-studio-tauri
+npm ci
+npm run tauri:dev
+```
+
+### 构建
+
+```powershell
+npm run tauri:build
+```
+
+产物：
+
+- 免安装：`src-tauri/target/release/omp-studio.exe`
+- 安装包：`src-tauri/target/release/bundle/nsis/`
+
+推 `v*` tag 会触发 GitHub Actions，构建并上传 NSIS 安装包、portable exe、签名和 `latest.json`；自动更新只走 NSIS 安装包。
+
+### 数据
+
+桌面版自己的 `settings.json`、`tasks.json`、`window-state.json`、`drafts.json`、`input-history.json` 在 Tauri 的 userData 目录，格式与 Electron 版一致。`~/.omp` 由终端版 omp 和桌面版共用；除 omp 自己的命令外，本应用默认只读。升级或换回官方版之前，建议先备份这两个目录。
 
 ## 架构
 
@@ -35,38 +122,53 @@ flowchart LR
   TASKS -->|studio:event:taskState / tspBatch| UI
 ```
 
-- `src/shared/`：契约与纯逻辑，和 Electron 版同源。
-- `src/renderer/`：React 界面，按 TSP 节点渲染对话、工具卡、门、待办、子代理等。
-- `src/bridge/`：`StudioApi` 的 Tauri 实现（255 个命令、24 个事件、拖放适配）。
-- `src-tauri/`：主进程；模块划分见 `AGENTS.md`。
+- `src/shared/`：与官方版同源的契约、TSP wire 类型和纯逻辑。
+- `src/renderer/`：React 界面，按 TSP 节点渲染对话、工具卡、门、待办、子代理和工作流。
+- `src/bridge/`：`StudioApi` 的 Tauri 实现，负责命令、事件、拖放和文件通道适配。
+- `src-tauri/`：Rust 主进程，包含 omp 发现、PTY/TSP、任务池、git、文件、设置、窗口、托盘和更新。
+- `test/parity/`：可重复的官方版对照脚本和批准清单。
 
-## 开发
-
-需要 Node.js 24+、Rust stable、MSVC 2022（Windows）和 WebView2。
+## 开发与验证
 
 ```powershell
-npm install
-npm run tauri:dev      # 开发（Vite + Tauri）
-npm run typecheck      # TypeScript
-npm test               # 前端单测
-cd src-tauri; cargo test
-npm run tauri:build    # 出 NSIS 安装包和免安装 exe
+npm ci
+npm run typecheck
+npm test
+
+cd src-tauri
+cargo fmt --check
+cargo check
+cargo test --lib
+cd ..
+
+node test/parity/audit.mjs
 ```
 
-产物：
+- 前端单测用 Vitest；Rust 单测覆盖任务运行时、TSP 解析、git、更新、设置和平台分支。
+- `test/parity/audit.mjs` 比对两边的渲染/共享文件、`invokeNames`、`eventNames`、Rust 分发和事件 emit；退出码非零表示有未批准差异。
+- CI 在 `.github/workflows/check.yml` 跑 Windows 的类型检查、Vitest、`cargo test` 和 parity 审计，并对 macOS/Linux 做编译检查。
+- 真实 omp 冒烟只用 DeepSeek 小请求；测试钩子只在未打包构建生效。
 
-- 免安装：`src-tauri/target/release/omp-studio.exe`
-- 安装包：`src-tauri/target/release/bundle/nsis/`
+## 已知限制
 
-发版（推送 `v*` tag）会在 GitHub Release 同时上传安装版 `omp-studio_<version>_x64-setup.exe` 和免安装版 `omp-studio_<version>_x64_portable.exe`；免安装版不参与自动更新。
+- **Windows 优先。** macOS/Linux 目前只做编译和平台代码审查，运行时、安装器和系统集成未在真机验证；具体剩余项见审计文档。
+- **同步快照较旧。** 当前对齐官方 `d735985f`（v0.13.5 之前）；官方 0.13.5–0.14.1 的功能尚未合并。
+- **浏览器面板的帧内 Esc/CDP 注入目前是 Windows 实现**，非 Windows 没有等价的原生 relay。
+- **portable exe 不参与自动更新。**
+- 第三方 OAuth、生产环境 NSIS 安装和真实模型请求只在有限环境验证；完整证据和平台边界见 [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md)。
+- 版本号 `0.13.9` 是本仓库自己的发版序列，不代表官方 omp-studio 的版本。
 
-## 状态
+## 文档
 
-移植按功能分片推进：应用外壳、设置、omp 发现、任务运行时（PTY + TSP）、会话历史、评审 / git、文件预览、终端、登录与模型、浏览器面板、宠物、更新。已经完成的部分和验证方式见 `docs/architecture/` 与 git 历史；没有实现的命令会明确报错，不会用假数据让界面看起来正常。
+- [移植状态与验证记录](docs/architecture/port-status.md)
+- [d735985f 全量对照审计](docs/architecture/parity-audit-d985.md)
+- [界面规格](docs/design/spec.md)
+- [更新日志](CHANGELOG.md)
+- [开发约定](AGENTS.md)
 
 ## 致谢
 
-- [oh-my-pi](https://github.com/can1357/oh-my-pi)：omp 本身；RPC / TSP wire 类型来自它的仓库（MIT，见 `src/shared/oh-my-pi-LICENSE.txt`）
+- [oh-my-pi](https://github.com/can1357/oh-my-pi)：omp 本身；RPC/TSP wire 类型来自它的仓库（MIT，见 `src/shared/oh-my-pi-LICENSE.txt`）
 - [omp-studio](https://github.com/DawnJson/omp-studio)：产品、界面规格和主进程行为的事实来源（MIT）
 - [Tern](https://docs.stencil.so/tern/protocol/)：TSP 协议
 - [Tauri](https://tauri.app/) / [WebView2](https://learn.microsoft.com/microsoft-edge/webview2/)
