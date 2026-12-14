@@ -1,0 +1,50 @@
+/* 构建会话顶部的批准计划卡片：对话流里的一条提示消息，沿用 tsp 卡片底色与强调色左竖线；不参与对话轮次统计。 */
+.plan-notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  min-width: 0;
+  padding: var(--space-3) var(--space-3) var(--space-2-5);
+  border-radius: var(--radius-lg);
+  background: var(--bg-tool);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.plan-notice-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.plan-notice-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--accent);
+}
+.plan-notice-title {
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+.plan-notice-open {
+  flex: none;
+  margin-left: auto;
+}
+.plan-notice-uri {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-code);
+  overflow-wrap: anywhere;
+}
+.plan-notice-uri .md-path-link {
+  font-family: inherit;
+}
+.plan-notice-resolved {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}

@@ -974,6 +974,16 @@ export interface TaskSessionInfo {
   usage: SessionModelUsage;
 }
 
+/** “Approve and execute” 开的构建会话里记录的批准计划路径和解析结果。 */
+export interface TaskPlanInfo {
+  /** 会话 `mode_change.data.approvedPlanFilePath` 里的内部 URI（`local://…`）。 */
+  uri: string;
+  /** 按当前任务会话挂载 `local/` 解析出的绝对路径；路径非法时为 null。 */
+  path: string | null;
+  /** 文件当前存在（且真实路径仍在会话 local 根内）。 */
+  exists: boolean;
+}
+
 /** 请求记录里的一次工具调用（tool_calls 表）。 */
 export interface TraceToolCall {
   name: string;
@@ -1518,6 +1528,8 @@ export interface StudioInvokeApi {
   getSessionModelUsage(taskId: TaskId): Promise<SessionModelUsage>;
   /** 会话信息对话框的数据：会话文件头、置顶（只读 `<agentDir>/session-pins.json`）、按模型的用量（会话文件，和输入框同口径）。不碰 stats.db。 */
   getTaskSessionInfo(taskId: TaskId): Promise<TaskSessionInfo>;
+  /** 构建会话的批准计划（没有或不是构建会话时为 null）；只读会话文件 `mode_change`，不写 ~/.omp。 */
+  getTaskPlan(taskId: TaskId): Promise<TaskPlanInfo | null>;
   /** 请求记录：`stats.db` 的 messages + tool_calls，按时间从新到旧；`refresh` = 先让 omp 自己跑一次 `omp stats --json` 同步 stats.db 再读（它只在 omp stats 运行时同步，见 omp-usage.md）。表结构对不上时 reject（StatsSchemaError）。 */
   getTaskSessionTrace(taskId: TaskId, refresh: boolean): Promise<SessionTrace>;
   /** 分享确认框要说明的设置：`omp config list --json` 在任务目录下的 share.serverUrl / share.store / share.redactSecrets。 */
@@ -2187,6 +2199,7 @@ export const invokeNames = {
   getSessionModelUsage: true,
   // 会话信息、请求记录、分享（S3，docs/architecture/session-history.md）
   getTaskSessionInfo: true,
+  getTaskPlan: true,
   getTaskSessionTrace: true,
   getShareSettings: true,
   shareTask: true,

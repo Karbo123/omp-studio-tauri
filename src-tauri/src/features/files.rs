@@ -1210,6 +1210,90 @@ fn selector_fields(input: &str) -> (Option<u64>, Option<u64>, Option<u64>) {
     (None, None, None)
 }
 
+/// 会话的 `local://` 挂载根：`<会话文件去掉 .jsonl>/local`。每个会话各有一份，互不共享。
+pub(crate) fn session_local_root(session_file: &str) -> Option<PathBuf> {
+    let stem = session_file.strip_suffix(".jsonl")?;
+    Some(PathBuf::from(stem).join("local"))
+}
+
+fn trim_path_quotes(input: &str) -> &str {
+    let trimmed = input.trim();
+    for (open, close) in [("\"", "\""), ("'", "'"), ("`", "`"), ("“", "”"), ("‘", "’")] {
+        if let Some(rest) = trimmed
+            .strip_prefix(open)
+            .and_then(|value| value.strip_suffix(close))
+        {
+            return rest.trim();
+        }
+    }
+    trimmed
+}
+
+/// 输入是不是 `local://` 内部地址（允许外层引号/反引号包裹，大小写不敏感）。
+pub(crate) fn is_local_uri(input: &str) -> bool {
+    trim_path_quotes(input)
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("local://"))
+}
+
+/// `local://<相对路径>` → 相对会话 local 根的路径；绝对路径、盘符、`..` 和 NUL 一律拒绝。
+pub(crate) fn local_uri_relative(input: &str) -> Option<PathBuf> {
+    let text = trim_path_quotes(input);
+    if !text
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("local://"))
+    {
+        return None;
+    }
+    let mut raw = strip_selector(&text[8..]);
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.contains('%') {
+        if let Ok(decoded) = percent_encoding::percent_decode_str(&raw).decode_utf8() {
+            raw = decoded.into_owned();
+        }
+    }
+    let raw = raw.replace('\\', "/");
+    if raw.starts_with('/') {
+        return None;
+    }
+    let mut relative = PathBuf::new();
+    for segment in raw.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." || segment.contains(':') || segment.contains('\0') {
+            return None;
+        }
+        relative.push(segment);
+    }
+    if relative.as_os_str().is_empty() {
+        None
+    } else {
+        Some(relative)
+    }
+}
+
+fn local_uri_inside(root: &Path, file: &Path) -> bool {
+    match (std::fs::canonicalize(root), std::fs::canonicalize(file)) {
+        (Ok(root), Ok(file)) => is_inside(&root, &file),
+        _ => false,
+    }
+}
+
+/// 会话文件 + `local://` 地址 → 绝对路径（文件不存在也给回显路径）和是否存在（真实路径必须仍在 local 根内）。
+pub(crate) fn resolve_local_uri_for_session(
+    session_file: &str,
+    input: &str,
+) -> Option<(String, bool)> {
+    let root = session_local_root(session_file)?;
+    let relative = local_uri_relative(input)?;
+    let candidate = root.join(relative);
+    let exists = candidate.is_file() && local_uri_inside(&root, &candidate);
+    Some((candidate.to_string_lossy().into_owned(), exists))
+}
+
 fn previewable(file: &Path, size: u64) -> bool {
     let ext = file
         .extension()
@@ -1252,10 +1336,16 @@ fn previewable(file: &Path, size: u64) -> bool {
 }
 
 fn resolve_path_links(state: &AppState, task_id: &Value, paths: &Value) -> Result<Value, String> {
+    let pool_state = pool(state)?;
     let cwd = task_cwd(state, task_id)?;
     let id = string_arg(task_id, "taskId", 128)?;
     let mut roots = vec![cwd.clone()];
-    roots.extend(pool(state)?.task_workspace_dirs(&id)?);
+    roots.extend(pool_state.task_workspace_dirs(&id)?);
+    // `local://` 是会话自己的挂载：以当前任务会话文件旁边的 `local/` 为根，不跨会话共享。
+    let local_root = pool_state
+        .current_session_file_of(&id)?
+        .as_deref()
+        .and_then(session_local_root);
     let list = paths
         .as_array()
         .ok_or_else(|| "paths must be an array".to_string())?;
@@ -1280,9 +1370,25 @@ fn resolve_path_links(state: &AppState, task_id: &Value, paths: &Value) -> Resul
                 "column": column,
             })
         };
-        let Some(absolute) = normalize_path_input(&input, cwd_path) else {
-            out.push(missing(""));
-            continue;
+        let local = is_local_uri(&input);
+        let absolute = if local {
+            let Some(relative) = local_uri_relative(&input) else {
+                out.push(missing(""));
+                continue;
+            };
+            let Some(root) = local_root.as_deref() else {
+                out.push(missing(""));
+                continue;
+            };
+            root.join(relative).to_string_lossy().into_owned()
+        } else {
+            match normalize_path_input(&input, cwd_path) {
+                Some(absolute) => absolute,
+                None => {
+                    out.push(missing(""));
+                    continue;
+                }
+            }
         };
         if assert_local_path(&absolute).is_err() {
             out.push(missing(""));
@@ -1297,6 +1403,14 @@ fn resolve_path_links(state: &AppState, task_id: &Value, paths: &Value) -> Resul
             }
         };
         if !info.is_file() && !info.is_dir() {
+            out.push(missing(&absolute));
+            continue;
+        }
+        if local
+            && !local_root
+                .as_deref()
+                .is_some_and(|root| local_uri_inside(root, file))
+        {
             out.push(missing(&absolute));
             continue;
         }
@@ -1538,6 +1652,54 @@ mod tests {
             PREVIEW_IMAGE_MAX_BYTES + 1
         ));
         assert!(!previewable(Path::new("a.txt"), PREVIEW_TEXT_MAX_BYTES + 1));
+    }
+
+    #[test]
+    fn local_uri_resolves_only_inside_the_session_mount() {
+        let dir = std::env::temp_dir().join(format!("omp-studio-local-{}", uuid::Uuid::new_v4()));
+        let session_dir = dir.join("2026-12-14T15-46-00-000Z_build");
+        std::fs::create_dir_all(session_dir.join("local")).unwrap();
+        let session_file = dir.join("2026-12-14T15-46-00-000Z_build.jsonl");
+        std::fs::write(&session_file, "").unwrap();
+        let plan = session_dir.join("local").join("my plan.md");
+        std::fs::write(&plan, "# plan").unwrap();
+
+        assert!(
+            local_uri_relative("local://my%20plan.md:12").unwrap() == PathBuf::from("my plan.md")
+        );
+        assert_eq!(
+            selector_fields("local://my%20plan.md:12"),
+            (Some(12), None, None)
+        );
+        let (path, exists) =
+            resolve_local_uri_for_session(&session_file.to_string_lossy(), "local://my%20plan.md")
+                .unwrap();
+        assert_eq!(path, plan.to_string_lossy());
+        assert!(exists);
+
+        let (missing_path, missing_exists) =
+            resolve_local_uri_for_session(&session_file.to_string_lossy(), "local://gone.md")
+                .unwrap();
+        assert_eq!(
+            missing_path,
+            session_dir.join("local").join("gone.md").to_string_lossy()
+        );
+        assert!(!missing_exists);
+
+        for bad in [
+            "local://../escape.md",
+            "local:///abs.md",
+            "local://C:/x.md",
+            "local://sub/../../escape.md",
+            "local://",
+        ] {
+            assert!(local_uri_relative(bad).is_none(), "bad uri {bad}");
+            assert!(resolve_local_uri_for_session(&session_file.to_string_lossy(), bad).is_none());
+        }
+        assert!(session_local_root("C:/x/a.jsonl")
+            .unwrap()
+            .ends_with("local"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

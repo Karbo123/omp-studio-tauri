@@ -25,4 +25,9 @@ export const tsp = {
   preCompactionPoint: "Compaction point · {tokens} tokens before",
   preCompactionPointBare: "Compaction point",
   preCompactionBranchSummary: "Branch summary",
+  planTitle: "Approved plan",
+  planOpen: "Open plan",
+  planMissing: "File not found",
+  planMissingTitle: "The plan file is missing from this session's local mount",
+  localPathMissing: "Internal path not found: {path}",
 } satisfies Record<keyof typeof zhCN, MessageEntry>;

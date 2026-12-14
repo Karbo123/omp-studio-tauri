@@ -31,4 +31,10 @@ export const tsp = {
   preCompactionPoint: "压缩点 · 压缩前 {tokens} token",
   preCompactionPointBare: "压缩点",
   preCompactionBranchSummary: "分支摘要",
+  /** 构建会话顶部的批准计划卡片与 local:// 内部路径提示。 */
+  planTitle: "已批准的计划书",
+  planOpen: "打开计划书",
+  planMissing: "文件不存在",
+  planMissingTitle: "当前会话的 local 挂载里找不到计划书文件",
+  localPathMissing: "找不到内部路径：{path}",
 } satisfies Record<string, MessageEntry>;

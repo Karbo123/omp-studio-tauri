@@ -25,6 +25,13 @@
     "renderer/src/features/tabs/index.ts": "Exports the owner-requested tabs menu button.",
     "renderer/src/features/tabs/tabs.css": "Styles for the owner-requested tabs menu and its button placement.",
     "renderer/src/features/tsp/interactive/interactive.css": "Styles for the Auto-QA consent panel.",
+    "renderer/src/features/tsp/PlanNotice.tsx": "Owner request: build session top plan card showing the approved plan path with open button.",
+    "renderer/src/features/tsp/plan-notice.css": "Owner request: styles for the build session plan card.",
+    "renderer/src/features/tsp/TspView.tsx": "Owner request: mount the approved plan notice at the top of a build session conversation.",
+    "renderer/src/features/tsp/actions.ts": "Owner request: resolve local:// session mount links before opening preview.",
+    "renderer/src/markdown/render.ts": "Owner request: render local:// links as file links.",
+    "renderer/src/markdown/parse.ts": "Owner request: allow local:// links in Markdown parsing.",
+    "shared/path-links.ts": "Owner request: detect local:// session-mount paths as path-link candidates.",
     "renderer/src/features/tabs/TaskTabs.tsx": "Owner request: middle-click closes a task tab directly (Chrome-like, including running tasks) and suppresses middle-button autoscroll.",
     "renderer/src/features/tsp/interactive/Picker.tsx": "Owner request: omp's Auto-QA report consent spells out what will be sent and what Yes/No do (an md picker only shows the subtitle as a tooltip).",
     "renderer/src/features/tsp/nodes/web.tsx": "WebView2 script injection against every embedded frame.",
@@ -95,7 +102,8 @@
     "renameSemanticFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "deleteSemanticFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "assignSessionFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",
-    "setSessionTags": "Owner-requested sidebar organize metadata (semantic folders / tags)."
+    "setSessionTags": "Owner-requested sidebar organize metadata (semantic folders / tags).",
+    "getTaskPlan": "Owner request: show the approved plan path inside the build session and resolve it from the session's local:// mount."
   },
   "events": {
     "titleBarDimmed": "Tauri-only event for the self-drawn window controls (reference uses native titleBarOverlay).",

@@ -1,7 +1,8 @@
 // Find path-shaped tokens in prose before asking the main process whether they
 // exist. Detection stays deliberately conservative: a token needs a separator,
-// a drive/absolute/home prefix, or a file extension. Existence is checked by
-// the main process, so a false positive merely stays plain text.
+// a drive/absolute/home prefix, or a file extension. `file://` and the session
+// local mount `local://` are also accepted (the main process resolves them).
+// Existence is checked by the main process, so a false positive merely stays plain text.
 export interface PathSelector {
   /** The exact selector suffix, including the leading `:` or `#L`. */
   selector: string;
@@ -167,6 +168,8 @@ function isPathLike(value: string, allowSpaces = false): boolean {
   if (!allowSpaces && /\s/.test(value)) return false;
   if (/^[a-z]:[\\/]/i.test(value)) return true;
   if (/^file:\/\//i.test(value)) return true;
+  // omp 的会话内部挂载：`local://<文件>` 按当前会话的 local 目录解析；其它协议仍不算路径。
+  if (/^local:\/\//i.test(value)) return true;
   if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return false;
   if (/^~(?=$|[\\/])/.test(value)) return true;
   if (/^\.{1,2}[\\/]/.test(value)) return true;

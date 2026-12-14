@@ -317,6 +317,27 @@ fn get_task_session_info(state: &AppState, task_id: &Value) -> Result<Value, Str
     }))
 }
 
+fn get_task_plan(state: &AppState, task_id: &Value) -> Result<Value, String> {
+    let task_id = parse_string(task_id, "taskId", 200)?;
+    let file = pool(state)?.current_session_file_of(&task_id)?;
+    let Some(file) = file else {
+        return Ok(Value::Null);
+    };
+    let Some(plan) = session_header::read_approved_plan(Path::new(&file)) else {
+        return Ok(Value::Null);
+    };
+    let resolved = crate::features::files::resolve_local_uri_for_session(&file, &plan.uri);
+    let (path, exists) = match resolved {
+        Some((path, exists)) => (Value::String(path), exists),
+        None => (Value::Null, false),
+    };
+    Ok(json!({
+        "uri": plan.uri,
+        "path": path,
+        "exists": exists,
+    }))
+}
+
 fn get_task_session_trace(
     state: &AppState,
     task_id: &Value,
@@ -511,6 +532,7 @@ pub fn dispatch(
         "getTaskSessionRef" => get_task_session_ref(state, &at(args, 0)),
         "getSessionModelUsage" => get_session_model_usage(state, &at(args, 0)),
         // ── 会话信息、请求记录、分享 ──
+        "getTaskPlan" => get_task_plan(state, &at(args, 0)),
         "getTaskSessionInfo" => get_task_session_info(state, &at(args, 0)),
         "getTaskSessionTrace" => get_task_session_trace(state, &at(args, 0), &at(args, 1)),
         "getShareSettings" => share_settings(state, &at(args, 0)),

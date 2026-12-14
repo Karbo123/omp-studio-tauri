@@ -32,6 +32,21 @@ describe("conversation path candidates", () => {
     ]);
   });
 
+  it("recognizes local:// session mount paths and keeps their line selector", () => {
+    expect(
+      findPathCandidates("计划书 local://sidebar-organize-multiselect-plan.md，见 local://notes/plan.md:12-20。").map((item) => ({
+        text: item.text,
+        line: item.line,
+        endLine: item.endLine,
+      })),
+    ).toEqual([
+      { text: "local://sidebar-organize-multiselect-plan.md", line: undefined, endLine: undefined },
+      { text: "local://notes/plan.md", line: 12, endLine: 20 },
+    ]);
+    expect(findWholePathCandidate("local://my%20plan.md")).toMatchObject({ text: "local://my%20plan.md" });
+    expect(findPathCandidates("https://example.com/local://x.md")).toEqual([]);
+  });
+
   it("strips leading mentions and trailing Chinese punctuation", () => {
     const text = "请看 @src/a.ts，以及 src/b.ts。";
     expect(findPathCandidates(text).map((item) => item.text)).toEqual(["src/a.ts", "src/b.ts"]);

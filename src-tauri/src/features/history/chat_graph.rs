@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use crate::tasks::registry::path_key;
 
 use super::index::IndexedSession;
+use super::session_header;
 use super::session_tree::{
     build_tree_from_entries, read_session_entries, LeafOverride, SessionEntry, SessionTreeNode,
 };
@@ -106,45 +107,6 @@ struct BuiltSession {
     displayed_by_id: HashMap<String, usize>,
     /// 树节点 entryId → 最近的可画祖先 entryId（跳过压缩点 / 分支摘要）。
     parent_by_id: HashMap<String, Option<String>>,
-}
-
-/// “Approve and execute” 开的新会话在第一条 mode_change 里记 `data.approvedPlanFilePath = local://<plan>`。
-/// 会话条目累加器只保留消息 / 压缩点等节点，mode_change 不进去，所以在文件开头单独扫一遍（64 KiB 足够）。
-fn approved_plan(file: &str) -> Option<String> {
-    use std::io::Read;
-    let mut handle = std::fs::File::open(file).ok()?;
-    let mut bytes = vec![0u8; 64 * 1024];
-    let read = handle.read(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes[..read]);
-    for line in text.lines() {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if value.get("type").and_then(Value::as_str) != Some("mode_change") {
-            continue;
-        }
-        let Some(uri) = value
-            .get("data")
-            .and_then(|data| data.get("approvedPlanFilePath"))
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        let Some(path) = uri.strip_prefix("local://") else {
-            continue;
-        };
-        let path = Path::new(path);
-        if path.as_os_str().is_empty()
-            || path.is_absolute()
-            || path
-                .components()
-                .any(|component| !matches!(component, std::path::Component::Normal(_)))
-        {
-            continue;
-        }
-        return Some(path.to_string_lossy().into_owned());
-    }
-    None
 }
 
 /// 这个会话目录里有没有同一份 plan 文件（`<会话文件去掉 .jsonl>/local/<plan>`）。
@@ -265,7 +227,8 @@ fn built_session(
     override_value: Option<&LeafOverride>,
 ) -> Result<Option<BuiltSession>, String> {
     let entries: Vec<SessionEntry> = read_session_entries(Path::new(&session.file))?;
-    let approved_plan = approved_plan(&session.file);
+    let approved_plan =
+        session_header::read_approved_plan(Path::new(&session.file)).map(|plan| plan.relative);
     let mut tree = build_tree_from_entries(&entries, override_value);
     if !tree
         .iter()

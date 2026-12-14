@@ -63,9 +63,9 @@ function isOpenableHref(href: string): boolean {
 /** 两个字母以上才算协议，`C:/…` 是盘符路径。 */
 const otherScheme = /^[a-z][a-z0-9+.-]+:/i;
 
-/** 本地文件链接：`file:`，或不带协议的路径；`#`、`?`、`//` 开头的不算（和 omp 终端版 hyperlink-targets 一致）。 */
+/** 本地文件链接：`file:`、会话内部挂载 `local://`，或不带协议的路径；`#`、`?`、`//` 开头的不算（和 omp 终端版 hyperlink-targets 一致）。 */
 function isFileHref(href: string): boolean {
-  if (/^file:/i.test(href)) return true;
+  if (/^file:/i.test(href) || /^local:\/\//i.test(href)) return true;
   return href !== "" && !/^(?:#|\?|\/\/)/.test(href) && !otherScheme.test(href);
 }
 

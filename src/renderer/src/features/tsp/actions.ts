@@ -9,6 +9,7 @@ import { currentLocale } from "../../store/settings-store.ts";
 import { reportErrorNow } from "../../ui/errors.ts";
 import { pushToast } from "../dialogs/toast-store.ts";
 import { openFilePreview } from "../file-preview/index.ts";
+import { openPathLinkInStudio } from "../file-preview/path-link-actions.ts";
 import { showFileContextMenu } from "../file-preview/file-context-menu.ts";
 import { openSessionTree } from "../conversation/session-tree-store.ts";
 import { userCardFromEnd } from "../../../../shared/tsp/session-tree.ts";
@@ -92,10 +93,25 @@ export function showHrefContextMenu(event: MouseEvent, href: string, ctx: Pick<T
   showFileContextMenu(event, { kind: "task", taskId: ctx.taskId }, path);
 }
 
-/** 打开一个链接：http(s)/mailto 交给系统浏览器，文件路径在右侧预览。 */
+/** 打开一个链接：http(s)/mailto 交给系统浏览器，文件路径在右侧预览；`local://` 先按任务当前会话的 local 挂载解析。 */
 export function openHref(href: string, ctx: Pick<TspContext, "taskId">): void {
   if (/^(https?|mailto):/i.test(href)) {
     window.studio.openExternal(href).catch((error: unknown) => reportErrorNow(error));
+    return;
+  }
+  if (/^local:\/\//i.test(href)) {
+    window.studio.resolvePathLinks(ctx.taskId, [href]).then(
+      (list) => {
+        const target = list[0];
+        if (target === undefined || target.kind === "missing") {
+          const t = createT(currentLocale());
+          pushToast({ level: "error", message: t("tsp.localPathMissing", { path: href }), durationMs: 3000 });
+          return;
+        }
+        openPathLinkInStudio(ctx.taskId, target);
+      },
+      (error: unknown) => reportErrorNow(error),
+    );
     return;
   }
   const { path, selector } = hrefToPath(href);
@@ -108,6 +124,13 @@ export function openHref(href: string, ctx: Pick<TspContext, "taskId">): void {
  * 不是图片、不存在、太大返回 null；目录外仍拒绝，不自动弹授权。不在这里拼路径去加载，绕不过主进程的校验。
  */
 export async function loadImageHref(href: string, ctx: Pick<TspContext, "taskId">): Promise<string | null> {
+  if (/^local:\/\//i.test(href)) {
+    const list = await window.studio.resolvePathLinks(ctx.taskId, [href]);
+    const target = list[0];
+    if (target === undefined || target.kind !== "file") return null;
+    const file = await window.studio.readLinkedPreviewFile(ctx.taskId, target.path);
+    return file.kind === "image" ? (file.imageUrl ?? null) : null;
+  }
   const file = await window.studio.readPreviewFile({ kind: "task", taskId: ctx.taskId }, hrefToPath(href).path);
   return file.kind === "image" ? (file.imageUrl ?? null) : null;
 }

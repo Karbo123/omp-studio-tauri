@@ -25,10 +25,11 @@ md.linkify
   .add("mailto:", null);
 md.use(mathPlugin);
 md.use(htmlImagePlugin);
-// file: 链接也放行（模型常给 `[报告](file:///C:/…)`，默认规则把它当原文）；只有调用方给了 openFile 时 render.ts 才画成链接。
+// file: 链接也放行（模型常给 `[报告](file:///C:/…)`，默认规则把它当原文）；local:// 是 omp 的会话内部挂载，
+// 渲染进程按当前任务会话解析；只有调用方给了 openFile 时 render.ts 才画成链接。
 // javascript: / vbscript: / 非图片的 data: 仍由默认规则挡掉。
 const defaultValidateLink = md.validateLink;
-md.validateLink = (url) => /^file:/i.test(url) || defaultValidateLink(url);
+md.validateLink = (url) => /^(?:file:|local:\/\/)/i.test(url) || defaultValidateLink(url);
 
 export interface MarkdownBlock {
   /** 块的原文；memo 的比较依据，已闭合的块原文不再变化。 */

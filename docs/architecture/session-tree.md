@@ -94,6 +94,7 @@
 - **节点**：用户消息和合并后的 AI Output（同会话树的 `entryIds` 口径），压缩点 / 分支摘要不单独画，父子链跳过它们；跨会话连边优先读会话头的 `parentSession`（路径形态直接读文件，id 形态经会话索引换成文件）。
 - **没有用户消息的会话**：侧栏展示的会话（有标题或有首条用户消息）都参与构图，不按“必须有用户节点”过滤。计划审核自动开的构建会话在收到用户输入前没有 user 条目：已有助手文本时按正常的合并 AI Output 节点画；只有思考链 / 工具调用（或刚有开发者审批消息）时，从原始会话文件取最后一条助手活动（思考文本或工具名）造一个 AI Output 节点，因此侧栏会话数、图里曲线数和“计划 → 构建”连边保持一致。
 - **计划 → 构建**：omp 的 “Approve and execute” 会开一个**没有 `parentSession`** 的新会话（`/new` 也不写）。新会话开头的 `mode_change.data.approvedPlanFilePath` 指向它执行的 plan；图里在同一个项目内找启动更早、且 `<会话文件去掉 .jsonl>/local/<plan>` 仍存在这份文件的会话，把新会话画成它的分支（跨任务也成立）。同一份 plan 再次构建出来的会话带着同样的路径，不作为候选。
+- **构建会话的计划书卡片**：构建会话的对话列最前面有一条 studio 自己的 `PlanNotice`（`data-role="studio.plan"`），经 `getTaskPlan` 读同一个 `approvedPlanFilePath`，显示 `local://…` 和按当前会话 `local/` 挂载解析出的绝对路径，点「打开计划书」在右侧预览；不写 `~/.omp`，也不改 omp 会话。
 - **fork 的共享前缀**：`omp --fork` 会整份复制父会话文件，子会话里和父会话同名的条目是复制来的共享前缀，不画；只画子会话自己新产生的消息，挂到父会话真实的分叉点上。父会话自己把锚点当共享前缀去掉了就到更上面的祖先会话里找宿主（三级及以上分叉），找不到时按时间取父会话里分叉前最后一条用户消息。
 - **回溯到第一条消息之前**：leaf override 的 `leafId` 为 null 时整条会话都不在当前分支上，会话行带 `ProjectChatGraphSession.rewoundToRoot: true`，布局不要把末尾节点兜底点亮。
 - **当前分支**：`SessionTreeNode.entryIds` 里任意一条在叶子上就算这个 AI Output 在当前分支；图里的 `onCurrentBranch` / `current` 因此能看见停在工具调用 / 工具结果上的叶子。

@@ -67,6 +67,57 @@ pub fn parse_session_header(text: &str) -> Option<SessionHeader> {
     None
 }
 
+/// “Approve and execute” 新开的构建会话在开头写 `mode_change.data.approvedPlanFilePath`。
+/// `uri` 是原始的内部 URI（`local://…`），`relative` 是去掉前缀后的相对路径。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovedPlan {
+    pub uri: String,
+    pub relative: String,
+}
+
+const APPROVED_PLAN_PREFIX_BYTES: usize = 64 * 1024;
+
+/// 读会话文件开头的批准计划路径；不是构建会话、没有该条目或路径越界时返回 None。
+pub fn read_approved_plan(file: &Path) -> Option<ApprovedPlan> {
+    use std::io::Read;
+    let mut handle = std::fs::File::open(file).ok()?;
+    let mut bytes = vec![0u8; APPROVED_PLAN_PREFIX_BYTES];
+    let read = handle.read(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes[..read]);
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("mode_change") {
+            continue;
+        }
+        let Some(uri) = value
+            .get("data")
+            .and_then(|data| data.get("approvedPlanFilePath"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(relative) = uri.strip_prefix("local://") else {
+            continue;
+        };
+        let path = Path::new(relative);
+        if path.as_os_str().is_empty()
+            || path.is_absolute()
+            || path
+                .components()
+                .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            continue;
+        }
+        return Some(ApprovedPlan {
+            uri: uri.to_string(),
+            relative: relative.to_string(),
+        });
+    }
+    None
+}
+
 /// 读会话文件头；文件不存在（第一条回复之前还没落盘）或不是会话文件返回 None。
 pub fn read_session_header(file: &Path) -> Result<Option<SessionHeader>, String> {
     let Some(metadata) = std::fs::metadata(file).ok() else {
@@ -132,6 +183,44 @@ mod tests {
         assert!(parse_session_header("{\"type\":\"session\",\"id\":\"s\"}\n").is_none());
         assert!(parse_session_header("not json\n").is_none());
         assert!(parse_session_header("{\"type\":\"message\"}\n").is_none());
+    }
+
+    #[test]
+    fn approved_plan_reads_local_uri_and_rejects_escapes() {
+        let dir = std::env::temp_dir().join(format!("omp-studio-plan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("session.jsonl");
+        let mode_change = |uri: &str| {
+            format!(
+                "{{\"type\":\"mode_change\",\"id\":\"m1\",\"parentId\":null,\"data\":{{\"approvedPlanFilePath\":\"{uri}\"}}}}\n"
+            )
+        };
+        std::fs::write(
+            &file,
+            format!(
+                "{}{}",
+                LINEAR,
+                mode_change("local://sidebar-organize-multiselect-plan.md")
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            read_approved_plan(&file),
+            Some(ApprovedPlan {
+                uri: "local://sidebar-organize-multiselect-plan.md".into(),
+                relative: "sidebar-organize-multiselect-plan.md".into(),
+            })
+        );
+        for bad in [
+            "local://../secret.md",
+            "local:///abs.md",
+            "local://C:/x.md",
+            "https://x/a.md",
+        ] {
+            std::fs::write(&file, format!("{}{}", LINEAR, mode_change(bad))).unwrap();
+            assert_eq!(read_approved_plan(&file), None, "bad uri {bad}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -36,6 +36,7 @@ import { showHrefContextMenu } from "./actions.ts";
 import { TspChildren } from "./TspChildren.tsx";
 import { MainFlow } from "./MainFlow.tsx";
 import { PreCompactionHistory } from "./PreCompactionHistory.tsx";
+import { PlanNotice } from "./PlanNotice.tsx";
 import { useTaskValue } from "../../store/index.ts";
 import { GoalStrip } from "../goal/GoalStrip.tsx";
 import { TspCtx, TspEndedAtCtx, TspParkedCtx } from "./tsp-context.ts";
@@ -338,6 +339,7 @@ function InlineSurface({
   useEffect(() => {
     if (hasUser) clearFirstPrompt(taskId);
   }, [taskId, hasUser]);
+  const refreshKey = `${sessionFile ?? ""}:${lastTurnAt ?? 0}:${turnCount}`;
   return (
     <SurfaceBody
       taskId={taskId}
@@ -348,7 +350,10 @@ function InlineSurface({
       surface={surface}
       mode="inline"
       head={
-        <PreCompactionHistory taskId={taskId} refreshKey={`${sessionFile ?? ""}:${lastTurnAt ?? 0}:${turnCount}`} />
+        <>
+          <PlanNotice taskId={taskId} refreshKey={refreshKey} />
+          <PreCompactionHistory taskId={taskId} refreshKey={refreshKey} />
+        </>
       }
       tail={pendingText !== undefined && !hasUser ? <PendingUser text={pendingText} /> : null}
       line={<ConversationLine taskId={taskId} scroller={scroller} />}
