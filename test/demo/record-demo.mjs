@@ -128,44 +128,100 @@ async function pressCtrlEnter() {
   await call("Input.dispatchKeyEvent", { type: "keyUp", ...key });
 }
 
-/** 有"等你确认"（输入框占位符带 Ctrl+Enter）时按 Ctrl+Enter 批准，让任务回到空闲。 */
+/** 门（审批 / 提问）开着时答掉它：点第一个选项（审批门是 Yes）再点 Select。
+ *  Ctrl+Enter 对"过期"的门不生效（Composer 的 tooOld 分支），所以直接点对话框里的元素。 */
 async function clearGate() {
   const pending = await evaluate(`(() => {
     const input = document.querySelector('[data-testid="composer-input"]');
     return Boolean(input && (input.placeholder ?? "").includes("Ctrl+Enter"));
   })()`);
   if (!pending) return false;
-  const point = await waitFor('[data-testid="composer-input"]');
-  if (point) await clickPoint(point);
-  await sleep(300);
-  await pressCtrlEnter();
-  await sleep(1800);
-  console.log("[demo] approved the pending gate");
+  const findInCard = (names, selector) => `(() => {
+    const card = document.querySelector(".tspi-ov-card");
+    if (!card) return null;
+    const nodes = Array.from(card.querySelectorAll(${JSON.stringify(selector)}));
+    for (const name of ${JSON.stringify(names)}) {
+      const hit = nodes.find((node) => (node.textContent ?? "").trim() === name);
+      if (hit) {
+        const box = hit.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0) return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      }
+    }
+    return null;
+  })()`;
+  const option = await evaluate(findInCard(["Yes", "是", "OK"], "button, [role='button'], li, .tspi-item"));
+  if (option) {
+    await clickPoint(option);
+    await sleep(700);
+  } else {
+    const input = await waitFor('[data-testid="composer-input"]');
+    if (input) await clickPoint(input);
+    await sleep(300);
+    await pressCtrlEnter();
+    await sleep(1200);
+  }
+  const submit = await evaluate(findInCard(["Select", "Submit", "OK", "提交"], "button, [role='button'], .tspi-ov-foot *"));
+  if (submit) {
+    await clickPoint(submit);
+    await sleep(1200);
+  } else if (await evaluate(`Boolean(document.querySelector(".tspi-ov-card"))`)) {
+    await pressEnter();
+    await sleep(800);
+  }
+  console.log("[demo] answered the pending gate");
   return true;
 }
 
-// ---------------------------------------------------------------- 假光标（录进 GIF 的鼠标指针）
+// ---------------------------------------------------------------- 假光标 + 分镜标题（录进 GIF）
 // CDP 截图拍不到系统光标，所以往页面里插一个跟着脚本移动的 SVG 光标；位移带 CSS 过渡，
 // 截图是 7fps，每帧都落在插值位置上，看起来是连续移动。seed 阶段不装（没在录）。
+// 每个分镜开头还会盖一张居中的标题卡（半透明遮罩 + 大字），只是覆盖在界面上，不是新页面。
 
 let cursorReady = false;
 
 async function installCursor() {
   cursorReady = await evaluate(`(() => {
     if (window.__demoCursor) return true;
+    const style = document.createElement("style");
+    style.textContent = [
+      "#demo-title{position:fixed;inset:0;z-index:2147483646;pointer-events:none;display:flex;",
+      "flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(8,9,12,.52);",
+      "opacity:0;transition:opacity 260ms ease;font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;}",
+      "#demo-title.on{opacity:1;}",
+      "#demo-title .t{font-size:46px;font-weight:600;color:#fff;letter-spacing:.01em;",
+      "text-shadow:0 4px 24px rgba(0,0,0,.55);transform:scale(.94);transition:transform 260ms ease;}",
+      "#demo-title.on .t{transform:scale(1);}",
+      "#demo-title .s{font-size:18px;color:rgba(255,255,255,.85);}",
+      "#demo-cursor{position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;transform-origin:0 0;",
+      "transition:transform 300ms cubic-bezier(.22,.61,.36,1);will-change:transform;}",
+      "#demo-cursor .b{transform-origin:0 0;transition:transform 110ms ease;}",
+    ].join("");
+    document.documentElement.appendChild(style);
+
+    const title = document.createElement("div");
+    title.id = "demo-title";
+    title.innerHTML = '<div class="t"></div><div class="s"></div>';
+    document.documentElement.appendChild(title);
+    window.__demoTitle = (main, sub = "") => {
+      title.querySelector(".t").textContent = main;
+      const line = title.querySelector(".s");
+      line.textContent = sub;
+      line.style.display = sub === "" ? "none" : "";
+      title.classList.add("on");
+    };
+    window.__demoTitleHide = () => title.classList.remove("on");
+
     const node = document.createElement("div");
     node.id = "demo-cursor";
-    node.style.cssText =
-      "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;transform-origin:0 0;" +
-      "transition:transform 140ms cubic-bezier(.25,.1,.25,1);will-change:transform;";
     node.innerHTML =
-      '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"' +
+      '<div class="b"><svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"' +
       ' style="filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.45))">' +
       '<path d="M2 1.5 2 19.9 6.9 15.1 10.2 22.3 13.6 20.7 10.3 13.6 16.9 13.3 Z"' +
-      ' fill="#fff" stroke="#181818" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+      ' fill="#fff" stroke="#181818" stroke-width="1.4" stroke-linejoin="round"/></svg></div>';
     document.documentElement.appendChild(node);
     window.__demoCursor = (x, y, scale = 1) => {
-      node.style.transform = "translate(" + (x - 2) + "px," + (y - 1.5) + "px) scale(" + scale + ")";
+      node.style.transform = "translate(" + (x - 2) + "px," + (y - 1.5) + "px)";
+      node.querySelector(".b").style.transform = "scale(" + scale + ")";
     };
     window.__demoCursor(innerWidth * 0.45, innerHeight * 0.72);
     return true;
@@ -178,15 +234,27 @@ async function moveCursor(x, y, scale = 1) {
   await evaluate(`window.__demoCursor(${x}, ${y}, ${scale})`);
 }
 
-/** 视口坐标点一下；先 mouseMoved，悬停态能画出来。假光标跟着走，按下时缩一下。 */
+/** 分镜开头盖一张居中标题卡（停留约 2.6s，由调用方再收起）。 */
+async function showTitle(main, sub = "") {
+  if (!cursorReady) return;
+  await evaluate(`window.__demoTitle(${JSON.stringify(main)}, ${JSON.stringify(sub)})`);
+}
+
+async function hideTitle() {
+  if (!cursorReady) return;
+  await evaluate(`window.__demoTitleHide()`);
+}
+
+/** 视口坐标点一下；先 mouseMoved，悬停态能画出来。假光标先滑到位再按下（按 300ms 过渡等它到）。 */
 async function clickPoint(point, button = "left") {
   if (!point) return false;
   await moveCursor(point.x, point.y);
   await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none" });
-  await sleep(120);
+  await sleep(340);
   await moveCursor(point.x, point.y, 0.82);
   await call("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, clickCount: 1 });
   await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, clickCount: 1 });
+  await sleep(140);
   await moveCursor(point.x, point.y, 1);
   return true;
 }
@@ -226,10 +294,24 @@ async function clickSelector(selector, button = "left", timeoutMs = 20_000) {
 }
 
 async function typePrompt(text) {
+  // 门开着时打字会进"拒绝"输入框、回车也不发送：先答掉再输入。
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    if (!(await clearGate())) break;
+    await sleep(600);
+  }
   const point = await waitFor('[data-testid="composer-input"]');
   if (!point) throw new Error("composer input not found");
   await clickPoint(point);
   await sleep(250);
+  // 清掉遗留草稿：上一次没发出去的文本会留在 drafts.json 里，不清会拼在新文本前面。
+  const ctrlA = { modifiers: 2, key: "a", code: "KeyA", windowsVirtualKeyCode: 65 };
+  await call("Input.dispatchKeyEvent", { type: "keyDown", ...ctrlA });
+  await call("Input.dispatchKeyEvent", { type: "keyUp", ...ctrlA });
+  await sleep(120);
+  const back = { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 };
+  await call("Input.dispatchKeyEvent", { type: "keyDown", ...back });
+  await call("Input.dispatchKeyEvent", { type: "keyUp", ...back });
+  await sleep(150);
   await type(text);
   await sleep(250);
   await pressEnter();
@@ -308,15 +390,28 @@ async function quit() {
 
 // ---------------------------------------------------------------- task helpers
 
-/** 等任务这一轮跑完（用 lastTurn.endedAt 区分新旧轮，发完 prompt 立刻返回上一轮的 completed 不算）。 */
+/** 等任务这一轮跑完（用 lastTurn.endedAt 区分新旧轮，发完 prompt 立刻返回上一轮的 completed 不算）。
+ *  中途"等你确认"就答掉：needs_you 不算跑完，不然下一个 prompt 会进到门的拒绝输入框里。 */
 async function waitTurn(taskId, previousEndedAt = null, timeoutMs = 300_000) {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const state = await evaluate(
+  const read = () =>
+    evaluate(
       `window.studio.listTasks().then((tasks) => { const task = tasks.find((t) => t.id === ${JSON.stringify(taskId)}); return { status: task?.lastTurn?.status ?? null, endedAt: task?.lastTurn?.endedAt ?? null }; })`,
     );
+  while (Date.now() < deadline) {
+    const state = await read();
+    if (state.status === "needs_you") {
+      await clearGate();
+      await sleep(600);
+      continue;
+    }
     if (state.status !== null && state.status !== "running") {
-      if (previousEndedAt === null || state.endedAt !== previousEndedAt) return state.status;
+      if (previousEndedAt === null || state.endedAt !== previousEndedAt) {
+        // 状态偶尔闪一下（工具间隙的假结束）：连续两次一样才算真的跑完。
+        await sleep(900);
+        const again = await read();
+        if (again.status === state.status && again.endedAt === state.endedAt) return state.status;
+      }
     }
     await sleep(400);
   }
@@ -685,9 +780,9 @@ async function phaseSeed() {
     console.log(`[demo] turn 1: ${first}`);
     await sleep(1000);
 
-    // 第二轮：改代码（diff 卡片）。
+    // 第二轮：新建文件（写工具卡片 + diff，不像 edit 那样有"匹配失败"的误报尾巴）。
     const beforeTurn2 = await lastEndedAt(taskId);
-    await typePrompt("给 store.ts 的 Task 加上 done 布尔字段，保持现有函数行为一致");
+    await typePrompt("给项目加一个 CONTRIBUTING.md，用几句话说明怎么安装依赖和跑测试");
     const second = await waitTurn(taskId, beforeTurn2);
     console.log(`[demo] turn 2: ${second}`);
     await sleep(1000);
@@ -733,6 +828,15 @@ async function phaseSeed() {
     await sleep(8000);
     await pressEscape();
     await sleep(800);
+
+    // 分叉后焦点在子会话上，点回原任务：录制阶段恢复的会是它，hero 的上下文里才有第 2 轮那次编辑
+    //（子会话是从"给 store.ts 加上 done"之前分出来的，里面没有这次改动）。会话图先录，那时两条都还在。
+    const backTo = await centerOf(`[data-testid="task-row"][data-flip-key="${taskId}"]`);
+    if (backTo) {
+      await clickPoint(backTo);
+      await sleep(1500);
+      console.log("[demo] switched back to the parent task");
+    }
 
     // Dynamic Workflow：打开开关（部署插件），keyword 触发词 workflow / 工作流。
     await evaluate(`window.studio.setDynamicWorkflowEnabled(true)`);
@@ -799,15 +903,22 @@ async function phaseRecord() {
   fs.mkdirSync(FRAMES, { recursive: true });
   await launch();
   try {
-    // 恢复上次打开的任务：等界面稳下来，先把可能挂着的"等你确认"批掉。
+    // 恢复上次打开的任务：等界面稳下来，先把可能挂着的"等你确认"全部批掉。
     await sleep(4000);
-    await clearGate();
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      if (!(await clearGate())) break;
+      await sleep(500);
+    }
     await sleep(1500);
     await installCursor();
     const captureLoop = startCapture();
     const director = (async () => {
-      // 1) 会话图：右键会话 → 会话图 → 点分支曲线 → 点刻度 → 卡片三个动作。
+      // 1) 会话图：标题卡 → 右键会话 → 会话图 → 点分支曲线 → 点刻度 → 卡片三个动作。
       mark("gif:graph:start");
+      await showTitle("会话图", "对话的分支曲线：回溯、分叉、在对话中查看");
+      await sleep(2600);
+      await hideTitle();
+      await sleep(600);
       await openChatGraph(await currentTaskId());
       await sleep(1500);
       await clickGraphTick(0);
@@ -828,8 +939,12 @@ async function phaseRecord() {
       await deleteOtherTask();
       await sleep(1200);
 
-      // 3) 会话开头：滚到顶再滑回底，展示已有的两轮 + 工具卡片。
+      // 3) 核心对话：标题卡 → 滚到顶再滑回底，展示已有的两轮 + 工具卡片。
       mark("gif:hero:start");
+      await showTitle("核心对话", "一条指令：工具调用、流式回答都在一个窗口里");
+      await sleep(2600);
+      await hideTitle();
+      await sleep(600);
       await scrollTranscript("top");
       await sleep(1800);
       await scrollTranscript("bottom");
@@ -838,11 +953,11 @@ async function phaseRecord() {
       // 4) 真发一条（不用工具、答得快）：把刚才的改动总结成提交信息（流式回答）。
       const heroTask = await currentTaskId();
       const heroPrevious = await lastEndedAt(heroTask);
-      await typePrompt("把刚才的改动总结成一条 git 提交信息");
+      await typePrompt("把刚才加的 CONTRIBUTING.md 总结成一条 git 提交信息，只根据对话里的内容回答，不要运行任何命令");
       await sleep(6000); // 流式回答的开头
       mark("gif:hero:cut");
-      await waitTurn(heroTask, heroPrevious, 60_000);
-      await sleep(400);
+      await waitTurn(heroTask, heroPrevious, 180_000);
+      await sleep(1200);
       mark("gif:hero:resume");
       await sleep(1600);
 
@@ -868,6 +983,10 @@ async function phaseRecord() {
       // 7) Workflow：打开面板，用 /workflows run 直接下令（插件里这条命令会强制模型调 workflow 工具，
       // 比 keyword 触发稳：keyword 只是"授权"，模型可能自己跑 bash 不调工具）。
       mark("gif:workflow:start");
+      await showTitle("Dynamic Workflow", "一句命令，拉起多视角 agent 编排");
+      await sleep(2600);
+      await hideTitle();
+      await sleep(600);
       await clickSelector('[data-testid="topbar-workflows"]');
       await sleep(1800);
       await clearGate();
@@ -884,21 +1003,36 @@ async function phaseRecord() {
       }
       await sleep(4000);
       mark("gif:workflow:cut");
-      // 运行起来：等面板里出现 run（模型决定调 workflow 工具 + 运行注册），最多 120s；出现后再录 14s。
-      const runDeadline = Date.now() + 120_000;
+      // 运行起来：等面板里出现 run（模型决定调 workflow 工具 + 运行注册），最多 150s。
+      // agent 的工具调用会弹"等你确认"：批掉，不然运行一直卡在 0/5；这些帧都在 cut 和 resume 之间，不进 GIF。
+      const runDeadline = Date.now() + 150_000;
       let runVisible = false;
+      let gates = 0;
+      let lastGate = 0;
       while (Date.now() < runDeadline) {
+        if (await clearGate()) {
+          gates += 1;
+          lastGate = Date.now();
+          continue;
+        }
         runVisible = await evaluate(`(() => {
           const panel = document.querySelector('[data-testid="workflows-panel"]');
           if (!panel) return false;
           return panel.querySelector('[data-testid="workflows-empty"]') === null;
         })()`);
-        if (runVisible) break;
+        if (runVisible && Date.now() - lastGate > 2500) break;
         await sleep(1500);
       }
-      console.log(`[demo] workflow run visible: ${runVisible}`);
+      console.log(`[demo] workflow run visible: ${runVisible} (cleared ${gates} gate(s))`);
+      // 让 agent 真跑起来（计数往上走）再录这一段。
+      await sleep(8000);
       mark("gif:workflow:resume");
-      await sleep(14_000);
+      const recordUntil = Date.now() + 12_000;
+      while (Date.now() < recordUntil) {
+        await sleep(1200);
+        if (await clearGate()) gates += 1;
+      }
+      console.log(`[demo] workflow gates cleared in total: ${gates}`);
       mark("gif:workflow:end");
       await pressEscape();
       await sleep(1000);
@@ -916,35 +1050,33 @@ async function phaseRecord() {
 async function phaseProbe() {
   await launch();
   try {
-    await sleep(4000);
-    const taskId = await currentTaskId();
-    console.log(`[demo] probe task ${taskId}`);
-    await openChatGraph(taskId);
-    await sleep(1500);
-    const before = await evaluate(`(() => {
-      const dialog = document.querySelector('[data-testid="chat-graph-dialog"]');
-      return {
-        curves: dialog?.querySelectorAll('[data-testid="chat-graph-curve"]').length ?? -1,
-        selected: Boolean(dialog?.querySelector('[data-testid="chat-graph-curve"][data-selected]')),
-        ticks: dialog?.querySelectorAll('[data-testid="chat-graph-tick"]').length ?? -1,
-      };
-    })()`);
-    console.log(`[demo] probe before ${JSON.stringify(before)}`);
-    await clickGraphTick(1);
-    const after = await evaluate(`(() => {
-      const dialog = document.querySelector('[data-testid="chat-graph-dialog"]');
-      return {
-        selected: Boolean(dialog?.querySelector('[data-testid="chat-graph-curve"][data-selected]')),
-        ticks: dialog?.querySelectorAll('[data-testid="chat-graph-tick"]').length ?? -1,
-        cardAnchor: Boolean(dialog?.querySelector('[data-testid="chat-graph-card-anchor"]')),
-        card: Boolean(dialog?.querySelector('[data-testid="chat-graph-card"]')),
-        forkBefore: Boolean(dialog?.querySelector('[data-testid="chat-graph-fork-before"]')),
-        forkAfter: Boolean(dialog?.querySelector('[data-testid="chat-graph-fork-after"]')),
-      };
-    })()`);
-    console.log(`[demo] probe after ${JSON.stringify(after)}`);
-    const shot = await call("Page.captureScreenshot", { format: "png" });
-    fs.writeFileSync(path.join(DEMO_ROOT, "probe-graph.png"), Buffer.from(shot.data, "base64"));
+    await sleep(6000);
+    await typePrompt("运行 git status，再用一句话告诉我结果");
+    const deadline = Date.now() + 120_000;
+    let found = false;
+    while (Date.now() < deadline) {
+      const tasks = await evaluate(`window.studio.listTasks()`);
+      const task = tasks.find((item) => (item.dialogs ?? []).length > 0);
+      if (task) {
+        console.log(`[demo] gate: status=${task.status} dialogs=${JSON.stringify(task.dialogs).slice(0, 2000)}`);
+        const dom = await evaluate(`(() => {
+          const card = document.querySelector(".tspi-ov-card");
+          const input = document.querySelector('[data-testid="composer-input"]');
+          return {
+            card: card ? card.outerHTML.slice(0, 3000) : null,
+            placeholder: input?.placeholder ?? null,
+            draft: input?.value ?? null,
+          };
+        })()`);
+        console.log(`[demo] probe dom: ${JSON.stringify(dom).slice(0, 4000)}`);
+        const shot = await call("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(DEMO_ROOT, "probe-gate.png"), Buffer.from(shot.data, "base64"));
+        found = true;
+        break;
+      }
+      await sleep(1500);
+    }
+    if (!found) console.log("[demo] no gate appeared within 120s");
   } finally {
     await quit();
   }
@@ -1019,7 +1151,7 @@ async function phaseEncode() {
       "-i",
       listPath,
       "-vf",
-      `${pre}fps=12,scale=960:-1:flags=lanczos,palettegen=stats_mode=diff:max_colors=200`,
+      `${pre}fps=12,scale=960:-1:flags=lanczos,palettegen=stats_mode=diff:max_colors=170`,
       palette,
     ]);
     run(ffmpeg, [
@@ -1033,7 +1165,7 @@ async function phaseEncode() {
       "-i",
       palette,
       "-lavfi",
-      `${pre}fps=12,scale=960:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=2:diff_mode=rectangle`,
+      `${pre}fps=12,scale=960:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`,
       "-loop",
       "0",
       out,
