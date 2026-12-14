@@ -2,7 +2,7 @@
 import { useMemo, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ASK_BUTTON_ROLE, isAskGateRole } from "../../../../../shared/tsp/ask-gate.ts";
 import type { TspSpace, TspText } from "../../../../../shared/tsp/tsp.generated.ts";
-import { ChevronDown } from "../../../icons.tsx";
+import { ChevronDown, Pencil } from "../../../icons.tsx";
 import { AskGateCol } from "../interactive/AskGate.tsx";
 import { AskGateRoleContext } from "../interactive/List.tsx";
 import { Button } from "../interactive/Button.tsx";
@@ -35,7 +35,7 @@ import { answerText } from "../../../../../shared/tsp/last-answer.ts";
 import { useSessionExtras } from "../session-extras-store.ts";
 import { useTaskValue } from "../../../store/index.ts";
 import { formatTurnFooter, matchesTurnTitle, withTurnDetails } from "../turn-footer.ts";
-import { copyAnswerPlainText, showAnswerCopyMenu, TURN_COPY_ROLE } from "../actions.ts";
+import { copyAnswerPlainText, nodeActionHandlers, showAnswerCopyMenu, TURN_COPY_ROLE } from "../actions.ts";
 import { editUserCard, forkAfterAnswer, forkFromUserCard } from "../../conversation/fork-actions.ts";
 import { reportErrorNow } from "../../../ui/errors.ts";
 import { useT } from "../../../i18n/use-t.ts";
@@ -129,9 +129,12 @@ function GateCol(props: NodeProps) {
 
 function PlainCol(props: NodeProps) {
   const blank = useBlank(props);
+  const classes = [stackClasses(props.node.p), props.node.p.role === "omp.queue" ? "tsp-queue" : ""]
+    .filter(Boolean)
+    .join(" ");
   return (
     <div
-      {...nodeDomProps(props, "tsp-col", { className: stackClasses(props.node.p), blank })}
+      {...nodeDomProps(props, "tsp-col", { className: classes, blank })}
       data-cards={hasSourceRows(props) ? "" : undefined}
     >
       <TspChildren {...props} />
@@ -221,7 +224,66 @@ export function Row(props: NodeProps) {
   if (props.node.p.role === ASK_BUTTON_ROLE) return <Button {...props} />;
   if (props.node.p.role === "omp.turn.usage") return <UsageRow {...props} />;
   if (props.node.p.role === "omp.user.tools") return <UserToolsRow {...props} />;
+  if (props.node.p.role === "omp.queue.item") return <QueueItemRow {...props} />;
+  if (props.node.p.role === "omp.queue.edit") return <QueueEditButton {...props} />;
   return <PlainRow {...props} />;
+}
+
+/**
+ * 排队区里的一条消息（omp.queue.item）。omp 把它画成普通行 + 原生键帽 `⌥ ↑ Edit`；
+ * studio 统一成输入框风格的小卡片：类型标签（插话 / 稍后）+ 截断的消息文字 + 正式的「编辑」按钮。
+ */
+function QueueItemRow(props: NodeProps) {
+  const t = useT();
+  const { node, ctx } = props;
+  const children = node.c.map((id) => peekTspNode(ctx.taskId, ctx.sf, id));
+  const iconIndex = children.findIndex(
+    (child) =>
+      child?.k === "icon" &&
+      (child.p.role === "omp.queue.icon.follow-up" || child.p.role === "omp.queue.icon.steering"),
+  );
+  const icon = iconIndex >= 0 ? children[iconIndex] : undefined;
+  const editIndex = children.findIndex((child) => child?.p.role === "omp.queue.edit");
+  const edit = editIndex >= 0 ? children[editIndex] : undefined;
+  const followUp = icon?.p.role === "omp.queue.icon.follow-up";
+  const body = node.c.filter((_, index) => index !== iconIndex && index !== editIndex);
+  const dom = nodeDomProps(props, "tsp-row", { className: "tsp-queue-item", noTitle: true });
+  return (
+    <div {...dom} data-queue-kind={followUp ? "follow-up" : "steering"}>
+      <span className="tsp-queue-lead">
+        {icon != null && <TspNode id={icon.id} ctx={ctx} />}
+        <span className="tsp-queue-kind">{t(followUp ? "tsp.queueFollowUp" : "tsp.queueSteering")}</span>
+      </span>
+      <div className="tsp-queue-body">
+        {body.map((id) => (
+          <TspNode key={id} id={id} ctx={ctx} />
+        ))}
+      </div>
+      {edit != null && <TspNode id={edit.id} ctx={ctx} />}
+    </div>
+  );
+}
+
+/** omp.queue.edit 的改画：一个真正的按钮（pencil + 文案），不再把 `⌥ ↑` 键帽和 "Edit" 拼成一段只能整块点的文字。 */
+function QueueEditButton(props: NodeProps) {
+  const t = useT();
+  const handlers = nodeActionHandlers(props.node, props.ctx);
+  const label = t("tsp.queueEditTitle");
+  return (
+    <button
+      type="button"
+      className="tsp-queue-edit"
+      data-id={props.node.id}
+      data-role="omp.queue.edit"
+      data-testid="tsp-queue-edit"
+      title={label}
+      aria-label={label}
+      onClick={handlers.onClick}
+    >
+      <Pencil size={12} />
+      <span>{t("tsp.queueEdit")}</span>
+    </button>
+  );
 }
 
 /**

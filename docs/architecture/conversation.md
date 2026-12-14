@@ -16,7 +16,7 @@
   - 设置 → 通用"连续的工具调用合成一组"（`groupToolCalls`，默认开）关掉就照 omp 一张张画。e2e `tsp.e2e.ts`"连续的工具调用合成一组"。
 - 过程区里 studio 自己加的文字不汉化，集中在 `features/tsp/labels.ts`（所有者定，2026-10-21）。
 - 文件链接（工具卡片上的路径、`file://` 的 `href`，以及回答 Markdown 里的 `[文字](file:///…)` 和相对路径链接）点开在右侧预览（`openHref` → `openFilePreview`），Esc 关闭、焦点回到链接；e2e `test/e2e/file-preview.e2e.ts`。Markdown 默认的 `validateLink` 挡 `file:`，`markdown/parse.ts` 单独放行，只有传了 `openFile` 的 `Markdown`（`nodes/text.tsx` 的 `Md`）才画成链接。
-- 正文里像本地路径的文字（共享识别 `shared/path-links.ts`，渲染 `markdown/PathText.tsx`）：主进程确认存在后才画成蓝色下划线的路径链接；单击复制解析后的绝对路径，主修饰键（Windows/Linux Ctrl，mac ⌘）+单击打开（Studio 能预览就开右侧预览，否则交给系统默认应用，文件夹切到左侧文件区），右键弹 Studio / 系统两行菜单，主修饰键+右键直接打开，Enter 仍打开。行内代码、带空格的引号路径、正反斜杠、`~`、WSL `/mnt/<drive>` 和 `file:` 都支持；`C:\…\a.ts:12-20:raw` 里的行号/范围选择器不算路径。e2e `tsp.e2e.ts`「对话里的文件路径」。
+- 正文里像本地路径的文字（共享识别 `shared/path-links.ts`，渲染 `markdown/PathText.tsx`）：主进程确认存在后才画成蓝色下划线的路径链接；单击复制解析后的绝对路径，主修饰键（Windows/Linux Ctrl，mac ⌘）+单击打开（Studio 能预览就开右侧预览，否则交给系统默认应用，文件夹切到左侧文件区），右键弹 Studio / 系统两行菜单，主修饰键+右键直接打开，Enter 仍打开。行内代码、带空格的引号路径、正反斜杠、`~`、WSL `/mnt/<drive>` 和 `file:` 都支持；`C:\…\a.ts:12-20:raw` 里的行号/范围选择器不算路径。**TSP 的 spans 会把完整路径拆成目录（`dim`）+ 文件名（`strong` / `file://` href，例如 `omp.tool.file` 文件胶囊）**：`features/tsp/span-paths.ts` 先把相邻片段拼回整条路径，再由 `TspSpans` 走 `PathText` 整条链接（`nodes/text.tsx` 的中间省略不再拆开整条路径），避免只把目录识别成文件夹链接。e2e `tsp.e2e.ts`「对话里的文件路径」。
 
 ### 滚动（`conversation/use-stick-to-bottom.ts`）
 

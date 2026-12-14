@@ -35,6 +35,7 @@ import { TspIcon } from "../icons.tsx";
 import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps } from "../node-props.ts";
 import { plainText, cleanGlyphs, spansHaveLink, TspSpans } from "../spans.tsx";
+import { planSpanPathRuns, wholeSpanPathText } from "../span-paths.ts";
 import { mdMarks } from "../span-tokens.ts";
 import { asArray, previewToLines } from "../props-util.ts";
 import { codeLineNumbers, codeRows } from "../../../../../shared/tsp/code-rows.ts";
@@ -77,6 +78,19 @@ export function Text(props: NodeProps) {
   // 来源卡里含链接的文字是标题格，不含的是域名格（tsp.css 靠 data-linked 区分）。
   if (inSourceRow(props) && spansHaveLink(content)) dom["data-linked"] = "";
   if (oneLine && truncate === "middle") {
+    // 拆成头 / 尾两段做中间省略会把目录和文件名拆成两次路径识别（只认出目录）。
+    // 整段文字本身就是完整路径时不再拆，交给 TspSpans 按完整路径链接（CSS 用行尾省略兜底）。
+    const isWholePath =
+      typeof content === "string"
+        ? wholeSpanPathText(cleanGlyphs(content)) !== null
+        : planSpanPathRuns(content).size > 0;
+    if (isWholePath) {
+      return (
+        <div {...dom}>
+          <TspSpans text={content} />
+        </div>
+      );
+    }
     const parts: TspSpan[] = typeof content === "string" ? [{ t: content }] : [...content];
     let head: readonly TspSpan[];
     let rest: readonly TspSpan[];

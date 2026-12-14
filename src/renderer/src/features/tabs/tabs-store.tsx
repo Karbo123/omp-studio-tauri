@@ -94,15 +94,18 @@ function doClose(t: TFunction, ids: readonly TaskId[]): void {
 
 const closeRequest = createStore<readonly TaskId[] | null>(null);
 
-/** 关一个或几个标签：其中有在跑或在等你的任务时先弹确认（关进程会停掉它们），否则直接关。 */
-export function closeTaskTabs(t: TFunction, ids: readonly TaskId[]): void {
+/**
+ * 关一个或几个标签：其中有在跑或在等你的任务时先弹确认（关进程会停掉它们），否则直接关。
+ * `force` 给鼠标中键关闭用（Chrome 式直接关，不确认）；关标签按钮 / 菜单 / 快捷键仍走确认。
+ */
+export function closeTaskTabs(t: TFunction, ids: readonly TaskId[], force = false): void {
   if (ids.length === 0) return;
-  if (ids.some(isBusy)) closeRequest.set(ids);
+  if (!force && ids.some(isBusy)) closeRequest.set(ids);
   else doClose(t, ids);
 }
 
-export function closeTaskTab(t: TFunction, id: TaskId): void {
-  closeTaskTabs(t, [id]);
+export function closeTaskTab(t: TFunction, id: TaskId, force = false): void {
+  closeTaskTabs(t, [id], force);
 }
 
 /** 右键菜单的"关闭其他 / 关闭右侧 / 全部关闭"：按 id 在标签列表里的位置算要关哪些。 */

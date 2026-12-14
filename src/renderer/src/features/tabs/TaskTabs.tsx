@@ -210,7 +210,7 @@ export function TaskTabs() {
           const onAuxClick = (event: MouseEvent) => {
             if (event.button !== 1) return;
             event.preventDefault();
-            closeTaskTab(t, task.id);
+            closeTaskTab(t, task.id, true);
           };
           const onContextMenu = (event: MouseEvent) => {
             event.preventDefault();
@@ -246,6 +246,10 @@ export function TaskTabs() {
                 onDrop(task.id, edgeAt(event));
               }}
               onDragEnd={endDrag}
+              onMouseDown={(event) => {
+                // 中键按下默认会触发 WebView2 的自动滚动，移动一点就可能吃掉 auxclick；先把默认挡掉。
+                if (event.button === 1) event.preventDefault();
+              }}
               onAuxClick={onAuxClick}
               onContextMenu={onContextMenu}
               draggable={renaming !== task.id}

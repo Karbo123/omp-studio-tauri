@@ -19,8 +19,8 @@ use crate::tsp::composer::{
 use crate::tsp::document::{DocBlob, DocumentSnapshot, TspDocument};
 use crate::tsp::goal::{GoalCompletionTracker, GOAL_COMPLETE_SETTLE_MS};
 use crate::tsp::image_paste::{
-    append_editor_event, editor_draft, image_paste_keys, image_paste_parts, remove_staged_images,
-    staged_images_root, ImagePart,
+    append_editor_event, editor_draft, follow_up_image_key, image_paste_keys, image_paste_parts,
+    queued_follow_up_draft, remove_staged_images, staged_images_root, ImagePart,
 };
 use crate::tsp::run_status::{apply_run_status, begin_run, observe_gate, turn_result, RunSignal};
 use crate::tsp::session::{
@@ -405,6 +405,11 @@ pub struct TspRunner {
     closed_at: AtomicU64,
     /// 队列提交在途：文本 / 带图 prompt 和“处理队列”共用，后到的发送等前一次 /submit 落定。
     submit_gate: Mutex<()>,
+    /// 带图片的 followUp（`/queue`）排队原稿：omp 19.4.8 的 Edit / Esc 退回输入框时只回文字、丢图，
+    /// `take_editor_text` 按文字认领回来，把原来的图片和占位补回草稿。
+    queued_follow_up_images: Mutex<Vec<QueuedFollowUpImage>>,
+    /// 刚点了排队消息的 Edit（or Esc 取回）的时间：只有这次预填才认领上面记的原稿，别把普通预填（Ctrl+R 等）也配上旧图。
+    queue_edit_pending: Mutex<Option<Instant>>,
     last_active: AtomicI64,
     run_started_at: AtomicI64,
     stop_requested: AtomicBool,
@@ -501,6 +506,12 @@ pub struct TspRunner {
 struct NewTaskDefaultResolved {
     model: Option<Value>,
     thinking_level: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct QueuedFollowUpImage {
+    key: String,
+    draft: Value,
 }
 
 fn now_ms() -> i64 {
@@ -650,6 +661,8 @@ impl TspRunner {
             generation: AtomicU64::new(0),
             closed_at: AtomicU64::new(0),
             submit_gate: Mutex::new(()),
+            queued_follow_up_images: Mutex::new(Vec::new()),
+            queue_edit_pending: Mutex::new(None),
             last_active: AtomicI64::new(last_active),
             run_started_at: AtomicI64::new(0),
             stop_requested: AtomicBool::new(false),
@@ -1599,6 +1612,7 @@ impl TspRunner {
         let done = crate::tsp::agent_hub::done_agent_names(doc);
         self.revival.sync(&self.candidate_session_files(), &done);
         self.sync_restartable();
+        self.prune_queued_follow_up_images(doc);
         self.sync_editor_prefill(doc);
         self.sync_workflows();
     }
@@ -2215,7 +2229,14 @@ impl TspRunner {
         let at = now_ms();
         self.touch(at);
         self.publish();
-        let wire = if when_busy == "followUp" && self.working() {
+        let follow_up = when_busy == "followUp" && self.working();
+        // omp 19.4.8 对 `/queue` 的图片：排队时保留，Edit / Esc 退回输入框只回文字、丢掉图片。先记下原稿和图片。
+        let queued_draft = (follow_up && !text.starts_with(['/', '!', '$']) && !images.is_empty())
+            .then(|| QueuedFollowUpImage {
+                key: follow_up_image_key(&text),
+                draft: queued_follow_up_draft(&text, &images),
+            });
+        let wire = if follow_up {
             follow_up_text(&text)
         } else {
             text
@@ -2226,6 +2247,8 @@ impl TspRunner {
             for file in &staged {
                 let _ = std::fs::remove_file(file);
             }
+        } else if let Some(record) = queued_draft {
+            self.queued_follow_up_images.lock().push(record);
         }
         result
     }
@@ -2278,13 +2301,58 @@ impl TspRunner {
         Ok(files)
     }
 
+    /// omp 退回输入框的 follow-up 文字（`=> ...`）丢了图片：按文字认领发送时记下的原稿，整份替换。
+    fn claim_queued_follow_up_image(&self, restored_text: &str, draft: Value) -> Value {
+        if draft
+            .get("images")
+            .and_then(Value::as_array)
+            .is_some_and(|images| !images.is_empty())
+        {
+            return draft;
+        }
+        let key = follow_up_image_key(restored_text);
+        if key.is_empty() {
+            return draft;
+        }
+        let mut records = self.queued_follow_up_images.lock();
+        let Some(index) = records.iter().rposition(|record| record.key == key) else {
+            return draft;
+        };
+        records.remove(index).draft
+    }
+
+    /// 没有排队消息、omp 输入框也空着、也没在等 Edit / Esc 退回时，清掉正常执行掉 / 没人认领的 follow-up 原稿。
+    fn prune_queued_follow_up_images(&self, doc: &TspDocument) {
+        if crate::tsp::composer::has_queued_messages(doc) || foreign_editor_text(doc).is_some() {
+            return;
+        }
+        if self.queue_edit_pending.lock().is_some() {
+            return;
+        }
+        self.queued_follow_up_images.lock().clear();
+    }
+
     /// 取走 omp 输入框里的草稿：读出文字和挂着的图片、发 `edit` 清空、等清空确认；本来就空返回 None。
-    fn take_editor_text(&self, session: &Arc<TspSession>) -> Result<Option<Value>, String> {
+    /// `allow_follow_up_claim` 只有排队 Edit / Esc 退回时传 true，用来认领带图 follow-up 的原稿。
+    fn take_editor_text(
+        &self,
+        session: &Arc<TspSession>,
+        allow_follow_up_claim: bool,
+    ) -> Result<Option<Value>, String> {
         let Some(editor) = session.probe(foreign_editor_text)? else {
             return Ok(None);
         };
         let text = editor.text.clone();
-        let draft = session.probe(move |doc| editor_draft(doc, &text))?;
+        let probe_text = text.clone();
+        let draft = session.probe(move |doc| editor_draft(doc, &probe_text))?;
+        if allow_follow_up_claim {
+            self.queue_edit_pending.lock().take();
+        }
+        let draft = if allow_follow_up_claim {
+            self.claim_queued_follow_up_image(&text, draft)
+        } else {
+            draft
+        };
         session.send_event(clear_editor_event(&editor));
         session.wait_for(
             |doc| foreign_editor_text(doc).is_none().then_some(()),
@@ -2302,7 +2370,7 @@ impl TspRunner {
         files: &[String],
     ) -> Result<(), String> {
         // 通用回填还没来得及搬走的文字不能混进这条消息。
-        let _ = self.take_editor_text(session)?;
+        let _ = self.take_editor_text(session, false)?;
         for part in image_paste_parts(text, files.len()) {
             match part {
                 ImagePart::Text(chunk) => {
@@ -2828,6 +2896,9 @@ impl TspRunner {
         self.stop_requested.store(true, Ordering::SeqCst);
         // 有排队消息时 omp 把它们写回自己的输入框：这条路径自己读、自己清，通用回填先让开。
         let claim = had_queue.then(|| self.claim_editor());
+        if had_queue {
+            *self.queue_edit_pending.lock() = Some(Instant::now());
+        }
         session.send_keys("\x1b".into());
         let mut steering = Vec::new();
         if had_queue {
@@ -2837,7 +2908,7 @@ impl TspRunner {
                     Duration::from_millis(QUEUE_RESTORE_MS),
                     "omp did not return the queued message to its input box",
                 )
-                .and_then(|_| self.take_editor_text(&session))
+                .and_then(|_| self.take_editor_text(&session, true))
             {
                 Ok(Some(draft)) => steering.push(draft),
                 Ok(None) => {}
@@ -2846,6 +2917,7 @@ impl TspRunner {
                     self.id
                 ),
             }
+            self.queue_edit_pending.lock().take();
         }
         drop(claim);
         json!({
@@ -2870,6 +2942,15 @@ impl TspRunner {
     }
 
     pub fn send_event(&self, event: Value) -> Result<(), String> {
+        if event.get("ev").and_then(Value::as_str) == Some("action")
+            && event.get("act").and_then(Value::as_str) == Some("queue.edit")
+            && !event
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.contains("Steering"))
+        {
+            *self.queue_edit_pending.lock() = Some(Instant::now());
+        }
         let session = self
             .session
             .lock()
@@ -4453,9 +4534,15 @@ impl TspRunner {
             return;
         }
         let runner = Arc::clone(self);
+        let claim_follow_up = {
+            let mut pending = self.queue_edit_pending.lock();
+            pending
+                .take()
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        };
         std::thread::spawn(move || {
             let _taking = TakingEditorReset(&runner.taking_editor);
-            let result = runner.take_editor_text(&session);
+            let result = runner.take_editor_text(&session, claim_follow_up);
             match result {
                 Ok(Some(draft)) => {
                     if runner
@@ -4879,6 +4966,38 @@ mod runtime_tests {
         let dir = std::env::temp_dir().join(format!("omp-studio-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn follow_up_queue_edit_reclaims_original_images() {
+        let runner = make_runner(None);
+        let images = vec![("image/png".to_string(), "AAAA".to_string())];
+        let text = "为什么 [Image #1, 1x1] 如题";
+        runner
+            .queued_follow_up_images
+            .lock()
+            .push(QueuedFollowUpImage {
+                key: follow_up_image_key(text),
+                draft: queued_follow_up_draft(text, &images),
+            });
+        let restored = runner
+            .claim_queued_follow_up_image("=> 为什么 如题", json!({ "text": "=> 为什么 如题" }));
+        assert_eq!(restored["text"], "为什么 [Image #1] 如题");
+        assert_eq!(restored["images"][0]["mimeType"], "image/png");
+        assert_eq!(restored["images"][0]["data"], "AAAA");
+        // steer 自己的撤回草稿已经带图，不动它。
+        let steer = json!({
+            "text": "why [Image #1]",
+            "images": [{ "mimeType": "image/png", "data": "BBBB" }],
+        });
+        assert_eq!(
+            runner.claim_queued_follow_up_image("=> why", steer.clone()),
+            steer
+        );
+        // 原稿认领一次就没了，不会重复补到别的文字上。
+        let again = runner
+            .claim_queued_follow_up_image("=> 为什么 如题", json!({ "text": "=> 为什么 如题" }));
+        assert!(again.get("images").is_none());
     }
 
     #[test]

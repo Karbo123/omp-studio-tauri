@@ -6,6 +6,7 @@ import { findPathCandidates, suppressedPathPrefixes, type PathCandidate } from "
 import { openHref } from "./actions.ts";
 import { PathLinkSuppressions, PathText } from "../../markdown/PathText.tsx";
 import { keycapLabel } from "./fmt.ts";
+import { planSpanPathRuns } from "./span-paths.ts";
 import { spanTokens, cleanGlyphs } from "./span-tokens.ts";
 import { useTspContext } from "./tsp-context.ts";
 
@@ -124,6 +125,8 @@ function SpanView({ span }: { span: TspSpan }) {
 
 /** 一段文字：纯字符串，或一串带样式的片段。 */
 export function TspSpans({ text }: { text: TspText | undefined }) {
+  const ctx = useTspContext();
+  const pathRuns = useMemo(() => planSpanPathRuns(text), [text]);
   const suppressed = useMemo(() => {
     const found: PathCandidate[] = [];
     const add = (value: string) => found.push(...findPathCandidates(cleanGlyphs(value)));
@@ -133,9 +136,11 @@ export function TspSpans({ text }: { text: TspText | undefined }) {
         if (typeof span === "string") add(span);
         else if (span.t !== "") add(span.t);
       }
+      // 合并后的完整路径也算候选，免得别处还保留同前缀的目录链接。
+      for (const run of pathRuns.values()) add(run.text);
     }
     return suppressedPathPrefixes(found);
-  }, [text]);
+  }, [text, pathRuns]);
   if (text === undefined) return null;
   if (typeof text === "string") {
     return (
@@ -144,14 +149,28 @@ export function TspSpans({ text }: { text: TspText | undefined }) {
       </PathLinkSuppressions.Provider>
     );
   }
+  const nodes: ReactNode[] = [];
+  for (let index = 0; index < text.length; ) {
+    const run = pathRuns.get(index);
+    if (run !== undefined && ctx !== null) {
+      nodes.push(<PathText key={index} text={run.text} taskId={ctx.taskId} />);
+      index = run.end + 1;
+      continue;
+    }
+    const span = text[index];
+    nodes.push(
+      <Fragment key={index}>
+        {typeof span === "string" || span === undefined ? (
+          <Linkified text={cleanGlyphs(span ?? "")} />
+        ) : (
+          <SpanView span={span} />
+        )}
+      </Fragment>,
+    );
+    index += 1;
+  }
   return (
-    <PathLinkSuppressions.Provider value={suppressed}>
-      {text.map((span, index) => (
-        <Fragment key={index}>
-          {typeof span === "string" ? <Linkified text={cleanGlyphs(span)} /> : <SpanView span={span} />}
-        </Fragment>
-      ))}
-    </PathLinkSuppressions.Provider>
+    <PathLinkSuppressions.Provider value={suppressed}>{nodes}</PathLinkSuppressions.Provider>
   );
 }
 

@@ -199,10 +199,83 @@
 .tsp-dock[data-blank] {
   display: none;
 }
-/* 排队区一行（omp.queue.item）：排队的文字 grow + 一行省略号，右边的 ⌥↑ Edit 不跟着压缩。
-   .tsp-row > * 的 min-width: 0 会让它和长文字按比例一起缩，"Edit" 被挤成一个字母一行、键帽出界（2026-10-25）。 */
-.tsp-row[data-role="omp.queue.edit"] {
+/* 排队区（omp.queue）：studio 输入框上方的小卡片列表。每条 = 类型标签（插话 / 稍后）+ 单行消息 + 编辑按钮；
+   omp 原本的 `⌥ ↑ Edit` 键帽行改成真正的按钮（layout.tsx 的 QueueEditButton），不再把快捷键图标和文字拼在一起。 */
+.tsp-col.tsp-queue {
+  gap: 2px;
+  padding: 5px;
+  border: 1px solid var(--border-subtle);
+  border-radius: calc(var(--radius-control) + 2px);
+  background: var(--bg-sunken);
+}
+.tsp-row.tsp-queue-item {
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 4px 5px 4px 7px;
+  border-radius: calc(var(--radius-control) - 2px);
+}
+.tsp-queue-lead {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--text-3);
+}
+.tsp-queue-lead .tsp-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-3);
+}
+.tsp-queue-kind {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-raised);
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-xs, 1.4);
+  white-space: nowrap;
+}
+.tsp-queue-body {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.tsp-queue-body > .tsp-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.tsp-queue-edit {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--bg-raised);
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-2xs);
+  cursor: pointer;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+.tsp-queue-edit svg {
+  flex: none;
+}
+.tsp-queue-edit:hover {
+  border-color: var(--border);
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.tsp-queue-edit:active {
+  background: var(--bg-active);
+}
+.tsp-queue-edit:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 /* layer：浮层容器（picker / overlay / toast 由 interactive/ 画）。铺满整个 surface，自己不接指针 */

@@ -11,6 +11,10 @@ export const tsp = {
   forkHere: "从这条消息之前分叉出新任务",
   forkAfterAnswer: "从这条回答之后分叉出新任务",
   editMessage: "编辑这条消息（放进输入框）",
+  queueEdit: "编辑",
+  queueEditTitle: "编辑这条排队消息",
+  queueSteering: "插话",
+  queueFollowUp: "稍后",
   /** doc 节点（计划评审正文）：选中文字后的批注按钮、批注输入框的名称和提交按钮。 */
   docComment: "批注",
   docEditNote: "修改批注",

@@ -20,9 +20,13 @@ pub enum ImagePart {
     Image(usize),
 }
 
+fn image_marker_regex() -> Regex {
+    Regex::new(r"\[Image #([1-9]\d*)(?:,[^\]\n]*)?\]").expect("image marker")
+}
+
 /// 按占位符把文字拆成步骤；图片后面那段文字开头的一个空格去掉；没被引用的图片接在最后。
 pub fn image_paste_parts(text: &str, image_count: usize) -> Vec<ImagePart> {
-    let pattern = Regex::new(r"\[Image #([1-9]\d*)(?:,[^\]\n]*)?\]").expect("image marker");
+    let pattern = image_marker_regex();
     let mut parts = Vec::new();
     let mut referenced = vec![false; image_count];
     let push_text = |chunk: &str, parts: &mut Vec<ImagePart>| {
@@ -126,6 +130,63 @@ pub fn remove_staged_images(task_id: &str) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("removing {} failed: {error}", dir.display())),
     }
+}
+
+/// 带图片的 follow-up（`/queue`）排队时 omp 自己留着图片，但点 Edit / Esc 把文字写回它的输入框时只回文字、
+/// 丢掉图片还带 `=>` 前缀（omp 19.4.8 实测）。发送时先记下原稿：图片占位统一成 `[Image #N]`，没占位的图片接在末尾，
+/// images 用发出去的原始字节，回填 studio 输入框时和普通撤回消息一样走 `RestoredDraft`。
+pub fn queued_follow_up_draft(text: &str, images: &[(String, String)]) -> Value {
+    let pattern = image_marker_regex();
+    let mut out = String::with_capacity(text.len() + images.len() * 12);
+    let mut referenced = vec![false; images.len()];
+    let mut cursor = 0;
+    for found in pattern.captures_iter(text) {
+        let Some(whole) = found.get(0) else { continue };
+        let Some(index) = found
+            .get(1)
+            .and_then(|number| number.as_str().parse::<usize>().ok())
+            .filter(|number| (1..=images.len()).contains(number))
+            .map(|number| number - 1)
+        else {
+            continue;
+        };
+        out.push_str(&text[cursor..whole.start()]);
+        out.push_str(&format!("[Image #{}]", index + 1));
+        cursor = whole.end();
+        referenced[index] = true;
+    }
+    out.push_str(&text[cursor..]);
+    for (index, seen) in referenced.into_iter().enumerate() {
+        if seen {
+            continue;
+        }
+        let marker = format!("[Image #{}]", index + 1);
+        if out.is_empty() {
+            out = marker;
+        } else {
+            if !out.chars().last().is_some_and(char::is_whitespace) {
+                out.push(' ');
+            }
+            out.push_str(&marker);
+        }
+    }
+    let images: Vec<Value> = images
+        .iter()
+        .map(|(mime, data)| json!({ "mimeType": mime, "data": data }))
+        .collect();
+    json!({ "text": out, "images": images })
+}
+
+/// 比较 omp 退回输入框的 follow-up 文字和原来发送的文字：去掉图片占位、前导 `=>` / `→`，空白归一。
+pub fn follow_up_image_key(text: &str) -> String {
+    let without = image_marker_regex().replace_all(text, "");
+    let trimmed = without.trim();
+    let trimmed = trimmed
+        .strip_prefix("=>")
+        .or_else(|| trimmed.strip_prefix("→"))
+        .unwrap_or(trimmed)
+        .trim();
+    trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// omp 输入框里的文字连同挂着的图片：点排队消息的 Edit / Esc 退回排队消息时，omp 把文字放回输入框、
@@ -258,6 +319,20 @@ mod tests {
                 ImagePart::Image(1)
             ]
         );
+    }
+
+    #[test]
+    fn restores_queued_follow_up_image_draft_and_match_key() {
+        let images = vec![("image/png".to_string(), "AAAA".to_string())];
+        let draft = queued_follow_up_draft("look [Image #1, 1x1] now", &images);
+        assert_eq!(draft["text"], "look [Image #1] now");
+        assert_eq!(draft["images"][0]["mimeType"], "image/png");
+        assert_eq!(draft["images"][0]["data"], "AAAA");
+        // 直接 API 发的文字没占位：图片接在末尾，和 editor_draft 一样。
+        let plain = queued_follow_up_draft("just text", &images);
+        assert_eq!(plain["text"], "just text [Image #1]");
+        assert_eq!(follow_up_image_key("=>  look\n[Image #1] now "), "look now");
+        assert_eq!(follow_up_image_key("箭头 => 文字"), "箭头 => 文字");
     }
 
     #[test]
