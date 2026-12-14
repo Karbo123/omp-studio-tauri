@@ -714,6 +714,34 @@ test("move and remove update the board", () => {
 `,
 };
 
+// seed 的第二阶段：这些短问答把会话撑到 ~50 条消息。会话图上的刻度会密起来，hero 的滚动也更有内容；
+// 问题都贴着演示项目问，模型基本不用跑工具（快，也不容易跑偏）。
+const FILLER_QUESTIONS = [
+  "用一句话说明 store.ts 里 TaskStore 的职责",
+  "todo / doing / done 三种状态分别渲染到看板的哪一列？",
+  "board.ts 是怎么把任务按状态分组的？",
+  "这个项目的测试文件叫什么，覆盖了哪些行为？",
+  "npm start 会做什么？",
+  "Task 类型现在有哪些字段？",
+  "如果要加一个 priority 字段，需要动哪几个文件？",
+  "store.ts 里的函数命名风格是什么？",
+  "看板的列标题是在哪里定义的？",
+  "测试里怎么构造一个临时任务？",
+  "这个项目用了哪些运行时依赖？",
+  "package.json 里的 scripts 有哪些？",
+  "README 里怎么描述这个项目的定位？",
+  "如果要把 done 改名叫 archived，影响哪些地方？",
+  "board.ts 有没有处理空列的情况？",
+  "这个项目开了 TypeScript 的严格模式吗？",
+  "测试断言用的是哪套风格？",
+  "store.ts 里删除任务的函数是怎么写的？",
+  "任务标题为空时界面显示什么？",
+  "CONTRIBUTING.md 里提到了哪些命令？",
+  "看板渲染是同步还是异步的？",
+  "如果要支持拖拽换列，改动会落在哪些文件？",
+  "用三句话总结这个项目的整体设计",
+];
+
 async function phaseSeed() {
   if (!fs.existsSync(exe)) throw new Error(`missing binary: ${exe}`);
   // 清掉上一轮：profile、config dir（~ 下的 omp-studio-demo）。
@@ -733,6 +761,17 @@ async function phaseSeed() {
   } else {
     fs.writeFileSync(path.join(DEMO_ROOT, "settings-backup.json"), "");
     console.log("[demo] no real workflow settings; will remove the file after");
+  }
+  // 关键词自动触发要 keywordTriggerEnabled（插件读的是这个文件，不看 PI_CONFIG_DIR）：备份完把开关写进去，
+  // encode 阶段整体还原。arming 的指令是隐藏消息（display:false），对话里只留用户那句自然的话。
+  try {
+    const seeded = fs.existsSync(realSettings) ? JSON.parse(fs.readFileSync(realSettings, "utf8") || "{}") : {};
+    seeded.keywordTriggerEnabled = true;
+    fs.mkdirSync(path.dirname(realSettings), { recursive: true });
+    fs.writeFileSync(realSettings, `${JSON.stringify(seeded, null, 2)}\n`);
+    console.log("[demo] keyword trigger enabled in ~/.omp/workflows/settings.json");
+  } catch (error) {
+    console.log(`[demo] WARN: could not enable the keyword trigger: ${error}`);
   }
   console.log("[demo] profile ready");
 
@@ -787,14 +826,24 @@ async function phaseSeed() {
     console.log(`[demo] turn 2: ${second}`);
     await sleep(1000);
 
-    // 编辑工具异常会弹"等你确认"：批准掉，让任务回到空闲（不然录制时输入框是拒绝模式）。
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    // 工具调用可能弹"等你确认"：批准掉，让任务回到空闲（不然录制时输入框是拒绝模式）。
+    for (let attempt = 0; attempt < 20; attempt += 1) {
       const approved = await clearGate();
       if (!approved) break;
       const settled = await waitTurn(taskId, await lastEndedAt(taskId), 300_000);
       console.log(`[demo] after gate ${attempt + 1}: ${settled}`);
       await sleep(800);
     }
+
+    // 灌一批短问答：会话撑到 ~50 条消息（会话图刻度更密，hero 的滚动更有内容）。
+    for (const [index, question] of FILLER_QUESTIONS.entries()) {
+      const before = await lastEndedAt(taskId);
+      await typePrompt(question);
+      const settled = await waitTurn(taskId, before, 90_000);
+      if (settled === "timeout") console.log(`[demo] WARN: filler ${index + 1} timed out`);
+      await sleep(250);
+    }
+    console.log(`[demo] filler turns done: ${FILLER_QUESTIONS.length}`);
 
     // 会话图：找"用户消息"刻度（卡片带 chat-graph-fork-before），在最后一个上分叉（图里就有两条分支）。
     await openChatGraph(taskId);
@@ -897,6 +946,22 @@ async function stopCapture() {
   capture = null;
 }
 
+/** 等 workflow 面板里出现运行（顺带把"等你确认"答掉）。 */
+async function waitForRun(timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await clearGate()) continue;
+    const visible = await evaluate(`(() => {
+      const panel = document.querySelector('[data-testid="workflows-panel"]');
+      if (!panel) return false;
+      return panel.querySelector('[data-testid="workflows-empty"]') === null;
+    })()`);
+    if (visible) return true;
+    await sleep(1500);
+  }
+  return false;
+}
+
 async function phaseRecord() {
   if (!fs.existsSync(exe)) throw new Error(`missing binary: ${exe}`);
   fs.rmSync(FRAMES, { recursive: true, force: true });
@@ -910,6 +975,20 @@ async function phaseRecord() {
       await sleep(500);
     }
     await sleep(1500);
+    // 上一次录制留在 drafts.json 里的草稿会显示在输入框里：趁还没开录清掉（此时还没有假光标）。
+    const stale = await waitFor('[data-testid="composer-input"]', 5_000);
+    if (stale) {
+      await clickPoint(stale);
+      await sleep(200);
+      const ctrlA = { modifiers: 2, key: "a", code: "KeyA", windowsVirtualKeyCode: 65 };
+      await call("Input.dispatchKeyEvent", { type: "keyDown", ...ctrlA });
+      await call("Input.dispatchKeyEvent", { type: "keyUp", ...ctrlA });
+      await sleep(120);
+      const back = { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 };
+      await call("Input.dispatchKeyEvent", { type: "keyDown", ...back });
+      await call("Input.dispatchKeyEvent", { type: "keyUp", ...back });
+      await sleep(250);
+    }
     await installCursor();
     const captureLoop = startCapture();
     const director = (async () => {
@@ -931,10 +1010,30 @@ async function phaseRecord() {
         await hoverPoint(fork);
         await sleep(1500);
       }
+      // 沿最长的曲线扫一遍：刻度是指针靠近才画的，扫过去全部点亮（主线有 25 个刻度）。
+      const sweep = await evaluate(`(() => {
+        const dialog = document.querySelector('[data-testid="chat-graph-dialog"]');
+        if (!dialog) return [];
+        const paths = Array.from(dialog.querySelectorAll('[data-testid="chat-graph-curve"] path'));
+        if (paths.length === 0) return [];
+        const path = paths.reduce((best, node) => (node.getTotalLength() > best.getTotalLength() ? node : best));
+        const ctm = path.getScreenCTM();
+        const total = path.getTotalLength();
+        const out = [];
+        for (let i = 0; i <= 28; i += 1) {
+          const point = path.getPointAtLength((total * i) / 28).matrixTransform(ctm);
+          out.push({ x: point.x, y: point.y });
+        }
+        return out;
+      })()`);
+      for (const point of sweep) {
+        await hoverPoint(point);
+        await sleep(70);
+      }
+      await sleep(1000);
       mark("gif:graph:end");
       await pressEscape();
       await sleep(600);
-
       // 2) 图录完了：删掉分叉出来的父任务（删任务会删会话文件，所以放到图之后），侧栏只留一个任务。
       await deleteOtherTask();
       await sleep(1200);
@@ -970,18 +1069,23 @@ async function phaseRecord() {
       await pressEscape();
       await sleep(900);
 
-      // 6) 侧栏 + 标签清单：悬停任务行，点开"打开的标签"，再收起。
+      // 6) 侧栏 + 标签清单：悬停任务行，点开"打开的标签"，悬停一行再收起。
       const row = await waitFor('[data-testid="task-row"]');
       await hoverPoint(row);
       await sleep(900);
       await clickSelector('[data-testid="topbar-tabs-menu"]');
+      const menuRow = await waitFor('[data-testid="tabs-menu-row"]', 6_000);
+      if (menuRow) {
+        await hoverPoint(menuRow);
+        await sleep(1400);
+      }
       await sleep(1600);
       await pressEscape();
       await sleep(900);
       mark("gif:hero:end");
 
-      // 7) Workflow：打开面板，用 /workflows run 直接下令（插件里这条命令会强制模型调 workflow 工具，
-      // 比 keyword 触发稳：keyword 只是"授权"，模型可能自己跑 bash 不调工具）。
+      // 7) Workflow：打开面板。先走关键词触发——arming 的指令是隐藏消息，对话里只留用户那句自然的话；
+      //    模型没动就退回 /workflows run（这条命令的指令文本会显示在对话里，但保证跑起来）。
       mark("gif:workflow:start");
       await showTitle("Dynamic Workflow", "一句命令，拉起多视角 agent 编排");
       await sleep(2600);
@@ -990,49 +1094,37 @@ async function phaseRecord() {
       await clickSelector('[data-testid="topbar-workflows"]');
       await sleep(1800);
       await clearGate();
-      await typePrompt("/workflows run 用 multi_perspective_analysis 分析一下这个项目的架构");
-      // 斜杠守卫对不认识的命令会先拦一次：文本还留在输入框里就再回车一次。
-      await sleep(500);
-      const held = await evaluate(`(() => {
-        const input = document.querySelector('[data-testid="composer-input"]');
-        return Boolean(input && (input.value ?? "").trim().startsWith("/workflows"));
-      })()`);
-      if (held) {
-        console.log("[demo] slash guard held the command; sending again");
-        await pressEnter();
-      }
+      await typePrompt("用 workflow 分析一下这个项目的架构，直接启动运行");
       await sleep(4000);
       mark("gif:workflow:cut");
-      // 运行起来：等面板里出现 run（模型决定调 workflow 工具 + 运行注册），最多 150s。
-      // agent 的工具调用会弹"等你确认"：批掉，不然运行一直卡在 0/5；这些帧都在 cut 和 resume 之间，不进 GIF。
-      const runDeadline = Date.now() + 150_000;
-      let runVisible = false;
-      let gates = 0;
-      let lastGate = 0;
-      while (Date.now() < runDeadline) {
-        if (await clearGate()) {
-          gates += 1;
-          lastGate = Date.now();
-          continue;
-        }
-        runVisible = await evaluate(`(() => {
-          const panel = document.querySelector('[data-testid="workflows-panel"]');
-          if (!panel) return false;
-          return panel.querySelector('[data-testid="workflows-empty"]') === null;
+      let runVisible = await waitForRun(50_000);
+      if (!runVisible) {
+        console.log("[demo] keyword trigger did not start a run; falling back to /workflows run");
+        // 这一轮可能还在自言自语：等它跑完再强令，别把命令当成插话发出去。
+        const task = await currentTaskId();
+        await waitTurn(task, await lastEndedAt(task), 150_000);
+        await typePrompt("/workflows run 用 multi_perspective_analysis 分析一下这个项目的架构");
+        // 斜杠守卫对不认识的命令会先拦一次：文本还留在输入框里就再回车一次。
+        await sleep(500);
+        const held = await evaluate(`(() => {
+          const input = document.querySelector('[data-testid="composer-input"]');
+          return Boolean(input && (input.value ?? "").trim().startsWith("/workflows"));
         })()`);
-        if (runVisible && Date.now() - lastGate > 2500) break;
-        await sleep(1500);
+        if (held) {
+          console.log("[demo] slash guard held the command; sending again");
+          await pressEnter();
+        }
+        runVisible = await waitForRun(90_000);
       }
-      console.log(`[demo] workflow run visible: ${runVisible} (cleared ${gates} gate(s))`);
+      console.log(`[demo] workflow run visible: ${runVisible}`);
       // 让 agent 真跑起来（计数往上走）再录这一段。
       await sleep(8000);
       mark("gif:workflow:resume");
       const recordUntil = Date.now() + 12_000;
       while (Date.now() < recordUntil) {
         await sleep(1200);
-        if (await clearGate()) gates += 1;
+        await clearGate();
       }
-      console.log(`[demo] workflow gates cleared in total: ${gates}`);
       mark("gif:workflow:end");
       await pressEscape();
       await sleep(1000);
