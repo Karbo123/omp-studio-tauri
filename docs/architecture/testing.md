@@ -116,7 +116,7 @@ Rust 侧没有 Playwright / Electron 的 `test/fake-omp`，可重复验收放在
 | `node test/parity/real-omp-smoke.mjs` | 真实 omp：建任务、模型选择器、发 prompt、lastTurn 完成、会话文件；/btw 第一问返回磁盘真 id、追问第二问能发出去并完成；删除任务。模型后端是本进程内的 OpenAI 兼容假服务（模型 id 仍是 `local/deepseek-v4.1-flash`），不花钱 | release 构建 |
 | `node test/demo/record-demo.mjs all` | README 里内嵌的演示 GIF（`docs/demo/*.gif`）：隔离 profile 里真跑两条 prompt + 会话图分叉 + 一次 Dynamic Workflow 运行，CDP 逐帧截图后按分镜编成 GIF。`seed` / `record` / `encode` / `probe` 可分开跑 | release 构建、真实 `~/.omp/agent/models.yml`（用 `local/deepseek-v4.1-flash` 发几条短请求）、ffmpeg（`FFMPEG` 环境变量或 PATH） |
 
-> 演示录制会临时往 `~/.omp/workflows/settings.json` 写 `keywordTriggerEnabled: true`（omp-dynamic-workflows 插件把触发设置写死在这个路径，不看 `PI_CONFIG_DIR`；seed 前先备份，encode 结束时还原）。其他状态都在 `%TEMP%/omp-studio-demo`（userData、agent 目录、演示项目、帧）和 `~/omp-studio-demo`（`PI_CONFIG_DIR`，插件与运行记录），不碰 `~/.omp` 的会话。
+> 演示录制会临时改 `~/.omp/workflows/settings.json`（omp-dynamic-workflows 插件把触发设置写死在这个路径，不看 `PI_CONFIG_DIR`）：seed 先备份再写 `enabled` + keyword 触发词，encode 结束时还原。workflow 那一段发插件自己的 `/workflows run <prompt>` 命令——它会强制模型调 `workflow` 工具，比 keyword 触发（只是"授权"）可靠。运行记录按插件的规则落在真实 `~/.omp/workflows/projects/<key>/runs`（`homedir()` 不受 `PI_CONFIG_DIR` 影响），演示项目固定占一个 `chats-<hash>` 目录。其他状态都在 `%TEMP%/omp-studio-demo`（userData、agent 目录、演示项目、帧）和 `~/omp-studio-demo`（`PI_CONFIG_DIR`：插件代码）。GIF 里能看到一个假光标：CDP 截图拍不到系统光标，录制时往页面注入一个带 CSS 过渡的 SVG 指针，跟着脚本的鼠标事件走。
 
 测试专用环境变量（生产不依赖）：
 

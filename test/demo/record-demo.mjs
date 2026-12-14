@@ -144,18 +144,56 @@ async function clearGate() {
   return true;
 }
 
-/** 视口坐标点一下；先 mouseMoved，悬停态能画出来。 */
+// ---------------------------------------------------------------- 假光标（录进 GIF 的鼠标指针）
+// CDP 截图拍不到系统光标，所以往页面里插一个跟着脚本移动的 SVG 光标；位移带 CSS 过渡，
+// 截图是 7fps，每帧都落在插值位置上，看起来是连续移动。seed 阶段不装（没在录）。
+
+let cursorReady = false;
+
+async function installCursor() {
+  cursorReady = await evaluate(`(() => {
+    if (window.__demoCursor) return true;
+    const node = document.createElement("div");
+    node.id = "demo-cursor";
+    node.style.cssText =
+      "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;transform-origin:0 0;" +
+      "transition:transform 140ms cubic-bezier(.25,.1,.25,1);will-change:transform;";
+    node.innerHTML =
+      '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"' +
+      ' style="filter:drop-shadow(0 1px 1.5px rgba(0,0,0,.45))">' +
+      '<path d="M2 1.5 2 19.9 6.9 15.1 10.2 22.3 13.6 20.7 10.3 13.6 16.9 13.3 Z"' +
+      ' fill="#fff" stroke="#181818" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+    document.documentElement.appendChild(node);
+    window.__demoCursor = (x, y, scale = 1) => {
+      node.style.transform = "translate(" + (x - 2) + "px," + (y - 1.5) + "px) scale(" + scale + ")";
+    };
+    window.__demoCursor(innerWidth * 0.45, innerHeight * 0.72);
+    return true;
+  })()`);
+  console.log(`[demo] cursor installed: ${cursorReady}`);
+}
+
+async function moveCursor(x, y, scale = 1) {
+  if (!cursorReady) return;
+  await evaluate(`window.__demoCursor(${x}, ${y}, ${scale})`);
+}
+
+/** 视口坐标点一下；先 mouseMoved，悬停态能画出来。假光标跟着走，按下时缩一下。 */
 async function clickPoint(point, button = "left") {
   if (!point) return false;
+  await moveCursor(point.x, point.y);
   await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none" });
   await sleep(120);
+  await moveCursor(point.x, point.y, 0.82);
   await call("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, clickCount: 1 });
   await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, clickCount: 1 });
+  await moveCursor(point.x, point.y, 1);
   return true;
 }
 
 async function hoverPoint(point) {
   if (!point) return;
+  await moveCursor(point.x, point.y);
   await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none" });
 }
 
@@ -418,6 +456,44 @@ async function clickGraphTick(index) {
   if (!tickPoint) throw new Error(`no graph tick at index ${index} (have ${ticks.length})`);
   await clickPoint(tickPoint);
   await sleep(700);
+}
+
+/** 删掉当前选中之外的那个任务行（会话图录完之后调用——删任务会经 omp `/delete` 删掉会话文件）。 */
+async function deleteOtherTask() {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await pressEscape();
+    await sleep(300);
+    const row = await evaluate(`(() => {
+      const rows = Array.from(document.querySelectorAll('[data-testid="task-row"]'));
+      const other = rows.find((node) => node.getAttribute("data-selected") !== "true");
+      if (!other) return null;
+      const box = other.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    })()`);
+    if (!row) {
+      console.log("[demo] only one task row; nothing to delete");
+      return false;
+    }
+    await clickPoint(row, "right");
+    const entry = await waitFor('[data-testid="task-menu-delete"]', 8_000);
+    if (!entry) continue;
+    await clickPoint(entry);
+    const confirm = await waitFor('[data-testid="delete-session-dialog-confirm"]', 8_000);
+    if (!confirm) continue;
+    await clickPoint(confirm);
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      const count = await evaluate(`document.querySelectorAll('[data-testid="task-row"]').length`);
+      if (count <= 1) {
+        console.log(`[demo] second task deleted (rows=${count})`);
+        return true;
+      }
+      await sleep(400);
+    }
+  }
+  console.log("[demo] WARN: could not delete the second task");
+  await pressEscape();
+  return false;
 }
 
 // ---------------------------------------------------------------- seed phase
@@ -727,16 +803,39 @@ async function phaseRecord() {
     await sleep(4000);
     await clearGate();
     await sleep(1500);
+    await installCursor();
     const captureLoop = startCapture();
     const director = (async () => {
-      // 1) 会话开头：滚到顶再滑回底，展示已有的两轮 + 工具卡片。
+      // 1) 会话图：右键会话 → 会话图 → 点分支曲线 → 点刻度 → 卡片三个动作。
+      mark("gif:graph:start");
+      await openChatGraph(await currentTaskId());
+      await sleep(1500);
+      await clickGraphTick(0);
+      await sleep(2200);
+      const card = await waitFor('[data-testid="chat-graph-card"]', 10_000);
+      if (card) {
+        await hoverPoint(card);
+        await sleep(1200);
+        const fork = await centerOf('[data-testid="chat-graph-fork-before"]');
+        await hoverPoint(fork);
+        await sleep(1500);
+      }
+      mark("gif:graph:end");
+      await pressEscape();
+      await sleep(600);
+
+      // 2) 图录完了：删掉分叉出来的父任务（删任务会删会话文件，所以放到图之后），侧栏只留一个任务。
+      await deleteOtherTask();
+      await sleep(1200);
+
+      // 3) 会话开头：滚到顶再滑回底，展示已有的两轮 + 工具卡片。
       mark("gif:hero:start");
       await scrollTranscript("top");
       await sleep(1800);
       await scrollTranscript("bottom");
       await sleep(2200);
 
-      // 2) 真发一条（不用工具、答得快）：把刚才的改动总结成提交信息（流式回答）。
+      // 4) 真发一条（不用工具、答得快）：把刚才的改动总结成提交信息（流式回答）。
       const heroTask = await currentTaskId();
       const heroPrevious = await lastEndedAt(heroTask);
       await typePrompt("把刚才的改动总结成一条 git 提交信息");
@@ -747,7 +846,7 @@ async function phaseRecord() {
       mark("gif:hero:resume");
       await sleep(1600);
 
-      // 3) 模型选择器：点胶囊、悬停一行、Esc 收起。
+      // 5) 模型选择器：点胶囊、悬停一行、Esc 收起。
       await clickSelector('[data-testid="model-chip"]');
       await sleep(1500);
       const option = await waitFor('[data-testid="model-option"]', 10_000);
@@ -756,7 +855,7 @@ async function phaseRecord() {
       await pressEscape();
       await sleep(900);
 
-      // 4) 侧栏 + 标签清单：悬停任务行，点开"打开的标签"，再收起。
+      // 6) 侧栏 + 标签清单：悬停任务行，点开"打开的标签"，再收起。
       const row = await waitFor('[data-testid="task-row"]');
       await hoverPoint(row);
       await sleep(900);
@@ -766,12 +865,23 @@ async function phaseRecord() {
       await sleep(900);
       mark("gif:hero:end");
 
-      // 5) Workflow：打开面板，用 keyword 触发一次真运行，让图长出来。
+      // 7) Workflow：打开面板，用 /workflows run 直接下令（插件里这条命令会强制模型调 workflow 工具，
+      // 比 keyword 触发稳：keyword 只是"授权"，模型可能自己跑 bash 不调工具）。
       mark("gif:workflow:start");
       await clickSelector('[data-testid="topbar-workflows"]');
       await sleep(1800);
       await clearGate();
-      await typePrompt("用 workflow 分析一下这个项目的架构");
+      await typePrompt("/workflows run 用 multi_perspective_analysis 分析一下这个项目的架构");
+      // 斜杠守卫对不认识的命令会先拦一次：文本还留在输入框里就再回车一次。
+      await sleep(500);
+      const held = await evaluate(`(() => {
+        const input = document.querySelector('[data-testid="composer-input"]');
+        return Boolean(input && (input.value ?? "").trim().startsWith("/workflows"));
+      })()`);
+      if (held) {
+        console.log("[demo] slash guard held the command; sending again");
+        await pressEnter();
+      }
       await sleep(4000);
       mark("gif:workflow:cut");
       // 运行起来：等面板里出现 run（模型决定调 workflow 工具 + 运行注册），最多 120s；出现后再录 14s。
@@ -792,24 +902,6 @@ async function phaseRecord() {
       mark("gif:workflow:end");
       await pressEscape();
       await sleep(1000);
-
-      // 6) 会话图：右键会话 → 会话图 → 点分支曲线 → 点刻度 → 卡片三个动作。
-      mark("gif:graph:start");
-      await openChatGraph(await currentTaskId());
-      await sleep(1500);
-      await clickGraphTick(0);
-      await sleep(2200);
-      const card = await waitFor('[data-testid="chat-graph-card"]', 10_000);
-      if (card) {
-        await hoverPoint(card);
-        await sleep(1200);
-        const fork = await centerOf('[data-testid="chat-graph-fork-before"]');
-        await hoverPoint(fork);
-        await sleep(1500);
-      }
-      mark("gif:graph:end");
-      await pressEscape();
-      await sleep(800);
     })();
     await director;
     await stopCapture();
