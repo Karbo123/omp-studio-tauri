@@ -4,6 +4,8 @@
 // 分隔节点，不单独画，它们所属的轮次仍然是最靠近的那条用户消息。跨会话连边优先读会话头的 `parentSession`；
 // 计划审核的 “Approve and execute” 会开一个没有 `parentSession` 的新会话，此时按新会话里的 `approvedPlanFilePath`
 // 找到同项目里仍保存着这份 plan 文件的会话（plan 源会话）并把新会话画成它的分支。
+// 没有 user 消息的会话也参与（例如构建会话在收到用户输入前只有思考链 / 工具调用）：有助手文本按正常 AI Output 画，
+// 没有任何可画节点时从原始会话文件取最后一条助手活动造一个 AI Output 节点，免得侧栏有会话而图里没有这条线。
 // `omp --fork` 会整份复制父会话文件：子会话里和父会话重名的条目是复制来的共享前缀，不画，只画子会话自己新产生的
 // 消息并挂到父会话真实的分叉点上；父会话自己把锚点当共享前缀去掉了就到更上面的祖先会话里找宿主（三级及以上分叉）。
 // 单个会话文件坏掉时跳过（计入 skippedSessions），其余会话照常返回。
@@ -153,6 +155,110 @@ fn session_has_plan(file: &str, plan: &str) -> bool {
     Path::new(dir).join("local").join(plan).is_file()
 }
 
+/// 一条没有任何用户消息 / 助手正式文本的会话（例如 “Approve and execute” 刚开的构建会话，只有思考链和工具调用）：
+/// 取最后一条有内容的助手活动造一个 AI Output 节点，保证侧栏里的会话在会话图里也有自己的线；还没有助手消息时退到开发者消息。
+fn activity_text(raw: &serde_json::Map<String, Value>, role: &str) -> Option<String> {
+    if raw.get("type").and_then(Value::as_str) != Some("message") {
+        return None;
+    }
+    let message = raw.get("message")?.as_object()?;
+    if message.get("role").and_then(Value::as_str) != Some(role) {
+        return None;
+    }
+    match message.get("content")? {
+        Value::String(text) => (!text.trim().is_empty()).then(|| text.clone()),
+        Value::Array(parts) => {
+            let mut texts: Vec<String> = Vec::new();
+            let mut thoughts: Vec<String> = Vec::new();
+            let mut tools: Vec<String> = Vec::new();
+            for part in parts {
+                let Some(block) = part.as_object() else {
+                    continue;
+                };
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(text) = block.get("text").and_then(Value::as_str) {
+                            if !text.trim().is_empty() {
+                                texts.push(text.to_string());
+                            }
+                        }
+                    }
+                    Some("thinking") => {
+                        if let Some(text) = block.get("thinking").and_then(Value::as_str) {
+                            if !text.trim().is_empty() {
+                                thoughts.push(text.to_string());
+                            }
+                        }
+                    }
+                    Some("toolCall") => {
+                        if let Some(name) = block.get("name").and_then(Value::as_str) {
+                            if !name.trim().is_empty() {
+                                tools.push(name.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !texts.is_empty() {
+                Some(texts.join("\n\n"))
+            } else if !thoughts.is_empty() {
+                Some(thoughts.join("\n\n"))
+            } else if !tools.is_empty() {
+                Some(format!("tool call: {}", tools.join(", ")))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn activity_node(file: &Path) -> Option<SessionTreeNode> {
+    use std::io::{BufRead, BufReader};
+    let handle = std::fs::File::open(file).ok()?;
+    let mut assistant: Option<(String, String)> = None;
+    let mut developer: Option<(String, String)> = None;
+    for line in BufReader::new(handle).lines().flatten() {
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(raw) = value.as_object() else {
+            continue;
+        };
+        let Some(id) = raw.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(text) = activity_text(raw, "assistant") {
+            assistant = Some((id.to_string(), text));
+        } else if let Some(text) = activity_text(raw, "developer") {
+            developer = Some((id.to_string(), text));
+        }
+    }
+    let (entry_id, text, include_full) = match assistant {
+        Some((id, text)) => (id, text, true),
+        None => match developer {
+            Some((id, text)) => (id, text, false),
+            None => return None,
+        },
+    };
+    Some(SessionTreeNode {
+        entry_id: entry_id.clone(),
+        kind: "assistant".to_string(),
+        text: super::session_tree::preview_text(&text),
+        full_text: include_full.then_some(text),
+        first_entry_id: Some(entry_id.clone()),
+        last_entry_id: Some(entry_id.clone()),
+        entry_ids: Some(vec![entry_id]),
+        tokens_before: None,
+        label: None,
+        parent: None,
+        indent: 0,
+        on_current_branch: true,
+        current: true,
+    })
+}
+
 fn built_session(
     session: &IndexedSession,
     task_id: Option<String>,
@@ -160,16 +266,21 @@ fn built_session(
 ) -> Result<Option<BuiltSession>, String> {
     let entries: Vec<SessionEntry> = read_session_entries(Path::new(&session.file))?;
     let approved_plan = approved_plan(&session.file);
-    let tree = build_tree_from_entries(&entries, override_value);
+    let mut tree = build_tree_from_entries(&entries, override_value);
+    if !tree
+        .iter()
+        .any(|node| node.kind == "user" || node.kind == "assistant")
+    {
+        if let Some(node) = activity_node(Path::new(&session.file)) {
+            tree.push(node);
+        }
+    }
     let users: Vec<usize> = tree
         .iter()
         .enumerate()
         .filter(|(_, node)| node.kind == "user")
         .map(|(index, _)| index)
         .collect();
-    if users.is_empty() {
-        return Ok(None);
-    }
     let mut raw_by_id: HashMap<String, serde_json::Map<String, Value>> = HashMap::new();
     let mut children_by_parent: HashMap<String, Vec<String>> = HashMap::new();
     for entry in &entries {
@@ -497,6 +608,8 @@ pub fn build_project_chat_graph(
     let candidates: Vec<Candidate> = sessions
         .iter()
         .filter(|session| path_key(&session.cwd) == wanted)
+        // 和侧栏会话列表同口径：既没标题也没有用户消息的空壳文件不参与。
+        .filter(|session| session.title.is_some() || session.first_prompt.is_some())
         .filter(|session| {
             let file_key = path_key(&session.file);
             // 已归档任务不画；任务回溯时离开的旧文件也不画。
@@ -1251,5 +1364,125 @@ mod tests {
         assert_eq!(ai["onCurrentBranch"], true);
         assert_eq!(ai["current"], true);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn approval_pair(bucket: &Path, build_body: &str) {
+        let parent = bucket.join("2026-12-12T15-50-52-147Z_plan.jsonl");
+        std::fs::write(
+            &parent,
+            format!(
+                "{}{}{}",
+                session_line("plan", None, "2026-12-12T15:50:52.147Z"),
+                message(
+                    "p1",
+                    None,
+                    "user",
+                    "Write the plan",
+                    "2026-12-12T15:51:00.000Z"
+                ),
+                message(
+                    "p2",
+                    Some("p1"),
+                    "assistant",
+                    "plan ready",
+                    "2026-12-12T15:52:00.000Z"
+                ),
+            ),
+        )
+        .unwrap();
+        let child = bucket.join("2026-12-12T18-55-48-606Z_build.jsonl");
+        std::fs::write(
+            &child,
+            format!(
+                "{}\n{}\n",
+                "{\"type\":\"title\",\"title\":\"Build from approved plan\"}", build_body
+            ),
+        )
+        .unwrap();
+        let parent_dir = parent.with_extension("");
+        std::fs::create_dir_all(parent_dir.join("local")).unwrap();
+        std::fs::write(parent_dir.join("local").join("plan.md"), "the plan").unwrap();
+        let child_dir = child.with_extension("");
+        std::fs::create_dir_all(child_dir.join("local")).unwrap();
+        std::fs::write(child_dir.join("local").join("plan.md"), "the plan").unwrap();
+    }
+
+    #[test]
+    fn plan_approval_build_session_with_only_assistant_text_is_in_graph() {
+        let (dir, bucket) = temp_sessions();
+        let build_body = session_line("build", None, "2026-12-12T18:55:48.606Z")
+            + "{\"type\":\"mode_change\",\"id\":\"m1\",\"parentId\":null,\"timestamp\":\"2026-12-12T18:55:49.000Z\",\"data\":{\"approvedPlanFilePath\":\"local://plan.md\"}}\n"
+            + &message(
+                "b1",
+                Some("m1"),
+                "assistant",
+                "Executing the plan",
+                "2026-12-12T18:56:00.000Z",
+            );
+        approval_pair(&bucket, &build_body);
+
+        let scan = scan_sessions(&dir.join("sessions"));
+        let graph =
+            build_project_chat_graph("C:/work/project", &scan.sessions, &[], &HashMap::new());
+        let sessions = graph["sessions"].as_array().unwrap();
+        assert_eq!(sessions.len(), 2);
+        let build = sessions.iter().find(|row| row["id"] == "build").unwrap();
+        assert_eq!(build["parentId"], "plan");
+        let nodes = graph["nodes"].as_array().unwrap();
+        let node = nodes
+            .iter()
+            .find(|node| node["nodeKey"] == "build:b1")
+            .unwrap();
+        assert_eq!(node["kind"], "assistant");
+        assert_eq!(node["text"], "Executing the plan");
+        assert_eq!(node["current"], true);
+        let cross = graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|edge| edge["crossSession"] == true && edge["target"] == "build:b1")
+            .unwrap();
+        assert_eq!(cross["source"], "plan:p1");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn plan_approval_build_session_with_only_thinking_and_tools_gets_activity_node() {
+        let (dir, bucket) = temp_sessions();
+        let build_body = session_line("build", None, "2026-12-12T18:55:48.606Z")
+            + "{\"type\":\"mode_change\",\"id\":\"m1\",\"parentId\":null,\"timestamp\":\"2026-12-12T18:55:49.000Z\",\"data\":{\"approvedPlanFilePath\":\"local://plan.md\"}}\n"
+            + &message(
+                "d1",
+                Some("m1"),
+                "developer",
+                "Plan approved.",
+                "2026-12-12T18:55:50.000Z",
+            )
+            + "{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"d1\",\"timestamp\":\"2026-12-12T18:56:00.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Working through the plan\"},{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"read\",\"arguments\":{}}]}}\n"
+            + "{\"type\":\"message\",\"id\":\"t1\",\"parentId\":\"a1\",\"timestamp\":\"2026-12-12T18:56:01.000Z\",\"message\":{\"role\":\"toolResult\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}}\n";
+        approval_pair(&bucket, &build_body);
+
+        let scan = scan_sessions(&dir.join("sessions"));
+        let graph =
+            build_project_chat_graph("C:/work/project", &scan.sessions, &[], &HashMap::new());
+        assert_eq!(graph["sessions"].as_array().unwrap().len(), 2);
+        let nodes = graph["nodes"].as_array().unwrap();
+        let node = nodes
+            .iter()
+            .find(|node| node["sessionId"] == "build")
+            .unwrap();
+        assert_eq!(node["nodeKey"], "build:a1");
+        assert_eq!(node["kind"], "assistant");
+        assert_eq!(node["text"], "Working through the plan");
+        assert_eq!(node["fullText"], "Working through the plan");
+        assert_eq!(node["current"], true);
+        let cross = graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|edge| edge["crossSession"] == true && edge["target"] == "build:a1")
+            .unwrap();
+        assert_eq!(cross["source"], "plan:p1");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

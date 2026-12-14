@@ -194,7 +194,7 @@ fn assistant_entry_text(entry: &Map<String, Value>) -> Option<String> {
 }
 
 /// 预览文字：取第一个非空行，截断到 200 字；完整文字另放 fullText。
-fn preview_text(full: &str) -> String {
+pub(super) fn preview_text(full: &str) -> String {
     let line = full
         .split('\n')
         .find(|candidate| !candidate.trim().is_empty())
