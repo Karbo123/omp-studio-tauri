@@ -30,7 +30,7 @@
 运行中只有停止键（`SendStop.tsx`），发送方式只看键：Enter = 插话（`send`，运行中 omp 把它放进队列，条目标题 `Steering`），Ctrl+Enter = 等这一轮结束再发 = `/queue <文字>`（设置里可对调；`shared/tsp/queue-command.ts`，只在运行中且文字不是 `/` `!` `$` 开头时由 `TspRunner.sendPrompt` 套上）。实测：
 
 - omp 弹 toast `Queued message for when the agent yields`，队列条目标题 `After yield`；这一轮结束后作为一条用户消息发出，多行文字保留。
-- 排队区（`omp.queue`）由 studio 统一画成输入框风格的卡片：左侧类型标签「插话 / 稍后」+ 单行消息，右侧是自己的铅笔图标「编辑」按钮（`nodes/layout.tsx` 的 `QueueItemRow` / `QueueEditButton`）；不再显示 omp 原生的 `⌥ ↑ Edit` 键帽行（只有这个按钮发 `queue.edit` 动作，整行不再可点）。
+- 排队区（`omp.queue`）由 studio 统一画成输入框风格的卡片：左侧类型标签「插话 / 稍后」（复用 Studio `Badge`）+ 单行消息，右侧是 Studio quiet `Button`（铅笔图标 +「编辑」，`nodes/layout.tsx` 的 `QueueItemRow` / `QueueEditButton`）；不再显示 omp 原生的 `⌥ ↑ Edit` 键帽行（只有这个按钮发 `queue.edit` 动作，整行不再可点）。follow-up 点编辑由 omp 退回输入框时带 `=> ` 内部标记，主进程 `take_editor_text` 在 follow-up 恢复路径剥掉它（`strip_queue_edit_prefix`），studio 输入框只显示用户原文；Steering 恢复不动正文。
 - 文字像编号清单（`1. a` / `2. b`）时 omp 拆成多条；空 `/queue` 报 usage 错误。
 - `/queue` 带图片排队、随后点编辑撤回：omp 19.4.8 只回文字会丢图，主进程按发送时记下的原稿补回图片（见 [composer-attachments.md](composer-attachments.md) 的 follow-up 例外）。`@"路径"` 提及放在 `/queue` 文字里是否展开**没有实测**。
 

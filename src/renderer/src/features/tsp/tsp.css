@@ -227,15 +227,6 @@
   align-items: center;
   color: var(--text-3);
 }
-.tsp-queue-kind {
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--bg-raised);
-  color: var(--text-3);
-  font-size: var(--fs-2xs);
-  line-height: var(--lh-xs, 1.4);
-  white-space: nowrap;
-}
 .tsp-queue-body {
   flex: 1 1 0;
   min-width: 0;
@@ -245,37 +236,6 @@
 .tsp-queue-body > .tsp-text {
   flex: 1 1 0;
   min-width: 0;
-}
-.tsp-queue-edit {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-control);
-  background: var(--bg-raised);
-  color: var(--text-2);
-  font: inherit;
-  font-size: var(--fs-2xs);
-  cursor: pointer;
-  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
-}
-.tsp-queue-edit svg {
-  flex: none;
-}
-.tsp-queue-edit:hover {
-  border-color: var(--border);
-  background: var(--bg-hover);
-  color: var(--text);
-}
-.tsp-queue-edit:active {
-  background: var(--bg-active);
-}
-.tsp-queue-edit:focus-visible {
-  outline: 3px solid var(--focus-ring);
-  outline-offset: 1px;
 }
 
 /* layer：浮层容器（picker / overlay / toast 由 interactive/ 画）。铺满整个 surface，自己不接指针 */

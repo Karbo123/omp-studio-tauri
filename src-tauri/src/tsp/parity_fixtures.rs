@@ -8,8 +8,8 @@
 use serde_json::Value;
 
 use crate::tsp::composer::{
-    find_message_target, foreign_editor_text, has_queued_messages, pending_image_count,
-    MessageTarget,
+    find_message_target, foreign_editor_text, has_queued_follow_up_messages, has_queued_messages,
+    pending_image_count, MessageTarget,
 };
 use crate::tsp::document::{DocMessage, TspDocument};
 use crate::tsp::facts::composer_facts;
@@ -21,6 +21,8 @@ const ASK_MULTI: &str = include_str!("../../../fixtures/tsp/ask-multi.jsonl");
 const APPROVAL: &str = include_str!("../../../fixtures/tsp/approval.jsonl");
 const IMAGE_ATTACH: &str = include_str!("../../../fixtures/tsp/image-attach.jsonl");
 const QUEUE_ESC: &str = include_str!("../../../fixtures/tsp/queue-esc.jsonl");
+const QUEUE_COMMAND: &str = include_str!("../../../fixtures/tsp/queue-command.jsonl");
+const QUEUE_FOLLOW_UP_ESC: &str = include_str!("../../../fixtures/tsp/queue-follow-up-esc.jsonl");
 const COMPOSER_MODES: &str = include_str!("../../../fixtures/tsp/composer-modes.jsonl");
 const COMPOSER_LOOP: &str = include_str!("../../../fixtures/tsp/composer-loop.jsonl");
 
@@ -311,6 +313,20 @@ fn queue_esc_restores_editor_text() {
     assert!(timeline[first - 1].0, "前一帧排队区还在");
     assert_eq!(timeline[first], (false, Some(QUEUED.to_string())));
     assert_eq!(timeline.last().unwrap().1, None);
+}
+
+#[test]
+fn queued_follow_up_detection_distinguishes_steering() {
+    let steering = scan(QUEUE_ESC, |doc, _| {
+        has_queued_messages(doc) && has_queued_follow_up_messages(doc)
+    });
+    assert!(steering.iter().all(|follow_up| !follow_up));
+    for fixture in [QUEUE_COMMAND, QUEUE_FOLLOW_UP_ESC] {
+        let follow_up = scan(fixture, |doc, _| {
+            has_queued_messages(doc) && has_queued_follow_up_messages(doc)
+        });
+        assert!(follow_up.iter().any(|follow_up| *follow_up));
+    }
 }
 
 #[test]

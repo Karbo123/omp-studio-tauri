@@ -13,14 +13,15 @@ use crate::features::history::session_tree::LeafOverride;
 use crate::tsp::commands::{TspCommands, TspCommandsHost};
 use crate::tsp::composer::{
     catalog_thinking_levels, clear_editor_event, find_composer_editor_any, find_message_target,
-    foreign_editor_text, merge_composer_info, to_task_thinking_level, ComposerEditor, ComposerInfo,
-    MessageTarget, TSP_COMPOSER_UNAVAILABLE,
+    foreign_editor_text, has_queued_follow_up_messages, merge_composer_info,
+    to_task_thinking_level, ComposerEditor, ComposerInfo, MessageTarget, TSP_COMPOSER_UNAVAILABLE,
 };
 use crate::tsp::document::{DocBlob, DocumentSnapshot, TspDocument};
 use crate::tsp::goal::{GoalCompletionTracker, GOAL_COMPLETE_SETTLE_MS};
 use crate::tsp::image_paste::{
     append_editor_event, editor_draft, follow_up_image_key, image_paste_keys, image_paste_parts,
-    queued_follow_up_draft, remove_staged_images, staged_images_root, ImagePart,
+    queued_follow_up_draft, remove_staged_images, staged_images_root, strip_queue_edit_prefix,
+    ImagePart,
 };
 use crate::tsp::run_status::{apply_run_status, begin_run, observe_gate, turn_result, RunSignal};
 use crate::tsp::session::{
@@ -2321,6 +2322,22 @@ impl TspRunner {
         records.remove(index).draft
     }
 
+    /// 恢复 follow-up 草稿时去掉 omp 自己的 `=> ` 排队标记；图片原稿认领成功的草稿本来就不带标记。
+    fn strip_restored_follow_up_marker(draft: Value) -> Value {
+        let Some(text) = draft.get("text").and_then(Value::as_str) else {
+            return draft;
+        };
+        let cleaned = strip_queue_edit_prefix(text);
+        if cleaned == text {
+            return draft;
+        }
+        let mut draft = draft;
+        if let Some(object) = draft.as_object_mut() {
+            object.insert("text".into(), Value::String(cleaned));
+        }
+        draft
+    }
+
     /// 没有排队消息、omp 输入框也空着、也没在等 Edit / Esc 退回时，清掉正常执行掉 / 没人认领的 follow-up 原稿。
     fn prune_queued_follow_up_images(&self, doc: &TspDocument) {
         if crate::tsp::composer::has_queued_messages(doc) || foreign_editor_text(doc).is_some() {
@@ -2349,7 +2366,8 @@ impl TspRunner {
             self.queue_edit_pending.lock().take();
         }
         let draft = if allow_follow_up_claim {
-            self.claim_queued_follow_up_image(&text, draft)
+            let draft = self.claim_queued_follow_up_image(&text, draft);
+            Self::strip_restored_follow_up_marker(draft)
         } else {
             draft
         };
@@ -2893,6 +2911,8 @@ impl TspRunner {
         let had_queue = session
             .probe(crate::tsp::composer::has_queued_messages)
             .unwrap_or(false);
+        let had_follow_up =
+            had_queue && session.probe(has_queued_follow_up_messages).unwrap_or(false);
         self.stop_requested.store(true, Ordering::SeqCst);
         // 有排队消息时 omp 把它们写回自己的输入框：这条路径自己读、自己清，通用回填先让开。
         let claim = had_queue.then(|| self.claim_editor());
@@ -2908,7 +2928,7 @@ impl TspRunner {
                     Duration::from_millis(QUEUE_RESTORE_MS),
                     "omp did not return the queued message to its input box",
                 )
-                .and_then(|_| self.take_editor_text(&session, true))
+                .and_then(|_| self.take_editor_text(&session, had_follow_up))
             {
                 Ok(Some(draft)) => steering.push(draft),
                 Ok(None) => {}
@@ -4998,6 +5018,11 @@ mod runtime_tests {
         let again = runner
             .claim_queued_follow_up_image("=> 为什么 如题", json!({ "text": "=> 为什么 如题" }));
         assert!(again.get("images").is_none());
+        // 普通文字没有图片原稿可认领时，omp 的 `=> ` 排队前缀同样不进 studio 草稿。
+        let restored = TspRunner::strip_restored_follow_up_marker(json!({ "text": "=> 为什么 如题" }));
+        assert_eq!(restored["text"], "为什么 如题");
+        let untouched = TspRunner::strip_restored_follow_up_marker(json!({ "text": "=>foo" }));
+        assert_eq!(untouched["text"], "=>foo");
     }
 
     #[test]

@@ -189,6 +189,24 @@ pub fn follow_up_image_key(text: &str) -> String {
     trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// omp 把 follow-up 排队消息退回它的输入框时会加 `=> `（或 `-> ` / `→ `）标记；
+/// 这只是 omp 自己的语法前缀，不进入 studio 草稿和用户视野。只在恢复到输入框时调用，
+/// 而且要求标记后是空白（避免误删用户正文里本来以 `=>foo` 开头的文字）。
+pub fn strip_queue_edit_prefix(text: &str) -> String {
+    for marker in ["=>", "->", "→"] {
+        let Some(rest) = text.strip_prefix(marker) else {
+            continue;
+        };
+        if rest.is_empty() {
+            return String::new();
+        }
+        if rest.chars().next().is_some_and(char::is_whitespace) {
+            return rest.trim_start().to_string();
+        }
+    }
+    text.to_string()
+}
+
 /// omp 输入框里的文字连同挂着的图片：点排队消息的 Edit / Esc 退回排队消息时，omp 把文字放回输入框、
 /// 图片重新挂成 `omp.composer.chip`。文字里 omp 的图片占位（`image.p.alt`）换成 `[Image #k]`，
 /// 找不到占位的图片接在末尾；blob 不在文档里的取不回，占位原样留着。
@@ -333,6 +351,13 @@ mod tests {
         assert_eq!(plain["text"], "just text [Image #1]");
         assert_eq!(follow_up_image_key("=>  look\n[Image #1] now "), "look now");
         assert_eq!(follow_up_image_key("箭头 => 文字"), "箭头 => 文字");
+        assert_eq!(strip_queue_edit_prefix("=> 为什么 如题"), "为什么 如题");
+        assert_eq!(strip_queue_edit_prefix("=>  look"), "look");
+        assert_eq!(strip_queue_edit_prefix("-> next"), "next");
+        assert_eq!(strip_queue_edit_prefix("→ 箭头"), "箭头");
+        assert_eq!(strip_queue_edit_prefix("箭头 => 文字"), "箭头 => 文字");
+        assert_eq!(strip_queue_edit_prefix("=>foo"), "=>foo");
+        assert_eq!(strip_queue_edit_prefix("=>"), "");
     }
 
     #[test]

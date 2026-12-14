@@ -6,6 +6,7 @@ import { ChevronDown, Pencil } from "../../../icons.tsx";
 import { AskGateCol } from "../interactive/AskGate.tsx";
 import { AskGateRoleContext } from "../interactive/List.tsx";
 import { Button } from "../interactive/Button.tsx";
+import { Badge, Button as UiButton } from "../../../ui/controls.tsx";
 import { ERROR_CARD_ROLE } from "../../../../../shared/tsp/error-turn.ts";
 import { RetryButton } from "../../session-info/RetryButton.tsx";
 import { Clamp, USER_BUBBLE_LINES } from "../Clamp.tsx";
@@ -245,14 +246,16 @@ function QueueItemRow(props: NodeProps) {
   const icon = iconIndex >= 0 ? children[iconIndex] : undefined;
   const editIndex = children.findIndex((child) => child?.p.role === "omp.queue.edit");
   const edit = editIndex >= 0 ? children[editIndex] : undefined;
-  const followUp = icon?.p.role === "omp.queue.icon.follow-up";
+  const followUp =
+    icon?.p.role === "omp.queue.icon.follow-up" ||
+    (icon?.p.role !== "omp.queue.icon.steering" && node.p.title === "After yield");
   const body = node.c.filter((_, index) => index !== iconIndex && index !== editIndex);
   const dom = nodeDomProps(props, "tsp-row", { className: "tsp-queue-item", noTitle: true });
   return (
     <div {...dom} data-queue-kind={followUp ? "follow-up" : "steering"}>
       <span className="tsp-queue-lead">
         {icon != null && <TspNode id={icon.id} ctx={ctx} />}
-        <span className="tsp-queue-kind">{t(followUp ? "tsp.queueFollowUp" : "tsp.queueSteering")}</span>
+        <Badge testId="tsp-queue-kind">{t(followUp ? "tsp.queueFollowUp" : "tsp.queueSteering")}</Badge>
       </span>
       <div className="tsp-queue-body">
         {body.map((id) => (
@@ -264,25 +267,25 @@ function QueueItemRow(props: NodeProps) {
   );
 }
 
-/** omp.queue.edit 的改画：一个真正的按钮（pencil + 文案），不再把 `⌥ ↑` 键帽和 "Edit" 拼成一段只能整块点的文字。 */
+/** omp.queue.edit 的改画：复用 Studio 的 quiet Button（pencil + 文案），取代 omp 的 `⌥ ↑ Edit` 键帽行。 */
 function QueueEditButton(props: NodeProps) {
   const t = useT();
   const handlers = nodeActionHandlers(props.node, props.ctx);
   const label = t("tsp.queueEditTitle");
   return (
-    <button
-      type="button"
-      className="tsp-queue-edit"
+    <UiButton
+      size="sm"
+      variant="quiet"
+      icon={<Pencil size={14} />}
       data-id={props.node.id}
       data-role="omp.queue.edit"
-      data-testid="tsp-queue-edit"
+      testId="tsp-queue-edit"
       title={label}
       aria-label={label}
       onClick={handlers.onClick}
     >
-      <Pencil size={12} />
-      <span>{t("tsp.queueEdit")}</span>
-    </button>
+      {t("tsp.queueEdit")}
+    </UiButton>
   );
 }
 

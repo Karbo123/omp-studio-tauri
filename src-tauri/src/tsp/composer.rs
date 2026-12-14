@@ -673,6 +673,30 @@ pub fn has_queued_messages(doc: &TspDocument) -> bool {
     false
 }
 
+/// 排队区里有没有 follow-up（`After yield`）消息：omp 把它退回输入框时额外加 `=> ` 前缀，
+/// 和 Steering 不同；Esc 取回队列时要按这个区分是否清理前缀（见 runner 的 take_editor_text）。
+pub fn has_queued_follow_up_messages(doc: &TspDocument) -> bool {
+    for surface in live_surfaces(doc) {
+        if !surface.nodes.contains_key("dock") {
+            continue;
+        }
+        for node in tree_nodes(surface, &surface.id) {
+            if node.role() != Some(QUEUE_ITEM_ROLE) {
+                continue;
+            }
+            if node.p.get("title").and_then(Value::as_str) == Some("After yield")
+                || find_node(surface, &node.id, |child| {
+                    child.role() == Some("omp.queue.icon.follow-up")
+                })
+                .is_some()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// 输入框上方挂着的待发送图片数（dock 里带 `image` 子节点的 `omp.composer.chip`）。
 pub fn pending_image_count(doc: &TspDocument) -> usize {
     let mut count = 0;

@@ -52,7 +52,7 @@ omp 没有文件附件占位符；它读文件靠 `@path` 提及（`@` 补全插
 4. `action submit`（`act: "submit"`），等 omp 清空输入框再放开通用回填（否则刚发出的文字会被当成 omp 的预填搬回 studio 的输入框）。
 5. **排队后点 Edit / Esc 撤回带图片的插话**（Edit 是 omp 18.12.6 实测，`fixtures/tsp/queue-edit-image.jsonl`；Esc 走同一个取回函数，带图片的没有单独录制）：omp 把文字放回它的输入框（图片位置还是图标 + ` #N` 占位），图片重新挂成 `omp.composer.chip`，blob 是发的时候就收到过的那份 webp（不重发）。主进程清空 omp 输入框之前先读出图片（`editorDraft`，`shared/tsp/image-paste.ts`）：按 chip 里 `image` 节点的 `alt` 把文字里的占位换成 `[Image #k]`，blob 解码成 `PromptImage`；经 `composerPrefill` 事件（Edit、Ctrl+R 等 omp 自己往输入框写的）或停止时的 `steering`（Esc）回到 studio 的输入框，成为附件卡片 + 芯…
 
-**follow-up（`/queue`）带图片的例外（omp 19.4.8 实测）**：`/queue <文字>` + 图片排队后，omp 的 Edit / Esc 把文字写回它的输入框时只回文字（还带 `=>` 前缀）、丢掉图片。`TspRunner.send_prompt_images` 在发出时按原文和图片记一份 `queued_follow_up_draft`（`tsp/image_paste.rs`：占位归一成 `[Image #N]`，没占位的接末尾）；`take_editor_text` 只在刚点过 `queue.edit`（`send_event` 设 `queue_edit_pending`，只认非 Steering 条目）或停止 Esc 取回时，按去掉占位 / `=>` 后的文字认领原稿，补回 studio 输入框里的附件卡片。正常执行掉的队列由 `prune_queued_follow_up_images` 在无队列、输入框空时清掉，不会配给 Ctrl+R 等别的预填。
+**follow-up（`/queue`）带图片的例外（omp 19.4.8 实测）**：`/queue <文字>` + 图片排队后，omp 的 Edit / Esc 把文字写回它的输入框时只回文字（带 omp 内部的 `=>` 前缀，studio 回填草稿前由 `strip_queue_edit_prefix` 剥掉）、丢掉图片。`TspRunner.send_prompt_images` 在发出时按原文和图片记一份 `queued_follow_up_draft`（`tsp/image_paste.rs`：占位归一成 `[Image #N]`，没占位的接末尾）；`take_editor_text` 只在刚点过 `queue.edit`（`send_event` 设 `queue_edit_pending`，只认非 Steering 条目）或停止 Esc 取回时，按去掉占位 / `=>` 后的文字认领原稿，补回 studio 输入框里的附件卡片。正常执行掉的队列由 `prune_queued_follow_up_images` 在无队列、输入框空时清掉，不会配给 Ctrl+R 等别的预填。
 
 实测（omp 18.12.6，deepseek-v4-flash，2026-10-25，录制 `fixtures/tsp/image-attach.jsonl`；单测 `test/tsp-image-paste.test.ts`、`test/task-tsp.test.ts`，e2e `tsp.e2e.ts`"发图片用 omp 自己的附件"）：
 

@@ -4,9 +4,9 @@
 import { useEffect, useState } from "react";
 import type { TaskId, TaskPlanInfo } from "../../../../shared/ipc.ts";
 import { useTaskValue } from "../../store/index.ts";
-import { FileIcon } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
 import { Button, Badge } from "../../ui/controls.tsx";
+import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
 import { PathText } from "../../markdown/PathText.tsx";
 import { openFilePreview } from "../file-preview/index.ts";
 import "./plan-notice.css";
@@ -38,39 +38,33 @@ export function PlanNotice({ taskId, refreshKey }: { taskId: TaskId; refreshKey:
     openFilePreview(taskId, plan.path);
   };
 
+  const fileName = plan.path ?? plan.uri.replace(/^local:\/\//, "");
   return (
     <section className="plan-notice" data-testid="plan-notice" data-role="studio.plan" aria-label={t("tsp.planTitle")}>
-      <div className="plan-notice-head">
-        <span className="plan-notice-icon" aria-hidden="true">
-          <FileIcon size={15} />
-        </span>
+      <span className="plan-notice-icon" aria-hidden="true">
+        <FileTypeIcon name={fileName} size={18} />
+      </span>
+      <div className="plan-notice-copy">
         <span className="plan-notice-title">{t("tsp.planTitle")}</span>
+        <span className="plan-notice-uri" data-testid="plan-notice-uri">
+          <PathText text={plan.uri} taskId={taskId} />
+        </span>
         {!plan.exists && (
           <Badge tone="warning" testId="plan-notice-missing">
             {t("tsp.planMissing")}
           </Badge>
         )}
-        <Button
-          className="plan-notice-open"
-          size="sm"
-          variant="secondary"
-          icon={<FileIcon size={14} />}
-          testId="plan-notice-open"
-          disabled={!canOpen}
-          title={plan.exists ? undefined : t("tsp.planMissingTitle")}
-          onClick={open}
-        >
-          {t("tsp.planOpen")}
-        </Button>
       </div>
-      <div className="plan-notice-uri" data-testid="plan-notice-uri">
-        <PathText text={plan.uri} taskId={taskId} />
-      </div>
-      {plan.path !== null && (
-        <div className="plan-notice-resolved" data-testid="plan-notice-resolved" title={plan.path}>
-          {plan.path}
-        </div>
-      )}
+      <Button
+        size="sm"
+        variant="quiet"
+        testId="plan-notice-open"
+        disabled={!canOpen}
+        title={plan.exists ? undefined : t("tsp.planMissingTitle")}
+        onClick={open}
+      >
+        {t("tsp.planOpen")}
+      </Button>
     </section>
   );
 }

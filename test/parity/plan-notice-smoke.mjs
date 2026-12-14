@@ -296,6 +296,7 @@ try {
     "getTaskPlan 解析到会话 local/ 挂载下的绝对路径",
     planInfo?.path,
   );
+  const absPath = planInfo?.path ?? "";
 
   const rowReady = await waitFor(
     `() => Boolean(document.querySelector('[data-testid="task-row"][data-flip-key="${TASK_ID}"]'))`,
@@ -313,13 +314,16 @@ try {
       const el = document.querySelector('[data-testid="plan-notice"]');
       if (!el) return null;
       const uriLink = el.querySelector('[data-testid="plan-notice-uri"] [data-testid="path-link"]');
-      const resolved = el.querySelector('[data-testid="plan-notice-resolved"]');
       const open = el.querySelector('[data-testid="plan-notice-open"]');
+      const icon = el.querySelector('[data-icon]');
       return {
         text: el.textContent ?? "",
         uriText: uriLink?.textContent?.trim() ?? null,
         uriPath: uriLink?.getAttribute("data-path") ?? null,
-        resolved: resolved?.textContent?.trim() ?? null,
+        uriTitle: uriLink?.getAttribute("title") ?? null,
+        icon: icon?.getAttribute("data-icon") ?? null,
+        openVariant: open?.getAttribute("data-variant") ?? null,
+        openClass: open?.className ?? null,
         openDisabled: open?.disabled ?? null,
         missing: Boolean(el.querySelector('[data-testid="plan-notice-missing"]')),
       };
@@ -327,14 +331,29 @@ try {
     "plan notice",
     45_000,
   );
-  check(notice !== null, "构建会话顶部显示计划书卡片", notice);
-  check(notice?.uriText === "local://plan.md", "卡片显示原始 local:// 内部路径", notice?.uriText);
+  check(notice !== null, "构建会话顶部显示计划书条目", notice);
+  check(notice?.uriText === "local://plan.md", "条目显示原始 local:// 内部路径", notice?.uriText);
   check(
     notice?.uriPath?.toLowerCase().endsWith("\\local\\plan.md") === true,
-    "卡片里的 local:// 路径被识别成可点击路径链接并解析到绝对路径",
+    "条目里的 local:// 路径被识别成可点击路径链接并解析到绝对路径",
     notice?.uriPath,
   );
-  check(notice?.resolved?.toLowerCase().endsWith("\\local\\plan.md") === true, "卡片显示解析后的绝对路径", notice?.resolved);
+  check(
+    notice?.uriTitle?.includes(absPath) === true,
+    "路径链接的悬停提示包含解析后的绝对路径（不再把绝对路径铺在界面上）",
+    notice?.uriTitle,
+  );
+  check(
+    !notice?.text?.includes(absPath),
+    "界面正文不再显示原始绝对路径调试文本",
+    notice?.text,
+  );
+  check(Boolean(notice?.icon), "计划书条目使用 Studio 文件类型图标", notice?.icon);
+  check(
+    notice?.openClass?.includes("ui-btn") === true && notice?.openVariant === "quiet",
+    "打开按钮复用 Studio 的 quiet Button",
+    { className: notice?.openClass, variant: notice?.openVariant },
+  );
   check(notice?.openDisabled === false && notice?.missing === false, "计划存在时打开按钮可用且不标缺失", notice);
   await screenshot("01-plan-notice");
 
