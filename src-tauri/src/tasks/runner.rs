@@ -380,6 +380,8 @@ pub trait RunnerHost: Send + Sync {
     fn workflow_runs(&self, _cwd: &str, _session_file: Option<&str>) -> Vec<Value> {
         Vec::new()
     }
+    /// 回溯换文件（含撤销回溯）时把离开的会话文件里的标签继承给新会话文件；默认不处理。
+    fn inherit_session_tags(&self, _from_file: &str, _to_file: &str) {}
 }
 
 struct FinalSnapshot {
@@ -2123,6 +2125,9 @@ impl TspRunner {
         *self.record.lock() = record;
         // 换了会话文件：之前记的页内叶子位置不算了（条目 id 在复制出的新文件里可能还在，不能只看 id）。
         *self.leaf_override.lock() = None;
+        if let Some(left) = left.as_deref() {
+            self.host.inherit_session_tags(left, &file);
+        }
         self.publish();
         Ok(())
     }

@@ -250,6 +250,7 @@ pub fn dispatch(
         crate::features::files::dispatch,
         crate::features::git::dispatch,
         crate::features::history::dispatch,
+        crate::features::sidebar_organize::dispatch,
         crate::features::omp_config::dispatch,
         crate::features::shell::dispatch,
         crate::features::terminal::dispatch,

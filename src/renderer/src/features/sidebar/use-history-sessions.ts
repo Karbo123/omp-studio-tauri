@@ -6,6 +6,7 @@ import { useEffect } from "react";
 import type { SessionSummary, TaskId } from "../../../../shared/ipc.ts";
 import { createStore, useStoreValue } from "../../store/create-store.ts";
 import { reportErrorNow } from "../../ui/errors.ts";
+import { refreshSidebarOrganize } from "./sidebar-organize-store.ts";
 
 /** null = 还没取到过。 */
 const store = createStore<readonly SessionSummary[] | null>(null);
@@ -13,15 +14,19 @@ const none: readonly SessionSummary[] = [];
 /** 只认最后一次请求的结果：先发的请求晚回来时不覆盖新的。 */
 let latest = 0;
 
-/** 重取一次；归档、恢复历史会话之后调用。 */
-export function refreshHistorySessions(): void {
+/** 重取一次；归档、恢复历史会话之后调用。列表（和剪掉会话后的整理元数据）刷新的 Promise 给需要等新列表的调用方（批量归档 / 删除）。 */
+export function refreshHistorySessions(): Promise<void> {
   const request = ++latest;
-  window.studio.listSessions(null).then(
+  return window.studio.listSessions(null).then(
     (list) => {
       if (request !== latest) return;
       store.set([...list].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modifiedAt - a.modifiedAt));
+      // listSessions 在主进程里会剪掉不存在的会话（prune_sessions），整理元数据顺带重取一次。
+      refreshSidebarOrganize();
     },
-    (error: unknown) => reportErrorNow(error),
+    (error: unknown) => {
+      reportErrorNow(error);
+    },
   );
 }
 
@@ -30,17 +35,22 @@ export function refreshHistorySessions(): void {
  * 每次从"没在搜"进入"在搜"、窗口重新获得焦点时也重取：期间终端里可能新建或删掉了会话（issue #8）。
  */
 export function useHistorySessions(searching: boolean, refreshKey: string): readonly SessionSummary[] {
-  useEffect(() => refreshHistorySessions(), [searching, refreshKey]);
   useEffect(() => {
-    window.addEventListener("focus", refreshHistorySessions);
-    return () => window.removeEventListener("focus", refreshHistorySessions);
+    void refreshHistorySessions();
+  }, [searching, refreshKey]);
+  useEffect(() => {
+    const onFocus = () => void refreshHistorySessions();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, []);
   return useStoreValue(store, (sessions) => sessions ?? none);
 }
 
 /** 命令面板用：先用已经取到的列表，每次打开再重取一次。 */
 export function useLoadedHistorySessions(): readonly SessionSummary[] {
-  useEffect(() => refreshHistorySessions(), []);
+  useEffect(() => {
+    void refreshHistorySessions();
+  }, []);
   return useStoreValue(store, (sessions) => sessions ?? none);
 }
 

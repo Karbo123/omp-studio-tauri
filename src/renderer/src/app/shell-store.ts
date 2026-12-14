@@ -1,6 +1,6 @@
-// 外壳界面状态：侧栏宽度、折叠、侧栏文件区（展开、高度占比）、终端面板高度、对话列宽度、历史会话排列、文件夹顺序、任务标签（主进程持久化）和窄窗抽屉是否打开（只在内存）。
+// 外壳界面状态：侧栏宽度、折叠、侧栏文件区（展开、高度占比）、终端面板高度、对话列宽度、侧栏视图 / 展平、文件夹顺序、任务标签（主进程持久化）和窄窗抽屉是否打开（只在内存）。
 // 拖动侧栏 / 终端 / 对话列拖拽条时不经过这里：拖拽条自己直接改 DOM，松手时才 commit（一次写 store、一次持久化）。
-import { limits, type HistoryOrder, type ShellState, type TaskId } from "../../../shared/ipc.ts";
+import { limits, type ShellState, type SidebarView, type TaskId } from "../../../shared/ipc.ts";
 import { defaultTerminalHeight } from "../../../shared/ui/terminal-model.ts";
 import { createStore, useStoreValue } from "../store/create-store.ts";
 
@@ -17,7 +17,10 @@ const shellStore = createStore<ShellUiState>({
   sidebarWidth: defaultSidebarWidth,
   sidebarCollapsed: false,
   terminalHeight: defaultTerminalHeight,
+  // Electron 共存兼容字段：保留默认值，渲染进程不再读写。
   historyOrder: "folder",
+  sidebarView: "path",
+  sidebarFlatten: false,
   conversationWidth: null,
   folderOrder: [],
   sidebarFilesOpen: true,
@@ -78,9 +81,15 @@ export function setSidebarCollapsed(sidebarCollapsed: boolean): void {
   persist({ sidebarCollapsed });
 }
 
-export function setHistoryOrder(historyOrder: HistoryOrder): void {
-  update({ historyOrder });
-  persist({ historyOrder });
+export function setSidebarView(sidebarView: SidebarView): void {
+  update({ sidebarView });
+  persist({ sidebarView });
+}
+
+/** 分组内展平子会话（路径 / 语义 / 标签视图有效）。 */
+export function setSidebarFlatten(sidebarFlatten: boolean): void {
+  update({ sidebarFlatten });
+  persist({ sidebarFlatten });
 }
 
 /** 侧栏文件夹顺序（sidebar-model 的 adoptNewFolders / moveFolder 算好的整份列表）。 */

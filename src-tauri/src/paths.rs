@@ -60,4 +60,8 @@ impl Paths {
     pub fn tasks_file(&self) -> PathBuf {
         self.user_data.join("tasks.json")
     }
+
+    pub fn sidebar_organize_file(&self) -> PathBuf {
+        self.user_data.join("sidebar-organize.json")
+    }
 }

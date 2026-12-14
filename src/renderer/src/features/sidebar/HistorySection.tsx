@@ -1,103 +1,309 @@
 // 侧栏的"任务"列表（spec §4.2–§4.5）：studio 任务和 omp 里还没挂在任务上的会话合在这一个列表里。
-// 标题右边分段：
-// - 项目：studio 项目和会话的 cwd 合并成文件夹，文件夹顺序由用户拖动决定，文件夹里任务和会话按最近活动混排；默认文件夹不在这里；
-// - 对话：默认文件夹（不属于任何项目）里的任务和会话平铺一列，按最近活动从新到旧；
-// 这两段记在外壳状态里（historyOrder）。
-// - 归档（有归档的会话时才有这一段）：归档了的会话平铺一列，点开恢复成任务。
-// 分叉出来的会话缩进在原会话下面，原会话那一行可以收起它下面的分叉（collapsedForks）。搜索时只列匹配的行，项目里有匹配的文件夹全部展开。
-// 点会话行 = 恢复成任务。
-import type { HistoryOrder, Project, TaskId } from "../../../../shared/ipc.ts";
+// 标题右边换成视图按钮（路径 / 语义 / 标签 / 最近，有归档时加归档）+ 展平开关；多选模式下整行换成批量操作头。
+// 列表主体：路径视图按真实文件夹分组（FolderList）；标签 / 最近 / 归档是平铺或分叉嵌套的一列（FlatList）；
+// 语义视图由 SemanticFolders 自己画。分叉缩进在原会话下面，原会话行可收起分叉；搜索时只列匹配的行。
+import { useState } from "react";
+import type { Project, SidebarView, TaskId } from "../../../../shared/ipc.ts";
 import type { MenuAnchor } from "../../ui/Menu.tsx";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
-import { visibleItems, type SidebarFolder, type SidebarItem } from "../../../../shared/ui/sidebar-model.ts";
-import { useState } from "react";
-import { Segmented } from "../../ui/controls.tsx";
+import {
+  visibleItems,
+  type SidebarFolder,
+  type SidebarItem,
+} from "../../../../shared/ui/sidebar-model.ts";
+import { ChevronDown, Close, Folder, Pin, Tag, Trash } from "../../icons.tsx";
+import { IconButton } from "../../ui/controls.tsx";
+import { Menu, anchorBelowEnd, type MenuEntry } from "../../ui/Menu.tsx";
 import { FolderGroup, type DropEdge } from "./FolderGroup.tsx";
 import { ItemRow } from "./ItemRow.tsx";
-import { initialPerFolder, moreNavId, showMoreStep, flatLimitKey, initialFlat } from "./list-view.ts";
+import { ArchiveIcon, FolderTreeIcon, ListFlatIcon, SessionIcon } from "./icons.tsx";
+import { flatLimitKey, initialFlat, initialPerFolder, moreNavId, showMoreStep } from "./list-view.ts";
 import type { RowHandlers } from "./TaskRow.tsx";
 
-export type HistoryMode = HistoryOrder | "archived";
+export type SidebarEffectiveView = SidebarView | "archived";
+
+function viewLabel(view: SidebarEffectiveView, t: TFunction): string {
+  switch (view) {
+    case "path":
+      return t("sidebar.viewPath");
+    case "semantic":
+      return t("sidebar.viewSemantic");
+    case "tags":
+      return t("sidebar.viewTags");
+    case "recent":
+      return t("sidebar.viewRecent");
+    case "archived":
+      return t("sidebar.viewArchived");
+  }
+}
+
+function viewIcon(view: SidebarEffectiveView) {
+  switch (view) {
+    case "path":
+      return <Folder />;
+    case "semantic":
+      return <FolderTreeIcon />;
+    case "tags":
+      return <Tag />;
+    case "recent":
+      return <SessionIcon />;
+    case "archived":
+      return <ArchiveIcon />;
+  }
+}
+
+interface SidebarViewHeadProps {
+  view: SidebarEffectiveView;
+  /** 有归档的会话（不看搜索）：视图菜单里才出现"归档"。 */
+  hasArchived: boolean;
+  flatten: boolean;
+  selectionMode: boolean;
+  selectedCount: number;
+  canPin: boolean;
+  /** 置顶按钮的文案：全部已置顶时是"取消置顶"，否则"置顶"。 */
+  pinLabel: string;
+  t: TFunction;
+  onViewChange(view: SidebarEffectiveView): void;
+  onToggleFlatten(): void;
+  onBatchPin(): void;
+  onBatchArchive(): void;
+  onBatchDelete(): void;
+  onExitSelection(): void;
+}
 
 /**
- * 区块标题行（"任务" + 分段）。放在滚动区外面（Sidebar.tsx），滚动时不动；毛玻璃下也一样（钉在滚动区里的标题行
- * 挡不住下面滚过的行，只能跟着滚走，见 sidebar.css）。`unread`：哪几段里有跑完没看过的任务，分段右上角画绿点。
+ * 列表头部（在滚动区外，滚动时不动）：「任务」+ 视图按钮 + 展平开关；
+ * 多选模式下整行换成「已选 n 项」+ 置顶 / 归档 / 删除 + 退出多选。
  */
-export function HistoryHead({
-  mode,
-  hasArchived,
-  unread,
-  t,
-  onModeChange,
-}: {
-  mode: HistoryMode;
-  /** 有归档的任务（不看搜索）：才显示"归档"这一段。 */
-  hasArchived: boolean;
-  unread: ReadonlySet<HistoryOrder>;
-  t: TFunction;
-  onModeChange(mode: HistoryMode): void;
-}) {
+export function SidebarViewHead(props: SidebarViewHeadProps) {
+  const { t, view } = props;
+  const [anchor, setAnchor] = useState<MenuAnchor | null>(null);
+
+  if (props.selectionMode) {
+    const pinDisabled = props.selectedCount === 0 || !props.canPin;
+    const pinTip =
+      props.selectedCount > 0 && !props.canPin ? t("sidebar.batchPinNoSession") : props.pinLabel;
+    return (
+      <div className="sb-select-head" data-testid="sidebar-select-head">
+        <span className="sb-select-count">{t("sidebar.selectedCount", { n: props.selectedCount })}</span>
+        <div className="sb-select-actions">
+          <IconButton
+            label={props.pinLabel}
+            tip={pinTip}
+            disabled={pinDisabled}
+            testId="sidebar-select-pin"
+            onClick={props.onBatchPin}
+          >
+            <Pin size={16} />
+          </IconButton>
+          <IconButton
+            label={t("task.archive")}
+            disabled={props.selectedCount === 0}
+            testId="sidebar-select-archive"
+            onClick={props.onBatchArchive}
+          >
+            <ArchiveIcon />
+          </IconButton>
+          <IconButton
+            className="sb-select-delete"
+            label={t("task.delete")}
+            disabled={props.selectedCount === 0}
+            testId="sidebar-select-delete"
+            onClick={props.onBatchDelete}
+          >
+            <Trash size={16} />
+          </IconButton>
+          <span className="sb-select-sep" aria-hidden="true" />
+          <IconButton label={t("sidebar.exitSelection")} testId="sidebar-exit-selection" onClick={props.onExitSelection}>
+            <Close size={14} />
+          </IconButton>
+        </div>
+      </div>
+    );
+  }
+
+  const flattenDisabled = view === "recent" || view === "archived";
+  const flattenTip = flattenDisabled ? t("sidebar.flattenDisabledTip") : t("sidebar.flattenTip");
+  const label = viewLabel(view, t);
+  const entries: MenuEntry[] = [
+    {
+      id: "viewPath",
+      label: t("sidebar.viewPath"),
+      note: t("sidebar.viewPathNote"),
+      checked: view === "path",
+      testId: "sidebar-view-path",
+      onSelect: () => props.onViewChange("path"),
+    },
+    {
+      id: "viewSemantic",
+      label: t("sidebar.viewSemantic"),
+      note: t("sidebar.viewSemanticNote"),
+      checked: view === "semantic",
+      testId: "sidebar-view-semantic",
+      onSelect: () => props.onViewChange("semantic"),
+    },
+    {
+      id: "viewTags",
+      label: t("sidebar.viewTags"),
+      note: t("sidebar.viewTagsNote"),
+      checked: view === "tags",
+      testId: "sidebar-view-tags",
+      onSelect: () => props.onViewChange("tags"),
+    },
+    {
+      id: "viewRecent",
+      label: t("sidebar.viewRecent"),
+      note: t("sidebar.viewRecentNote"),
+      checked: view === "recent",
+      testId: "sidebar-view-recent",
+      onSelect: () => props.onViewChange("recent"),
+    },
+    ...(props.hasArchived
+      ? [
+          { kind: "separator" as const, id: "sep-archived" },
+          {
+            id: "viewArchived",
+            label: t("sidebar.viewArchived"),
+            note: t("sidebar.viewArchivedNote"),
+            checked: view === "archived",
+            testId: "sidebar-view-archived",
+            onSelect: () => props.onViewChange("archived"),
+          },
+        ]
+      : []),
+  ];
+
   return (
-    <div className="sb-history-head">
+    <div className="sb-history-head" data-testid="sidebar-history-head">
       <p className="sb-group-title">{t("sidebar.searchHistory")}</p>
-      <Segmented
-        size="sm"
-        label={t("sidebar.historyOrder")}
-        testId="sidebar-history-by"
-        value={mode}
-        options={[
-          {
-            value: "folder",
-            label: t("sidebar.historyProjects"),
-            dot: unread.has("folder") ? t("status.unread") : undefined,
-          },
-          {
-            value: "chats",
-            label: t("sidebar.historyChats"),
-            dot: unread.has("chats") ? t("status.unread") : undefined,
-          },
-          ...(hasArchived ? [{ value: "archived" as const, label: t("sidebar.historyArchived") }] : []),
-        ]}
-        onChange={onModeChange}
-      />
+      <div className="sb-view-group">
+        <button
+          type="button"
+          className="sb-view-btn"
+          data-testid="sidebar-view-toggle"
+          aria-haspopup="menu"
+          aria-expanded={anchor !== null}
+          aria-label={`${t("sidebar.viewMenu")}: ${label}`}
+          title={t("sidebar.viewMenu")}
+          onClick={(event) => setAnchor(anchorBelowEnd(event.currentTarget))}
+        >
+          {viewIcon(view)}
+          <span className="sb-view-name">{label}</span>
+          <span className="sb-view-chevron" aria-hidden="true">
+            <ChevronDown size={12} />
+          </span>
+        </button>
+        <button
+          type="button"
+          className="sb-flatten-btn"
+          data-testid="sidebar-flatten"
+          aria-pressed={props.flatten}
+          aria-label={t("sidebar.flatten")}
+          disabled={flattenDisabled}
+          title={`${t("sidebar.flatten")}\n${flattenTip}`}
+          onClick={props.onToggleFlatten}
+        >
+          <ListFlatIcon />
+        </button>
+      </div>
+      {anchor !== null && (
+        <Menu
+          anchor={anchor}
+          items={entries}
+          label={t("sidebar.viewMenu")}
+          testId="sidebar-view-menu"
+          onClose={() => setAnchor(null)}
+        />
+      )}
     </div>
   );
 }
 
-interface HistorySectionProps {
-  mode: HistoryMode;
-  /** "项目"分段的文件夹（不含默认文件夹）。 */
-  folders: readonly SidebarFolder[];
-  /** 平铺的列表："对话"里的任务和会话，或归档的会话。 */
-  flat: readonly SidebarItem[];
+interface FlatListProps {
+  items: readonly SidebarItem[];
   searching: boolean;
-  isOpen(folder: SidebarFolder): boolean;
-  /** 已展开的行数上限，键是文件夹 key 或 flatLimitKey。 */
   limits: Readonly<Record<string, number>>;
-  /** 收起了分叉的行（key）；搜索时是空集合。 */
   collapsedForks: ReadonlySet<string>;
   selectedTaskId: TaskId | null;
   tabStopId: string;
   renamingId: TaskId | null;
   rows: RowHandlers;
+  selectionMode: boolean;
+  checkedKeys: ReadonlySet<string>;
+  tagsOfItem(item: SidebarItem): readonly string[] | undefined;
+  onShowMore(key: string): void;
+}
+
+/** 平铺 / 分叉嵌套的一列（标签 / 最近 / 归档）：共用初始 40 条与每次 +20 的"显示更多"。 */
+export function FlatList(props: FlatListProps) {
+  const { rows } = props;
+  const limit = props.searching ? Infinity : (props.limits[flatLimitKey] ?? initialFlat);
+  const { shown, remaining, forks } = visibleItems(props.items, limit, props.selectedTaskId, props.collapsedForks);
+  const moreId = moreNavId(flatLimitKey);
+  return (
+    <>
+      {shown.map((item) => (
+        <ItemRow
+          key={item.key}
+          item={item}
+          forks={forks.get(item.key)}
+          collapsed={props.collapsedForks.has(item.key)}
+          selectedTaskId={props.selectedTaskId}
+          tabStopId={props.tabStopId}
+          renamingId={props.renamingId}
+          selectionMode={props.selectionMode}
+          checked={props.checkedKeys.has(item.key)}
+          tags={props.tagsOfItem(item)}
+          rows={rows}
+        />
+      ))}
+      {remaining > 0 && (
+        <button
+          type="button"
+          className="sb-show-more sb-show-more-flat"
+          data-nav={moreId}
+          data-testid="sidebar-history-more"
+          tabIndex={props.tabStopId === moreId ? 0 : -1}
+          onFocus={() => rows.onFocusItem(moreId)}
+          onClick={() => props.onShowMore(flatLimitKey)}
+        >
+          {rows.t("sidebar.showMore", { n: Math.min(remaining, showMoreStep) })}
+        </button>
+      )}
+    </>
+  );
+}
+
+interface FolderListProps {
+  folders: readonly SidebarFolder[];
+  searching: boolean;
+  isOpen(folder: SidebarFolder): boolean;
+  limits: Readonly<Record<string, number>>;
+  collapsedForks: ReadonlySet<string>;
+  selectedTaskId: TaskId | null;
+  tabStopId: string;
+  renamingId: TaskId | null;
+  rows: RowHandlers;
+  selectionMode: boolean;
+  checkedKeys: ReadonlySet<string>;
+  tagsOfItem(item: SidebarItem): readonly string[] | undefined;
   onToggle(folder: SidebarFolder, open: boolean): void;
   onShowMore(key: string): void;
   onNewTask(folder: SidebarFolder): void;
   onOpenProjectMenu(project: Project, anchor: MenuAnchor): void;
-  /** 把文件夹移到第 to 个（不含它自己，0 起），见 sidebar-model 的 moveFolder。 */
   onMoveFolder(folder: SidebarFolder, to: number): void;
 }
 
-export function HistorySection(props: HistorySectionProps) {
-  const { rows, searching, mode } = props;
+/** 路径视图：默认文件夹固定第一（不可拖），其余文件夹可拖动 / Alt+↑↓ 重排。 */
+export function FolderList(props: FolderListProps) {
+  const { rows, searching } = props;
   const { t } = rows;
-  // 正在拖的文件夹和插入线的位置（在哪个文件夹的上边 / 下边）。
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ key: string; edge: DropEdge } | null>(null);
-  /** 放下的位置换算成 moveFolder 的 to。 */
+  const movable = props.folders.filter((folder) => !folder.isDefault);
   const dropIndex = (moving: string, target: string, edge: DropEdge): number => {
-    if (moving === target) return props.folders.findIndex((folder) => folder.key === moving);
-    const rest = props.folders.map((folder) => folder.key).filter((key) => key !== moving);
+    if (moving === target) return movable.findIndex((folder) => folder.key === moving);
+    const rest = movable.map((folder) => folder.key).filter((key) => key !== moving);
     const at = rest.indexOf(target);
     return at === -1 ? 0 : at + (edge === "after" ? 1 : 0);
   };
@@ -105,83 +311,58 @@ export function HistorySection(props: HistorySectionProps) {
     setDragging(null);
     setDrop(null);
   };
-  const flatLimit = searching ? Infinity : (props.limits[flatLimitKey] ?? initialFlat);
-  const flat = visibleItems(props.flat, flatLimit, props.selectedTaskId, props.collapsedForks);
-  const flatMoreId = moreNavId(flatLimitKey);
 
   return (
-    <section className="sb-group sb-history" aria-label={t("sidebar.searchHistory")} data-testid="sidebar-history">
-      {mode !== "folder" ? (
-        <>
-          {flat.shown.map((item) => (
-            <ItemRow
-              key={item.key}
-              item={item}
-              forks={flat.forks.get(item.key)}
-              collapsed={props.collapsedForks.has(item.key)}
-              selectedTaskId={props.selectedTaskId}
-              tabStopId={props.tabStopId}
-              renamingId={props.renamingId}
-              rows={rows}
-            />
-          ))}
-          {flat.remaining > 0 && (
-            <button
-              type="button"
-              className="sb-show-more sb-show-more-flat"
-              data-nav={flatMoreId}
-              data-testid="sidebar-history-more"
-              tabIndex={props.tabStopId === flatMoreId ? 0 : -1}
-              onFocus={() => rows.onFocusItem(flatMoreId)}
-              onClick={() => props.onShowMore(flatLimitKey)}
-            >
-              {t("sidebar.showMore", { n: Math.min(flat.remaining, showMoreStep) })}
-            </button>
-          )}
-        </>
-      ) : (
-        props.folders.map((folder) => (
-          <FolderGroup
-            key={folder.key}
-            folder={folder}
-            open={props.isOpen(folder)}
-            limit={searching ? Infinity : (props.limits[folder.key] ?? initialPerFolder)}
-            collapsedForks={props.collapsedForks}
-            selectedTaskId={props.selectedTaskId}
-            tabStopId={props.tabStopId}
-            renamingId={props.renamingId}
-            rows={rows}
-            onToggle={props.onToggle}
-            onShowMore={(target) => props.onShowMore(target.key)}
-            onNewTask={props.onNewTask}
-            onOpenProjectMenu={props.onOpenProjectMenu}
-            dragging={dragging === folder.key}
-            dropEdge={dragging !== null && drop?.key === folder.key ? drop.edge : undefined}
-            onDragStart={() => setDragging(folder.key)}
-            onDragOver={(edge) => {
-              if (dragging === null) return false;
-              // 拖到自己头上：不画插入线、不接放，避免松手后重排成"移到自身"的无效操作。
-              if (dragging === folder.key) {
-                if (drop !== null) setDrop(null);
-                return false;
-              }
-              if (drop?.key !== folder.key || drop.edge !== edge) setDrop({ key: folder.key, edge });
-              return true;
-            }}
-            onDrop={() => {
-              const moving = props.folders.find((candidate) => candidate.key === dragging);
-              if (moving !== undefined && drop !== null && moving.key !== drop.key)
-                props.onMoveFolder(moving, dropIndex(moving.key, drop.key, drop.edge));
-              endDrag();
-            }}
-            onDragEnd={endDrag}
-            onMoveBy={(delta) => {
-              const at = props.folders.indexOf(folder);
-              if (at !== -1) props.onMoveFolder(folder, at + delta);
-            }}
-          />
-        ))
+    <>
+      {props.folders.map((folder) => (
+        <FolderGroup
+          key={folder.key}
+          folder={folder}
+          open={props.isOpen(folder)}
+          limit={searching ? Infinity : (props.limits[folder.key] ?? initialPerFolder)}
+          collapsedForks={props.collapsedForks}
+          selectedTaskId={props.selectedTaskId}
+          tabStopId={props.tabStopId}
+          renamingId={props.renamingId}
+          selectionMode={props.selectionMode}
+          checkedKeys={props.checkedKeys}
+          tagsOfItem={props.tagsOfItem}
+          rows={rows}
+          onToggle={props.onToggle}
+          onShowMore={(target) => props.onShowMore(target.key)}
+          onNewTask={props.onNewTask}
+          onOpenProjectMenu={props.onOpenProjectMenu}
+          dragging={dragging === folder.key}
+          dropEdge={dragging !== null && drop?.key === folder.key ? drop.edge : undefined}
+          onDragStart={() => setDragging(folder.key)}
+          onDragOver={(edge) => {
+            if (dragging === null || folder.isDefault) return false;
+            // 拖到自己头上：不画插入线、不接放，避免松手后重排成"移到自身"的无效操作。
+            if (dragging === folder.key) {
+              if (drop !== null) setDrop(null);
+              return false;
+            }
+            if (drop?.key !== folder.key || drop.edge !== edge) setDrop({ key: folder.key, edge });
+            return true;
+          }}
+          onDrop={() => {
+            const moving = movable.find((candidate) => candidate.key === dragging);
+            if (moving !== undefined && drop !== null && moving.key !== drop.key)
+              props.onMoveFolder(moving, dropIndex(moving.key, drop.key, drop.edge));
+            endDrag();
+          }}
+          onDragEnd={endDrag}
+          onMoveBy={(delta) => {
+            const at = movable.indexOf(folder);
+            if (at !== -1) props.onMoveFolder(folder, at + delta);
+          }}
+        />
+      ))}
+      {props.folders.length === 0 && searching && (
+        <p className="sb-note" role="status">
+          {t("sidebar.searchNone")}
+        </p>
       )}
-    </section>
+    </>
   );
 }

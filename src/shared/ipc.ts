@@ -922,6 +922,31 @@ interface TaskSessionRef {
   sessionFile: string;
 }
 
+// ───────── 侧栏整理（路径 / 语义 / 标签） ─────────
+
+/** 侧栏视图：路径（真实文件夹）、语义（自建嵌套文件夹）、标签（按标签筛选）、最近（最近活动排序）；归档只在有归档会话时临时进入，不持久化。 */
+export type SidebarView = "path" | "semantic" | "tags" | "recent";
+export const sidebarViews: readonly SidebarView[] = ["path", "semantic", "tags", "recent"];
+
+/** 自建语义文件夹：id、名称、父文件夹（顶层为 null）。 */
+export interface SemanticFolder {
+  id: string;
+  name: string;
+  parentId: string | null;
+}
+
+/** userData/sidebar-organize.json：语义文件夹归属和标签（studio 自己的元数据，不写 ~/.omp）。 */
+export interface SidebarOrganize {
+  /** 创建顺序（同级显示顺序）。 */
+  folders: SemanticFolder[];
+  /** 会话 id → 语义文件夹 id；没有条目 = 未分类。 */
+  sessionFolders: Record<string, string>;
+  /** 规范显示名（创建顺序）；未被任何会话使用的标签不在里面。 */
+  tags: string[];
+  /** 会话 id → 标签显示名（引用 tags 字典）。 */
+  sessionTags: Record<string, string[]>;
+}
+
 // ───────── 会话信息、请求记录、分享（S3） ─────────
 
 /** 会话文件头（`type:"session"` 那一行）里界面用得上的字段。 */
@@ -1252,8 +1277,12 @@ export interface ShellState {
   sidebarCollapsed: boolean;
   /** 终端面板高度（px），120–4000；实际上限（主区 70%）由界面夹取。 */
   terminalHeight: number;
-  /** 侧栏列表的分段：项目（按项目分组，默认）或对话（默认文件夹里的任务和会话）。旧版存的 "time" 读回来按默认处理。 */
+  /** 旧版侧栏分段（Electron 共存兼容字段）：主进程仍读写校验，渲染进程不再使用。 */
   historyOrder: HistoryOrder;
+  /** 侧栏视图（路径 / 语义 / 标签 / 最近），默认 "path"；归档态不持久化。 */
+  sidebarView: SidebarView;
+  /** 分组内展平子会话（不按分叉缩进）；默认 false。 */
+  sidebarFlatten: boolean;
   /** 对话列宽度：占主区面板宽度的百分比（40–100，最多两位小数）；null = 默认 80。实际宽度仍夹在 840–1200 和主区 − 2×留白之间。 */
   conversationWidth: number | null;
   /** 侧栏"按文件夹"排列里文件夹的顺序（文件夹 key：小写、正斜杠、无尾斜杠的路径），用户拖出来的；最多 limits.folderOrderMax 个。 */
@@ -1468,6 +1497,17 @@ export interface StudioInvokeApi {
   archiveSession(sessionId: string): Promise<void>;
   /** 删除一条历史会话（已归档的、终端里开的；挂在任务上的按任务删），同 deleteTask。别的 omp 正开着这个会话时拒绝。 */
   deleteSession(sessionId: string): Promise<void>;
+  // 侧栏整理（userData/sidebar-organize.json）：语义文件夹归属和标签；变更接口都返回最新完整快照。
+  getSidebarOrganize(): Promise<SidebarOrganize>;
+  /** 新建语义文件夹；parentId 为 null 是顶层。 */
+  createSemanticFolder(name: string, parentId: string | null): Promise<SidebarOrganize>;
+  renameSemanticFolder(folderId: string, name: string): Promise<SidebarOrganize>;
+  /** 递归删除文件夹分支；里面会话的归属清掉（会话本身不动）。 */
+  deleteSemanticFolder(folderId: string): Promise<SidebarOrganize>;
+  /** 会话归属语义文件夹；folderId 为 null 清回未分类。 */
+  assignSessionFolder(sessionId: string, folderId: string | null): Promise<SidebarOrganize>;
+  /** 设置会话标签（去重、规范化、忽略大小写复用已有名字）；未使用的标签自动移除。 */
+  setSessionTags(sessionId: string, tags: string[]): Promise<SidebarOrganize>;
   /** 在系统文件管理器里显示项目目录（主进程用自己记的路径，渲染进程不传路径）。 */
   revealProject(projectId: ProjectId): Promise<void>;
   /** 在系统文件管理器里选中任务的会话文件；任务还没有会话文件时拒绝。 */
@@ -2135,6 +2175,12 @@ export const invokeNames = {
   ensureSessionProject: true,
   archiveSession: true,
   deleteSession: true,
+  getSidebarOrganize: true,
+  createSemanticFolder: true,
+  renameSemanticFolder: true,
+  deleteSemanticFolder: true,
+  assignSessionFolder: true,
+  setSessionTags: true,
   revealProject: true,
   revealTaskSession: true,
   getTaskSessionRef: true,

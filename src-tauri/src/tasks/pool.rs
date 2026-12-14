@@ -61,6 +61,28 @@ struct PoolHost {
     temporary: Option<Arc<Mutex<TaskRecord>>>,
 }
 
+/// 读会话文件头里的会话 id；失败只记日志（标签继承出问题不影响任务流程）。
+fn session_id_of_file(file: &str) -> Option<String> {
+    match crate::features::history::session_header::read_session_header(Path::new(file)) {
+        Ok(header) => header.map(|header| header.id),
+        Err(error) => {
+            log::error!("reading session header {file} for tag inheritance failed: {error}");
+            None
+        }
+    }
+}
+
+/// 把源会话标签继承给目标会话；写盘失败只记日志，不中断任务。
+fn inherit_session_tags_between(app: &AppHandle, from_id: &str, to_id: &str) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let outcome = state.organize.lock().inherit_tags(from_id, to_id);
+    if let Err(error) = outcome {
+        log::error!("inheriting sidebar tags from session {from_id} to {to_id} failed: {error}");
+    }
+}
+
 impl RunnerHost for PoolHost {
     fn persist(&self, id: &str, patch: Value) -> Result<TaskRecord, String> {
         if let Some(record) = &self.temporary {
@@ -364,6 +386,15 @@ impl RunnerHost for PoolHost {
                 held.iter()
                     .any(|id| id.as_str() == Some(header.id.as_str()))
             }))
+    }
+
+    fn inherit_session_tags(&self, from_file: &str, to_file: &str) {
+        let (Some(from_id), Some(to_id)) =
+            (session_id_of_file(from_file), session_id_of_file(to_file))
+        else {
+            return;
+        };
+        inherit_session_tags_between(&self.app, &from_id, &to_id);
     }
 
     fn appearance(&self) -> (bool, bool) {
@@ -1811,6 +1842,10 @@ impl TaskPool {
             .ok_or_else(|| "unknown project".to_string())?;
         let fields = fork_task_fields(&record, &session_file);
         let forked = self.registry.lock().add_task(fields)?;
+        // 分叉出的新会话继承源会话的标签（只继承一次，之后两边独立）。
+        if let Some(source_id) = session_id_of_file(&file) {
+            inherit_session_tags_between(&self.app, &source_id, &new_id);
+        }
         let runner = TspRunner::new(forked, project, self.host());
         self.runners
             .lock()

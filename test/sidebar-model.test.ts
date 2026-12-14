@@ -1,24 +1,42 @@
 // 防的失败：侧栏里任务跑到错的项目下、重名项目分不清、等你确认的任务跳转错乱、状态点形状不对，
-// 以及命令面板搜不到中文任务或把斜杠命令当成搜索。
+// 以及命令面板搜不到中文任务或把斜杠命令当成搜索；四种视图（路径 / 语义 / 标签 / 最近）、展平和多选纯函数。
 import { describe, expect, it } from "vitest";
-import type { Project, ProjectId, SessionSummary, TaskId, TaskState } from "../src/shared/ipc.ts";
+import type {
+  Project,
+  ProjectId,
+  SessionSummary,
+  SidebarOrganize,
+  TaskId,
+  TaskState,
+} from "../src/shared/ipc.ts";
 import type { AvailableSlashCommand } from "../src/shared/omp-wire/rpc-wire.generated.ts";
 import { fuzzyMatch } from "../src/shared/ui/fuzzy.ts";
 import { buildSections, type CommandEntry } from "../src/shared/ui/palette-model.ts";
 import {
   adoptNewFolders,
   buildArchived,
-  buildFolders,
-  buildChats,
+  buildPathFolders,
+  buildRecentItems,
+  buildSemanticFolders,
+  buildTagsItems,
+  canPinItems,
+  collectSidebarItems,
   dotKind,
+  flattenItems,
   foldForks,
   moveFolder,
   nextWaitingTask,
+  pinTarget,
   projectLabels,
+  rangeKeys,
   sessionDotKind,
+  sessionIdForTask,
+  sessionIdOfItem,
   sessionTitle,
   taskTitle,
-  unreadSegments,
+  tagKey,
+  toggleKey,
+  usedTags,
   waitingTasks,
   visibleItems,
   type SidebarInput,
@@ -45,6 +63,29 @@ const task = (id: string, projectId: string, patch: Partial<TaskState> = {}): Ta
     runningSubagents: 0,
     ...patch,
   }) as TaskState;
+const past = (id: string, cwd: string, modifiedAt: number, patch: Partial<SessionSummary> = {}): SessionSummary => ({
+  id,
+  title: id,
+  firstPrompt: null,
+  lastTurn: null,
+  cwd,
+  projectId: null,
+  modifiedAt,
+  taskId: null,
+  archived: false,
+  parentId: null,
+  pinned: false,
+  ...patch,
+});
+const organize = (patch: Partial<SidebarOrganize> = {}): SidebarOrganize => ({
+  folders: [],
+  sessionFolders: {},
+  tags: [],
+  sessionTags: {},
+  ...patch,
+});
+const ids = (items: readonly SidebarItem[]) => items.map((item) => item.key);
+const depths = (items: readonly SidebarItem[]) => items.map((item) => [item.key, item.depth]);
 
 describe("projectLabels", () => {
   it("重名项目带上级目录，不重名的保持原名；路径可含空格、中文和两种斜杠", () => {
@@ -107,27 +148,6 @@ describe("dotKind", () => {
   });
 });
 
-describe("unreadSegments（分段上的绿点）", () => {
-  const done = { unread: true, lastTurn: { status: "completed" as const, endedAt: 1 } };
-  const projects = [
-    project("chats", "C:\\Users\\me\\omp-studio\\chats\\", "chats"),
-    project("app", "E:\\工作 区\\app", "app"),
-    project("gone", "E:\\old", "old", true),
-  ];
-  const chatsDir = "c:/users/me/omp-studio/chats";
-
-  it('默认文件夹里的算"对话"，其余算"项目"（路径不分大小写、斜杠和尾斜杠）；没看过的才算', () => {
-    expect([...unreadSegments([task("a", "chats", done)], projects, new Set(), chatsDir)]).toEqual(["chats"]);
-    expect([...unreadSegments([task("a", "app", done)], projects, new Set(), chatsDir)]).toEqual(["folder"]);
-    expect(unreadSegments([task("a", "app", { ...done, unread: false })], projects, new Set(), chatsDir).size).toBe(0);
-  });
-
-  it("移出列表的文件夹、撤销期里藏起来的任务不算", () => {
-    expect(unreadSegments([task("a", "gone", done)], projects, new Set(), chatsDir).size).toBe(0);
-    expect(unreadSegments([task("a", "app", done)], projects, new Set(["a" as TaskId]), chatsDir).size).toBe(0);
-  });
-});
-
 describe("sessionDotKind（历史会话行）", () => {
   it("失败 / 中断各一个形状；正常答完、被用户停止、最后是用户消息、认不出的不画", () => {
     expect(sessionDotKind({ lastTurn: "completed" })).toBe("none");
@@ -155,19 +175,7 @@ describe("fuzzyMatch", () => {
 
 describe("buildSections", () => {
   const command = (id: string, label: string): CommandEntry => ({ id, label, run: () => {} });
-  const session: SessionSummary = {
-    id: "s1",
-    title: "整理 日志",
-    firstPrompt: null,
-    lastTurn: null,
-    cwd: "E:\\未加入 项目",
-    projectId: null,
-    modifiedAt: 1,
-    taskId: null,
-    archived: false,
-    parentId: null,
-    pinned: false,
-  };
+  const session: SessionSummary = past("s1", "E:\\未加入 项目", 1, { title: "整理 日志" });
   const tasks = Array.from({ length: 7 }, (_, i) => task(`t${i}`, "p1", { title: `任务 ${i}`, updatedAt: i }));
   const base = {
     tasks,
@@ -195,7 +203,7 @@ describe("buildSections", () => {
   it("斜杠开头只给 omp 的斜杠命令：需要参数的先放进输入框，无参数或已写参数的直接发送；列表里没有时原样发送", () => {
     const slashCommands = [
       { name: "compact", source: "builtin" as const, description: "压缩上下文" },
-      { name: "model", source: "builtin" as const, input: { hint: "<模型>" } },
+      { name: "model", source: "builtin" as const, description: "选模型", input: { hint: "<模型>" } },
     ];
     const rows = (query: string, extra = {}) => buildSections({ ...base, slashCommands, query, ...extra })[0]?.rows;
     expect(rows("/comp")).toEqual([
@@ -210,21 +218,7 @@ describe("buildSections", () => {
   });
 });
 
-describe("buildFolders / buildChats", () => {
-  const past = (id: string, cwd: string, modifiedAt: number, patch: Partial<SessionSummary> = {}): SessionSummary => ({
-    id,
-    title: id,
-    firstPrompt: null,
-    lastTurn: null,
-    cwd,
-    projectId: null,
-    modifiedAt,
-    taskId: null,
-    archived: false,
-    parentId: null,
-    pinned: false,
-    ...patch,
-  });
+describe("路径视图（buildPathFolders）", () => {
   const projects = [project("p1", "C:\\work\\app", "app"), project("p2", "C:\\work\\empty", "empty")];
   const input = (patch: Partial<SidebarInput> = {}): SidebarInput => ({
     projects,
@@ -234,23 +228,57 @@ describe("buildFolders / buildChats", () => {
     query: "",
     ...patch,
   });
-  const ids = (items: readonly SidebarItem[]) => items.map((item) => item.key);
 
   it("同一文件夹的任务和会话合进一个文件夹（路径写法不同也归一），按最近活动混排", () => {
-    const folders = buildFolders(
+    const folders = buildPathFolders(
       input({
         tasks: [task("t-old", "p1", { updatedAt: 10 }), task("t-new", "p1", { updatedAt: 50 })],
         sessions: [past("s-mid", "c:/work/app/", 30), past("s-new", "C:\\work\\APP", 70)],
       }),
     );
-    expect(folders.map((folder) => [folder.label, folder.project?.id ?? null, ids(folder.items)])).toEqual([
-      ["app", "p1", ["session:s-new", "task:t-new", "session:s-mid", "task:t-old"]],
-      ["empty", "p2", []],
+    expect(folders.map((folder) => [folder.label, folder.project?.id ?? null, folder.isDefault, ids(folder.items)])).toEqual([
+      ["app", "p1", false, ["session:s-new", "task:t-new", "session:s-mid", "task:t-old"]],
+      ["empty", "p2", false, []],
     ]);
   });
 
+  it("默认文件夹固定排第一、标 isDefault；混排它的任务和会话，无会话也显示，搜索无匹配则隐藏", () => {
+    const chats = project("pc", "C:\\Users\\me\\omp-studio\\chats", "chats");
+    const base = input({
+      projects: [...projects, chats],
+      tasks: [task("t", "p1", { updatedAt: 40 }), task("c", "pc", { updatedAt: 10 })],
+      sessions: [
+        past("a", "E:/other/lib", 90),
+        past("s-old", "c:/users/me/omp-studio/chats/", 5, { title: "旧会话" }),
+      ],
+      defaultCwd: "C:/Users/me/omp-studio/chats",
+    });
+    const folders = buildPathFolders(base);
+    expect(folders.map((folder) => [folder.label, folder.isDefault])).toEqual([
+      ["chats", true],
+      ["lib", false],
+      ["app", false],
+      ["empty", false],
+    ]);
+    expect(ids(folders[0]!.items)).toEqual(["task:c", "session:s-old"]);
+    expect(folders[0]!.project?.id).toBe("pc");
+    // 搜索命中默认文件夹：其他没有匹配行的文件夹隐藏。
+    expect(ids(buildPathFolders({ ...base, query: "旧" })[0]!.items)).toEqual(["session:s-old"]);
+    expect(buildPathFolders({ ...base, query: "旧" }).map((folder) => folder.label)).toEqual(["chats"]);
+    // 搜索只命中别的文件夹：默认文件夹隐藏（搜索只匹配标题，不匹配文件夹名）。
+    expect(buildPathFolders({ ...base, query: "a" }).map((folder) => folder.label)).toEqual(["lib"]);
+    // 默认文件夹没有任何行（不搜索）也显示。
+    const empty = buildPathFolders({
+      ...base,
+      tasks: [],
+      sessions: [past("a", "E:/other/lib", 90)],
+    });
+    expect(empty[0]?.isDefault).toBe(true);
+    expect(empty[0]?.items).toEqual([]);
+  });
+
   it("只在历史里出现的 cwd 单独成文件夹（project 为 null）；文件夹按最新的一行排序，没有行的项目排最后", () => {
-    const folders = buildFolders(
+    const folders = buildPathFolders(
       input({
         tasks: [task("t", "p1", { updatedAt: 40 })],
         sessions: [past("a", "E:/other/lib", 90), past("b", "E:/other/lib", 20)],
@@ -264,28 +292,22 @@ describe("buildFolders / buildChats", () => {
     expect(folders[0]?.cwd).toBe("E:/other/lib");
   });
 
-  it("omp 置顶的历史会话排在文件夹和对话列表的最前；文件夹本身不因为有置顶行而往前排", () => {
-    const sessions = [past("old-pinned", "C:\\work\\app", 5, { pinned: true }), past("new", "C:\\work\\app", 60)];
-    const tasks = [task("t", "p1", { updatedAt: 50 })];
-    expect(ids(buildChats(input({ tasks, sessions, defaultCwd: "C:/work/app" })))).toEqual([
-      "session:old-pinned",
-      "session:new",
-      "task:t",
+  it("omp 置顶的行排在最前；文件夹本身不因为有置顶行而往前排", () => {
+    const tasks = [task("old", "p1", { updatedAt: 5 }), task("new", "p1", { updatedAt: 80 })];
+    const sessions = [
+      past("s-old", "C:\\work\\app", 5, { taskId: "old" as TaskId, pinned: true }),
+      past("lib", "E:/other/lib", 90),
+    ];
+    const folders = buildPathFolders(input({ tasks, sessions }));
+    expect(folders.map((folder) => [folder.label, ids(folder.items)])).toEqual([
+      ["lib", ["session:lib"]],
+      ["app", ["task:old", "task:new"]],
+      ["empty", []],
     ]);
-    const chats = project("pc", "C:\\Users\\me\\omp-studio\\chats", "chats");
-    const folders = buildFolders(
-      input({
-        projects: [...projects, chats],
-        tasks: [...tasks, task("c", "pc", { updatedAt: 1 })],
-        sessions: [...sessions, past("other", "E:/other/lib", 95)],
-        defaultCwd: "C:/Users/me/omp-studio/chats",
-      }),
-    );
-    expect(folders.map((folder) => folder.label)).toEqual(["lib", "app", "empty"]);
-    expect(ids(folders[1]!.items)).toEqual(["session:old-pinned", "session:new", "task:t"]);
+    expect(folders[1]!.items[0]!.pinned).toBe(true);
   });
 
-  it("文件夹按存下的顺序排，最近活动不挪它们；没记下的新文件夹排在最前；默认文件夹不在项目里", () => {
+  it("文件夹按存下的顺序排，最近活动不挪它们；没记下的新文件夹排在最前；默认文件夹不写进顺序", () => {
     const chats = project("pc", "C:\\Users\\me\\omp-studio\\chats", "chats");
     const base = input({
       projects: [...projects, chats],
@@ -294,29 +316,29 @@ describe("buildFolders / buildChats", () => {
       defaultCwd: "C:/Users/me/omp-studio/chats",
     });
     const folderOrder = ["c:/work/empty", "e:/other/lib", "c:/work/app"];
-    expect(buildFolders({ ...base, folderOrder }).map((f) => f.label)).toEqual(["fresh", "empty", "lib", "app"]);
+    expect(buildPathFolders({ ...base, folderOrder }).map((f) => f.label)).toEqual(["chats", "fresh", "empty", "lib", "app"]);
     // app 刚跑完一轮（最新）也不往前挪。
     const busier = { ...base, folderOrder, tasks: [task("t", "p1", { updatedAt: 500 }), task("c", "pc")] };
-    expect(buildFolders(busier).map((f) => f.label)).toEqual(["fresh", "empty", "lib", "app"]);
+    expect(buildPathFolders(busier).map((f) => f.label)).toEqual(["chats", "fresh", "empty", "lib", "app"]);
   });
 
-  it("新文件夹记进顺序的最前面；拖动只重排显示着的，藏着的保持原位接在后面", () => {
+  it("新文件夹记进顺序的最前面（不含默认文件夹）；拖动只重排显示着的非默认文件夹，藏着的保持原位接在后面", () => {
     const chats = project("pc", "C:\\Users\\me\\omp-studio\\chats", "chats");
     const defaultCwd = "C:/Users/me/omp-studio/chats";
-    const shown = buildFolders(
+    const shown = buildPathFolders(
       input({
         projects: [...projects, chats],
-        sessions: [past("lib", "E:/other/lib", 90), past("new", "D:/fresh", 10)],
+        sessions: [past("lib", "E:/other/lib", 90), past("new", "D:/fresh", 10), past("c", "c:/users/me/omp-studio/chats", 5)],
         folderOrder: ["e:/other/lib", "c:/gone", "c:/work/app", "c:/work/empty"],
         defaultCwd,
       }),
     );
-    expect(shown.map((f) => f.key)).toEqual(["d:/fresh", "e:/other/lib", "c:/work/app", "c:/work/empty"]);
+    expect(shown.map((f) => f.key)).toEqual(["c:/users/me/omp-studio/chats", "d:/fresh", "e:/other/lib", "c:/work/app", "c:/work/empty"]);
     const stored = ["e:/other/lib", "c:/gone", "c:/work/app", "c:/work/empty"];
     const adopted = adoptNewFolders(stored, shown);
     expect(adopted).toEqual(["d:/fresh", ...stored]);
     expect(adoptNewFolders(adopted!, shown)).toBeNull();
-    // 把 empty 拖到最前；c:/gone 没显示，接在后面。
+    // 把 empty 拖到最前；c:/gone 没显示，接在后面；默认文件夹不算可移动项。
     expect(moveFolder(adopted!, shown, "c:/work/empty", 0)).toEqual([
       "c:/work/empty",
       "d:/fresh",
@@ -324,41 +346,11 @@ describe("buildFolders / buildChats", () => {
       "c:/work/app",
       "c:/gone",
     ]);
-  });
-
-  it("任务按挂在它上面的会话置顶：排在更新的未置顶任务前面", () => {
-    const tasks = [task("old", "p1", { updatedAt: 5 }), task("new", "p1", { updatedAt: 80 })];
-    const sessions = [past("s-old", "C:\\work\\app", 5, { taskId: "old" as TaskId, pinned: true })];
-    const chats = buildChats(
-      input({ tasks, sessions: [...sessions, past("lib", "E:/other/lib", 90)], defaultCwd: "C:/work/app" }),
-    );
-    expect(ids(chats)).toEqual(["task:old", "task:new"]);
-    expect(chats[0]!.pinned).toBe(true);
-    const folders = buildFolders(input({ tasks, sessions: [...sessions, past("lib", "E:/other/lib", 90)] }));
-    expect(folders.map((folder) => [folder.label, ids(folder.items)])).toEqual([
-      ["lib", ["session:lib"]],
-      ["app", ["task:old", "task:new"]],
-      ["empty", []],
-    ]);
-  });
-
-  it("默认文件夹不在项目里（在对话里）；没记下顺序的文件夹按最近活动；搜索时没有匹配行就不显示", () => {
-    const chats = project("pc", "C:\\Users\\me\\omp-studio\\chats", "chats");
-    const base = input({
-      projects: [project("p1", "C:\\work\\app", "app"), chats],
-      tasks: [task("t", "p1", { updatedAt: 40 })],
-      sessions: [past("a", "E:/other/lib", 90), past("old", "c:/users/me/omp-studio/chats/", 5, { title: "旧会话" })],
-    });
-    const withDefault = { ...base, defaultCwd: "C:/Users/me/omp-studio/chats" };
-    expect(buildFolders(withDefault).map((f) => f.label)).toEqual(["lib", "app"]);
-    expect(buildFolders(base).map((f) => f.label)).toEqual(["lib", "app", "chats"]);
-    expect(ids(buildChats({ ...withDefault, query: "旧" }))).toEqual(["session:old"]);
-    expect(buildFolders({ ...withDefault, query: "旧" }).map((f) => f.label)).toEqual([]);
-    expect(buildFolders({ ...withDefault, query: "a" }).map((f) => f.label)).toEqual(["lib"]);
+    expect(moveFolder(adopted!, shown, "c:/users/me/omp-studio/chats", 0)).toEqual(adopted);
   });
 
   it("文件夹重名时标签带上级目录；归档的任务、已挂任务的会话、指向未知项目的任务都不出现", () => {
-    const folders = buildFolders(
+    const folders = buildPathFolders(
       input({
         projects: [project("p1", "C:/one/src", "src")],
         tasks: [task("hid", "p1"), task("ghost", "nope")],
@@ -372,28 +364,14 @@ describe("buildFolders / buildChats", () => {
     ]);
   });
 
-  it("对话：只列默认文件夹里的任务和会话，平铺、按最近活动（一轮刚跑完的任务按结束时间算）；没有默认文件夹时为空", () => {
-    const base = input({
-      tasks: [task("touched", "p1", { updatedAt: 50 }), task("finished", "p1", { updatedAt: 90 })],
-      sessions: [past("s", "c:/work/APP/", 60), past("old", "E:/y", 5)],
-    });
-    expect(ids(buildChats({ ...base, defaultCwd: "C:\\work\\app" }))).toEqual([
-      "task:finished",
-      "session:s",
-      "task:touched",
-    ]);
-    expect(buildChats(base)).toEqual([]);
-  });
-
   it("搜索同时过滤任务和会话（标题里的图标字形不参与匹配），没有匹配行的文件夹（含空项目）不显示", () => {
     const query = "数据";
     const sessions = [past("s1", "E:/x", 5, { title: "\ue5fa 数据迁移" }), past("s2", "E:/x", 4, { title: "别的" })];
     const tasks = [task("t1", "p1", { title: "重构数据层" }), task("t2", "p1", { title: "文档" })];
-    expect(buildFolders(input({ tasks, sessions, query })).map((f) => [f.label, ids(f.items)])).toEqual([
+    expect(buildPathFolders(input({ tasks, sessions, query })).map((f) => [f.label, ids(f.items)])).toEqual([
       ["x", ["session:s1"]],
       ["app", ["task:t1"]],
     ]);
-    expect(ids(buildChats(input({ tasks, sessions, query, defaultCwd: "C:/work/app" })))).toEqual(["task:t1"]);
   });
 
   it("标题去掉私用区图标字形；去完为空时会话退回第一条消息", () => {
@@ -409,21 +387,27 @@ describe("buildFolders / buildChats", () => {
       tasks: [task("running", "p1", { status: "running", updatedAt: 9 }), task("t2", "p2", { updatedAt: 3 })],
       sessions: [past("s-app", "c:/work/APP/", 8), past("s-lib", "C:\\work\\lib", 7)],
     });
-    expect(buildFolders(base).map((f) => [f.label, ids(f.items)])).toEqual([["lib", ["session:s-lib", "task:t2"]]]);
-    expect(ids(buildChats({ ...base, defaultCwd: "C:/work/lib" }))).toEqual(["session:s-lib", "task:t2"]);
-    expect(buildChats({ ...base, defaultCwd: "C:/work/app" })).toEqual([]);
+    expect(buildPathFolders(base).map((f) => [f.label, ids(f.items)])).toEqual([["lib", ["session:s-lib", "task:t2"]]]);
+    // 默认文件夹指向被移出列表的项目目录：不列它的行（没有默认文件夹组以外的入口）。
+    expect(buildPathFolders({ ...base, defaultCwd: "C:/work/app" }).map((f) => [f.label, ids(f.items)])).toEqual([
+      ["app", []],
+      ["lib", ["session:s-lib", "task:t2"]],
+    ]);
   });
 
-  it('归档的会话不在文件夹和对话里，只在"已归档"里（按最近活动，可搜索）', () => {
+  it("归档的会话不出现在路径列表，只在归档视图里；撤销期隐藏的历史会话不列", () => {
     const sessions = [
       past("live", "E:/x", 5),
       past("arch-old", "E:/x", 1, { archived: true, title: "旧的 数据" }),
       past("arch-new", "E:/y", 9, { archived: true, title: "新的" }),
     ];
-    expect(ids(buildChats(input({ sessions, defaultCwd: "E:/x" })))).toEqual(["session:live"]);
-    expect(buildFolders(input({ sessions })).flatMap((f) => ids(f.items))).toEqual(["session:live"]);
+    expect(buildPathFolders(input({ sessions, defaultCwd: "E:/x" }))[0]?.items.map((i) => i.key)).toEqual(["session:live"]);
+    expect(buildPathFolders(input({ sessions })).flatMap((f) => ids(f.items))).toEqual(["session:live"]);
     expect(ids(buildArchived({ sessions, query: "" }))).toEqual(["session:arch-new", "session:arch-old"]);
     expect(ids(buildArchived({ sessions, query: "数据" }))).toEqual(["session:arch-old"]);
+    expect(
+      buildPathFolders(input({ sessions, defaultCwd: "E:/x", hiddenSessions: new Set(["live"]) }))[0]?.items,
+    ).toEqual([]);
   });
 
   it("分叉缩进在原会话后面（原会话是任务行或历史行都行），一组按组里最新的一行排位、兄弟也按各自一组最新的；原会话不在列表里就照常顶层", () => {
@@ -436,7 +420,6 @@ describe("buildFolders / buildChats", () => {
       past("grand", "C:\\work\\app", 90, { parentId: "fork-a" }),
       past("orphan", "C:\\work\\app", 40, { parentId: "missing" }),
     ];
-    const depths = (items: readonly SidebarItem[]) => items.map((item) => [item.key, item.depth]);
     // root 自己最旧（10），但它下面的 grand（90）最新：整组排在 orphan（40）前面；fork-a 一组（90）排在 fork-task（80）前面。
     const expected = [
       ["task:root", 0],
@@ -446,17 +429,18 @@ describe("buildFolders / buildChats", () => {
       ["session:orphan", 0],
     ];
     const app = "C:/work/app";
-    expect(depths(buildChats(input({ tasks, sessions, defaultCwd: app })))).toEqual(expected);
-    expect(depths(buildFolders(input({ tasks, sessions }))[0]!.items)).toEqual(expected);
+    const path = buildPathFolders(input({ tasks, sessions, defaultCwd: app }));
+    expect(path[0]?.isDefault).toBe(true);
+    expect(depths(path[0]!.items)).toEqual(expected);
     // 原会话被搜索过滤掉：分叉回到顶层。
-    expect(depths(buildChats(input({ tasks, sessions, query: "fork-a", defaultCwd: app })))).toEqual([
+    expect(depths(buildPathFolders(input({ tasks, sessions, query: "fork-a", defaultCwd: app }))[0]!.items)).toEqual([
       ["session:fork-a", 0],
     ]);
   });
 
   it("父子成环（会话文件被手改过）时每行仍只出现一次，不死循环", () => {
     const sessions = [past("a", "E:/x", 2, { parentId: "b" }), past("b", "E:/x", 1, { parentId: "a" })];
-    expect(ids(buildChats(input({ sessions, defaultCwd: "E:/x" }))).sort()).toEqual(["session:a", "session:b"]);
+    expect(ids(buildPathFolders(input({ sessions, defaultCwd: "E:/x" }))[0]!.items).sort()).toEqual(["session:a", "session:b"]);
   });
 
   it("一直在用的分叉不被旧的原会话拖到后面：整组排在中间那些会话前面", () => {
@@ -465,7 +449,7 @@ describe("buildFolders / buildChats", () => {
       ...Array.from({ length: 5 }, (_, i) => past(`mid${i}`, "E:/x", 2 + i)),
       past("fork", "E:/x", 100, { parentId: "old" }),
     ];
-    expect(ids(buildChats(input({ sessions, defaultCwd: "E:/x" }))).slice(0, 3)).toEqual([
+    expect(ids(buildPathFolders(input({ sessions, defaultCwd: "E:/x" }))[0]!.items).slice(0, 3)).toEqual([
       "session:old",
       "session:fork",
       "session:mid4",
@@ -475,87 +459,378 @@ describe("buildFolders / buildChats", () => {
   it("里面只剩归档会话的项目（归档一条历史会话时目录被加成项目）不列空文件夹；新打开的空项目照常列", () => {
     const notes = project("pn", "E:\\notes", "notes");
     const sessions = [past("gone", "e:/notes/", 3, { archived: true })];
-    expect(buildFolders(input({ projects: [notes, ...projects], sessions })).map((f) => f.label)).toEqual([
+    expect(buildPathFolders(input({ projects: [notes, ...projects], sessions })).map((f) => f.label)).toEqual([
       "app",
       "empty",
     ]);
-    expect(buildFolders(input({ projects: [notes, ...projects], sessions: [] })).map((f) => f.label)).toEqual([
+    expect(buildPathFolders(input({ projects: [notes, ...projects], sessions: [] })).map((f) => f.label)).toEqual([
       "notes",
       "app",
       "empty",
     ]);
   });
+});
 
-  describe("收起分叉（foldForks）", () => {
-    // root（任务）← fork-a（会话）← grand（会话）；root ← fork-task（任务）；orphan 顶层。
-    const tasks = [task("root", "p1", { updatedAt: 10 }), task("fork-task", "p1", { updatedAt: 80 })];
-    const sessions = [
-      past("s-root", "C:\\work\\app", 10, { taskId: "root" as TaskId }),
-      past("s-fork-task", "C:\\work\\app", 80, { taskId: "fork-task" as TaskId, parentId: "s-root" }),
-      past("fork-a", "C:\\work\\app", 50, { parentId: "s-root" }),
-      past("grand", "C:\\work\\app", 90, { parentId: "fork-a" }),
-      past("orphan", "C:\\work\\app", 40),
-    ];
-    const items = buildChats(input({ tasks, sessions, defaultCwd: "C:/work/app" }));
+describe("展平（flattenItems / flatten 选项）", () => {
+  const tasks = [task("root", "p1", { updatedAt: 10 }), task("fork-task", "p1", { updatedAt: 80 })];
+  const sessions = [
+    past("s-root", "C:\\work\\app", 10, { taskId: "root" as TaskId }),
+    past("s-fork-task", "C:\\work\\app", 80, { taskId: "fork-task" as TaskId, parentId: "s-root" }),
+    past("fork-a", "C:\\work\\app", 50, { parentId: "s-root" }),
+    past("grand", "C:\\work\\app", 90, { parentId: "fork-a" }),
+    past("orphan", "C:\\work\\app", 40),
+    past("pinned", "C:\\work\\app", 1, { pinned: true }),
+  ];
+  const base: SidebarInput = {
+    projects: [project("p1", "C:\\work\\app", "app")],
+    tasks,
+    sessions,
+    hidden: new Set(),
+    query: "",
+    defaultCwd: "C:\\work\\app",
+  };
 
-    it("每行记着缩进在哪一行下面；默认全部展开，有分叉的行给出全部后代行数", () => {
-      expect(items.map((item) => [item.key, item.parent])).toEqual([
-        ["task:root", null],
-        ["session:fork-a", "task:root"],
-        ["session:grand", "session:fork-a"],
-        ["task:fork-task", "task:root"],
-        ["session:orphan", null],
-      ]);
-      const folded = foldForks(items, new Set(), null);
-      expect(folded.items).toBe(items);
-      expect([...folded.forks]).toEqual([
-        ["task:root", { total: 3, hidden: 0 }],
-        ["session:fork-a", { total: 1, hidden: 0 }],
-      ]);
+  it("flattenItems 按置顶优先、最近活动排序并把 depth/parent 清零", () => {
+    const nested = buildPathFolders(base)[0]!.items;
+    const flat = flattenItems(nested);
+    expect(ids(flat)).toEqual(["session:pinned", "session:grand", "task:fork-task", "session:fork-a", "session:orphan", "task:root"]);
+    expect(flat.every((item) => item.depth === 0 && item.parent === null)).toBe(true);
+  });
+
+  it("路径视图 flatten 开启后 fork 行全部同级；关闭时恢复缩进", () => {
+    const flat = buildPathFolders({ ...base, flatten: true })[0]!.items;
+    expect(flat.every((item) => item.depth === 0 && item.parent === null)).toBe(true);
+    expect(depths(flat)).toEqual([
+      ["session:pinned", 0],
+      ["session:grand", 0],
+      ["task:fork-task", 0],
+      ["session:fork-a", 0],
+      ["session:orphan", 0],
+      ["task:root", 0],
+    ]);
+    const nested = buildPathFolders({ ...base, flatten: false })[0]!.items;
+    expect(nested.some((item) => item.depth > 0)).toBe(true);
+  });
+
+  it("最近视图全部平铺：置顶优先、最近活动顺序、depth 0", () => {
+    const recent = buildRecentItems(base);
+    expect(ids(recent)).toEqual(["session:pinned", "session:grand", "task:fork-task", "session:fork-a", "session:orphan", "task:root"]);
+    expect(recent.every((item) => item.depth === 0 && item.parent === null)).toBe(true);
+  });
+});
+
+describe("语义视图（buildSemanticFolders）", () => {
+  const projects = [project("p1", "C:\\work\\app", "app")];
+  const folders = [
+    { id: "f1", name: "工作", parentId: null },
+    { id: "f2", name: "子", parentId: "f1" },
+    { id: "f3", name: "空", parentId: null },
+  ];
+  const sessions = [
+    past("s-root", "C:\\work\\app", 10, { taskId: "root" as TaskId }),
+    past("s-fork", "C:\\work\\app", 80, { taskId: "fork-task" as TaskId, parentId: "s-root" }),
+    past("a", "C:\\work\\app", 30),
+    past("b", "C:\\work\\app", 40),
+    past("c", "E:/other", 50),
+  ];
+  const tasks = [task("root", "p1", { updatedAt: 10 }), task("fork-task", "p1", { updatedAt: 80 })];
+  const makeOrganize = (patch: Partial<SidebarOrganize> = {}) =>
+    organize({
+      folders,
+      sessionFolders: { "s-root": "f1", "s-fork": "f2", a: "f2", b: "missing", c: "f1" },
+      ...patch,
     });
+  const base: SidebarInput = { projects, tasks, sessions, hidden: new Set(), query: "" };
+  const view = (input: Partial<SidebarInput> = {}, org = makeOrganize(), flatten = false) =>
+    buildSemanticFolders({ ...base, ...input }, org, sessions, flatten);
 
-    it("收起一行藏起它下面整棵分叉，并记下藏了几行；收起里层只藏里层", () => {
-      const outer = foldForks(items, new Set(["task:root"]), null);
-      expect(ids(outer.items)).toEqual(["task:root", "session:orphan"]);
-      expect(outer.forks.get("task:root")).toEqual({ total: 3, hidden: 3 });
-      const inner = foldForks(items, new Set(["session:fork-a"]), null);
-      expect(ids(inner.items)).toEqual(["task:root", "session:fork-a", "task:fork-task", "session:orphan"]);
-      expect(inner.forks.get("session:fork-a")).toEqual({ total: 1, hidden: 1 });
-      expect(inner.forks.get("task:root")).toEqual({ total: 3, hidden: 0 });
-    });
+  it("嵌套树按创建顺序、depth 正确，会话按归属进文件夹，任务经它挂的会话归属；空文件夹保留", () => {
+    const tree = view();
+    expect(tree.folders.map((f) => [f.name, f.depth, f.folders.map((c) => c.name)])).toEqual([
+      ["工作", 0, ["子"]],
+      ["空", 0, []],
+    ]);
+    expect(ids(tree.folders[0]!.items)).toEqual(["session:c", "task:root"]);
+    expect(ids(tree.folders[0]!.folders[0]!.items)).toEqual(["task:fork-task", "session:a"]);
+    expect(tree.folders[0]!.folders[0]!.depth).toBe(1);
+    expect(tree.folders[1]!.items).toEqual([]);
+  });
 
-    it("选中 / 在跑 / 等你确认的分叉和通往它的上级照常显示，同一收起行下面别的分叉照样藏着", () => {
-      const deep = buildChats(
-        input({
-          tasks: [
-            task("top", "p1", { updatedAt: 1 }),
-            task("mid", "p1", { updatedAt: 2 }),
-            task("leaf", "p1", { updatedAt: 3, status: "running" }),
-          ],
-          sessions: [
-            past("s-top", "C:\\work\\app", 1, { taskId: "top" as TaskId }),
-            past("s-mid", "C:\\work\\app", 2, { taskId: "mid" as TaskId, parentId: "s-top" }),
-            past("s-leaf", "C:\\work\\app", 3, { taskId: "leaf" as TaskId, parentId: "s-mid" }),
-            past("other", "C:\\work\\app", 1, { parentId: "s-top" }),
-          ],
-          defaultCwd: "C:/work/app",
-        }),
-      );
-      const running = foldForks(deep, new Set(["task:top", "task:mid"]), null);
-      expect(ids(running.items)).toEqual(["task:top", "task:mid", "task:leaf"]);
-      expect(running.forks.get("task:top")).toEqual({ total: 3, hidden: 1 });
-      expect(running.forks.get("task:mid")).toEqual({ total: 1, hidden: 0 });
-      // 选中的任务同理（这里 fork-task 是选中的那一个）。
-      const selected = foldForks(items, new Set(["task:root"]), "fork-task" as TaskId);
-      expect(ids(selected.items)).toEqual(["task:root", "task:fork-task", "session:orphan"]);
-    });
+  it("未知归属 / 指向不存在文件夹的会话落入未分类；没有归属的也进未分类", () => {
+    const tree = view({}, makeOrganize({ sessionFolders: { "s-root": "f1", a: "nope" } }));
+    // s-root → f1（root 任务在 f1）；a 指向不存在的文件夹、b/c/s-fork 没有归属，都进未分类。
+    expect(ids(tree.folders[0]!.items)).toEqual(["task:root"]);
+    expect(ids(tree.unclassified)).toEqual(["task:fork-task", "session:c", "session:b", "session:a"]);
+  });
 
-    it('"显示更多"只数收起后还看得见的行', () => {
-      const shown = visibleItems(items, 1, null, new Set(["task:root"]));
-      expect(ids(shown.shown)).toEqual(["task:root"]);
-      expect(shown.remaining).toBe(1);
-      expect(visibleItems(items, 1, null, new Set()).remaining).toBe(4);
+  it("文件夹成环时整支成环文件夹的归属落入未分类，不出现死循环", () => {
+    const cyclic = organize({
+      folders: [
+        { id: "x", name: "甲", parentId: "y" },
+        { id: "y", name: "乙", parentId: "x" },
+      ],
+      sessionFolders: { a: "x" },
     });
+    const tree = view({}, cyclic);
+    expect(tree.folders).toEqual([]);
+    expect(ids(tree.unclassified)).toContain("session:a");
+  });
+
+  it("分叉缩进只在同一文件夹里生效；跨文件夹的父子不缩进", () => {
+    const same = makeOrganize({ sessionFolders: { "s-root": "f1", "s-fork": "f1" } });
+    const work = view({}, same, false).folders[0]!;
+    // root（任务行）和 fork-task（挂在 s-fork 上）都在 f1：fork-task 缩进在 root 下面，组里 root 在前。
+    expect(depths(work.items)).toEqual([
+      ["task:root", 0],
+      ["task:fork-task", 1],
+    ]);
+    // s-root 在 f1、s-fork 在空文件夹 f3：父会话不在同一文件夹，fork-task 在 f3 里照常顶层。
+    const cross = makeOrganize({ sessionFolders: { "s-root": "f1", "s-fork": "f3", a: "f3" } });
+    const tree = view({}, cross, false);
+    expect(ids(tree.folders[0]!.items)).toEqual(["task:root"]);
+    expect(tree.folders[1]!.items.every((item) => item.depth === 0 && item.parent === null)).toBe(true);
+    expect(ids(tree.folders[1]!.items)).toContain("task:fork-task");
+  });
+
+  it("flatten 开启后文件夹内平铺（depth 0）", () => {
+    const org = makeOrganize({ sessionFolders: { "s-root": "f1", "s-fork": "f1", a: "f3" } });
+    const tree = view({}, org, true);
+    expect(tree.folders[0]!.items.every((item) => item.depth === 0 && item.parent === null)).toBe(true);
+  });
+
+  it("搜索时剪掉整棵无匹配的分支；未分类也只剩匹配行", () => {
+    const org = makeOrganize({ sessionFolders: { "s-root": "f1", a: "f2", b: "missing" } });
+    const tree = view({ query: "b" }, org);
+    expect(tree.folders).toEqual([]);
+    expect(ids(tree.unclassified)).toEqual(["session:b"]);
+    const tree2 = view({ query: "a" }, org);
+    expect(tree2.folders.map((f) => f.name)).toEqual(["工作"]);
+    expect(tree2.folders[0]!.folders.map((f) => f.name)).toEqual(["子"]);
+  });
+});
+
+describe("标签视图（buildTagsItems / usedTags）", () => {
+  const projects = [project("p1", "C:\\work\\app", "app")];
+  const sessions = [
+    past("s1", "C:\\work\\app", 10),
+    past("s2", "C:\\work\\app", 20),
+    past("s3", "C:\\work\\app", 30, { pinned: true }),
+    past("s4", "C:\\work\\app", 40, { parentId: "s3" }),
+    past("s5", "C:\\work\\app", 50, { taskId: "t" as TaskId }),
+  ];
+  const tasks = [task("t", "p1", { updatedAt: 50 })];
+  const org = organize({
+    tags: ["工作", "Bug", "Unused"],
+    sessionTags: { s1: ["工作", "Bug"], s2: ["工作"], s3: ["BUG"], s4: ["bug"], s5: ["工作"] },
+  });
+  const base: SidebarInput = { projects, tasks, sessions, hidden: new Set(), query: "" };
+  const items = (selected: readonly string[], flatten = false) => buildTagsItems(base, org, selected, sessions, flatten);
+
+  it("单标签筛选、选中两个标签取交集、未选返回全部", () => {
+    expect(ids(items(["工作"]))).toEqual(["task:t", "session:s2", "session:s1"]);
+    expect(ids(items(["工作", "bug"]))).toEqual(["session:s1"]);
+    expect(ids(items([])).sort()).toEqual(["session:s1", "session:s2", "session:s3", "session:s4", "task:t"].sort());
+  });
+
+  it("标签匹配忽略大小写与前后空白 / #（规范化）", () => {
+    expect(tagKey("  #BUG ")).toBe("bug");
+    expect(ids(items(["  #bug "]))).toEqual(["session:s3", "session:s4", "session:s1"]);
+    expect(ids(items(["unused"]))).toEqual([]);
+  });
+
+  it("置顶优先、最近活动排序；flatten 开启时平铺（默认也平铺当没有分叉时）", () => {
+    expect(ids(items(["bug"], true))).toEqual(["session:s3", "session:s4", "session:s1"]);
+    const nested = items(["bug"], false);
+    // s3 置顶排最前；s4 是 s3 的分叉（在同一结果里）缩进在下面；s1 最后。
+    expect(depths(nested)).toEqual([
+      ["session:s3", 0],
+      ["session:s4", 1],
+      ["session:s1", 0],
+    ]);
+  });
+
+  it("usedTags 只列当前 universe 里至少被一个会话用到的标签，保持字典顺序", () => {
+    expect(usedTags(base, org, sessions)).toEqual(["工作", "Bug"]);
+    expect(usedTags({ ...base, query: "s2" }, org, sessions)).toEqual(["工作"]);
+    expect(usedTags({ ...base, query: "不存在" }, org, sessions)).toEqual([]);
+  });
+});
+
+describe("行 → 会话 id", () => {
+  const sessions = [
+    past("s-task", "E:/x", 1, { taskId: "t" as TaskId }),
+    past("s-history", "E:/x", 2),
+  ];
+  const byTask = new Map([[("t" as TaskId), sessions[0]!]]);
+  const taskItem = (id: string): SidebarItem => ({
+    kind: "task",
+    key: `task:${id}`,
+    at: 1,
+    depth: 0,
+    parent: null,
+    pinned: false,
+    task: task(id, "p", { updatedAt: 1 }),
+  });
+  const sessionItem = (id: string): SidebarItem => ({
+    kind: "session",
+    key: `session:${id}`,
+    at: 1,
+    depth: 0,
+    parent: null,
+    pinned: false,
+    session: sessions.find((s) => s.id === id)!,
+  });
+
+  it("任务映射到挂在上面的 SessionSummary.id；没有会话为 null；历史会话用自身 id", () => {
+    expect(sessionIdForTask(sessions, "t" as TaskId)).toBe("s-task");
+    expect(sessionIdForTask(sessions, "none" as TaskId)).toBeNull();
+    expect(sessionIdOfItem(taskItem("t"), byTask)).toBe("s-task");
+    expect(sessionIdOfItem(taskItem("none"), byTask)).toBeNull();
+    expect(sessionIdOfItem(sessionItem("s-history"), byTask)).toBe("s-history");
+  });
+});
+
+describe("多选纯函数", () => {
+  const keys = ["task:a", "session:b", "task:c", "session:d"];
+  it("rangeKeys：正序 / 反向 / 单点 / 锚点缺失", () => {
+    expect(rangeKeys(keys, "task:a", "task:c")).toEqual(["task:a", "session:b", "task:c"]);
+    expect(rangeKeys(keys, "task:c", "task:a")).toEqual(["task:a", "session:b", "task:c"]);
+    expect(rangeKeys(keys, "session:b", "session:b")).toEqual(["session:b"]);
+    expect(rangeKeys(keys, null, "task:c")).toEqual(["task:c"]);
+    expect(rangeKeys(keys, "missing", "task:c")).toEqual(["task:c"]);
+  });
+
+  it("toggleKey 增删且不改原集合", () => {
+    const first = toggleKey(new Set<string>(), "task:a");
+    expect([...first]).toEqual(["task:a"]);
+    const second = toggleKey(first, "task:c");
+    expect([...second]).toEqual(["task:a", "task:c"]);
+    expect([...toggleKey(second, "task:a")]).toEqual(["task:c"]);
+    expect([...first]).toEqual(["task:a"]);
+  });
+
+  it("批量置顶目标状态：全部已置顶 → 取消，否则置顶；canPin 遇无会话任务是 false", () => {
+    const item = (kind: "task" | "session", id: string, pinned = false): SidebarItem =>
+      kind === "task"
+        ? {
+            kind: "task",
+            key: `task:${id}`,
+            at: 1,
+            depth: 0,
+            parent: null,
+            pinned,
+            task: task(id, "p", { updatedAt: 1 }),
+          }
+        : {
+            kind: "session",
+            key: `session:${id}`,
+            at: 1,
+            depth: 0,
+            parent: null,
+            pinned,
+            session: past(id, "E:/x", 1),
+          };
+    expect(pinTarget([item("session", "a", true), item("session", "b", true)])).toBe("unpin");
+    expect(pinTarget([item("session", "a", true), item("session", "b", false)])).toBe("pin");
+    expect(pinTarget([])).toBe("pin");
+    const byTask = new Map([[("t" as TaskId), past("s-t", "E:/x", 1, { taskId: "t" as TaskId })]]);
+    expect(canPinItems([item("task", "t"), item("session", "a")], byTask)).toBe(true);
+    expect(canPinItems([item("task", "t"), item("task", "no-session")], byTask)).toBe(false);
+  });
+});
+
+describe("collectSidebarItems", () => {
+  const base: SidebarInput = {
+    projects: [project("p1", "C:\\work\\app", "app")],
+    tasks: [task("t", "p1", { updatedAt: 5 })],
+    sessions: [past("s", "C:\\work\\app", 10), past("h", "C:\\work\\app", 20)],
+    hidden: new Set(),
+    query: "",
+  };
+  it("按最近活动排序并过滤撤销期隐藏的会话", () => {
+    expect(ids(collectSidebarItems(base))).toEqual(["session:h", "session:s", "task:t"]);
+    expect(ids(collectSidebarItems({ ...base, hiddenSessions: new Set(["h"]) }))).toEqual(["session:s", "task:t"]);
+  });
+});
+
+describe("收起分叉（foldForks）", () => {
+  // root（任务）← fork-a（会话）← grand（会话）；root ← fork-task（任务）；orphan 顶层。
+  const tasks = [task("root", "p1", { updatedAt: 10 }), task("fork-task", "p1", { updatedAt: 80 })];
+  const sessions = [
+    past("s-root", "C:\\work\\app", 10, { taskId: "root" as TaskId }),
+    past("s-fork-task", "C:\\work\\app", 80, { taskId: "fork-task" as TaskId, parentId: "s-root" }),
+    past("fork-a", "C:\\work\\app", 50, { parentId: "s-root" }),
+    past("grand", "C:\\work\\app", 90, { parentId: "fork-a" }),
+    past("orphan", "C:\\work\\app", 40),
+  ];
+  const app = "C:/work/app";
+  const items = buildPathFolders({
+    projects: [project("p1", "C:\\work\\app", "app")],
+    tasks,
+    sessions,
+    hidden: new Set(),
+    query: "",
+    defaultCwd: app,
+  })[0]!.items;
+
+  it("每行记着缩进在哪一行下面；默认全部展开，有分叉的行给出全部后代行数", () => {
+    expect(items.map((item) => [item.key, item.parent])).toEqual([
+      ["task:root", null],
+      ["session:fork-a", "task:root"],
+      ["session:grand", "session:fork-a"],
+      ["task:fork-task", "task:root"],
+      ["session:orphan", null],
+    ]);
+    const folded = foldForks(items, new Set(), null);
+    expect(folded.items).toBe(items);
+    expect([...folded.forks]).toEqual([
+      ["task:root", { total: 3, hidden: 0 }],
+      ["session:fork-a", { total: 1, hidden: 0 }],
+    ]);
+  });
+
+  it("收起一行藏起它下面整棵分叉，并记下藏了几行；收起里层只藏里层", () => {
+    const outer = foldForks(items, new Set(["task:root"]), null);
+    expect(ids(outer.items)).toEqual(["task:root", "session:orphan"]);
+    expect(outer.forks.get("task:root")).toEqual({ total: 3, hidden: 3 });
+    const inner = foldForks(items, new Set(["session:fork-a"]), null);
+    expect(ids(inner.items)).toEqual(["task:root", "session:fork-a", "task:fork-task", "session:orphan"]);
+    expect(inner.forks.get("session:fork-a")).toEqual({ total: 1, hidden: 1 });
+    expect(inner.forks.get("task:root")).toEqual({ total: 3, hidden: 0 });
+  });
+
+  it("选中 / 在跑 / 等你确认的分叉和通往它的上级照常显示，同一收起行下面别的分叉照样藏着", () => {
+    const deep = buildPathFolders({
+      projects: [project("p1", "C:\\work\\app", "app")],
+      tasks: [
+        task("top", "p1", { updatedAt: 1 }),
+        task("mid", "p1", { updatedAt: 2 }),
+        task("leaf", "p1", { updatedAt: 3, status: "running" }),
+      ],
+      sessions: [
+        past("s-top", "C:\\work\\app", 1, { taskId: "top" as TaskId }),
+        past("s-mid", "C:\\work\\app", 2, { taskId: "mid" as TaskId, parentId: "s-top" }),
+        past("s-leaf", "C:\\work\\app", 3, { taskId: "leaf" as TaskId, parentId: "s-mid" }),
+        past("other", "C:\\work\\app", 1, { parentId: "s-top" }),
+      ],
+      hidden: new Set(),
+      query: "",
+      defaultCwd: app,
+    })[0]!.items;
+    const running = foldForks(deep, new Set(["task:top", "task:mid"]), null);
+    expect(ids(running.items)).toEqual(["task:top", "task:mid", "task:leaf"]);
+    expect(running.forks.get("task:top")).toEqual({ total: 3, hidden: 1 });
+    expect(running.forks.get("task:mid")).toEqual({ total: 1, hidden: 0 });
+    // 选中的任务同理（这里 fork-task 是选中的那一个）。
+    const selected = foldForks(items, new Set(["task:root"]), "fork-task" as TaskId);
+    expect(ids(selected.items)).toEqual(["task:root", "task:fork-task", "session:orphan"]);
+  });
+
+  it('"显示更多"只数收起后还看得见的行', () => {
+    const shown = visibleItems(items, 1, null, new Set(["task:root"]));
+    expect(ids(shown.shown)).toEqual(["task:root"]);
+    expect(shown.remaining).toBe(1);
+    expect(visibleItems(items, 1, null, new Set()).remaining).toBe(4);
   });
 });
 

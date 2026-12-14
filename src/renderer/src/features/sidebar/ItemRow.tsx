@@ -1,15 +1,13 @@
 // 列表里的一行（spec §4.2、§4.5）：studio 任务用 TaskRow，还没挂在任务上的历史会话用 SessionRow（点开 = 恢复成任务）。两种行同高（--row-task）、同一套行样式。
 // 分叉出来的会话（任务或历史）缩进在原会话下面（SidebarItem.depth），原会话那一行带收起 / 展开分叉的箭头。
+// 多选模式下最左侧出现选择圆圈；选中行浅 accent 底；隐藏 ⋯ 和分叉箭头，点击只改选择（由 Sidebar 的处理器决定）。
 import { memo, useMemo } from "react";
 import type { SessionSummary, TaskId } from "../../../../shared/ipc.ts";
 import { sessionTitle, type ForkInfo, type SidebarItem } from "../../../../shared/ui/sidebar-model.ts";
 import { formatTaskTime } from "../../../../shared/ui/task-time.ts";
-import { selectTask } from "../../store/index.ts";
-import { Dots } from "../../icons.tsx";
+import { Dots, Tag } from "../../icons.tsx";
 import { IconButton } from "../../ui/controls.tsx";
 import { anchorBelow } from "../../ui/Menu.tsx";
-import { reportError } from "../../ui/errors.ts";
-import { refreshProjects } from "./projects-store.ts";
 import { SessionStatusDot } from "./StatusDot.tsx";
 import { useCoarseClock } from "./task-time.ts";
 import {
@@ -29,10 +27,23 @@ interface SessionRowProps {
   depth: number;
   pinned: boolean;
   forks: RowForks;
+  selectionMode: boolean;
+  checked: boolean;
+  tags?: readonly string[] | undefined;
   rows: RowHandlers;
 }
 
-const SessionRow = memo(function SessionRow({ session, tabStop, depth, pinned, forks, rows }: SessionRowProps) {
+const SessionRow = memo(function SessionRow({
+  session,
+  tabStop,
+  depth,
+  pinned,
+  forks,
+  selectionMode,
+  checked,
+  tags,
+  rows,
+}: SessionRowProps) {
   const { t, locale } = rows;
   const label = sessionTitle(session) ?? t("history.untitled");
   const navId = `session:${session.id}`;
@@ -42,6 +53,8 @@ const SessionRow = memo(function SessionRow({ session, tabStop, depth, pinned, f
       className="sb-row"
       data-flip-key={session.id}
       data-menu=""
+      data-selecting={selectionMode || undefined}
+      data-checked={checked || undefined}
       data-testid="sidebar-session"
       {...depthProps(depth)}
       onContextMenu={(event) => {
@@ -58,35 +71,53 @@ const SessionRow = memo(function SessionRow({ session, tabStop, depth, pinned, f
         className="sb-row-main"
         data-nav={navId}
         tabIndex={tabStop ? 0 : -1}
+        aria-pressed={selectionMode ? checked : undefined}
         title={`${label}\n${session.cwd}`}
         onFocus={() => rows.onFocusItem(navId)}
         onKeyDown={(event) => {
+          if (selectionMode) return;
           if (forkArrowKey(event.key, navId, forks, rows)) event.preventDefault();
         }}
-        onClick={() =>
-          void window.studio
-            .resumeSession(session.id)
-            // 恢复会让主进程重新显示移出列表的文件夹、加入新项目。
-            .then((task) => Promise.all([selectTask(task.id), refreshProjects()]))
-            .catch((error: unknown) => reportError(t, error, (message) => t("history.resumeFailed", { message })))
+        onClick={(event) =>
+          rows.onSelectSession(session, {
+            viaKeyboard: event.detail === 0,
+            toggle: event.ctrlKey || event.metaKey,
+            range: event.shiftKey,
+          })
         }
       >
+        {selectionMode && (
+          <span className="sb-row-circle" data-checked={checked || undefined} aria-hidden="true" />
+        )}
         <SessionStatusDot session={session} t={t} />
         <ForkMarks depth={depth} forks={forks} />
         <span className="sb-row-title">{label}</span>
+        {tags !== undefined && tags.length > 0 && (
+          <span
+            className="sb-row-tag"
+            data-testid="sidebar-row-tags"
+            role="img"
+            title={t("sidebar.tagsTooltip", { tags: tags.join(", ") })}
+            aria-label={t("sidebar.tagsTooltip", { tags: tags.join(", ") })}
+          >
+            <Tag size={12} />
+          </span>
+        )}
         {pinned && <PinMark t={t} />}
         <span className="sb-row-tail">{time}</span>
       </button>
-      <ForkToggle navId={navId} forks={forks} tabStop={tabStop} rows={rows} />
-      <IconButton
-        className="sb-row-more"
-        label={t("task.more")}
-        tabIndex={-1}
-        aria-haspopup="menu"
-        onClick={(event) => rows.onOpenSessionMenu(session, anchorBelow(event.currentTarget))}
-      >
-        <Dots />
-      </IconButton>
+      {!selectionMode && <ForkToggle navId={navId} forks={forks} tabStop={tabStop} rows={rows} />}
+      {!selectionMode && (
+        <IconButton
+          className="sb-row-more"
+          label={t("task.more")}
+          tabIndex={-1}
+          aria-haspopup="menu"
+          onClick={(event) => rows.onOpenSessionMenu(session, anchorBelow(event.currentTarget))}
+        >
+          <Dots />
+        </IconButton>
+      )}
     </div>
   );
 });
@@ -100,10 +131,24 @@ interface ItemRowProps {
   selectedTaskId: TaskId | null;
   tabStopId: string;
   renamingId: TaskId | null;
+  selectionMode: boolean;
+  checked: boolean;
+  tags?: readonly string[] | undefined;
   rows: RowHandlers;
 }
 
-export function ItemRow({ item, forks, collapsed, selectedTaskId, tabStopId, renamingId, rows }: ItemRowProps) {
+export function ItemRow({
+  item,
+  forks,
+  collapsed,
+  selectedTaskId,
+  tabStopId,
+  renamingId,
+  selectionMode,
+  checked,
+  tags,
+  rows,
+}: ItemRowProps) {
   // 拆成数字再合回一个对象：行是 memo 的，每次重算的 ForkInfo 是新对象，数字没变就不重画。
   const total = forks?.total ?? 0;
   const hidden = forks?.hidden ?? 0;
@@ -119,6 +164,9 @@ export function ItemRow({ item, forks, collapsed, selectedTaskId, tabStopId, ren
         depth={item.depth}
         pinned={item.pinned}
         forks={rowForks}
+        selectionMode={selectionMode}
+        checked={checked}
+        tags={tags}
         rows={rows}
       />
     );
@@ -131,6 +179,9 @@ export function ItemRow({ item, forks, collapsed, selectedTaskId, tabStopId, ren
       depth={item.depth}
       pinned={item.pinned}
       forks={rowForks}
+      selectionMode={selectionMode}
+      checked={checked}
+      tags={tags}
       rows={rows}
     />
   );

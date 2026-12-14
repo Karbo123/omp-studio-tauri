@@ -1,10 +1,11 @@
-// 侧栏的纯数据整理：项目标签、任务和历史会话合并成文件夹/时间两种列表、等待中的任务。不依赖 React 和 window，可直接单测。
+// 侧栏的纯数据整理：路径 / 语义 / 标签 / 最近四种视图、分叉嵌套与展平、多选纯函数、等待中的任务。不依赖 React 和 window，可直接单测。
 import {
   limits,
-  type HistoryOrder,
   type Project,
   type ProjectId,
+  type SemanticFolder,
   type SessionSummary,
+  type SidebarOrganize,
   type TaskId,
   type TaskState,
 } from "../ipc.ts";
@@ -53,8 +54,10 @@ export interface SidebarFolder {
   label: string;
   /** 这个文件夹是 studio 项目时给出；只在历史会话里出现的文件夹为 null。 */
   project: Project | null;
-  /** 任务和会话混排，按最近活动从新到旧。 */
+  /** 任务和会话混排，按置顶优先、最近活动从新到旧。 */
   items: SidebarItem[];
+  /** 默认文件夹（AppInfo.chatsDir）：固定排第一，不写进 folderOrder，不可拖动 / 键盘移动。 */
+  isDefault: boolean;
 }
 
 function folderKey(cwd: string): string {
@@ -106,10 +109,14 @@ export interface SidebarInput {
   hidden: ReadonlySet<TaskId>;
   /** 标题搜索；空串不过滤。 */
   query: string;
-  /** 默认文件夹（AppInfo.chatsDir）；文件夹排列里永远排第一。 */
+  /** 默认文件夹（AppInfo.chatsDir）；路径视图里固定排第一。 */
   defaultCwd?: string | null;
   /** 用户拖出来的文件夹顺序（文件夹 key，ShellState.folderOrder）；不在里面的是新文件夹，排在默认文件夹后面。 */
   folderOrder?: readonly string[];
+  /** 正在等待撤销归档的历史会话 id（侧栏先藏起来）。 */
+  hiddenSessions?: ReadonlySet<string>;
+  /** 分组内展平子会话：不按分叉缩进（默认 false）。 */
+  flatten?: boolean;
 }
 
 function matches(needle: string, title: string | null): boolean {
@@ -121,8 +128,8 @@ export function isListedSession(session: Pick<SessionSummary, "taskId" | "archiv
   return session.taskId === null && !session.archived;
 }
 
-/** 两个列表共用：显示着的项目的任务 + 列出的历史会话（不在移出列表的文件夹里），按最近活动从新到旧，还没缩进。 */
-function collectItems(input: SidebarInput): SidebarItem[] {
+/** 侧栏所有视图共用的候选行：显示着的项目的任务 + 列出的历史会话（不在移出列表的文件夹里），按最近活动从新到旧，还没缩进。 */
+export function collectSidebarItems(input: SidebarInput): SidebarItem[] {
   const needle = input.query.trim().toLowerCase();
   const shown = new Set(input.projects.filter((project) => !project.hidden).map((project) => project.id));
   const hiddenFolders = new Set(input.projects.filter((project) => project.hidden).map((p) => folderKey(p.path)));
@@ -144,6 +151,7 @@ function collectItems(input: SidebarInput): SidebarItem[] {
   }
   for (const session of input.sessions) {
     if (!isListedSession(session) || hiddenFolders.has(folderKey(session.cwd))) continue;
+    if (input.hiddenSessions?.has(session.id) === true) continue;
     if (!matches(needle, sessionTitle(session))) continue;
     items.push({
       kind: "session",
@@ -210,17 +218,294 @@ function nestForks(items: readonly SidebarItem[], sessions: readonly SessionSumm
   return out;
 }
 
+/** 展平：按置顶优先、最近活动排序，全部回到顶层（depth 0、parent null），不看分叉父子关系。 */
+export function flattenItems(items: readonly SidebarItem[]): SidebarItem[] {
+  return items
+    .slice()
+    .sort(byRecentItem)
+    .map((item) => (item.depth === 0 && item.parent === null ? item : { ...item, depth: 0, parent: null }));
+}
+
+function organizeForks(items: readonly SidebarItem[], sessions: readonly SessionSummary[], flatten: boolean): SidebarItem[] {
+  return flatten ? flattenItems(items) : nestForks(items, sessions);
+}
+
 /**
- * "对话"：默认文件夹（defaultCwd，不属于任何项目的任务和会话）里的任务和会话平铺一列，按最近活动从新到旧，分叉缩进在原会话下面。
- * 没有默认文件夹时是空列表。"项目"里不列默认文件夹（2026-11-10 仓库所有者定：分段 [项目 | 对话 | 归档]）。
+ * "路径"视图：真实文件夹分组。默认文件夹（defaultCwd）固定排第一、标 isDefault，不写进 folderOrder；
+ * 其余文件夹由 studio 项目和历史会话的 cwd 按文件夹键合并，顺序由用户拖动决定（folderOrder），任务跑完、发消息都不挪文件夹：
+ * folderOrder 里没有的新文件夹排在最前（按最新一行从新到旧，空项目在它们最后）；其余按 folderOrder。
+ * 搜索时没有匹配行的文件夹不显示；默认文件夹无会话也显示（搜索时无匹配则隐藏）；没有行、但有归档会话的项目也不列。
+ * 分叉只在同一个文件夹里缩进（flatten 开启时全部平铺）。
  */
-export function buildChats(input: SidebarInput): SidebarItem[] {
-  if (input.defaultCwd == null) return [];
-  const fixed = folderKey(input.defaultCwd);
-  const projectPath = new Map(input.projects.map((project) => [project.id, project.path]));
-  const inChats = (item: SidebarItem) =>
-    folderKey(item.kind === "task" ? (projectPath.get(item.task.projectId) ?? "") : item.session.cwd) === fixed;
-  return nestForks(collectItems(input).filter(inChats), input.sessions);
+export function buildPathFolders(input: SidebarInput): SidebarFolder[] {
+  const needle = input.query.trim().toLowerCase();
+  const flatten = input.flatten === true;
+  const universe = collectSidebarItems(input);
+  const folders = new Map<string, SidebarFolder>();
+  const projectKey = new Map<ProjectId, string>();
+  for (const project of input.projects) {
+    if (project.hidden) continue;
+    const key = folderKey(project.path);
+    projectKey.set(project.id, key);
+    if (!folders.has(key)) {
+      folders.set(key, {
+        key,
+        cwd: project.path,
+        label: project.name,
+        project,
+        items: [],
+        isDefault: false,
+      });
+    }
+  }
+  for (const item of universe) {
+    if (item.kind === "task") {
+      folders.get(projectKey.get(item.task.projectId) ?? "")?.items.push(item);
+      continue;
+    }
+    const key = folderKey(item.session.cwd);
+    const folder = folders.get(key);
+    if (folder) folder.items.push(item);
+    else {
+      folders.set(key, {
+        key,
+        cwd: item.session.cwd,
+        label: folderName(item.session.cwd),
+        project: null,
+        items: [item],
+        isDefault: false,
+      });
+    }
+  }
+  for (const folder of folders.values()) folder.items = organizeForks(folder.items, input.sessions, flatten);
+
+  const fixed = input.defaultCwd == null ? null : folderKey(input.defaultCwd);
+  let defaultFolder: SidebarFolder | null = null;
+  if (fixed !== null && input.defaultCwd != null) {
+    const existing = folders.get(fixed);
+    const raw = universe.filter(
+      (item) =>
+        folderKey(item.kind === "task" ? (projectKey.get(item.task.projectId) ?? "") : item.session.cwd) === fixed,
+    );
+    defaultFolder = {
+      key: fixed,
+      cwd: input.defaultCwd,
+      label: folderName(input.defaultCwd),
+      project: existing?.project ?? null,
+      items: organizeForks(raw, input.sessions, flatten),
+      isDefault: true,
+    };
+    folders.delete(fixed);
+  }
+
+  const archivedFolders = new Set(
+    input.sessions.filter((session) => session.archived).map((session) => folderKey(session.cwd)),
+  );
+  const list = [...folders.values()].filter(
+    (folder) => folder.items.length > 0 || (needle === "" && !archivedFolders.has(folder.key)),
+  );
+  const nameCount = new Map<string, number>();
+  for (const folder of list) nameCount.set(folder.label, (nameCount.get(folder.label) ?? 0) + 1);
+  for (const folder of list) {
+    const parent = (nameCount.get(folder.label) ?? 0) > 1 ? parentName(folder.cwd) : "";
+    if (parent !== "") folder.label = `${parent}/${folder.label}`;
+  }
+  const newest = (folder: SidebarFolder) => folder.items.reduce((latest, item) => Math.max(latest, item.at), -1);
+  const position = new Map((input.folderOrder ?? []).map((key, index) => [key, index]));
+  const rank = (folder: SidebarFolder) => (position.has(folder.key) ? 1 : 0);
+  list.sort(
+    (a, b) => rank(a) - rank(b) || (position.get(a.key) ?? 0) - (position.get(b.key) ?? 0) || newest(b) - newest(a),
+  );
+  const defaultShown = defaultFolder !== null && (needle === "" || defaultFolder.items.length > 0);
+  return defaultShown && defaultFolder !== null ? [defaultFolder, ...list] : list;
+}
+
+// ───────── 语义视图（自建嵌套文件夹） ─────────
+
+export interface SemanticFolderView {
+  id: string;
+  name: string;
+  /** 树深度：顶层 0。调用方按层缩进。 */
+  depth: number;
+  /** 直接属于这个文件夹的会话 / 任务。 */
+  items: SidebarItem[];
+  folders: SemanticFolderView[];
+}
+
+export interface SemanticTree {
+  folders: SemanticFolderView[];
+  /** 没有归属、指向不存在文件夹或成环归属的会话，平铺在底部「未分类」组。 */
+  unclassified: SidebarItem[];
+}
+
+function taskSessionMap(sessions: readonly SessionSummary[]): Map<TaskId, SessionSummary> {
+  const byTask = new Map<TaskId, SessionSummary>();
+  for (const session of sessions) if (session.taskId !== null) byTask.set(session.taskId, session);
+  return byTask;
+}
+
+/** 任务 id → 挂在它上面的会话 id；没有会话为 null。 */
+export function sessionIdForTask(sessions: readonly SessionSummary[], taskId: TaskId): string | null {
+  for (const session of sessions) if (session.taskId === taskId) return session.id;
+  return null;
+}
+
+/** 行对应的会话 id：历史会话就是它自己；任务看挂在它上面的会话，还没有会话时为 null。 */
+export function sessionIdOfItem(
+  item: SidebarItem,
+  taskSessions: ReadonlyMap<TaskId, SessionSummary>,
+): string | null {
+  if (item.kind === "session") return item.session.id;
+  return taskSessions.get(item.task.id)?.id ?? null;
+}
+
+function validSemanticFolders(organize: SidebarOrganize): {
+  byId: Map<string, SemanticFolder>;
+  ordered: SemanticFolder[];
+  valid: Set<string>;
+} {
+  const byId = new Map<string, SemanticFolder>();
+  const ordered: SemanticFolder[] = [];
+  for (const folder of organize.folders) {
+    if (byId.has(folder.id)) continue;
+    byId.set(folder.id, folder);
+    ordered.push(folder);
+  }
+  const memo = new Map<string, boolean>();
+  const isValid = (folder: SemanticFolder, seen: Set<string>): boolean => {
+    const known = memo.get(folder.id);
+    if (known !== undefined) return known;
+    if (seen.has(folder.id)) return false;
+    seen.add(folder.id);
+    let ok = true;
+    if (folder.parentId !== null) {
+      const parent = byId.get(folder.parentId);
+      ok = parent !== undefined && parent.id !== folder.id && isValid(parent, seen);
+    }
+    seen.delete(folder.id);
+    memo.set(folder.id, ok);
+    return ok;
+  };
+  const valid = new Set<string>();
+  for (const folder of ordered) if (isValid(folder, new Set())) valid.add(folder.id);
+  return { byId, ordered, valid };
+}
+
+function countSemanticItems(view: SemanticFolderView): number {
+  return view.items.length + view.folders.reduce((sum, child) => sum + countSemanticItems(child), 0);
+}
+
+/**
+ * "语义"视图：自建文件夹树（创建顺序，最多 5 层由主进程保证）；每个文件夹内部按设置 nestForks 或展平，
+ * 分叉缩进只在同一个文件夹里生效。搜索时剪掉整棵无匹配的分支。未知 / 指向不存在 / 成环的归属落入 unclassified。
+ */
+export function buildSemanticFolders(
+  input: SidebarInput,
+  organize: SidebarOrganize,
+  sessions: readonly SessionSummary[],
+  flatten: boolean,
+): SemanticTree {
+  const needle = input.query.trim().toLowerCase();
+  const universe = collectSidebarItems({ ...input, sessions });
+  const byTask = taskSessionMap(sessions);
+  const { byId, ordered, valid } = validSemanticFolders(organize);
+  const rawItems = new Map<string, SidebarItem[]>();
+  const unclassifiedRaw: SidebarItem[] = [];
+  for (const item of universe) {
+    const sessionId = sessionIdOfItem(item, byTask);
+    const folderId = sessionId === null ? undefined : organize.sessionFolders[sessionId];
+    const folder = folderId === undefined ? undefined : byId.get(folderId);
+    if (folder === undefined || !valid.has(folder.id)) {
+      unclassifiedRaw.push(item);
+      continue;
+    }
+    const list = rawItems.get(folder.id);
+    if (list === undefined) rawItems.set(folder.id, [item]);
+    else list.push(item);
+  }
+  const children = new Map<string | null, SemanticFolder[]>();
+  for (const folder of ordered) {
+    if (!valid.has(folder.id)) continue;
+    const parentKey = folder.parentId === null ? null : folder.parentId;
+    const list = children.get(parentKey);
+    if (list === undefined) children.set(parentKey, [folder]);
+    else list.push(folder);
+  }
+  const build = (folder: SemanticFolder, depth: number): SemanticFolderView => ({
+    id: folder.id,
+    name: folder.name,
+    depth,
+    items: organizeForks(rawItems.get(folder.id) ?? [], sessions, flatten),
+    folders: (children.get(folder.id) ?? []).map((child) => build(child, depth + 1)),
+  });
+  const prune = (views: SemanticFolderView[]): SemanticFolderView[] =>
+    views
+      .map((view) => ({ ...view, folders: prune(view.folders) }))
+      .filter((view) => needle === "" || countSemanticItems(view) > 0);
+  return {
+    folders: prune((children.get(null) ?? []).map((folder) => build(folder, 0))),
+    unclassified: organizeForks(unclassifiedRaw, sessions, flatten),
+  };
+}
+
+// ───────── 标签视图 ─────────
+
+/** 标签展示写法：去首尾空白、去开头 `#`、合并空白。空串表示无效。 */
+export function normalizeTag(raw: string): string {
+  return raw.trim().replace(/^#+/, "").replace(/\s+/g, " ").trim();
+}
+
+/** 标签身份：规范化后小写（和后端 Unicode 小写一致）。 */
+export function tagKey(raw: string): string {
+  return normalizeTag(raw).toLowerCase();
+}
+
+/**
+ * "标签"视图：按选中标签取交集（未选 = 全部），再按设置 nestForks 或展平。
+ * 会话标签名字按后端规范化后的名字比较，大小写不敏感。
+ */
+export function buildTagsItems(
+  input: SidebarInput,
+  organize: SidebarOrganize,
+  selectedTags: readonly string[],
+  sessions: readonly SessionSummary[],
+  flatten: boolean,
+): SidebarItem[] {
+  const selected = new Set(selectedTags.map(tagKey).filter((key) => key !== ""));
+  const universe = collectSidebarItems({ ...input, sessions });
+  if (selected.size === 0) return organizeForks(universe, sessions, flatten);
+  const byTask = taskSessionMap(sessions);
+  const filtered = universe.filter((item) => {
+    const sessionId = sessionIdOfItem(item, byTask);
+    if (sessionId === null) return false;
+    const keys = new Set((organize.sessionTags[sessionId] ?? []).map(tagKey));
+    for (const key of selected) if (!keys.has(key)) return false;
+    return true;
+  });
+  return organizeForks(filtered, sessions, flatten);
+}
+
+/** 当前 universe 里至少被一个会话用到的标签，保持 organize.tags 的字典顺序。 */
+export function usedTags(
+  input: SidebarInput,
+  organize: SidebarOrganize,
+  sessions: readonly SessionSummary[],
+): string[] {
+  const byTask = taskSessionMap(sessions);
+  const used = new Set<string>();
+  for (const item of collectSidebarItems({ ...input, sessions })) {
+    const sessionId = sessionIdOfItem(item, byTask);
+    if (sessionId === null) continue;
+    for (const tag of organize.sessionTags[sessionId] ?? []) used.add(tagKey(tag));
+  }
+  return organize.tags.filter((tag) => used.has(tagKey(tag)));
+}
+
+// ───────── 最近视图 / 归档 ─────────
+
+/** "最近"：全部 universe 的会话 / 任务平铺一列，置顶优先、其次最近活动，无缩进、无分叉。 */
+export function buildRecentItems(input: SidebarInput): SidebarItem[] {
+  return flattenItems(collectSidebarItems(input));
 }
 
 /** "已归档"：归档了的会话（任务归档后它的会话，和归档的历史会话），按最近活动从新到旧；点开恢复。 */
@@ -240,77 +525,53 @@ export function buildArchived(input: Pick<SidebarInput, "sessions" | "query">): 
     .sort(byRecentItem);
 }
 
-/**
- * "项目"分段：studio 项目和历史会话的 cwd 按文件夹键合并成一个列表；移出列表的项目（hidden）和默认文件夹（defaultCwd，在"对话"里）不列。
- * 顺序由用户拖动决定（folderOrder），任务跑完、发消息都不挪文件夹（2026-11-10 仓库所有者定：学 Claude Code，列表不在眼前自己跳）：
- * folderOrder 里没有的新文件夹排在最前（按最新一行从新到旧，空项目在它们最后）；其余按 folderOrder。
- * 搜索时没有匹配行的文件夹不显示；没有行、但有归档会话的项目也不列
- * （里面的都归档了：归档一条还不是项目的目录里的会话会把目录加成项目，不能因此多出一个空文件夹）。
- * 分叉只在同一个文件夹里缩进。
- */
-export function buildFolders(input: SidebarInput): SidebarFolder[] {
-  const needle = input.query.trim().toLowerCase();
-  const folders = new Map<string, SidebarFolder>();
-  const projectKey = new Map<ProjectId, string>();
-  for (const project of input.projects) {
-    if (project.hidden) continue;
-    const key = folderKey(project.path);
-    projectKey.set(project.id, key);
-    if (!folders.has(key)) folders.set(key, { key, cwd: project.path, label: project.name, project, items: [] });
-  }
-  for (const item of collectItems(input)) {
-    if (item.kind === "task") {
-      folders.get(projectKey.get(item.task.projectId) ?? "")?.items.push(item);
-      continue;
-    }
-    const key = folderKey(item.session.cwd);
-    const folder = folders.get(key);
-    if (folder) folder.items.push(item);
-    else
-      folders.set(key, {
-        key,
-        cwd: item.session.cwd,
-        label: folderName(item.session.cwd),
-        project: null,
-        items: [item],
-      });
-  }
-  for (const folder of folders.values()) folder.items = nestForks(folder.items, input.sessions);
-  const fixed = input.defaultCwd == null ? null : folderKey(input.defaultCwd);
-  const archivedFolders = new Set(
-    input.sessions.filter((session) => session.archived).map((session) => folderKey(session.cwd)),
-  );
-  const list = [...folders.values()].filter(
-    (folder) =>
-      folder.key !== fixed && (folder.items.length > 0 || (needle === "" && !archivedFolders.has(folder.key))),
-  );
-  const nameCount = new Map<string, number>();
-  for (const folder of list) nameCount.set(folder.label, (nameCount.get(folder.label) ?? 0) + 1);
-  for (const folder of list) {
-    const parent = (nameCount.get(folder.label) ?? 0) > 1 ? parentName(folder.cwd) : "";
-    if (parent !== "") folder.label = `${parent}/${folder.label}`;
-  }
-  const newest = (folder: SidebarFolder) => folder.items.reduce((latest, item) => Math.max(latest, item.at), -1);
-  const position = new Map((input.folderOrder ?? []).map((key, index) => [key, index]));
-  const rank = (folder: SidebarFolder) => (position.has(folder.key) ? 1 : 0);
-  return list.sort(
-    (a, b) => rank(a) - rank(b) || (position.get(a.key) ?? 0) - (position.get(b.key) ?? 0) || newest(b) - newest(a),
-  );
+// ───────── 多选纯函数 ─────────
+
+/** Ctrl / Shift 多选：当前可见行区间（两端含）。锚点不在可见行里时只选目标行。 */
+export function rangeKeys(keys: readonly string[], anchor: string | null, target: string): string[] {
+  if (anchor === null) return [target];
+  const from = keys.indexOf(anchor);
+  const to = keys.indexOf(target);
+  if (from === -1 || to === -1) return [target];
+  const [start, end] = from <= to ? [from, to] : [to, from];
+  return keys.slice(start, end + 1);
 }
 
+/** 切换一行的选中状态（返回新集合，不改原集合）。 */
+export function toggleKey(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
+  const next = new Set(set);
+  if (!next.delete(key)) next.add(key);
+  return next;
+}
+
+/** 批量置顶的目标状态：全部已置顶 → 取消置顶，否则置顶。 */
+export function pinTarget(items: readonly SidebarItem[]): "pin" | "unpin" {
+  return items.length > 0 && items.every((item) => item.pinned) ? "unpin" : "pin";
+}
+
+/** 批量置顶是否可用：所选任务必须都已有会话 id（历史会话本身有 id）。 */
+export function canPinItems(items: readonly SidebarItem[], taskSessions: ReadonlyMap<TaskId, SessionSummary>): boolean {
+  return items.every((item) => sessionIdOfItem(item, taskSessions) !== null);
+}
+
+// ───────── 文件夹顺序 ─────────
+
 /**
- * 把显示着的文件夹里还没记下的（新文件夹）记进顺序：放在最前面，保持它们现在的显示顺序。没有新的返回 null。
- * 移出列表、删掉的目录也留在顺序里（再打开时回到原位），超过 limits.folderOrderMax 个时从末尾丢。
+ * 把显示着的文件夹里还没记下的（新文件夹）记进顺序：放在最前面，保持它们现在的显示顺序。
+ * 默认文件夹不写进顺序；没有新的返回 null。移出列表、删掉的目录也留在顺序里，超过 limits.folderOrderMax 个时从末尾丢。
  */
 export function adoptNewFolders(stored: readonly string[], shown: readonly SidebarFolder[]): string[] | null {
   const known = new Set(stored);
-  const added = shown.map((folder) => folder.key).filter((key) => !known.has(key));
+  const added = shown
+    .filter((folder) => !folder.isDefault)
+    .map((folder) => folder.key)
+    .filter((key) => !known.has(key));
   return added.length === 0 ? null : [...added, ...stored].slice(0, limits.folderOrderMax);
 }
 
 /**
  * 把文件夹 key 移到显示列表里的第 to 个位置（0 起，按移走之后的列表算），返回新的存储顺序：显示着的按新顺序在前，
- * 没显示的（移出列表的项目、搜索时藏起来的）保持原来的相对顺序接在后面。
+ * 没显示的（移出列表的项目、搜索时藏起来的）保持原来的相对顺序接在后面。默认文件夹不参与排序。
  */
 export function moveFolder(
   stored: readonly string[],
@@ -318,7 +579,7 @@ export function moveFolder(
   key: string,
   to: number,
 ): string[] {
-  const keys = shown.map((folder) => folder.key);
+  const keys = shown.filter((folder) => !folder.isDefault).map((folder) => folder.key);
   if (!keys.includes(key)) return [...stored];
   const rest = keys.filter((candidate) => candidate !== key);
   rest.splice(Math.max(0, Math.min(rest.length, to)), 0, key);
@@ -420,27 +681,6 @@ export function waitingTasks(
   return tasks
     .filter((task) => task.status === "needs_you" && shown.has(task.projectId) && !hidden.has(task.id))
     .sort((a, b) => a.updatedAt - b.updatedAt);
-}
-
-/**
- * 分段上的小圆点：哪几段里有跑完没看过的任务（dotKind 为 unread），不看搜索。分段的口径同 buildFolders / buildChats：
- * 默认文件夹里的在"对话"，其余在"项目"；移出列表的文件夹、正在撤销期的归档不算。归档的任务没有进程，不会是这种状态。
- */
-export function unreadSegments(
-  tasks: readonly TaskState[],
-  projects: readonly Pick<Project, "id" | "path" | "hidden">[],
-  hidden: ReadonlySet<TaskId>,
-  defaultCwd: string | null,
-): ReadonlySet<HistoryOrder> {
-  const fixed = defaultCwd === null ? null : folderKey(defaultCwd);
-  const byId = new Map(projects.filter((project) => !project.hidden).map((project) => [project.id, project.path]));
-  const segments = new Set<HistoryOrder>();
-  for (const task of tasks) {
-    const path = byId.get(task.projectId);
-    if (path === undefined || hidden.has(task.id) || dotKind(task) !== "unread") continue;
-    segments.add(folderKey(path) === fixed ? "chats" : "folder");
-  }
-  return segments;
 }
 
 /** 点"等你确认"条依次跳转：当前选中的就是等待任务时跳到它的下一个（循环），否则跳到最早的。 */

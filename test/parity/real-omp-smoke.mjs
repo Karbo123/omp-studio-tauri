@@ -285,11 +285,7 @@ try {
   );
 
   // 面板里的模型胶囊（owner request）：输入框里打 /btw 打开面板 → 胶囊里选另一个模型 → 提问期间会话就是它、答完换回。
-  // IPC 建的任务不会自动选中：侧栏切到"对话"模式，点这一行把它的标签页打开。
-  await evaluate(`(() => {
-    document.querySelector('[data-testid="sidebar-history-by-chats"]')?.click();
-    return true;
-  })()`);
+  // IPC 建的任务不会自动选中：默认路径视图里任务就在默认文件夹下，点这一行把它的标签页打开。
   let selected = false;
   const selectDeadline = Date.now() + 15_000;
   while (Date.now() < selectDeadline) {
@@ -626,6 +622,39 @@ try {
     await sleep(200);
   }
   check(closed === true, "点菜单外面菜单才消失", closed);
+
+  // 标签继承（owner request）：给源会话打标签，用真实 omp 分叉出 after-answer 新会话，新会话继承同一组标签。
+  const sourceSessionId = await evaluate(
+    `window.studio.getTaskSessionInfo(${JSON.stringify(created.taskId)}).then((info) => info.sessionId)`,
+  );
+  check(typeof sourceSessionId === "string" && sourceSessionId.length > 0, "源会话有会话 id", sourceSessionId);
+  await evaluate(
+    `window.studio.setSessionTags(${JSON.stringify(sourceSessionId)}, ["inherited-tag"])`,
+  );
+  const forked = await evaluate(
+    `window.studio.forkTask(${JSON.stringify(created.taskId)}, null, "after-answer")`,
+  );
+  const forkedTaskId = forked?.task?.id;
+  check(
+    typeof forkedTaskId === "string" && forkedTaskId !== created.taskId,
+    "forkTask 产出新任务",
+    forkedTaskId,
+  );
+  if (typeof forkedTaskId === "string") {
+    const forkedSessionId = await evaluate(
+      `window.studio.getTaskSessionInfo(${JSON.stringify(forkedTaskId)}).then((info) => info.sessionId)`,
+    );
+    const organize = await evaluate("window.studio.getSidebarOrganize()");
+    check(
+      typeof forkedSessionId === "string" &&
+        forkedSessionId !== sourceSessionId &&
+        organize.sessionTags[forkedSessionId]?.includes("inherited-tag") === true &&
+        organize.sessionTags[sourceSessionId]?.includes("inherited-tag") === true,
+      "真实 omp 分叉出的会话继承源会话标签",
+      { forkedSessionId, sessionTags: organize.sessionTags },
+    );
+    await evaluate(`window.studio.deleteTask(${JSON.stringify(forkedTaskId)})`);
+  }
 
   await evaluate(`window.studio.deleteTask(${JSON.stringify(created.taskId)})`);
   const tasks = await evaluate("window.studio.listTasks()");

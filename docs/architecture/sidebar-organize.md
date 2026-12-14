@@ -1,0 +1,45 @@
+# 侧栏整理与多选（路径 / 语义 / 标签 / 最近 / 归档、展平、多选）
+
+仓库所有者要求（2026-12-15）：左侧任务面板支持多选批量操作，以及更多分类方式。这份文档写**现在是什么、为什么这样**，改动经过看 git。
+
+## 现在是什么
+
+- **视图**：列表头部由旧的分段（项目 / 对话）换成「视图」按钮下拉（`SidebarViewHead` + `ui/Menu.tsx`）：
+  - 路径（`path`，默认）：真实文件夹分组。默认文件夹（`chatsDir`）固定排第一、标记 `data-default`、不可拖动 / 键盘移动、不写进 `folderOrder`；其余文件夹按用户拖动顺序（新文件夹记在最前），同名文件夹用父目录名区分。只按最内层目录名显示，不嵌套文件夹。
+  - 语义（`semantic`）：自建的嵌套文件夹树（`userData/sidebar-organize.json`），最多 200 个文件夹、5 层（根深度 0，最深 4）；同级不可重名（大小写不敏感）、名称 1–40 字符。新建 / 重命名就地输入，删除走确认框并级联删除子文件夹；会话归属一个文件夹或「未分类」。每个文件夹内按展平开关决定是否合并分叉缩进。
+  - 标签（`tags`）：标签筛选条 + 列表。标签字典全局最多 200 个、显示名最多 32 字符；单会话最多 20 个标签。点胶囊按交集筛选（未选 = 全部），可清除筛选；删掉最后一个引用后标签从字典、胶囊和筛选里消失。
+  - 最近（`recent`）：全部任务 / 历史会话按置顶优先、最近活动从新到旧平铺，无缩进；展平开关禁用。
+  - 归档（`archived`，不持久化）：只在 `listSessions` 里有归档会话时出现在视图菜单里；重开应用回到平常列表；切走即离开。
+- **展平**（`ShellState.sidebarFlatten`）：有分叉的视图里关闭分叉缩进 / 父子嵌套，全部回到顶层；最近、归档视图禁用。在窗口换个壳状态里持久化。
+- **多选**：Ctrl / ⌘ + 点击切换单行并进入多选，Shift + 点击从锚点做当前可见行范围选择（先按 Shift 点击一行建立锚点）；多选模式最左显示圆圈（选中 = 实心 accent 点 + 浅 accent 行底），隐藏行尾「⋯」和分叉箭头。头部换成「已选 n 项」+ 置顶 / 归档 / 删除 + 退出；右键已选行弹批量菜单，只提供置顶 / 取消置顶、归档、删除会话…。Esc 退出多选；Delete 弹批量删除确认；搜索词变化、切视图、点标签胶囊等退出多选。折叠 / 收起分叉 / 显示更多让已选行不可见时，自动从选择集合裁掉。
+- **批量动作**：归档走统一 8 秒撤销 toast（任务和历史会话共用，撤销恢复整批，到点逐项提交）；删除逐项执行、只弹一条汇总错误；置顶逐项调 `/pin`，纯历史会话先恢复成任务，只有所选任务都已有会话 id 时可用。
+- **标签继承**：分叉（会话树 `forkTask` / `forkEntry`、会话分叉）和回溯换新会话文件（`is_rewind_switch`）时，源会话的标签复制给新会话一次；目标已有条目（包括空列表）不覆盖，之后两边各自独立修改。`pool.runners` 的 `persist_session_file_locked` 与 `history` 的 fork 路径都接同一份 `inherit_tags`。
+- **清理**：`listSessions` 扫描会话目录后调 `SidebarOrganizeStore::prune_sessions`，删掉不存在会话的归属 / 标签，并从字典删掉不再被引用的标签（文件没变化不写盘）。
+- **持久化**：`userData/sidebar-organize.json`，`version: 1`，字段 `folders[{id,name,parentId}]`、`sessionFolders`、`tags`、`sessionTags`。写入先在快照副本上改，原子写盘成功后才替换内存；失败回滚并报错。坏文件拒绝加载，不覆盖（严格模式）。
+- **Electron 兼容**：`ShellState.historyOrder` 字段保留（旧版读写兼容），界面不再更改它；侧栏视图 / 展平写入新的 `sidebarView` / `sidebarFlatten`。
+
+## 为什么这样
+
+- 元数据放 studio 自己的 `userData`，不写 `~/.omp`：不破坏与终端 omp 共用目录的边界。
+- 标签继承只发生在任务生命周期里的分叉 / 回溯换文件这两个「同一工作产生新会话文件」的点，避免每次保存会话文件重复覆盖目标标签。
+- 文件夹 / 标签上限与校验在主进程（`src-tauri/src/features/sidebar_organize.rs`）和共享模型 / 界面各做一层：主进程是不可信输入的最后防线，界面层提前给出就地校验。
+- 默认文件夹固定第一且不进 `folderOrder`，老用户的 `folderOrder` 不需要迁移。
+
+## 代码位置
+
+- 契约：`src/shared/ipc.ts`（`SidebarOrganize`、`SemanticFolder`、`SidebarView`、6 个命令、`ShellState.sidebarView/sidebarFlatten`）。
+- 纯逻辑：`src/shared/ui/sidebar-model.ts`（`buildPathFolders`、`buildSemanticFolders`、`buildTagsItems`、`buildRecentItems`、`buildArchived`、`normalizeTag`、`tagKey`、`rangeKeys`、`toggleKey`、`pinTarget`、`canPinItems` 等）。
+- Rust：`src-tauri/src/features/sidebar_organize.rs`、`shell_state.rs`、`commands/app.rs` 校验、`tasks/pool.rs` / `tasks/runner.rs` 标签继承、`features/history.rs` prune。
+- 界面：`src/renderer/src/features/sidebar/`（`Sidebar.tsx`、`HistorySection.tsx`、`SemanticFolders.tsx`、`TagBar.tsx`、`organize-dialogs.tsx`、`batch-actions.ts`、`archive-store.ts`、`delete-session.tsx`、`sidebar.css`）。
+
+## 测试
+
+- Rust：`cd src-tauri && cargo test sidebar_organize`、`cargo test shell_state`、`pool` / `runner` / `history` 相关单测（标签继承、回溯换文件、prune）。
+- 前端：`npm test`（`test/sidebar-organize-model.test.ts` 等模型纯函数、组件 / store 测试）。
+- 真实界面：`test/parity/sidebar-organize-smoke.mjs`（隔离 userData / agent 目录的合成会话，经 CDP 驱动真实 Tauri 界面：视图切换 / 文件夹拖序与默认固定 / 语义文件夹 CRUD 与归属 / 标签编辑筛选 / 展平 / 多选 Ctrl+Shift / 批量菜单 / 归档撤销 / 归档视图 / 重启持久化）。
+- 对照审计：`node test/parity/audit.mjs`（新增文件和 6 个命令已登记在 `test/parity/allowlist.json`）。
+
+## 未验证 / 限制
+
+- 语义文件夹没有拖拽移动父子关系（只能新建子文件夹 / 重命名 / 删除）；标签没有全局重命名。
+- 真实 omp 分叉 / 回溯换会话文件路径由 Rust 单测覆盖；真实 omp 冒烟只验证发 prompt 事件流与标签继承挂点，不跑完整对话树交互。

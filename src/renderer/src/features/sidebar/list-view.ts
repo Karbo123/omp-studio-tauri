@@ -14,7 +14,13 @@ export const flatLimitKey = "\u0000flat";
 export const folderNavId = (folder: SidebarFolder) => `folder:${folder.key}`;
 export const moreNavId = (key: string) => `more:${key}`;
 
-/** 默认展开：文件夹里有选中的任务，或有正在跑/等你确认的任务；其余折叠。 */
+/** 语义视图的键：文件夹 / 未分类的展开状态、行数上限和导航 id 共用前缀，和路径文件夹的 key 分开。 */
+export const semanticFolderKey = (id: string) => `sem:${id}`;
+export const semanticUnclassifiedKey = "\u0000semantic-unclassified";
+export const semanticFolderNavId = (id: string) => `sem:${id}`;
+export const semanticUnclassifiedNavId = () => `nav:${semanticUnclassifiedKey}`;
+
+/** 默认展开：默认文件夹（无会话也显示空提示）；其余文件夹里有选中的任务，或有正在跑/等你确认的任务才展开。 */
 export function defaultOpen(folder: SidebarFolder, selectedTaskId: TaskId | null): boolean {
-  return folder.items.some((item) => pinnedItem(item, selectedTaskId));
+  return folder.isDefault || folder.items.some((item) => pinnedItem(item, selectedTaskId));
 }

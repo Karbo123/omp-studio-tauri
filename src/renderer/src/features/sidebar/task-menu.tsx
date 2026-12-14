@@ -14,6 +14,7 @@ import {
   Pencil,
   Pin,
   Restart,
+  Tag,
   Trash,
 } from "../../icons.tsx";
 import { restartBlockedKey, restartSession } from "../../app/restart-session.ts";
@@ -27,7 +28,8 @@ import { openSessionInfo, openShareDialog } from "../session-info/session-info-s
 import { togglePin } from "../session-info/session-info-actions.ts";
 import { archiveWithUndo } from "./archive-store.ts";
 import { confirmDelete } from "./delete-session.tsx";
-import { ArchiveIcon, ExportIcon, ProcessIcon } from "./icons.tsx";
+import { ArchiveIcon, ExportIcon, FolderTreeIcon, ProcessIcon } from "./icons.tsx";
+import { openSemanticFolderPicker, openTagEditor } from "./organize-dialogs.tsx";
 
 export async function attempt(t: TFunction, action: () => Promise<void>): Promise<void> {
   try {
@@ -56,6 +58,10 @@ export function buildTaskMenu(options: {
   /** 任务的会话在 omp 的置顶列表里（`session-pins.json`）。 */
   pinned: boolean;
   selectedTaskId: TaskId | null;
+  /** 任务所属的会话 id；任务还没有会话时为 null（语义文件夹 / 标签不可用）。 */
+  sessionId: string | null;
+  /** 该会话当前的语义文件夹归属（null = 未分类）。 */
+  currentFolderId: string | null;
   onRename(): void;
   /** 打开这个任务所属项目的 Chat Graph（任务会话在 lane 0）。 */
   onOpenChatGraph(): void;
@@ -63,6 +69,8 @@ export function buildTaskMenu(options: {
   const { t, task } = options;
   const taskId = task.id;
   const restartBlocked = restartBlockedKey(task);
+  const hasSession = options.sessionId !== null;
+  const sessionTitle = taskTitle(task) || t("task.untitled");
   return [
     { id: "rename", label: t("task.rename"), icon: <Pencil />, shortcut: "F2", onSelect: options.onRename },
     // 置顶走 omp 的 `/pin`（和终端版的恢复列表共用，session-history.md「置顶」）；没在跑的任务会先起进程。
@@ -73,6 +81,30 @@ export function buildTaskMenu(options: {
       testId: "task-menu-pin",
       onSelect: () => void togglePin(t, taskId),
     },
+    {
+      id: "semanticFolder",
+      label: t("sidebar.semanticMenu"),
+      icon: <FolderTreeIcon />,
+      testId: "task-menu-semantic-folder",
+      disabled: !hasSession,
+      disabledReason: hasSession ? undefined : t("task.noSession"),
+      onSelect: () => {
+        if (options.sessionId !== null)
+          openSemanticFolderPicker(options.sessionId, sessionTitle, options.currentFolderId);
+      },
+    },
+    {
+      id: "tags",
+      label: t("sidebar.tagsMenu"),
+      icon: <Tag />,
+      testId: "task-menu-tags",
+      disabled: !hasSession,
+      disabledReason: hasSession ? undefined : t("task.noSession"),
+      onSelect: () => {
+        if (options.sessionId !== null) openTagEditor(options.sessionId, sessionTitle);
+      },
+    },
+    { kind: "separator", id: "sep-organize" },
     // 重开会话（restart-session.ts）：悬停写明会重新载入什么；任务忙时灰显，悬停写明原因。
     {
       id: "restart",

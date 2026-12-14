@@ -4,7 +4,7 @@
 import { memo, useRef, type CSSProperties } from "react";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import { limits, type Locale, type SessionSummary, type TaskState } from "../../../../shared/ipc.ts";
-import { Branch, Dots, Pin } from "../../icons.tsx";
+import { Branch, Dots, Pin, Tag } from "../../icons.tsx";
 import { IconButton } from "../../ui/controls.tsx";
 import { anchorBelow, type MenuAnchor } from "../../ui/Menu.tsx";
 import { WipeText } from "../../ui/WipeText.tsx";
@@ -92,17 +92,27 @@ export function ForkToggle({
   );
 }
 
+/** 行被点击 / 键盘激活时的修饰键状态：Ctrl 切换、Shift 范围，viaKeyboard = Enter/Space（detail 0）。 */
+export interface SelectModifiers {
+  viaKeyboard: boolean;
+  /** Ctrl / ⌘：切换该行并设锚点（选择模式）；普通模式只选该行进入选择模式。 */
+  toggle: boolean;
+  /** Shift：从锚点做可见行区间选择。 */
+  range: boolean;
+}
+
 /** 任务行和会话行共用的回调与格式化上下文；整个侧栏一份，只在语言变了时换新（行的 memo 靠它稳定）。 */
 export interface RowHandlers {
   t: TFunction;
   locale: Locale;
-  onSelect(task: TaskState, viaKeyboard: boolean): void;
+  onSelectTask(task: TaskState, modifiers: SelectModifiers): void;
+  onSelectSession(session: SessionSummary, modifiers: SelectModifiers): void;
   onFocusItem(navId: string): void;
   /** 收起 / 展开这一行（key）下面的分叉。 */
   onToggleForks(key: string): void;
-  /** 任务菜单：右键时锚点是指针位置，⋯ 时贴在按钮下面（anchorBelow）。 */
+  /** 行菜单：右键时锚点是指针位置，⋯ 时贴在按钮下面（anchorBelow）。选择模式下由侧栏换成批量菜单。 */
   onOpenMenu(task: TaskState, anchor: MenuAnchor): void;
-  /** 历史会话行的 ⋯ / 右键菜单：恢复成任务后展开与任务行相同的完整菜单。 */
+  /** 历史会话行的 ⋯ / 右键菜单：恢复成任务后展开与任务行相同的完整菜单（选择模式下是批量菜单）。 */
   onOpenSessionMenu(session: SessionSummary, anchor: MenuAnchor): void;
   onStartRename(task: TaskState): void;
   onCommitRename(task: TaskState, title: string | null): void;
@@ -120,6 +130,12 @@ interface TaskRowProps {
   /** 会话置顶了（SidebarItem.pinned）。 */
   pinned: boolean;
   forks: RowForks;
+  /** 多选模式：行最左侧出现选择圆圈，隐藏 ⋯ 和分叉箭头，点击只切换选中。 */
+  selectionMode: boolean;
+  /** 选择模式下这一行是否选中。 */
+  checked: boolean;
+  /** 会话的标签显示名（有标签时标题后画 Tag 图标）。 */
+  tags?: readonly string[] | undefined;
   rows: RowHandlers;
 }
 
@@ -191,6 +207,9 @@ export const TaskRow = memo(function TaskRow({
   depth,
   pinned,
   forks,
+  selectionMode,
+  checked,
+  tags,
   rows,
 }: TaskRowProps) {
   const { t } = rows;
@@ -207,6 +226,8 @@ export const TaskRow = memo(function TaskRow({
       data-flip-key={task.id}
       data-menu=""
       data-selected={selected}
+      data-selecting={selectionMode || undefined}
+      data-checked={checked || undefined}
       data-status={task.status}
       data-unread={dotKind(task) === "unread" || undefined}
       {...depthProps(depth)}
@@ -227,9 +248,18 @@ export const TaskRow = memo(function TaskRow({
         data-nav={taskNavId(task)}
         tabIndex={tabStop ? 0 : -1}
         aria-current={selected ? "true" : undefined}
+        aria-pressed={selectionMode ? checked : undefined}
         onFocus={() => rows.onFocusItem(taskNavId(task))}
-        onClick={(event) => rows.onSelect(task, event.detail === 0)}
+        onClick={(event) =>
+          rows.onSelectTask(task, {
+            viaKeyboard: event.detail === 0,
+            toggle: event.ctrlKey || event.metaKey,
+            range: event.shiftKey,
+          })
+        }
         onKeyDown={(event) => {
+          // 多选模式下 F2 / Delete / 分叉箭头禁用；Delete 由列表容器统一打开批量删除确认。
+          if (selectionMode) return;
           if (event.key === "F2") {
             event.preventDefault();
             rows.onStartRename(task);
@@ -239,9 +269,23 @@ export const TaskRow = memo(function TaskRow({
           } else if (forkArrowKey(event.key, taskNavId(task), forks, rows)) event.preventDefault();
         }}
       >
+        {selectionMode && (
+          <span className="sb-row-circle" data-checked={checked || undefined} aria-hidden="true" />
+        )}
         <StatusDot task={task} t={t} />
         <ForkMarks depth={depth} forks={forks} />
         <WipeText className="sb-row-title" title={title} text={title} />
+        {tags !== undefined && tags.length > 0 && (
+          <span
+            className="sb-row-tag"
+            data-testid="sidebar-row-tags"
+            role="img"
+            title={t("sidebar.tagsTooltip", { tags: tags.join(", ") })}
+            aria-label={t("sidebar.tagsTooltip", { tags: tags.join(", ") })}
+          >
+            <Tag size={12} />
+          </span>
+        )}
         {pinned && <PinMark t={t} />}
         {task.worktreeBranch !== null && (
           <span
@@ -256,16 +300,18 @@ export const TaskRow = memo(function TaskRow({
         {/* 没有时间也占着位置：⋯ 盖在这一格上，标题不跑到按钮底下 */}
         <span className="sb-row-tail">{tail}</span>
       </button>
-      <ForkToggle navId={taskNavId(task)} forks={forks} tabStop={tabStop} rows={rows} />
-      <IconButton
-        className="sb-row-more"
-        label={t("task.more")}
-        tabIndex={-1}
-        aria-haspopup="menu"
-        onClick={(event) => rows.onOpenMenu(task, anchorBelow(event.currentTarget))}
-      >
-        <Dots />
-      </IconButton>
+      {!selectionMode && <ForkToggle navId={taskNavId(task)} forks={forks} tabStop={tabStop} rows={rows} />}
+      {!selectionMode && (
+        <IconButton
+          className="sb-row-more"
+          label={t("task.more")}
+          tabIndex={-1}
+          aria-haspopup="menu"
+          onClick={(event) => rows.onOpenMenu(task, anchorBelow(event.currentTarget))}
+        >
+          <Dots />
+        </IconButton>
+      )}
     </div>
   );
 });

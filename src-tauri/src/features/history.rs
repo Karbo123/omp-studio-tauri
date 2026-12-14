@@ -136,7 +136,18 @@ fn list_sessions(state: &AppState, project_id: &Value) -> Result<Value, String> 
     // 重扫会话列表（启动、窗口回到前台）时顺带对账：会话文件在 omp 里删掉的任务记录去掉（issue #10）。
     // 不等它：任务池自己单飞 + 重检，去掉时推 taskRemoved；这次列出的会话本来就不含已删的文件。
     pool.prune_missing_sessions();
-    let scan = index::scan_sessions(&sessions_dir(state));
+    let sessions_dir = sessions_dir(state);
+    let scan = index::scan_sessions(&sessions_dir);
+    if sessions_dir.is_dir() {
+        let existing: std::collections::HashSet<String> = scan
+            .sessions
+            .iter()
+            .map(|session| session.id.clone())
+            .collect();
+        if let Err(error) = state.organize.lock().prune_sessions(&existing) {
+            log::error!("pruning sidebar organize sessions failed: {error}");
+        }
+    }
     let pins = pins::read_session_pins(&agent_dir(state))?;
     let links = summaries::parse_links(&pool.list_session_links());
     let projects = pool.list_projects();

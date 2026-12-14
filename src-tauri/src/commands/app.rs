@@ -9,7 +9,8 @@ use crate::settings::{
     PROMPT_ENHANCE_STYLES, THEME_NAMES,
 };
 use crate::shell_state::{
-    CONVERSATION_WIDTH_RANGE, SIDEBAR_FILES_SHARE_RANGE, SIDEBAR_WIDTH_RANGE, TERMINAL_HEIGHT_RANGE,
+    CONVERSATION_WIDTH_RANGE, SIDEBAR_FILES_SHARE_RANGE, SIDEBAR_VIEWS, SIDEBAR_WIDTH_RANGE,
+    TERMINAL_HEIGHT_RANGE,
 };
 use crate::state::AppState;
 
@@ -379,6 +380,12 @@ pub fn set_shell_state(state: &AppState, value: &Value) -> Result<Value, String>
     if let Some(value) = record.get("historyOrder") {
         shell.history_order = validate_one_of(value, "historyOrder", &["folder", "chats"])?;
     }
+    if let Some(value) = record.get("sidebarView") {
+        shell.sidebar_view = validate_one_of(value, "sidebarView", &SIDEBAR_VIEWS)?;
+    }
+    if let Some(value) = record.get("sidebarFlatten") {
+        shell.sidebar_flatten = arg::boolean(value, "sidebarFlatten")?;
+    }
     if let Some(value) = record.get("conversationWidth") {
         shell.conversation_width = match value {
             Value::Null => None,
@@ -711,6 +718,43 @@ pub fn set_show_pre_compaction_history(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn shell_state_validates_sidebar_view_and_flatten() {
+        let temp =
+            std::env::temp_dir().join(format!("omp-studio-shell-state-{}", uuid::Uuid::new_v4()));
+        let paths = crate::paths::Paths {
+            user_data: temp.join("data"),
+            home: temp.clone(),
+            omp_agent_dir: temp.join(".omp"),
+            chats_dir: temp.join("chats"),
+            logs_dir: temp.join("logs"),
+        };
+        let state = AppState::new(paths, "test".into(), false);
+        let saved = set_shell_state(
+            &state,
+            &json!({
+                "sidebarView": "semantic",
+                "sidebarFlatten": true,
+                "historyOrder": "chats"
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["sidebarView"], "semantic");
+        assert_eq!(saved["sidebarFlatten"], true);
+        assert_eq!(saved["historyOrder"], "chats");
+
+        assert!(set_shell_state(&state, &json!({ "sidebarView": "archived" })).is_err());
+        assert!(set_shell_state(&state, &json!({ "sidebarView": 1 })).is_err());
+        assert!(set_shell_state(&state, &json!({ "sidebarFlatten": "yes" })).is_err());
+        assert!(set_shell_state(&state, &json!({ "historyOrder": "bad" })).is_err());
+        // 失败不落地：已保存值保持不变
+        let current = get_shell_state(&state).unwrap();
+        assert_eq!(current["sidebarView"], "semantic");
+        assert_eq!(current["sidebarFlatten"], true);
+        assert_eq!(current["historyOrder"], "chats");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
 
     #[test]
     fn external_url_is_bounded_and_normalized() {

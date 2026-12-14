@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use crate::composer_files::ComposerFileRegistry;
 use crate::drafts::DraftStore;
+use crate::features::sidebar_organize::SidebarOrganizeStore;
 use crate::input_history::InputHistoryStore;
 use crate::paths::Paths;
 use crate::pet::PetService;
@@ -18,6 +19,8 @@ pub struct AppState {
     pub paths: Paths,
     pub settings: SettingsStore,
     pub shell: Mutex<ShellStore>,
+    /// 侧栏整理元数据（语义文件夹归属 + 会话标签）。
+    pub organize: Mutex<SidebarOrganizeStore>,
     pub drafts: DraftStore,
     pub input_history: InputHistoryStore,
     pub composer_files: ComposerFileRegistry,
@@ -64,6 +67,7 @@ impl AppState {
         );
         let settings = SettingsStore::load(paths.settings_file());
         let shell = ShellStore::load(paths.window_state_file());
+        let organize = SidebarOrganizeStore::load(paths.sidebar_organize_file());
         let drafts = DraftStore::new(paths.user_data.join("drafts.json"));
         let input_history = InputHistoryStore::new(paths.user_data.join("input-history.json"));
         let composer_files = ComposerFileRegistry::new();
@@ -74,6 +78,7 @@ impl AppState {
             paths,
             settings,
             shell: Mutex::new(shell),
+            organize: Mutex::new(organize),
             drafts,
             input_history,
             composer_files,

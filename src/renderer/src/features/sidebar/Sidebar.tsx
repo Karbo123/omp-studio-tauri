@@ -1,12 +1,19 @@
-// 侧栏（spec §3.2、第 4 章）：竖排三行（搜索 / 新任务 / 打开文件夹）、"等你确认"条、按项目分组的任务、下半是当前项目的文件区（SidebarFiles）、
+// 侧栏（spec §3.2、第 4 章）：竖排三行（搜索 / 新任务 / 打开文件夹）、"等你确认"条、按视图整理的任务列表
+// （路径 / 语义 / 标签 / 最近 / 归档；多选模式批量置顶 / 归档 / 删除）、下半是当前项目的文件区（SidebarFiles）、
 // 底部是设置和（更新下载好后才有的）新版本标签。
 // 从顶栏下面开始，不画标题栏；底色 --bg-sidebar 与顶栏连成一片。宽度由外层容器给。
 import { reportError } from "../../ui/errors.ts";
 import { publishVisibleTaskIds } from "./visible-order-store.ts";
 import { onStudioCommand } from "../palette/studio-command.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ProjectId, TaskId, TaskState } from "../../../../shared/ipc.ts";
-import { defaultSidebarFilesShare, setFolderOrder, setHistoryOrder, useShellValue } from "../../app/shell-store.ts";
+import type { ProjectId, SessionSummary, TaskId, TaskState } from "../../../../shared/ipc.ts";
+import {
+  defaultSidebarFilesShare,
+  setFolderOrder,
+  setSidebarFlatten,
+  setSidebarView,
+  useShellValue,
+} from "../../app/shell-store.ts";
 import { useLocale, useT } from "../../i18n/use-t.ts";
 import { shortcutLabel } from "../../app/platform-keys.ts";
 import {
@@ -21,18 +28,27 @@ import {
 import { Close } from "../../icons.tsx";
 import { Button, IconButton, TextField } from "../../ui/controls.tsx";
 import { OverlayScrollbar } from "../../ui/OverlayScrollbar.tsx";
+import type { MenuAnchor } from "../../ui/Menu.tsx";
 import { useInstallUpdate } from "../settings/use-install-update.tsx";
 import { openChatGraph } from "../chat-graph/chat-graph-store.ts";
-import { archiveWithUndo, useHiddenTasks } from "./archive-store.ts";
+import { archiveItemsWithUndo, archiveWithUndo, useHiddenSessions, useHiddenTasks } from "./archive-store.ts";
+import { batchPin } from "./batch-actions.ts";
+import { confirmDeleteMany, type DeleteTarget } from "./delete-session.tsx";
 import { FolderPlusIcon, GearIcon, PlusIcon, SearchIcon } from "./icons.tsx";
-import { HistoryHead, HistorySection } from "./HistorySection.tsx";
+import { FlatList, FolderList, SidebarViewHead, type SidebarEffectiveView } from "./HistorySection.tsx";
+import { SemanticFolders } from "./SemanticFolders.tsx";
+import { TagBar } from "./TagBar.tsx";
 import {
   defaultOpen,
-  folderNavId,
   flatLimitKey,
+  folderNavId,
   initialFlat,
   initialPerFolder,
   moreNavId,
+  semanticFolderKey,
+  semanticFolderNavId,
+  semanticUnclassifiedKey,
+  semanticUnclassifiedNavId,
   showMoreStep,
 } from "./list-view.ts";
 import { refreshProjects, useProjectsState } from "./projects-store.ts";
@@ -41,24 +57,40 @@ import { startDraft } from "../empty/index.ts";
 import { isDefaultFolder } from "../empty/default-folder.ts";
 import {
   adoptNewFolders,
-  buildFolders,
-  moveFolder,
   buildArchived,
-  buildChats,
+  buildPathFolders,
+  buildRecentItems,
+  buildSemanticFolders,
+  buildTagsItems,
+  canPinItems,
+  moveFolder,
   nextWaitingTask,
+  pinTarget,
   projectLabels,
+  rangeKeys,
+  sessionIdOfItem,
+  sessionTitle,
+  taskTitle,
+  tagKey,
+  toggleKey,
+  usedTags,
   visibleItems,
-  unreadSegments,
   waitingTasks,
+  type SemanticFolderView,
   type SidebarFolder,
+  type SidebarInput,
+  type SidebarItem,
 } from "../../../../shared/ui/sidebar-model.ts";
-import type { RowHandlers } from "./TaskRow.tsx";
+import type { RowHandlers, SelectModifiers } from "./TaskRow.tsx";
 import { useHistorySessions, useHistorySessionsLoaded } from "./use-history-sessions.ts";
 import { useSidebarMenus } from "./use-sidebar-menus.tsx";
+import { OrganizeDialogs } from "./organize-dialogs.tsx";
+import { refreshSidebarOrganize, useSidebarOrganize } from "./sidebar-organize-store.ts";
 import { SidebarFiles } from "../file-preview/SidebarFiles.tsx";
 import "./sidebar.css";
 
 const noneCollapsed: ReadonlySet<string> = new Set();
+const noKeys: ReadonlySet<string> = new Set();
 
 export function Sidebar() {
   const t = useT();
@@ -71,6 +103,9 @@ export function Sidebar() {
   const installing = useInstallUpdate();
   const projectsState = useProjectsState();
   const hidden = useHiddenTasks();
+  const hiddenSessions = useHiddenSessions();
+  const organizeState = useSidebarOrganize();
+  const organizeData = organizeState.data;
   const chatsDir = useAppInfo()?.chatsDir ?? null;
   const defaultLabel = t("empty.defaultFolder");
 
@@ -78,8 +113,12 @@ export function Sidebar() {
   const [limits, setLimits] = useState<Record<string, number>>({});
   // 收起了分叉的行（SidebarItem.key）：默认都展开；和文件夹的展开状态一样只在内存，重开应用回到全部展开。
   const [collapsedForks, setCollapsedForks] = useState<ReadonlySet<string>>(() => new Set());
+  // 语义文件夹的收起状态：默认全部展开；只在内存。
+  const [semanticCollapsed, setSemanticCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const [createFolderSignal, setCreateFolderSignal] = useState(0);
   const [tabStop, setTabStop] = useState("");
   const [renamingId, setRenamingId] = useState<TaskState["id"] | null>(null);
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
   // 斜杠命令 /rename（不带新名字）：当前任务的行进入就地改名；侧栏收起时 App 同时把它展开。
   useEffect(
     () =>
@@ -90,14 +129,18 @@ export function Sidebar() {
   );
   const [query, setQuery] = useState("");
   const searching = query.trim() !== "";
-  // 任务列表变了（新建、恢复、第一轮结束后会话挂上任务）就重取历史会话，挂上任务的会话从历史里消失。
+  // 任务列表变了（新建、恢复、第一轮结束后会话挂上任务、回溯换会话文件）就重取历史会话，挂上任务的会话从历史里消失。
   const historyKey = useMemo(
-    () => tasksState.list.map((task) => `${task.id}:${task.lastTurn === null ? 0 : 1}`).join(","),
+    () =>
+      tasksState.list
+        .map((task) => `${task.id}:${task.lastTurn === null ? 0 : 1}:${task.sessionFile ?? ""}`)
+        .join(","),
     [tasksState.list],
   );
 
   useEffect(() => {
     void refreshProjects();
+    refreshSidebarOrganize();
     // 拖入文件夹时主进程已经把它加入项目。
     return window.studio.onProjectDropped(() => void refreshProjects());
   }, []);
@@ -112,32 +155,58 @@ export function Sidebar() {
     if (unknownProject) void refreshProjects();
   }, [unknownProject]);
 
-  const order = useShellValue("historyOrder");
+  const sidebarView = useShellValue("sidebarView");
+  const flatten = useShellValue("sidebarFlatten");
   const filesOpen = useShellValue("sidebarFilesOpen");
   const filesShare = useShellValue("sidebarFilesShare") ?? defaultSidebarFilesShare;
+  const folderOrder = useShellValue("folderOrder");
+  const shellLoaded = useShellValue("loaded");
   const sessions = useHistorySessions(searching, historyKey);
+  const sessionsLoaded = useHistorySessionsLoaded();
   // "归档"不记进外壳状态：重开应用回到平常的列表。最后一条归档的恢复后自己回到平常的列表。
   const [showArchived, setShowArchived] = useState(false);
   const hasArchived = useMemo(() => sessions.some((session) => session.archived), [sessions]);
-  const mode = showArchived && hasArchived ? "archived" : order;
-  // 任务和会话合成一个列表（搜索同时过滤两者）。"项目"是除默认文件夹（chats 目录）以外的文件夹，
-  // 顺序是用户拖出来的（ShellState.folderOrder），任务跑完不挪（spec §4.5）；默认文件夹里的在"对话"。
-  const folderOrder = useShellValue("folderOrder");
-  const shellLoaded = useShellValue("loaded");
-  const sessionsLoaded = useHistorySessionsLoaded();
-  const folders = useMemo(
-    () =>
-      buildFolders({
-        projects: projectsState.list,
-        tasks: tasksState.list,
-        sessions,
-        hidden,
-        query,
-        defaultCwd: chatsDir,
-        folderOrder,
-      }),
-    [projectsState.list, tasksState.list, sessions, hidden, query, chatsDir, folderOrder],
+  const effectiveView: SidebarEffectiveView = showArchived && hasArchived ? "archived" : sidebarView;
+  useEffect(() => {
+    if (!hasArchived && showArchived) setShowArchived(false);
+  }, [hasArchived, showArchived]);
+
+  const baseInput = useMemo<SidebarInput>(
+    () => ({
+      projects: projectsState.list,
+      tasks: tasksState.list,
+      sessions,
+      hidden,
+      query,
+      defaultCwd: chatsDir,
+      folderOrder,
+      hiddenSessions,
+      flatten,
+    }),
+    [projectsState.list, tasksState.list, sessions, hidden, query, chatsDir, folderOrder, hiddenSessions, flatten],
   );
+  const folders = useMemo(() => buildPathFolders(baseInput), [baseInput]);
+  const archived = useMemo(() => buildArchived({ sessions, query }), [sessions, query]);
+  const recent = useMemo(() => buildRecentItems(baseInput), [baseInput]);
+  const semanticTree = useMemo(
+    () => buildSemanticFolders(baseInput, organizeData, sessions, flatten),
+    [baseInput, organizeData, sessions, flatten],
+  );
+  const tagList = useMemo(() => usedTags(baseInput, organizeData, sessions), [baseInput, organizeData, sessions]);
+  const tagItems = useMemo(
+    () => buildTagsItems(baseInput, organizeData, selectedTags, sessions, flatten),
+    [baseInput, organizeData, selectedTags, sessions, flatten],
+  );
+
+  // 标签字典变短（最后一个会话移除了标签）时，把已选筛选里的旧名字丢掉。
+  useEffect(() => {
+    setSelectedTags((current) => {
+      const keys = new Set(organizeData.tags.map(tagKey));
+      const next = current.filter((tag) => keys.has(tagKey(tag)));
+      return next.length === current.length ? current : next;
+    });
+  }, [organizeData.tags]);
+
   // 新出现的文件夹（新开的项目、终端里新目录的会话）一出现就记进顺序的最前面，之后不再因为活动挪动。
   // 等项目、任务、历史会话、外壳状态都读回来再记：否则还没读到的目录会被当成新的，存盘的顺序也会被默认值盖掉。
   const ready = shellLoaded && projectsState.loaded && tasksState.loaded && sessionsLoaded && chatsDir !== null;
@@ -150,46 +219,32 @@ export function Sidebar() {
     (folder: SidebarFolder, to: number) => setFolderOrder(moveFolder(folderOrder, folders, folder.key, to)),
     [folderOrder, folders],
   );
-  const chats = useMemo(
-    () =>
-      buildChats({
-        projects: projectsState.list,
-        tasks: tasksState.list,
-        sessions,
-        hidden,
-        query,
-        defaultCwd: chatsDir,
-      }),
-    [projectsState.list, tasksState.list, sessions, hidden, query, chatsDir],
-  );
-  const archived = useMemo(() => buildArchived({ sessions, query }), [sessions, query]);
-  // 平铺的列表："对话"，或"归档"。
-  const flat = mode === "archived" ? archived : chats;
-  // 选中的任务换了、而它在另一段（比如在"项目"里点了新任务、在默认文件夹里发出第一条）：切到它所在的那一段，免得刚建的任务看不见。
-  // 只在选中项变化时看一次，之后用户自己切走不拉回来。
-  const selectedSegment = useMemo(() => {
-    const task = tasksState.list.find((candidate) => candidate.id === selectedTaskId);
-    const project = task && projectsState.list.find((candidate) => candidate.id === task.projectId);
-    if (project === undefined || chatsDir === null) return null;
-    return isDefaultFolder(project.path, chatsDir) ? "chats" : "folder";
-  }, [tasksState.list, projectsState.list, selectedTaskId, chatsDir]);
-  const followedTask = useRef<TaskState["id"] | null>(null);
-  useEffect(() => {
-    if (selectedSegment === null || followedTask.current === selectedTaskId) return;
-    followedTask.current = selectedTaskId;
-    setShowArchived(false);
-    if (selectedSegment !== order) setHistoryOrder(selectedSegment);
-  }, [selectedSegment, selectedTaskId, order]);
   const waiting = useMemo(
     () => waitingTasks(tasksState.list, projectsState.list, hidden),
     [projectsState.list, tasksState.list, hidden],
   );
-  const unread = useMemo(
-    () => unreadSegments(tasksState.list, projectsState.list, hidden, chatsDir),
-    [projectsState.list, tasksState.list, hidden, chatsDir],
+
+  const taskSessions = useMemo(() => {
+    const map = new Map<TaskId, SessionSummary>();
+    for (const session of sessions) if (session.taskId !== null) map.set(session.taskId, session);
+    return map;
+  }, [sessions]);
+  const sessionIdOfTask = useCallback(
+    (taskId: TaskId) => taskSessions.get(taskId)?.id ?? null,
+    [taskSessions],
   );
-  // 项目、对话、归档都没有东西（也不在搜索）：标题行和列表都不画；否则留着标题行，免得切不回别的分段。
-  const listed = searching || folders.length > 0 || chats.length > 0 || hasArchived;
+  const sessionFolderId = useCallback(
+    (sessionId: string) => organizeData.sessionFolders[sessionId] ?? null,
+    [organizeData],
+  );
+  const tagsOfItem = useCallback(
+    (item: SidebarItem) => {
+      const sessionId = sessionIdOfItem(item, taskSessions);
+      return sessionId === null ? undefined : organizeData.sessionTags[sessionId];
+    },
+    [taskSessions, organizeData],
+  );
+
   const labelOf = (projectId: ProjectId) => {
     const project = projectsState.list.find((candidate) => candidate.id === projectId);
     if (project === undefined) return "";
@@ -231,27 +286,293 @@ export function Sidebar() {
     });
   }, [autoOpened]);
 
-  const { menu, openTaskMenu, openSessionMenu, openProjectMenu } = useSidebarMenus({
+  // ───── 多选 ─────
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const anchorRef = useRef<string | null>(null);
+  const exitSelection = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedKeys(new Set());
+    anchorRef.current = null;
+  }, []);
+
+  const onViewChange = (next: SidebarEffectiveView) => {
+    exitSelection();
+    if (next === "archived") {
+      setShowArchived(true);
+      return;
+    }
+    setShowArchived(false);
+    setSidebarView(next);
+  };
+  const onQueryChange = (next: string) => {
+    if (next !== query) exitSelection();
+    setQuery(next);
+  };
+  const onToggleTag = (tag: string) => {
+    exitSelection();
+    const key = tagKey(tag);
+    setSelectedTags((current) => {
+      if (current.some((selected) => tagKey(selected) === key)) {
+        return current.filter((selected) => tagKey(selected) !== key);
+      }
+      return [...current, tag];
+    });
+  };
+  const onClearTags = () => {
+    exitSelection();
+    setSelectedTags([]);
+  };
+  const toggleSemanticCollapse = useCallback((key: string, open: boolean) => {
+    setSemanticCollapsed((current) => {
+      const next = new Set(current);
+      if (open) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  // ───── 当前视图的可见行（roving tabindex / 范围选择 / 显示更多） ─────
+  const navIds = useMemo(() => {
+    if (effectiveView === "path") {
+      return folders.flatMap((folder) => {
+        if (!isOpen(folder)) return [folderNavId(folder)];
+        const limit = searching ? Infinity : (limits[folder.key] ?? initialPerFolder);
+        const { shown, remaining } = visibleItems(folder.items, limit, selectedTaskId, foldedForks);
+        return [
+          folderNavId(folder),
+          ...shown.map((item) => item.key),
+          ...(remaining > 0 ? [moreNavId(folder.key)] : []),
+        ];
+      });
+    }
+    if (effectiveView === "semantic") {
+      const ids: string[] = [];
+      const visit = (view: SemanticFolderView) => {
+        ids.push(semanticFolderNavId(view.id));
+        if (!(searching || !semanticCollapsed.has(view.id))) return;
+        for (const child of view.folders) visit(child);
+        const key = semanticFolderKey(view.id);
+        const limit = searching ? Infinity : (limits[key] ?? initialPerFolder);
+        const { shown, remaining } = visibleItems(view.items, limit, selectedTaskId, foldedForks);
+        ids.push(...shown.map((item) => item.key));
+        if (remaining > 0) ids.push(moreNavId(key));
+      };
+      for (const folder of semanticTree.folders) visit(folder);
+      if (semanticTree.unclassified.length > 0) {
+        ids.push(semanticUnclassifiedNavId());
+        if (searching || !semanticCollapsed.has(semanticUnclassifiedKey)) {
+          const limit = searching ? Infinity : (limits[semanticUnclassifiedKey] ?? initialPerFolder);
+          const { shown, remaining } = visibleItems(
+            semanticTree.unclassified,
+            limit,
+            selectedTaskId,
+            foldedForks,
+          );
+          ids.push(...shown.map((item) => item.key));
+          if (remaining > 0) ids.push(moreNavId(semanticUnclassifiedKey));
+        }
+      }
+      return ids;
+    }
+    const flatItems = effectiveView === "archived" ? archived : effectiveView === "recent" ? recent : tagItems;
+    const limit = searching ? Infinity : (limits[flatLimitKey] ?? initialFlat);
+    const { shown, remaining } = visibleItems(flatItems, limit, selectedTaskId, foldedForks);
+    return [...shown.map((item) => item.key), ...(remaining > 0 ? [moreNavId(flatLimitKey)] : [])];
+  }, [
+    effectiveView,
+    folders,
+    isOpen,
+    searching,
+    limits,
+    selectedTaskId,
+    foldedForks,
+    semanticTree,
+    semanticCollapsed,
+    archived,
+    recent,
+    tagItems,
+  ]);
+  const selectableKeys = useMemo(
+    () => navIds.filter((id) => id.startsWith("task:") || id.startsWith("session:")),
+    [navIds],
+  );
+  const selectableKeySet = useMemo(() => new Set(selectableKeys), [selectableKeys]);
+  const itemLookup = useMemo(() => {
+    const map = new Map<string, SidebarItem>();
+    const add = (items: readonly SidebarItem[]) => {
+      for (const item of items) if (!map.has(item.key)) map.set(item.key, item);
+    };
+    if (effectiveView === "path") {
+      for (const folder of folders) add(folder.items);
+    } else if (effectiveView === "semantic") {
+      const walk = (node: SemanticFolderView) => {
+        add(node.items);
+        for (const child of node.folders) walk(child);
+      };
+      for (const folder of semanticTree.folders) walk(folder);
+      add(semanticTree.unclassified);
+    } else if (effectiveView === "tags") add(tagItems);
+    else if (effectiveView === "recent") add(recent);
+    else add(archived);
+    return map;
+  }, [effectiveView, folders, semanticTree, tagItems, recent, archived]);
+  // 折叠文件夹 / 收起分叉 / 显示更多让选中的行看不见时，从选择集合里裁掉（锚点同理）。
+  useEffect(() => {
+    setSelectedKeys((current) => {
+      if (current.size === 0) return current;
+      const next = new Set([...current].filter((key) => selectableKeySet.has(key)));
+      return next.size === current.size ? current : next;
+    });
+    if (anchorRef.current !== null && !selectableKeySet.has(anchorRef.current)) anchorRef.current = null;
+  }, [selectableKeySet]);
+
+  const selectedItems = useMemo(
+    () =>
+      selectableKeys
+        .filter((key) => selectedKeys.has(key))
+        .map((key) => itemLookup.get(key))
+        .filter((item): item is SidebarItem => item !== undefined),
+    [selectableKeys, selectedKeys, itemLookup],
+  );
+
+  const handleSelectionClick = (key: string, modifiers: SelectModifiers): boolean => {
+    if (selectionMode) {
+      if (modifiers.range) {
+        const anchor = anchorRef.current;
+        if (anchor !== null && selectableKeySet.has(anchor)) {
+          setSelectedKeys(new Set(rangeKeys(selectableKeys, anchor, key)));
+        } else {
+          setSelectedKeys(new Set([key]));
+          anchorRef.current = key;
+        }
+        return true;
+      }
+      if (modifiers.toggle) {
+        setSelectedKeys((current) => toggleKey(current, key));
+        anchorRef.current = key;
+        return true;
+      }
+      setSelectedKeys((current) => toggleKey(current, key));
+      return true;
+    }
+    if (!modifiers.toggle && !modifiers.range) return false;
+    if (modifiers.toggle) {
+      setSelectionMode(true);
+      setSelectedKeys(new Set([key]));
+      anchorRef.current = key;
+      return true;
+    }
+    const anchor = anchorRef.current;
+    setSelectionMode(true);
+    if (anchor !== null && selectableKeySet.has(anchor)) {
+      setSelectedKeys(new Set(rangeKeys(selectableKeys, anchor, key)));
+      anchorRef.current = anchor;
+    } else {
+      setSelectedKeys(new Set([key]));
+      anchorRef.current = key;
+    }
+    return true;
+  };
+
+  const deleteTargetOf = (item: SidebarItem): DeleteTarget =>
+    item.kind === "task"
+      ? { kind: "task", taskId: item.task.id, title: taskTitle(item.task) || t("task.untitled") }
+      : { kind: "session", sessionId: item.session.id, title: sessionTitle(item.session) ?? t("task.untitled") };
+
+  const runBatchPin = (items: readonly SidebarItem[]) => {
+    if (items.length === 0) return;
+    exitSelection();
+    void batchPin(items, t);
+  };
+  const runBatchArchive = (items: readonly SidebarItem[]) => {
+    if (items.length === 0) return;
+    exitSelection();
+    archiveItemsWithUndo(items, selectedTaskId, t);
+  };
+  const runBatchDelete = (items: readonly SidebarItem[]) => {
+    if (items.length === 0) return;
+    exitSelection();
+    confirmDeleteMany(items.map(deleteTargetOf));
+  };
+
+  const { menu, openTaskMenu, openSessionMenu, openProjectMenu, openBatchMenu } = useSidebarMenus({
     t,
     selectedTaskId,
+    sessions,
+    sessionIdOfTask,
+    sessionFolderId,
+    onBatchStart: exitSelection,
     onRename: (task) => setRenamingId(task.id),
     onOpenChatGraph: openTaskGraph,
   });
 
-  // 行的回调：一份稳定的对象（只在语言变了时换新），回调里读最新的选中任务和菜单，任务行的 memo 才有用。
-  const latest = useRef({ selectedTaskId, openTaskMenu, openSessionMenu });
-  latest.current = { selectedTaskId, openTaskMenu, openSessionMenu };
+  const openBatchForRow = (key: string, anchor: MenuAnchor) => {
+    let keys = selectedKeys;
+    if (!keys.has(key)) {
+      const next = new Set([key]);
+      setSelectedKeys(next);
+      anchorRef.current = key;
+      keys = next;
+    }
+    const items = selectableKeys
+      .filter((candidate) => keys.has(candidate))
+      .map((candidate) => itemLookup.get(candidate))
+      .filter((item): item is SidebarItem => item !== undefined);
+    if (items.length > 0) openBatchMenu(items, anchor);
+  };
+
+  const selectTaskRow = (task: TaskState, modifiers: SelectModifiers) => {
+    const key = `task:${task.id}`;
+    if (effectiveView !== "archived" && handleSelectionClick(key, modifiers)) return;
+    anchorRef.current = key;
+    void selectTask(task.id)
+      .then(() => {
+        // 键盘 Enter 选中才进输入框；方向键浏览时焦点留在侧栏。
+        if (modifiers.viaKeyboard) document.querySelector<HTMLElement>("[data-composer-input]")?.focus();
+      })
+      .catch((error: unknown) => reportError(t, error));
+  };
+  const selectSessionRow = (session: SessionSummary, modifiers: SelectModifiers) => {
+    const key = `session:${session.id}`;
+    if (effectiveView !== "archived" && handleSelectionClick(key, modifiers)) return;
+    anchorRef.current = key;
+    void window.studio
+      .resumeSession(session.id)
+      // 恢复会让主进程重新显示移出列表的文件夹、加入新项目。
+      .then((task) => Promise.all([selectTask(task.id), refreshProjects()]))
+      .catch((error: unknown) => reportError(t, error, (message) => t("history.resumeFailed", { message })));
+  };
+  const openTaskRowMenu = (task: TaskState, anchor: MenuAnchor) => {
+    if (selectionMode) openBatchForRow(`task:${task.id}`, anchor);
+    else openTaskMenu(task, anchor);
+  };
+  const openSessionRowMenu = (session: SessionSummary, anchor: MenuAnchor) => {
+    if (selectionMode) openBatchForRow(`session:${session.id}`, anchor);
+    else openSessionMenu(session, anchor);
+  };
+
+  // 行的回调：一份稳定的对象（只在语言变了时换新），回调里读最新状态，任务行的 memo 才有用。
+  const latest = useRef({
+    selectedTaskId,
+    selectTaskRow,
+    selectSessionRow,
+    openTaskRowMenu,
+    openSessionRowMenu,
+  });
+  latest.current = {
+    selectedTaskId,
+    selectTaskRow,
+    selectSessionRow,
+    openTaskRowMenu,
+    openSessionRowMenu,
+  };
   const rows = useMemo<RowHandlers>(
     () => ({
       t,
       locale,
-      onSelect: (task, viaKeyboard) =>
-        void selectTask(task.id)
-          .then(() => {
-            // 键盘 Enter 选中才进输入框；方向键浏览时焦点留在侧栏。
-            if (viaKeyboard) document.querySelector<HTMLElement>("[data-composer-input]")?.focus();
-          })
-          .catch((error: unknown) => reportError(t, error)),
+      onSelectTask: (task, modifiers) => latest.current.selectTaskRow(task, modifiers),
+      onSelectSession: (session, modifiers) => latest.current.selectSessionRow(session, modifiers),
       onFocusItem: setTabStop,
       onToggleForks: (key) =>
         setCollapsedForks((current) => {
@@ -259,8 +580,8 @@ export function Sidebar() {
           if (!next.delete(key)) next.add(key);
           return next;
         }),
-      onOpenMenu: (task, anchor) => latest.current.openTaskMenu(task, anchor),
-      onOpenSessionMenu: (session, anchor) => latest.current.openSessionMenu(session, anchor),
+      onOpenMenu: (task, anchor) => latest.current.openTaskRowMenu(task, anchor),
+      onOpenSessionMenu: (session, anchor) => latest.current.openSessionRowMenu(session, anchor),
       onStartRename: (task) => setRenamingId(task.id),
       onCommitRename: (task, title) => {
         setRenamingId(null);
@@ -273,28 +594,6 @@ export function Sidebar() {
     [t, locale, latest],
   );
 
-  // roving tabindex：整个列表一个停靠点，记住的那个已不存在时回到选中的任务，再不行是第一项。
-  const navIds = useMemo(() => {
-    if (mode !== "folder") {
-      const { shown, remaining } = visibleItems(
-        flat,
-        searching ? Infinity : (limits[flatLimitKey] ?? initialFlat),
-        selectedTaskId,
-        foldedForks,
-      );
-      return [...shown.map((item) => item.key), ...(remaining > 0 ? [moreNavId(flatLimitKey)] : [])];
-    }
-    return folders.flatMap((folder) => {
-      if (!isOpen(folder)) return [folderNavId(folder)];
-      const { shown, remaining } = visibleItems(
-        folder.items,
-        searching ? Infinity : (limits[folder.key] ?? initialPerFolder),
-        selectedTaskId,
-        foldedForks,
-      );
-      return [folderNavId(folder), ...shown.map((item) => item.key), ...(remaining > 0 ? [moreNavId(folder.key)] : [])];
-    });
-  }, [mode, flat, folders, searching, limits, isOpen, selectedTaskId, foldedForks]);
   const selectedNav = selectedTaskId === null ? "" : `task:${selectedTaskId}`;
   const tabStopId = navIds.includes(tabStop) ? tabStop : navIds.includes(selectedNav) ? selectedNav : (navIds[0] ?? "");
   const visibleTaskKey = useMemo(
@@ -309,7 +608,21 @@ export function Sidebar() {
     publishVisibleTaskIds(visibleTaskKey === "" ? [] : (visibleTaskKey.split("\n") as TaskId[]));
   }, [visibleTaskKey]);
 
+  const headerDelete = () => runBatchDelete(selectedItems);
+
   const onListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (selectionMode && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      exitSelection();
+      return;
+    }
+    if (selectionMode && event.key === "Delete") {
+      if (selectedItems.length === 0) return;
+      event.preventDefault();
+      headerDelete();
+      return;
+    }
     const keys = ["ArrowUp", "ArrowDown", "Home", "End"];
     if (!keys.includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
     const items = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-nav]")];
@@ -325,7 +638,23 @@ export function Sidebar() {
     items[to]?.focus();
   };
 
+  const onShowMore = (key: string) =>
+    setLimits((current) => ({
+      ...current,
+      [key]: (current[key] ?? (key === flatLimitKey ? initialFlat : initialPerFolder)) + showMoreStep,
+    }));
+
   const firstWaiting = nextWaitingTask(waiting, selectedTaskId);
+  const pinLabel = t(pinTarget(selectedItems) === "pin" ? "task.pin" : "task.unpin");
+  const canPin = canPinItems(selectedItems, taskSessions);
+  const searchingEmpty =
+    searching &&
+    ((effectiveView === "archived" && archived.length === 0) ||
+      (effectiveView === "recent" && recent.length === 0) ||
+      (effectiveView === "tags" && tagItems.length === 0) ||
+      (effectiveView === "semantic" &&
+        semanticTree.folders.length === 0 &&
+        semanticTree.unclassified.length === 0));
 
   return (
     <nav className="sb" aria-label={t("sidebar.label")} data-testid="sidebar">
@@ -341,7 +670,7 @@ export function Sidebar() {
           leading={<SearchIcon />}
           trailing={
             query !== "" ? (
-              <IconButton className="sb-search-clear" label={t("sidebar.clearSearch")} onClick={() => setQuery("")}>
+              <IconButton className="sb-search-clear" label={t("sidebar.clearSearch")} onClick={() => onQueryChange("")}>
                 <Close size={12} />
               </IconButton>
             ) : (
@@ -350,13 +679,13 @@ export function Sidebar() {
               </span>
             )
           }
-          onChange={setQuery}
+          onChange={onQueryChange}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Escape" && query !== "") {
               event.preventDefault();
               event.stopPropagation();
-              setQuery("");
+              onQueryChange("");
             } else if (event.key === "ArrowDown") {
               // 从搜索框直接进结果列表。
               const first = listRef.current?.querySelector<HTMLElement>("[data-nav]");
@@ -416,37 +745,84 @@ export function Sidebar() {
         </button>
       )}
 
-      {listed && (
-        <HistoryHead
-          mode={mode}
-          hasArchived={hasArchived}
-          unread={unread}
-          t={t}
-          onModeChange={(next) => {
-            setShowArchived(next === "archived");
-            if (next !== "archived") setHistoryOrder(next);
-          }}
-        />
+      <SidebarViewHead
+        view={effectiveView}
+        hasArchived={hasArchived}
+        flatten={flatten}
+        selectionMode={selectionMode}
+        selectedCount={selectedItems.length}
+        canPin={canPin}
+        pinLabel={pinLabel}
+        t={t}
+        onViewChange={onViewChange}
+        onToggleFlatten={() => setSidebarFlatten(!flatten)}
+        onBatchPin={() => runBatchPin(selectedItems)}
+        onBatchArchive={() => runBatchArchive(selectedItems)}
+        onBatchDelete={headerDelete}
+        onExitSelection={exitSelection}
+      />
+      {!selectionMode && effectiveView === "semantic" && (
+        <div className="sb-sem-bar">
+          <Button
+            variant="quiet"
+            size="sm"
+            icon={<PlusIcon />}
+            testId="sidebar-semantic-new"
+            onClick={() => setCreateFolderSignal((current) => current + 1)}
+          >
+            {t("sidebar.semanticNewFolder")}
+          </Button>
+        </div>
+      )}
+      {!selectionMode && effectiveView === "tags" && (
+        <TagBar tags={tagList} selected={selectedTags} onToggle={onToggleTag} onClear={onClearTags} t={t} />
       )}
       {/* 文件区展开时两块按占比分高度（SidebarFiles 的分隔线拖动时直接改这两个 flex-grow） */}
       <div className="sb-list-host" style={filesOpen ? { flexGrow: 100 - filesShare } : undefined}>
-        <div className="sb-list ui-scroll-fade" ref={listRef} onKeyDown={onListKeyDown}>
+        <div
+          className="sb-list ui-scroll-fade"
+          ref={listRef}
+          onKeyDown={onListKeyDown}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && selectionMode) exitSelection();
+          }}
+        >
           {tasksState.error !== null && (
             <p className="sb-note sb-note-error">{t("sidebar.loadFailed", { message: tasksState.error })}</p>
           )}
           {projectsState.error !== null && (
             <div className="sb-no-projects">
-              <p className="sb-note sb-note-error">{t("sidebar.projectsFailed", { message: projectsState.error })}</p>
+              <p className="sb-note sb-note-error">
+                {t("sidebar.projectsFailed", { message: projectsState.error })}
+              </p>
               <Button size="sm" onClick={() => void refreshProjects()}>
                 {t("common.retry")}
               </Button>
             </div>
           )}
-          {listed && (
-            <HistorySection
-              mode={mode}
+          {effectiveView === "semantic" && (
+            <SemanticFolders
+              tree={semanticTree}
+              organize={organizeData}
+              searching={searching}
+              collapsed={semanticCollapsed}
+              onToggleCollapse={toggleSemanticCollapse}
+              createSignal={createFolderSignal}
+              limits={limits}
+              onShowMore={onShowMore}
+              collapsedForks={foldedForks}
+              selectedTaskId={selectedTaskId}
+              tabStopId={tabStopId}
+              renamingId={renamingId}
+              selectionMode={selectionMode}
+              checkedKeys={selectedKeys}
+              tagsOfItem={tagsOfItem}
+              rows={rows}
+            />
+          )}
+          {effectiveView === "path" && (
+            <FolderList
               folders={folders}
-              flat={flat}
               searching={searching}
               isOpen={isOpen}
               limits={limits}
@@ -455,19 +831,75 @@ export function Sidebar() {
               tabStopId={tabStopId}
               renamingId={renamingId}
               rows={rows}
+              selectionMode={selectionMode}
+              checkedKeys={selectedKeys}
+              tagsOfItem={tagsOfItem}
               onToggle={(folder, open) => setOpenOverride((current) => ({ ...current, [folder.key]: open }))}
-              onShowMore={(key) =>
-                setLimits((current) => ({
-                  ...current,
-                  [key]: (current[key] ?? (key === flatLimitKey ? initialFlat : initialPerFolder)) + showMoreStep,
-                }))
-              }
-              onNewTask={(folder) => void startDraftInFolder(folder, t)}
+              onShowMore={onShowMore}
+              onNewTask={(folder) => {
+                if (folder.isDefault && folder.project === null) startDraft(null);
+                else void startDraftInFolder(folder, t);
+              }}
               onOpenProjectMenu={openProjectMenu}
               onMoveFolder={onMoveFolder}
             />
           )}
-          {searching && (mode === "folder" ? folders.length === 0 : flat.length === 0) && (
+          {effectiveView === "archived" && (
+            <FlatList
+              items={archived}
+              searching={searching}
+              limits={limits}
+              collapsedForks={foldedForks}
+              selectedTaskId={selectedTaskId}
+              tabStopId={tabStopId}
+              renamingId={renamingId}
+              rows={rows}
+              selectionMode={false}
+              checkedKeys={noKeys}
+              tagsOfItem={tagsOfItem}
+              onShowMore={onShowMore}
+            />
+          )}
+          {effectiveView === "recent" && (
+            <FlatList
+              items={recent}
+              searching={searching}
+              limits={limits}
+              collapsedForks={foldedForks}
+              selectedTaskId={selectedTaskId}
+              tabStopId={tabStopId}
+              renamingId={renamingId}
+              rows={rows}
+              selectionMode={selectionMode}
+              checkedKeys={selectedKeys}
+              tagsOfItem={tagsOfItem}
+              onShowMore={onShowMore}
+            />
+          )}
+          {effectiveView === "tags" && (
+            <>
+              {organizeData.tags.length === 0 && (
+                <p className="sb-note" data-testid="sidebar-tags-empty">
+                  {t("sidebar.tagsEmpty")}
+                </p>
+              )}
+              <FlatList
+                items={tagItems}
+                searching={searching}
+                limits={limits}
+                collapsedForks={foldedForks}
+                selectedTaskId={selectedTaskId}
+                tabStopId={tabStopId}
+                renamingId={renamingId}
+                rows={rows}
+                selectionMode={selectionMode}
+                checkedKeys={selectedKeys}
+                tagsOfItem={tagsOfItem}
+                onShowMore={onShowMore}
+              />
+            </>
+          )}
+          {searchingEmpty && (
             <p className="sb-note" role="status">
               {t("sidebar.searchNone")}
             </p>
@@ -505,6 +937,7 @@ export function Sidebar() {
       </div>
       {installing.dialog}
       {menu}
+      <OrganizeDialogs />
     </nav>
   );
 }

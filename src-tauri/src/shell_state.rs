@@ -11,6 +11,7 @@ pub const SIDEBAR_WIDTH_RANGE: (i64, i64) = (200, 360);
 pub const TERMINAL_HEIGHT_RANGE: (i64, i64) = (120, 4000);
 pub const CONVERSATION_WIDTH_RANGE: (f64, f64) = (10.0, 100.0);
 pub const SIDEBAR_FILES_SHARE_RANGE: (i64, i64) = (15, 85);
+pub const SIDEBAR_VIEWS: [&str; 4] = ["path", "semantic", "tags", "recent"];
 const LEGACY_DEFAULT_SIDEBAR_WIDTH: i64 = 264;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -20,6 +21,8 @@ pub struct ShellState {
     pub sidebar_collapsed: bool,
     pub terminal_height: i64,
     pub history_order: String,
+    pub sidebar_view: String,
+    pub sidebar_flatten: bool,
     pub conversation_width: Option<f64>,
     pub folder_order: Vec<String>,
     pub sidebar_files_open: bool,
@@ -36,6 +39,8 @@ impl Default for ShellState {
             sidebar_collapsed: false,
             terminal_height: 280,
             history_order: "folder".into(),
+            sidebar_view: "path".into(),
+            sidebar_flatten: false,
             conversation_width: None,
             folder_order: Vec::new(),
             sidebar_files_open: true,
@@ -110,6 +115,14 @@ fn sanitize(raw: &Value) -> ShellState {
             shell.history_order = order.to_owned();
         }
     }
+    if let Some(view) = record.get("sidebarView").and_then(Value::as_str) {
+        if SIDEBAR_VIEWS.contains(&view) {
+            shell.sidebar_view = view.to_owned();
+        }
+    }
+    if let Some(flatten) = record.get("sidebarFlatten").and_then(Value::as_bool) {
+        shell.sidebar_flatten = flatten;
+    }
     if let Some(width) = record.get("conversationWidth").and_then(Value::as_f64) {
         if (CONVERSATION_WIDTH_RANGE.0..=CONVERSATION_WIDTH_RANGE.1).contains(&width) {
             shell.conversation_width = Some((width * 100.0).round() / 100.0);
@@ -176,6 +189,37 @@ mod tests {
         assert_eq!(shell.sidebar_width, 240);
         assert_eq!(shell.terminal_height, 280);
         assert_eq!(shell.history_order, "folder");
+        assert_eq!(shell.sidebar_view, "path");
+        assert!(!shell.sidebar_flatten);
+    }
+
+    #[test]
+    fn sidebar_view_and_flatten_are_sanitized() {
+        let shell = sanitize(&json!({
+            "sidebarView": "tags",
+            "sidebarFlatten": true
+        }));
+        assert_eq!(shell.sidebar_view, "tags");
+        assert!(shell.sidebar_flatten);
+
+        for view in SIDEBAR_VIEWS {
+            let shell = sanitize(&json!({ "sidebarView": view }));
+            assert_eq!(shell.sidebar_view, view);
+        }
+
+        let shell = sanitize(&json!({
+            "sidebarView": "archived",
+            "sidebarFlatten": "yes"
+        }));
+        assert_eq!(shell.sidebar_view, "path");
+        assert!(!shell.sidebar_flatten);
+
+        let shell = sanitize(&json!({
+            "sidebarView": 42,
+            "sidebarFlatten": null
+        }));
+        assert_eq!(shell.sidebar_view, "path");
+        assert!(!shell.sidebar_flatten);
     }
 
     #[test]

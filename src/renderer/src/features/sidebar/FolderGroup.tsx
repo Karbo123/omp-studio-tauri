@@ -4,7 +4,7 @@
 // 文件夹的顺序由用户定（spec §4.5）：拖头部换位置（插入线画在落点那个文件夹的上边或下边），焦点在头部时 Alt+↑ / Alt+↓ 上下移一格。
 import { useRef } from "react";
 import type { Project, TaskId } from "../../../../shared/ipc.ts";
-import { dotKind, visibleItems, type SidebarFolder } from "../../../../shared/ui/sidebar-model.ts";
+import { dotKind, visibleItems, type SidebarFolder, type SidebarItem } from "../../../../shared/ui/sidebar-model.ts";
 import { ChatGraph, Dots, Plus } from "../../icons.tsx";
 import { openChatGraph } from "../chat-graph/chat-graph-store.ts";
 import { IconButton } from "../../ui/controls.tsx";
@@ -26,6 +26,9 @@ interface FolderGroupProps {
   selectedTaskId: TaskId | null;
   tabStopId: string;
   renamingId: TaskId | null;
+  selectionMode: boolean;
+  checkedKeys: ReadonlySet<string>;
+  tagsOfItem(item: SidebarItem): readonly string[] | undefined;
   rows: RowHandlers;
   onToggle(folder: SidebarFolder, open: boolean): void;
   onShowMore(folder: SidebarFolder): void;
@@ -57,6 +60,7 @@ export function FolderGroup(props: FolderGroupProps) {
   const { folder, open, rows } = props;
   const { t } = rows;
   const { project } = folder;
+  const label = folder.isDefault ? t("empty.defaultFolder") : folder.label;
   const navId = folderNavId(folder);
   const hasWaiting = folder.items.some((item) => item.kind === "task" && item.task.status === "needs_you");
   const hasUnread = !hasWaiting && folder.items.some((item) => item.kind === "task" && dotKind(item.task) === "unread");
@@ -74,29 +78,36 @@ export function FolderGroup(props: FolderGroupProps) {
   return (
     <section
       className="sb-folder"
-      aria-label={folder.label}
+      aria-label={label}
       data-testid="sidebar-folder"
+      data-default={folder.isDefault || undefined}
       data-dragging={props.dragging || undefined}
       data-drop={props.dropEdge}
       onDragOver={(event) => {
+        if (folder.isDefault) return;
         if (!props.onDragOver(edgeAt(event.currentTarget, event.clientY))) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = "move";
       }}
       onDrop={(event) => {
+        if (folder.isDefault) return;
         event.preventDefault();
         props.onDrop();
       }}
     >
       <div
         className="sb-group-head"
-        draggable
+        draggable={!folder.isDefault}
         onDragStart={(event) => {
+          if (folder.isDefault) {
+            event.preventDefault();
+            return;
+          }
           event.dataTransfer.effectAllowed = "move";
           event.dataTransfer.setData("text/plain", folder.cwd);
           props.onDragStart();
         }}
-        onDragEnd={props.onDragEnd}
+        onDragEnd={folder.isDefault ? undefined : props.onDragEnd}
         onContextMenu={(event) => {
           if (project === null) return;
           event.preventDefault();
@@ -115,13 +126,13 @@ export function FolderGroup(props: FolderGroupProps) {
           data-collapsed={!open}
           tabIndex={props.tabStopId === navId ? 0 : -1}
           aria-expanded={open}
-          aria-label={t("sidebar.toggleProject", { project: folder.label })}
-          aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+          aria-label={t("sidebar.toggleProject", { project: label })}
+          aria-keyshortcuts={folder.isDefault ? undefined : "Alt+ArrowUp Alt+ArrowDown"}
           title={folder.cwd}
           onFocus={() => rows.onFocusItem(navId)}
           onClick={() => props.onToggle(folder, !open)}
           onKeyDown={(event) => {
-            if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+            if (!folder.isDefault && event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
               event.preventDefault();
               props.onMoveBy(event.key === "ArrowUp" ? -1 : 1);
               // React 挪动 DOM 节点会让焦点丢掉：挪完把焦点放回这个头部。
@@ -135,7 +146,7 @@ export function FolderGroup(props: FolderGroupProps) {
             }
           }}
         >
-          <span className="sb-group-name">{folder.label}</span>
+          <span className="sb-group-name">{label}</span>
           <span className="sb-chevron">
             <ChevronIcon />
           </span>
@@ -185,7 +196,7 @@ export function FolderGroup(props: FolderGroupProps) {
           label={t("sidebar.chatGraph")}
           onClick={(event) => {
             event.stopPropagation();
-            openChatGraph(folder.cwd, folder.label);
+            openChatGraph(folder.cwd, label);
           }}
         >
           <ChatGraph />
@@ -203,6 +214,9 @@ export function FolderGroup(props: FolderGroupProps) {
               selectedTaskId={props.selectedTaskId}
               tabStopId={props.tabStopId}
               renamingId={props.renamingId}
+              selectionMode={props.selectionMode}
+              checked={props.checkedKeys.has(item.key)}
+              tags={props.tagsOfItem(item)}
               rows={rows}
             />
           ))}

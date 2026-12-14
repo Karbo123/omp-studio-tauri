@@ -165,6 +165,20 @@ export const KeyboardIcon = () => (
   </Icon>
 );
 
+export const FolderTreeIcon = () => (
+  <Icon>
+    <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.4l1.3 1.5h4.3A1.5 1.5 0 0 1 13 6v4.5a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 2 10.5z" />
+    <path d="M4.75 6.5v1.25M4.75 7.75h3M4.75 9.5h3" />
+  </Icon>
+);
+
+/** 展平开关：三条等左缩进的横线（同任务图标，但三条一样长）。 */
+export const ListFlatIcon = () => (
+  <Icon>
+    <path d="M3 4.5h10M3 8h10M3 11.5h10" />
+  </Icon>
+);
+
 export const ArchiveIcon = () => (
   <Icon>
     <rect x="2.5" y="3" width="11" height="3" rx="1" />
