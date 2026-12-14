@@ -1,15 +1,41 @@
-// 标签的彩色胶囊：标签按规范化名字稳定映射到 --chart-1...--chart-6，列表行和标签筛选条共用同一套配色。
-// 行内胶囊按可用宽度自动换行（双行 / 多行），单条太长的标签在胶囊里省略。
+// 标签的彩色标签片（Tab）：无 #；色相由标签内容 FNV-1a 哈希稳定得到（--tag-hue -> light-dark HSL）。
+// 形状是左侧尖角的价格标签轮廓：固定的 SVG 尖角 + 右侧圆角矩形主体共用同一条描边和填充，避免重叠图形出现折角。
+// 行内标签自动换行；标签筛选条和标签编辑对话框复用同一套变色 / 形状。
+import type { CSSProperties } from "react";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
-import { normalizeTag, tagKey } from "../../../../shared/ui/sidebar-model.ts";
+import { normalizeTag, tagHue, tagKey } from "../../../../shared/ui/sidebar-model.ts";
 
-/** 标签颜色序号（1...6）：只由标签身份决定，同一标签在任何视图颜色一致。 */
-export function tagColorIndex(raw: string): number {
-  let hash = 0;
-  for (const char of tagKey(raw)) {
-    hash = (Math.imul(hash, 31) + (char.codePointAt(0) ?? 0)) >>> 0;
-  }
-  return (hash % 6) + 1;
+/** 把标签色相写成 inline CSS 变量；颜色在 sidebar.css 里按主题（light-dark）从 --tag-hue 算出。 */
+export function tagHueStyle(raw: string): CSSProperties {
+  return { "--tag-hue": String(tagHue(raw)) } as CSSProperties;
+}
+
+// 10×20 的左侧尖角轮廓：圆角尖头 + 圆角肩部，右边缘与主体无缝拼接。
+const TAG_TIP_LINE =
+  "M 10 0.5 H 7.8 C 7.2 0.5 6.8 0.8 6.2 1.5 L 1.3 7 C 0.75 7.8 0.5 8.8 0.5 10 C 0.5 11.2 0.75 12.2 1.3 13 L 6.2 18.5 C 6.8 19.2 7.2 19.5 7.8 19.5 H 10";
+const TAG_TIP_FILL = `${TAG_TIP_LINE} Z`;
+
+/** 标签片的尖角部分；填充和描边都用当前标签的 CSS 变量（light-dark 跟随主题）。 */
+export function TagTip() {
+  return (
+    <svg className="sb-tag-tip" viewBox="0 0 10 20" aria-hidden="true" focusable="false">
+      <path className="sb-tag-tip-fill" d={TAG_TIP_FILL} />
+      <path className="sb-tag-tip-line" d={TAG_TIP_LINE} />
+    </svg>
+  );
+}
+
+/** 标签片内容：尖角 + 右侧圆角主体 + 小圆点 + 标签文字。 */
+export function TagShape({ tag }: { tag: string }) {
+  return (
+    <>
+      <TagTip />
+      <span className="sb-tag-body">
+        <span className="sb-tag-dot" aria-hidden="true" />
+        <span className="sb-tag-chip-text">{normalizeTag(tag)}</span>
+      </span>
+    </>
+  );
 }
 
 export function TagChip({
@@ -21,20 +47,21 @@ export function TagChip({
   testId?: string;
   title?: string;
 }) {
-  const label = `#${normalizeTag(tag)}`;
+  const label = normalizeTag(tag);
   return (
     <span
       className="sb-tag-chip"
-      data-color={tagColorIndex(tag)}
+      data-hue={tagHue(tag)}
+      style={tagHueStyle(tag)}
       data-testid={testId}
       title={title ?? label}
     >
-      <span className="sb-tag-chip-text">{label}</span>
+      <TagShape tag={tag} />
     </span>
   );
 }
 
-/** 任务 / 会话行下面的标签胶囊区：tags 为空时不占位；多标签自动换行。 */
+/** 任务 / 会话行下面的标签区：tags 为空时不占位；多标签自动换行。 */
 export function TagChips({
   tags,
   t,

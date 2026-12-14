@@ -8,6 +8,18 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.16] - 2026-12-15
+
+### Added
+
+- A refresh button now sits between the sidebar view dropdown and the flatten button: one click re-fetches sessions and projects; opening a session whose file was moved or deleted now reports the error and automatically refreshes the list to drop the stale row.
+- Session rows in the sidebar's path, semantic and tags views can be dragged to reorder siblings in the same group, and the order is kept across restarts.
+- Tags now render as outlined colorful tag shapes (rounded pointed left tip, rounded body and a dot beside the tip), colored deterministically from a hash of the tag text, without a leading `#`, and wrap across lines; the tag filter bar shows about three rows before scrolling.
+
+### Fixed
+
+- Queued pending messages showed a draggable cursor but a real mouse drag did not change their order; dragging now reorders them reliably, with the other rows shifting continuously during the drag and the target order held until omp finishes re-queuing, so the list no longer shrinks and pops items back in.
+
 ## [0.13.15] - 2026-12-15
 
 ### Added

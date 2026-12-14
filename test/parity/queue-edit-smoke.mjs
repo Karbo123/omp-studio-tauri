@@ -430,33 +430,145 @@ try {
   );
   await waitQueueTexts([STEER_TEXT, FOLLOW_UP_TEXT, THIRD_TEXT], "third follow-up queued");
 
-  const drag = await evaluate(`(async () => {
+  // 真实鼠标输入（CDP Input.dispatchMouseEvent）：WebView2 上 Tauri 的 drag-drop 处理器会拦 HTML5 DnD，
+  // 队列拖拽走 pointer 事件，必须用真实按下 / 移动 / 松开验证。
+  await evaluate(`(() => {
+    window.__queueMotion = [];
+    let last = "";
+    const snap = () => {
+      const queue = document.querySelector('[data-testid="tsp-queue"]');
+      const rows = [...document.querySelectorAll(".tsp-row.tsp-queue-item")];
+      return {
+        q: document.querySelectorAll(".tsp-queue").length,
+        n: rows.length,
+        order: rows.map(r => (r.querySelector(".tsp-queue-body")?.textContent ?? "").trim()),
+        indexes: rows.map(r => r.querySelector('[data-testid="tsp-queue-index"]')?.textContent?.trim() ?? ""),
+        pending: queue?.getAttribute("data-pending") ?? null,
+        busy: queue?.getAttribute("data-busy") ?? null,
+      };
+    };
+    const record = () => {
+      const s = snap();
+      const key = JSON.stringify(s);
+      if (key === last) return;
+      last = key;
+      window.__queueMotion.push({ t: Math.round(performance.now()), ...s });
+    };
+    record();
+    window.__queueMotionObserver = new MutationObserver(record);
+    window.__queueMotionObserver.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    return true;
+  })()`);
+  const points = await evaluate(`(() => {
     const rows = [...document.querySelectorAll(".tsp-row.tsp-queue-item")];
     const textOf = (row) => (row.querySelector(".tsp-queue-body")?.textContent ?? "").trim();
     const src = rows.find((row) => textOf(row) === ${JSON.stringify(THIRD_TEXT)});
     const dst = rows.find((row) => textOf(row) === ${JSON.stringify(FOLLOW_UP_TEXT)});
     if (!src || !dst) return { error: "missing rows" };
-    const dt = new DataTransfer();
-    src.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    const box = dst.getBoundingClientRect();
-    const clientX = box.left + box.width / 2;
-    const clientY = box.top + box.height / 4;
-    const over = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY });
-    dst.dispatchEvent(over);
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    const state = {
-      dragging: src.getAttribute("data-dragging"),
-      drop: dst.getAttribute("data-drop"),
-      accepted: over.defaultPrevented,
+    const body = src.querySelector(".tsp-queue-body")?.getBoundingClientRect();
+    const srcBox = src.getBoundingClientRect();
+    const dstBox = dst.getBoundingClientRect();
+    return {
+      sx: (body ?? srcBox).left + Math.min((body ?? srcBox).width / 2, 80),
+      sy: (body ?? srcBox).top + (body ?? srcBox).height / 2,
+      tx: dstBox.left + dstBox.width / 2,
+      ty: dstBox.top + dstBox.height / 4,
     };
-    dst.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY }));
-    src.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt }));
-    return state;
   })()`);
-  check(drag?.accepted === true, "拖到目标行上半部被接受", drag);
-  check(drag?.drop === "before", "拖拽悬停显示插入位置", drag?.drop);
-  check(typeof drag?.dragging === "string", "拖拽源行带拖拽状态", drag?.dragging);
+  check(!points?.error, "找到拖拽源行和目标行", points);
+  if (!points?.error) {
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: points.sx, y: points.sy });
+    await send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: points.sx,
+      y: points.sy,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    for (let step = 1; step <= 6; step += 1) {
+      const ratio = step / 6;
+      await send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: points.sx + (points.tx - points.sx) * ratio,
+        y: points.sy + (points.ty - points.sy) * ratio,
+        button: "left",
+        buttons: 1,
+      });
+      await sleep(35);
+    }
+    await sleep(60);
+    const drag = await evaluate(`(() => {
+      const rows = [...document.querySelectorAll(".tsp-row.tsp-queue-item")];
+      const textOf = (row) => (row.querySelector(".tsp-queue-body")?.textContent ?? "").trim();
+      const indexOf = (row) => row.querySelector('[data-testid="tsp-queue-index"]')?.textContent?.trim() ?? "";
+      const src = rows.find((row) => textOf(row) === ${JSON.stringify(THIRD_TEXT)});
+      const dst = rows.find((row) => textOf(row) === ${JSON.stringify(FOLLOW_UP_TEXT)});
+      const moved = rows.some((row) => getComputedStyle(row).transform !== "none");
+      return {
+        dragging: src?.getAttribute("data-dragging") ?? null,
+        drop: dst?.getAttribute("data-drop") ?? null,
+        reordering: document.querySelector('[data-testid="tsp-queue"]')?.getAttribute("data-reordering") ?? null,
+        count: rows.length,
+        thirdIndex: src ? indexOf(src) : null,
+        followIndex: dst ? indexOf(dst) : null,
+        moved,
+      };
+    })()`);
+    check(drag?.dragging === "true" && drag?.reordering === "true", "真实鼠标拖拽进入拖拽状态", drag);
+    check(drag?.drop === "before", "真实鼠标悬停显示插入位置", drag?.drop);
+    check(drag?.count === 3, "拖拽过程中队列行数保持 3 条", drag);
+    check(drag?.thirdIndex === "#2" && drag?.followIndex === "#3", "拖拽过程中序号实时反映预览顺序", drag);
+    check(drag?.moved === true, "拖拽过程中行用 transform 让位", drag);
+    await send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: points.tx,
+      y: points.ty,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+    });
+  }
+  await waitFor(
+    `() => {
+      const queue = document.querySelector('[data-testid="tsp-queue"]');
+      if (!queue) return false;
+      if (queue.getAttribute("data-pending") !== null || queue.getAttribute("data-busy") !== null) return false;
+      const texts = [...document.querySelectorAll(".tsp-row.tsp-queue-item")].map(
+        (row) => (row.querySelector(".tsp-queue-body")?.textContent ?? "").trim(),
+      );
+      return texts.join("|") === ${JSON.stringify([STEER_TEXT, THIRD_TEXT, FOLLOW_UP_TEXT].join("|"))};
+    }`,
+    "queue reorder settled",
+  );
+  const queueMotion = await evaluate(`(() => {
+    window.__queueMotionObserver?.disconnect();
+    return window.__queueMotion;
+  })()`);
+  const targetOrder = [STEER_TEXT, THIRD_TEXT, FOLLOW_UP_TEXT].join("|");
+  check(
+    queueMotion.length > 0 && queueMotion.every((snap) => snap.q === 1 && snap.n === 3),
+    "拖拽和重排期间队列始终保留 3 行（没有删除再插入的抖动）",
+    queueMotion,
+  );
+  check(
+    queueMotion.some(
+      (snap) => snap.pending === "true" && snap.busy === "true" && snap.order.join("|") === targetOrder,
+    ),
+    "松手后先以目标顺序占位，等待 omp 重新排队完成",
+    queueMotion,
+  );
+  check(
+    queueMotion[queueMotion.length - 1]?.pending === null &&
+      queueMotion[queueMotion.length - 1]?.order.join("|") === targetOrder,
+    "omp 完成后平滑切回真实队列且顺序一致",
+    queueMotion[queueMotion.length - 1],
+  );
   const reorderedTexts = await waitQueueTexts([STEER_TEXT, THIRD_TEXT, FOLLOW_UP_TEXT], "queue reordered by drag");
   check(
     reorderedTexts.join("|") === [STEER_TEXT, THIRD_TEXT, FOLLOW_UP_TEXT].join("|"),

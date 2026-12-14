@@ -215,8 +215,17 @@
   padding: 4px 5px 4px 7px;
   border-radius: calc(var(--radius-control) - 2px);
   cursor: grab;
+  touch-action: none;
   user-select: none;
   transition: background-color var(--dur-instant) var(--ease-out);
+}
+.tsp-col.tsp-queue[data-reordering] .tsp-row.tsp-queue-item,
+.tsp-col.tsp-queue[data-reordering] .tsp-row.tsp-queue-item * {
+  cursor: grabbing;
+}
+.tsp-col.tsp-queue[data-reordering] .tsp-row.tsp-queue-item,
+.tsp-col.tsp-queue[data-pending] .tsp-row.tsp-queue-item {
+  will-change: transform;
 }
 .tsp-row.tsp-queue-item:hover {
   background: var(--bg-hover);
@@ -224,8 +233,12 @@
 .tsp-row.tsp-queue-item:active {
   cursor: grabbing;
 }
+/* 拖拽中的浮动行：不再用半透明（看起来像一条消失），改为抬起阴影，其它行由 QueueCol 的实时 transform 让位。 */
 .tsp-row.tsp-queue-item[data-dragging] {
-  opacity: 0.5;
+  z-index: 2;
+  opacity: 1;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-1);
 }
 .tsp-row.tsp-queue-item[data-drop]::before {
   content: "";
@@ -243,7 +256,8 @@
 .tsp-row.tsp-queue-item[data-drop="after"]::before {
   bottom: -2px;
 }
-.tsp-col.tsp-queue[data-busy] .tsp-row.tsp-queue-item {
+.tsp-col.tsp-queue[data-busy] .tsp-row.tsp-queue-item,
+.tsp-col.tsp-queue[data-pending] .tsp-row.tsp-queue-item {
   cursor: default;
 }
 .tsp-queue-index {

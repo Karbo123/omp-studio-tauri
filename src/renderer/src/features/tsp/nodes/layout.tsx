@@ -2,11 +2,14 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
-  type DragEvent,
+  type CSSProperties,
   type FocusEvent,
   type KeyboardEvent,
+  type PointerEvent,
   type ReactNode,
 } from "react";
 import { ASK_BUTTON_ROLE, isAskGateRole } from "../../../../../shared/tsp/ask-gate.ts";
@@ -27,7 +30,8 @@ import { TspIcon } from "../icons.tsx";
 import { labels } from "../labels.ts";
 import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps, TspContext } from "../node-props.ts";
-import { TspSpans } from "../spans.tsx";
+import { plainText, TspSpans } from "../spans.tsx";
+import type { DocNode } from "../../../../../shared/tsp/document.ts";
 import { previewToLines } from "../props-util.ts";
 import { TspChildren, TspNode } from "../TspChildren.tsx";
 import { useFold } from "../use-fold.ts";
@@ -245,12 +249,14 @@ interface QueueContextValue {
   dragId: string | null;
   drop: { id: string; edge: QueueDropEdge } | null;
   indexOf(id: string): number;
+  transformOf(id: string): CSSProperties | undefined;
   edit(id: string): void;
   remove(id: string): void;
-  dragStart(id: string, followUp: boolean, event: DragEvent<HTMLDivElement>): void;
-  dragOver(id: string, followUp: boolean, event: DragEvent<HTMLDivElement>): void;
-  dropOn(id: string, followUp: boolean, event: DragEvent<HTMLDivElement>): void;
-  dragEnd(): void;
+  pointerDown(id: string, followUp: boolean, event: PointerEvent<HTMLDivElement>): void;
+  pointerMove(id: string, followUp: boolean, event: PointerEvent<HTMLDivElement>): void;
+  pointerUp(id: string, followUp: boolean, event: PointerEvent<HTMLDivElement>): void;
+  cancelDrag(): void;
+  consumeClickSuppression(): boolean;
 }
 
 const QueueContext = createContext<QueueContextValue | null>(null);
@@ -268,9 +274,306 @@ function queueItemFollowUp(taskId: NodeProps["ctx"]["taskId"], sf: string, node:
   );
 }
 
-function queueEdgeAt(row: HTMLElement, clientY: number): QueueDropEdge {
-  const box = row.getBoundingClientRect();
-  return clientY < box.top + box.height / 2 ? "before" : "after";
+/** 排队条目的一份快照：拖拽松手后用它维持目标顺序，直到 omp 中途的取出 / 重新入队结束。 */
+interface QueueEntrySnapshot {
+  id: string;
+  followUp: boolean;
+  node: DocNode;
+  icon: DocNode | null;
+  iconName: string | undefined;
+  body: DocNode[];
+  text: string;
+}
+
+interface QueuePendingItem extends QueueEntrySnapshot {
+  /** 目标顺序下 omp 预期使用的条目 id（按 kind + 组内序号重建），用于稳定 React key / data-id。 */
+  targetId: string;
+}
+
+interface QueuePendingReorder {
+  items: QueuePendingItem[];
+  expected: string;
+}
+
+interface QueueDragRow {
+  top: number;
+  height: number;
+  followUp: boolean;
+}
+
+interface QueueDragLayout {
+  rows: Map<string, QueueDragRow>;
+  baseTop: number;
+  gap: number;
+}
+
+function queueBodyText(node: DocNode | null | undefined): string {
+  if (node === null || node === undefined) return "";
+  const p = node.p;
+  const content: TspText = Array.isArray(p.spans) ? (p.spans as TspText) : typeof p.text === "string" ? p.text : "";
+  return plainText(content);
+}
+
+function queueEntrySnapshot(
+  taskId: NodeProps["ctx"]["taskId"],
+  sf: string,
+  node: DocNode,
+): QueueEntrySnapshot {
+  const children = node.c.map((id) => ({ id, node: peekTspNode(taskId, sf, id) }));
+  const iconEntry = children.find(
+    (child) =>
+      child.node?.k === "icon" &&
+      (child.node.p.role === "omp.queue.icon.follow-up" || child.node.p.role === "omp.queue.icon.steering"),
+  );
+  const icon = iconEntry?.node ?? null;
+  const body: DocNode[] = [];
+  for (const child of children) {
+    if (child.node === null || child === iconEntry) continue;
+    const role = child.node.p.role;
+    if (role === "omp.queue.edit" || role === "omp.queue.count") continue;
+    if (child.node.k === "icon") continue;
+    body.push(child.node);
+  }
+  return {
+    id: node.id,
+    followUp: queueItemFollowUp(taskId, sf, node),
+    node,
+    icon,
+    iconName: typeof icon?.p.name === "string" ? icon.p.name : undefined,
+    body,
+    text: body.map(queueBodyText).join(""),
+  };
+}
+
+function queueSignature(rows: readonly { followUp: boolean; text: string }[]): string {
+  return rows.map((row) => `${row.followUp ? "f" : "s"}\u0000${row.text}`).join("\u0001");
+}
+
+function previewQueueOrder(
+  ids: readonly string[],
+  sourceId: string,
+  drop: { id: string; edge: QueueDropEdge } | null,
+): string[] {
+  if (drop === null || drop.id === sourceId) return [...ids];
+  const next = ids.filter((id) => id !== sourceId);
+  const at = next.indexOf(drop.id);
+  if (at < 0) return [...ids];
+  next.splice(drop.edge === "before" ? at : at + 1, 0, sourceId);
+  return next;
+}
+
+function captureQueueLayout(root: HTMLElement | null, entries: readonly QueueEntrySnapshot[]): QueueDragLayout | null {
+  if (root === null) return null;
+  const elements = [...root.querySelectorAll<HTMLElement>(".tsp-row.tsp-queue-item")];
+  const byId = new Map(elements.map((element) => [element.getAttribute("data-id") ?? "", element]));
+  const rows = new Map<string, QueueDragRow>();
+  let baseTop: number | null = null;
+  let gap = 2;
+  let prevBottom: number | null = null;
+  for (const entry of entries) {
+    const element = byId.get(entry.id);
+    if (element === undefined) continue;
+    const box = element.getBoundingClientRect();
+    rows.set(entry.id, { top: box.top, height: box.height, followUp: entry.followUp });
+    if (baseTop === null) baseTop = box.top;
+    if (prevBottom !== null) {
+      const nextGap = box.top - prevBottom;
+      if (nextGap >= 0 && nextGap <= 16) gap = nextGap;
+    }
+    prevBottom = box.bottom;
+  }
+  if (rows.size === 0) return null;
+  return { rows, baseTop: baseTop ?? 0, gap };
+}
+
+/** 用拖拽开始时的基线布局算目标行：不读被 transform 移动后的矩形，避免来回抖动。 */
+function queueDropTarget(
+  layout: QueueDragLayout,
+  pointerY: number,
+  sourceId: string,
+  followUp: boolean,
+): { id: string; edge: QueueDropEdge } | null {
+  let best: { id: string; top: number; height: number; dist: number } | null = null;
+  const slack = layout.gap / 2 + 0.5;
+  for (const [id, row] of layout.rows) {
+    if (id === sourceId || row.followUp !== followUp) continue;
+    const dist =
+      pointerY < row.top
+        ? row.top - pointerY
+        : pointerY > row.top + row.height
+          ? pointerY - (row.top + row.height)
+          : 0;
+    if (dist > slack) continue;
+    if (best === null || dist < best.dist) best = { id, top: row.top, height: row.height, dist };
+  }
+  if (best === null) return null;
+  return { id: best.id, edge: pointerY < best.top + best.height / 2 ? "before" : "after" };
+}
+
+function QueueSnapshotBodyNode({ node }: { node: DocNode }) {
+  if (node.k !== "text") return null;
+  const p = node.p;
+  const content: TspText = Array.isArray(p.spans) ? (p.spans as TspText) : typeof p.text === "string" ? p.text : "";
+  const lines = typeof p.lines === "number" && p.lines > 0 ? Math.floor(p.lines) : null;
+  const truncate =
+    p.truncate === "start" || p.truncate === "middle" || p.truncate === "end" ? p.truncate : null;
+  const oneLine = p.wrap === "none" || lines === 1 || (truncate !== null && lines === null && p.wrap === undefined);
+  const classes = [
+    "tsp-text",
+    oneLine && "tsp-nowrap",
+    oneLine && truncate !== null && `tsp-trunc-${truncate}`,
+  ]
+    .filter((name): name is string => typeof name === "string")
+    .join(" ");
+  return (
+    <div
+      className={classes}
+      data-id={node.id}
+      title={plainText(content)}
+      style={typeof p.grow === "number" && p.grow > 0 ? { flexGrow: p.grow } : undefined}
+    >
+      <TspSpans text={content} />
+    </div>
+  );
+}
+
+interface QueueRowPointerHandlers {
+  onPointerDown(event: PointerEvent<HTMLDivElement>): void;
+  onPointerMove(event: PointerEvent<HTMLDivElement>): void;
+  onPointerUp(event: PointerEvent<HTMLDivElement>): void;
+  onPointerCancel(): void;
+  onLostPointerCapture(): void;
+}
+
+function QueueRowView({
+  node,
+  ctx,
+  itemId,
+  index,
+  followUp,
+  icon,
+  body,
+  handlers,
+  style,
+  dragging,
+  drop,
+  pending,
+}: {
+  node: DocNode;
+  ctx: TspContext;
+  itemId: string;
+  index: number;
+  followUp: boolean;
+  icon: ReactNode;
+  body: ReactNode;
+  handlers?: QueueRowPointerHandlers | undefined;
+  style?: CSSProperties | undefined;
+  dragging?: boolean | undefined;
+  drop?: QueueDropEdge | undefined;
+  pending?: boolean | undefined;
+}) {
+  const t = useT();
+  const queue = useContext(QueueContext);
+  const busy = queue?.busy ?? false;
+  const inert = busy || pending === true;
+  const dom = nodeDomProps({ node, ctx }, "tsp-row", { className: "tsp-queue-item", noTitle: true });
+  const label = t("tsp.queueEditTitle");
+  const removeLabel = t("tsp.queueRemoveTitle");
+  return (
+    <div
+      {...dom}
+      style={{ ...dom.style, ...style }}
+      data-id={itemId}
+      data-queue-kind={followUp ? "follow-up" : "steering"}
+      data-dragging={dragging ? true : undefined}
+      data-drop={drop}
+      data-pending={pending ? true : undefined}
+      draggable={false}
+      {...handlers}
+      onClickCapture={
+        handlers === undefined
+          ? undefined
+          : (event) => {
+              if (queue?.consumeClickSuppression()) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }
+      }
+    >
+      <span
+        className="tsp-queue-index"
+        data-testid="tsp-queue-index"
+        title={`${t("tsp.queueIndexTitle", { index })} · ${t("tsp.queueReorderHint")}`}
+      >
+        #{index}
+      </span>
+      <span className="tsp-queue-lead">
+        {icon}
+        <Badge testId="tsp-queue-kind">{t(followUp ? "tsp.queueFollowUp" : "tsp.queueSteering")}</Badge>
+      </span>
+      <div className="tsp-queue-body">{body}</div>
+      {queue !== null && (
+        <span className="tsp-queue-actions">
+          <UiButton
+            size="sm"
+            variant="quiet"
+            icon={<Pencil size={14} />}
+            testId="tsp-queue-edit"
+            title={label}
+            aria-label={label}
+            disabled={inert}
+            onClick={() => {
+              if (!inert) queue.edit(itemId);
+            }}
+          >
+            {t("tsp.queueEdit")}
+          </UiButton>
+          <IconButton
+            size="sm"
+            label={removeLabel}
+            testId="tsp-queue-remove"
+            disabled={inert}
+            onClick={() => {
+              if (!inert) queue.remove(itemId);
+            }}
+          >
+            <Close size={14} />
+          </IconButton>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function QueueSnapshotRow({
+  item,
+  index,
+  ctx,
+}: {
+  item: QueuePendingItem;
+  index: number;
+  ctx: TspContext;
+}) {
+  const icon =
+    item.icon !== null ? (
+      <span className="tsp-icon" data-id={item.icon.id} aria-hidden="true">
+        <TspIcon name={item.iconName} />
+      </span>
+    ) : null;
+  const body = item.body.map((node) => <QueueSnapshotBodyNode key={node.id} node={node} />);
+  return (
+    <QueueRowView
+      node={item.node}
+      ctx={ctx}
+      itemId={item.targetId}
+      index={index}
+      followUp={item.followUp}
+      icon={icon}
+      body={body}
+      pending
+    />
+  );
 }
 
 /**
@@ -284,79 +587,250 @@ function QueueCol(props: NodeProps) {
   const entries = props.node.c.flatMap((id) => {
     const child = peekTspNode(taskId, sf, id);
     if (child === null || child.p.role !== "omp.queue.item") return [];
-    return [{ id: child.id, followUp: queueItemFollowUp(taskId, sf, child) }];
+    return [queueEntrySnapshot(taskId, sf, child)];
   });
   const ids = entries.map((entry) => entry.id);
-  const [drag, setDrag] = useState<{ id: string; followUp: boolean } | null>(null);
+  const [drag, setDrag] = useState<{
+    id: string;
+    followUp: boolean;
+    startY: number;
+    pointerY: number;
+  } | null>(null);
   const [drop, setDrop] = useState<{ id: string; edge: QueueDropEdge } | null>(null);
+  const [pending, setPending] = useState<QueuePendingReorder | null>(null);
   const [busy, setBusy] = useState(false);
-  const run = (work: () => Promise<void>) => {
-    if (busy) return;
+  const queueRef = useRef<HTMLDivElement | null>(null);
+  const dragLayoutRef = useRef<QueueDragLayout | null>(null);
+  const idsRef = useRef(ids);
+  idsRef.current = ids;
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const dropRef = useRef<{ id: string; edge: QueueDropEdge } | null>(null);
+  const pointerRef = useRef<{
+    id: string;
+    followUp: boolean;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    dragging: boolean;
+  } | null>(null);
+  const suppressClickUntil = useRef(0);
+  const liveSignature = queueSignature(entries);
+
+  useEffect(() => {
+    if (pending === null || busy) return;
+    if (liveSignature === pending.expected) {
+      setPending(null);
+      return;
+    }
+    // 失败或 omp 迟迟没回最终队列时兜底，不能让界面一直停在冻结的目标顺序上。
+    const timer = window.setTimeout(() => setPending(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [pending, busy, liveSignature]);
+
+  const setDropState = (next: { id: string; edge: QueueDropEdge } | null) => {
+    dropRef.current = next;
+    setDrop(next);
+  };
+  const resetDrag = () => {
+    pointerRef.current = null;
+    dragLayoutRef.current = null;
+    setDrag(null);
+    setDropState(null);
+  };
+  const releaseCapture = (element: Element, pointerId: number) => {
+    try {
+      if ((element as HTMLElement).hasPointerCapture?.(pointerId))
+        (element as HTMLElement).releasePointerCapture(pointerId);
+    } catch {
+      // 指针已经没了（pointercancel / 窗口失焦）
+    }
+  };
+  const run = (work: () => Promise<unknown>) => {
+    if (busyRef.current) return;
     setBusy(true);
     void work().finally(() => setBusy(false));
   };
+
+  const previewOrder = previewQueueOrder(ids, drag?.id ?? "", drop);
+  const pendingOrder = pending?.items.map((item) => item.targetId) ?? null;
+  const displayOrder = pendingOrder ?? previewOrder;
+  const transformById = new Map<string, CSSProperties>();
+  if (drag !== null && pending === null && dragLayoutRef.current !== null) {
+    const layout = dragLayoutRef.current;
+    const targetTops = new Map<string, number>();
+    let y = layout.baseTop;
+    for (const candidate of previewOrder) {
+      const row = layout.rows.get(candidate);
+      if (row === undefined) continue;
+      targetTops.set(candidate, y);
+      y += row.height + layout.gap;
+    }
+    for (const [id, row] of layout.rows) {
+      if (id === drag.id) {
+        const dy =
+          drop !== null && targetTops.has(id)
+            ? (targetTops.get(id) as number) - row.top
+            : drag.pointerY - drag.startY;
+        transformById.set(id, {
+          transform: `translate3d(0, ${dy}px, 0)`,
+          transition: drop !== null ? "transform 140ms var(--ease-out)" : "transform 30ms linear",
+        });
+      } else {
+        const top = targetTops.get(id);
+        if (top === undefined) continue;
+        transformById.set(id, {
+          transform: `translate3d(0, ${top - row.top}px, 0)`,
+          transition: "transform 150ms var(--ease-out)",
+        });
+      }
+    }
+  }
+
   const context: QueueContextValue = {
     busy,
     dragId: drag?.id ?? null,
     drop,
     indexOf: (id) => {
-      const index = ids.indexOf(id);
+      const index = displayOrder.indexOf(id);
       return index < 0 ? 0 : index + 1;
     },
+    transformOf: (id) => transformById.get(id),
     edit: (id) => run(() => editQueuedMessage(taskId, id, t)),
     remove: (id) => run(() => removeQueuedMessage(taskId, id, t)),
-    dragStart: (id, followUp, event) => {
-      if (busy) {
+    // 原生 HTML5 拖放在 Windows WebView2 上会被 Tauri 的 drag-drop 处理器拦截（页面收不到 drag 事件），
+    // 所以队列重排用 pointer 事件自己实现：按下行主体 -> 超过阈值进入拖拽 -> 松手提交新高顺序。
+    // 拖拽期间只在原 DOM 行上写 transform（实时让位），松手后继续用快照行占住目标顺序直到 omp 重新入队完成。
+    pointerDown: (id, followUp, event) => {
+      if (busyRef.current || event.button !== 0 || !event.isPrimary) return;
+      if (pointerRef.current !== null) return;
+      const target = event.target as Element | null;
+      if (target?.closest("button, a, input, textarea, select, [role='button']")) return;
+      suppressClickUntil.current = 0;
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // 有的环境不支持 capture；窗口内仍能收到 pointermove / pointerup
+      }
+      pointerRef.current = {
+        id,
+        followUp,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        dragging: false,
+      };
+    },
+    pointerMove: (id, followUp, event) => {
+      const pointer = pointerRef.current;
+      if (pointer === null || pointer.pointerId !== event.pointerId || pointer.id !== id) return;
+      if (!pointer.dragging) {
+        if (Math.hypot(event.clientX - pointer.startX, event.clientY - pointer.startY) < 5) return;
+        if (busyRef.current) {
+          resetDrag();
+          return;
+        }
+        const layout = captureQueueLayout(queueRef.current, entriesRef.current);
+        if (layout === null) {
+          resetDrag();
+          return;
+        }
+        dragLayoutRef.current = layout;
+        pointer.dragging = true;
+        suppressClickUntil.current = performance.now() + 180;
         event.preventDefault();
+        const target = queueDropTarget(layout, event.clientY, pointer.id, pointer.followUp);
+        setDrag({
+          id: pointer.id,
+          followUp: pointer.followUp,
+          startY: pointer.startY,
+          pointerY: event.clientY,
+        });
+        setDropState(target);
         return;
       }
-      event.dataTransfer?.setData("text/plain", id);
-      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
-      setDrag({ id, followUp });
-    },
-    dragOver: (id, followUp, event) => {
-      if (busy || drag === null || drag.id === id || drag.followUp !== followUp) {
-        if (drop !== null) setDrop(null);
-        return;
-      }
+      const layout = dragLayoutRef.current;
+      if (layout === null) return;
       event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-      const edge = queueEdgeAt(event.currentTarget, event.clientY);
-      if (drop?.id !== id || drop.edge !== edge) setDrop({ id, edge });
-    },
-    dropOn: (id, followUp, event) => {
-      if (busy || drag === null || drag.id === id || drag.followUp !== followUp) {
-        setDrop(null);
-        return;
+      const target = queueDropTarget(layout, event.clientY, pointer.id, pointer.followUp);
+      setDrag({
+        id: pointer.id,
+        followUp: pointer.followUp,
+        startY: pointer.startY,
+        pointerY: event.clientY,
+      });
+      if (dropRef.current?.id !== target?.id || dropRef.current?.edge !== target?.edge) {
+        setDropState(target);
       }
+    },
+    pointerUp: (id, followUp, event) => {
+      const pointer = pointerRef.current;
+      if (pointer === null || pointer.pointerId !== event.pointerId || pointer.id !== id) return;
+      pointerRef.current = null;
+      releaseCapture(event.currentTarget, event.pointerId);
+      if (!pointer.dragging) return;
       event.preventDefault();
-      const edge = queueEdgeAt(event.currentTarget, event.clientY);
-      const next = ids.filter((candidate) => candidate !== drag.id);
-      const target = next.indexOf(id);
-      if (target < 0) {
-        setDrag(null);
-        setDrop(null);
+      suppressClickUntil.current = performance.now() + 180;
+      const target = dropRef.current;
+      const currentEntries = entriesRef.current;
+      const currentIds = currentEntries.map((entry) => entry.id);
+      dragLayoutRef.current = null;
+      setDrag(null);
+      setDropState(null);
+      if (busyRef.current || target === null || target.id === pointer.id) return;
+      const next = previewQueueOrder(currentIds, pointer.id, target);
+      if (next.length !== currentIds.length || next.every((candidate, index) => candidate === currentIds[index])) {
         return;
       }
-      next.splice(edge === "before" ? target : target + 1, 0, drag.id);
-      setDrag(null);
-      setDrop(null);
-      if (next.every((candidate, index) => candidate === ids[index])) return;
-      run(() => reorderQueuedMessages(taskId, next, t));
+      const ordered = next
+        .map((candidate) => currentEntries.find((entry) => entry.id === candidate))
+        .filter((entry): entry is QueueEntrySnapshot => entry !== undefined);
+      if (ordered.length !== next.length) return;
+      let steeringCount = 0;
+      let followUpCount = 0;
+      const pendingItems: QueuePendingItem[] = ordered.map((entry) => {
+        const slot = entry.followUp ? followUpCount++ : steeringCount++;
+        return {
+          ...entry,
+          targetId: `${props.node.id}/${entry.followUp ? "After yield" : "Steering"}%2F${slot}`,
+        };
+      });
+      setPending({ items: pendingItems, expected: queueSignature(pendingItems) });
+      run(async () => {
+        const ok = await reorderQueuedMessages(taskId, next, t);
+        if (!ok) setPending(null);
+      });
     },
-    dragEnd: () => {
-      setDrag(null);
-      setDrop(null);
+    cancelDrag: () => {
+      const pointer = pointerRef.current;
+      if (pointer === null) return;
+      resetDrag();
     },
+    consumeClickSuppression: () => performance.now() < suppressClickUntil.current,
   };
   const dom = nodeDomProps(props, "tsp-col", {
     className: [stackClasses(props.node.p), "tsp-queue"].filter(Boolean).join(" "),
     blank,
   });
   return (
-    <div {...dom} data-busy={busy || undefined} data-testid="tsp-queue">
+    <div
+      {...dom}
+      ref={queueRef}
+      data-busy={busy || undefined}
+      data-reordering={drag !== null || undefined}
+      data-pending={pending !== null || undefined}
+      data-testid="tsp-queue"
+    >
       <QueueContext.Provider value={context}>
-        <TspChildren {...props} />
+        {pending !== null ? (
+          pending.items.map((item, index) => (
+            <QueueSnapshotRow key={item.targetId} item={item} index={index + 1} ctx={props.ctx} />
+          ))
+        ) : (
+          <TspChildren {...props} />
+        )}
       </QueueContext.Provider>
     </div>
   );
@@ -368,7 +842,6 @@ function QueueCol(props: NodeProps) {
  * 行本身可拖拽（按钮区域除外），只在同类型组内调整顺序。
  */
 function QueueItemRow(props: NodeProps) {
-  const t = useT();
   const queue = useContext(QueueContext);
   const { node, ctx } = props;
   const children = node.c.map((id) => peekTspNode(ctx.taskId, ctx.sf, id));
@@ -385,74 +858,32 @@ function QueueItemRow(props: NodeProps) {
     return role !== "omp.queue.edit" && role !== "omp.queue.count";
   });
   const index = queue?.indexOf(node.id) ?? 0;
-  const busy = queue?.busy ?? false;
-  const dom = nodeDomProps(props, "tsp-row", { className: "tsp-queue-item", noTitle: true });
-  const label = t("tsp.queueEditTitle");
-  const removeLabel = t("tsp.queueRemoveTitle");
+  const handlers: QueueRowPointerHandlers | undefined =
+    queue === null || queue === undefined
+      ? undefined
+      : {
+          onPointerDown: (event) => queue.pointerDown(node.id, followUp, event),
+          onPointerMove: (event) => queue.pointerMove(node.id, followUp, event),
+          onPointerUp: (event) => queue.pointerUp(node.id, followUp, event),
+          onPointerCancel: () => queue.cancelDrag(),
+          onLostPointerCapture: () => queue.cancelDrag(),
+        };
   return (
-    <div
-      {...dom}
-      data-queue-kind={followUp ? "follow-up" : "steering"}
-      data-dragging={queue?.dragId === node.id || undefined}
-      data-drop={queue !== null && queue.drop?.id === node.id ? queue.drop.edge : undefined}
-      draggable={queue !== null && !busy}
-      onDragStart={(event) => {
-        if (queue === null || busy) {
-          event.preventDefault();
-          return;
-        }
-        if ((event.target as Element | null)?.closest("button") !== null) {
-          event.preventDefault();
-          return;
-        }
-        queue.dragStart(node.id, followUp, event);
-      }}
-      onDragOver={(event) => queue?.dragOver(node.id, followUp, event)}
-      onDrop={(event) => queue?.dropOn(node.id, followUp, event)}
-      onDragEnd={() => queue?.dragEnd()}
-    >
-      <span
-        className="tsp-queue-index"
-        data-testid="tsp-queue-index"
-        title={`${t("tsp.queueIndexTitle", { index })} · ${t("tsp.queueReorderHint")}`}
-      >
-        #{index}
-      </span>
-      <span className="tsp-queue-lead">
-        {icon != null && <TspNode id={icon.id} ctx={ctx} />}
-        <Badge testId="tsp-queue-kind">{t(followUp ? "tsp.queueFollowUp" : "tsp.queueSteering")}</Badge>
-      </span>
-      <div className="tsp-queue-body">
-        {body.map((id) => (
-          <TspNode key={id} id={id} ctx={ctx} />
-        ))}
-      </div>
-      {queue !== null && (
-        <span className="tsp-queue-actions">
-          <UiButton
-            size="sm"
-            variant="quiet"
-            icon={<Pencil size={14} />}
-            testId="tsp-queue-edit"
-            title={label}
-            aria-label={label}
-            disabled={busy}
-            onClick={() => queue.edit(node.id)}
-          >
-            {t("tsp.queueEdit")}
-          </UiButton>
-          <IconButton
-            size="sm"
-            label={removeLabel}
-            testId="tsp-queue-remove"
-            disabled={busy}
-            onClick={() => queue.remove(node.id)}
-          >
-            <Close size={14} />
-          </IconButton>
-        </span>
-      )}
-    </div>
+    <QueueRowView
+      node={node}
+      ctx={ctx}
+      itemId={node.id}
+      index={index}
+      followUp={followUp}
+      icon={icon !== undefined && icon !== null ? <TspNode id={icon.id} ctx={ctx} /> : null}
+      body={body.map((id) => (
+        <TspNode key={id} id={id} ctx={ctx} />
+      ))}
+      handlers={handlers}
+      style={queue?.transformOf(node.id)}
+      dragging={queue?.dragId === node.id || undefined}
+      drop={queue !== null && queue.drop?.id === node.id ? queue.drop.edge : undefined}
+    />
   );
 }
 

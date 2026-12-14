@@ -420,6 +420,9 @@ pub struct TspRunner {
     queued_follow_up_images: Mutex<Vec<QueuedFollowUpImage>>,
     /// 刚点了排队消息的 Edit（or Esc 取回）的时间：只有这次预填才认领上面记的原稿，别把普通预填（Ctrl+R 等）也配上旧图。
     queue_edit_pending: Mutex<Option<Instant>>,
+    /// 重排队列期间把 TSP 批次压在主进程里，等 omp 取空队列再重新入队到目标数量后合成一批推给界面，
+    /// 避免渲染进程看到 3 → 2 → 1 → 0 → 3 的回退 / 闪动。
+    queue_batch_hold: Mutex<QueueBatchHold>,
     last_active: AtomicI64,
     run_started_at: AtomicI64,
     stop_requested: AtomicBool,
@@ -537,6 +540,48 @@ enum QueueChange<'a> {
     Remove { item_id: &'a str },
     Edit { item_id: &'a str },
     Reorder { ordered_ids: &'a [String] },
+}
+
+#[derive(Default)]
+struct QueueBatchHold {
+    active: bool,
+    target_len: usize,
+    saw_empty: bool,
+    reached: bool,
+    first_seq: Option<u64>,
+    messages: Vec<Value>,
+}
+
+impl QueueBatchHold {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn observe_len(&mut self, len: usize) {
+        if !self.active {
+            return;
+        }
+        if len == 0 {
+            self.saw_empty = true;
+        }
+        if self.saw_empty && len == self.target_len {
+            self.reached = true;
+        }
+    }
+}
+
+/// 重排失败 / 提前返回时把已经压住的批次补发出去，避免界面丢掉这一段更新。
+struct QueueHoldGuard {
+    runner: Arc<TspRunner>,
+    armed: bool,
+}
+
+impl Drop for QueueHoldGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.runner.flush_queue_hold();
+        }
+    }
 }
 
 fn draft_images(draft: &Value) -> Vec<(String, String)> {
@@ -702,6 +747,7 @@ impl TspRunner {
             submit_gate: Mutex::new(()),
             queued_follow_up_images: Mutex::new(Vec::new()),
             queue_edit_pending: Mutex::new(None),
+            queue_batch_hold: Mutex::new(QueueBatchHold::default()),
             last_active: AtomicI64::new(last_active),
             run_started_at: AtomicI64::new(0),
             stop_requested: AtomicBool::new(false),
@@ -1566,11 +1612,55 @@ impl TspRunner {
             return;
         }
         let first_seq = self.seq_base.load(Ordering::SeqCst) + batch.first_seq;
-        self.host.on_batch(json!({
-            "taskId": self.id,
-            "firstSeq": first_seq,
-            "messages": batch.messages,
-        }));
+        let outgoing = {
+            let mut hold = self.queue_batch_hold.lock();
+            if !hold.active {
+                Some((first_seq, batch.messages))
+            } else {
+                if hold.first_seq.is_none() {
+                    hold.first_seq = Some(first_seq);
+                }
+                hold.messages.extend(batch.messages);
+                if hold.reached {
+                    let first = hold.first_seq.take().unwrap_or(first_seq);
+                    let messages = std::mem::take(&mut hold.messages);
+                    hold.reset();
+                    Some((first, messages))
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some((first_seq, messages)) = outgoing {
+            self.host.on_batch(json!({
+                "taskId": self.id,
+                "firstSeq": first_seq,
+                "messages": messages,
+            }));
+        }
+    }
+
+    fn flush_queue_hold(&self) {
+        let outgoing = {
+            let mut hold = self.queue_batch_hold.lock();
+            if !hold.active {
+                None
+            } else {
+                let first = hold.first_seq.take();
+                let messages = std::mem::take(&mut hold.messages);
+                hold.reset();
+                first
+                    .filter(|_| !messages.is_empty())
+                    .map(|first| (first, messages))
+            }
+        };
+        if let Some((first_seq, messages)) = outgoing {
+            self.host.on_batch(json!({
+                "taskId": self.id,
+                "firstSeq": first_seq,
+                "messages": messages,
+            }));
+        }
     }
 
     fn sync_workflows(&self) {
@@ -1593,6 +1683,9 @@ impl TspRunner {
     }
 
     fn handle_change(self: &Arc<Self>, doc: &TspDocument) {
+        self.queue_batch_hold
+            .lock()
+            .observe_len(queue_items(doc).len());
         let nodes = derive_task_status(doc);
         *self.last_nodes.lock() = nodes.clone();
         self.running_work
@@ -2900,6 +2993,19 @@ impl TspRunner {
             .next()
             .ok_or_else(|| "omp's dequeue queued message shortcut is disabled".to_string())?;
 
+        let hold_reorder = matches!(change, QueueChange::Reorder { .. });
+        if hold_reorder {
+            *self.queue_batch_hold.lock() = QueueBatchHold {
+                active: true,
+                target_len: desired.len(),
+                ..QueueBatchHold::default()
+            };
+        }
+        let mut hold_guard = hold_reorder.then(|| QueueHoldGuard {
+            runner: Arc::clone(self),
+            armed: true,
+        });
+
         let initial = current;
         let mut captured: HashMap<String, WithdrawnQueueItem> = HashMap::new();
         let mut remaining = initial.clone();
@@ -2992,6 +3098,17 @@ impl TspRunner {
                 return Err(error);
             }
             enqueued.insert(item.id.clone());
+        }
+        if let Some(guard) = hold_guard.as_mut() {
+            // 等 omp 把目标队列的 TSP 帧推完，由 handle_batch 一次性合成批次发出；超时兜底直接补发，不阻塞操作。
+            let deadline = Instant::now() + Duration::from_millis(3_000);
+            while self.queue_batch_hold.lock().active && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if self.queue_batch_hold.lock().active {
+                self.flush_queue_hold();
+            }
+            guard.armed = false;
         }
         Ok(match change {
             QueueChange::Edit { item_id } => captured

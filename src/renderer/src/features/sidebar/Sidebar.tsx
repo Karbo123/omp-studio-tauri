@@ -661,45 +661,71 @@ export function Sidebar() {
   const headerDelete = () => runBatchDelete(selectedItems);
 
   // ───── 行拖拽排序（路径 / 语义 / 标签视图；同一分组、同一父行下的兄弟互换） ─────
+  // Windows WebView2 上 Tauri 的 drag-drop 处理器会拦截页面 HTML5 DnD（页面收不到 drag 事件），
+  // 因此这里用 pointer 事件实现：按下行主体 -> 移动超过阈值进入拖拽 -> 松手提交。
   const rowDragRef = useRef<{
     groupKey: string;
     sourceKey: string;
     parentKey: string;
     element: Element;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    dragging: boolean;
   } | null>(null);
   const rowDropRef = useRef<{ targetKey: string; edge: "before" | "after"; element: Element } | null>(null);
-  const clearRowDragVisuals = () => {
-    rowDragRef.current?.element.removeAttribute("data-dragging");
+  const rowDragClickSuppressUntil = useRef(0);
+  const clearRowDrop = () => {
     rowDropRef.current?.element.removeAttribute("data-drop");
-    rowDragRef.current = null;
     rowDropRef.current = null;
   };
-  const onRowDragStart = (event: React.DragEvent<HTMLDivElement>) => {
-    if (selectionMode || searching) return;
-    const row = (event.target as Element | null)?.closest<HTMLElement>(".sb-row[data-reorder-group]");
-    if (!row || row.getAttribute("draggable") !== "true") return;
+  const clearRowDragVisuals = () => {
+    rowDragRef.current?.element.removeAttribute("data-dragging");
+    rowDragRef.current = null;
+    clearRowDrop();
+  };
+  const onRowPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (selectionMode || searching || event.button !== 0 || !event.isPrimary) return;
+    if (rowDragRef.current !== null) return;
+    const target = event.target as Element | null;
+    if (target?.closest(".sb-row-more, .sb-fork-toggle, input, textarea, select, [role='button']")) return;
+    const row = target?.closest<HTMLElement>(".sb-row[data-reorder-group]");
+    if (!row) return;
     const groupKey = row.getAttribute("data-reorder-group") ?? "";
     const sourceKey = row.getAttribute("data-reorder-key") ?? "";
     if (sourceKey === "" || !reorderGroups.has(groupKey)) return;
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", sourceKey);
-    row.setAttribute("data-dragging", "true");
+    rowDragClickSuppressUntil.current = 0;
     rowDragRef.current = {
       groupKey,
       sourceKey,
       parentKey: row.getAttribute("data-reorder-parent") ?? "",
       element: row,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      dragging: false,
     };
   };
-  const onRowDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+  const onRowPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const active = rowDragRef.current;
-    if (active === null) return;
-    const row = (event.target as Element | null)?.closest<HTMLElement>(".sb-row[data-reorder-group]");
-    if (!row || row === active.element) {
-      if (rowDropRef.current !== null) {
-        rowDropRef.current.element.removeAttribute("data-drop");
-        rowDropRef.current = null;
+    if (active === null || active.pointerId !== event.pointerId) return;
+    if (!active.dragging) {
+      if (Math.hypot(event.clientX - active.startX, event.clientY - active.startY) < 5) return;
+      active.dragging = true;
+      try {
+        event.currentTarget.setPointerCapture(active.pointerId);
+      } catch {
+        // 指针已离开窗口等情况：仍可由 pointerup / pointercancel 收尾
       }
+      rowDragClickSuppressUntil.current = performance.now() + 180;
+      active.element.setAttribute("data-dragging", "true");
+    }
+    event.preventDefault();
+    const row = document
+      .elementFromPoint(event.clientX, event.clientY)
+      ?.closest<HTMLElement>(".sb-row[data-reorder-group]");
+    if (!row || row === active.element) {
+      clearRowDrop();
       return;
     }
     const groupKey = row.getAttribute("data-reorder-group") ?? "";
@@ -711,34 +737,41 @@ export function Sidebar() {
       targetKey === active.sourceKey ||
       parentKey !== active.parentKey
     ) {
-      if (rowDropRef.current !== null) {
-        rowDropRef.current.element.removeAttribute("data-drop");
-        rowDropRef.current = null;
-      }
+      clearRowDrop();
       return;
     }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
     const box = row.getBoundingClientRect();
     const edge: "before" | "after" = event.clientY < box.top + box.height / 2 ? "before" : "after";
     if (rowDropRef.current?.element !== row || rowDropRef.current.edge !== edge) {
-      if (rowDropRef.current !== null && rowDropRef.current.element !== row)
-        rowDropRef.current.element.removeAttribute("data-drop");
+      if (rowDropRef.current !== null && rowDropRef.current.element !== row) clearRowDrop();
       row.setAttribute("data-drop", edge);
       rowDropRef.current = { targetKey, edge, element: row };
     }
   };
-  const onRowDrop = (event: React.DragEvent<HTMLDivElement>) => {
+  const releaseRowCapture = (element: Element, pointerId: number) => {
+    try {
+      if ((element as HTMLElement).hasPointerCapture?.(pointerId))
+        (element as HTMLElement).releasePointerCapture(pointerId);
+    } catch {
+      // 指针已释放
+    }
+  };
+  const onRowPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     const active = rowDragRef.current;
-    const drop = rowDropRef.current;
-    if (active === null || drop === null) {
-      clearRowDragVisuals();
+    if (active === null || active.pointerId !== event.pointerId) return;
+    releaseRowCapture(event.currentTarget, event.pointerId);
+    if (!active.dragging) {
+      rowDragRef.current = null;
+      clearRowDrop();
       return;
     }
     event.preventDefault();
+    rowDragClickSuppressUntil.current = performance.now() + 180;
+    const drop = rowDropRef.current;
     const { groupKey, sourceKey } = active;
-    const { targetKey, edge } = drop;
     clearRowDragVisuals();
+    if (drop === null) return;
+    const { targetKey, edge } = drop;
     const groupItems = reorderGroups.get(groupKey);
     const source = itemLookup.get(sourceKey);
     const target = itemLookup.get(targetKey);
@@ -938,10 +971,16 @@ export function Sidebar() {
           onClick={(event) => {
             if (event.target === event.currentTarget && selectionMode) exitSelection();
           }}
-          onDragStart={onRowDragStart}
-          onDragOver={onRowDragOver}
-          onDrop={onRowDrop}
-          onDragEnd={clearRowDragVisuals}
+          onPointerDown={onRowPointerDown}
+          onPointerMove={onRowPointerMove}
+          onPointerUp={onRowPointerUp}
+          onPointerCancel={clearRowDragVisuals}
+          onClickCapture={(event) => {
+            if (performance.now() < rowDragClickSuppressUntil.current) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
         >
           {tasksState.error !== null && (
             <p className="sb-note sb-note-error">{t("sidebar.loadFailed", { message: tasksState.error })}</p>

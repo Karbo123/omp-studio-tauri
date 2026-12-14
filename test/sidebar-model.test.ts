@@ -39,6 +39,7 @@ import {
   sessionTitle,
   tagsOrderGroup,
   taskTitle,
+  tagHue,
   tagKey,
   toggleKey,
   usedTags,
@@ -642,6 +643,17 @@ describe("标签视图（buildTagsItems / usedTags）", () => {
     expect(tagKey("  #BUG ")).toBe("bug");
     expect(ids(items(["  #bug "]))).toEqual(["session:s3", "session:s4", "session:s1"]);
     expect(ids(items(["unused"]))).toEqual([]);
+  });
+
+  it("tagHue 只由规范化内容决定，范围 0..359", () => {
+    for (const tag of ["工作", "Bug", "Alpha Tag", "Long Tag One", "Long Tag Two"]) {
+      const hue = tagHue(tag);
+      expect(Number.isInteger(hue)).toBe(true);
+      expect(hue).toBeGreaterThanOrEqual(0);
+      expect(hue).toBeLessThan(360);
+      expect(tagHue(`  #${tag.toUpperCase()} `)).toBe(hue);
+    }
+    expect(tagHue("Alpha Tag")).not.toBe(tagHue("Long Tag One"));
   });
 
   it("置顶优先、最近活动排序；flatten 开启时平铺（默认也平铺当没有分叉时）", () => {

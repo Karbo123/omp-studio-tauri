@@ -258,7 +258,7 @@ export const TaskRow = memo(function TaskRow({
       data-reorder-group={reorderGroup ?? undefined}
       data-reorder-key={reorderGroup ? taskNavId(task) : undefined}
       data-reorder-parent={reorderGroup ? (reorderParent ?? "") : undefined}
-      draggable={Boolean(reorderGroup) && !selectionMode}
+      draggable={false}
       {...depthProps(depth)}
       data-testid="task-row"
       onContextMenu={(event) => {

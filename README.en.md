@@ -21,7 +21,7 @@
 > [!IMPORTANT]
 > **Ported from official omp-studio [`v0.13.4`](https://github.com/DawnJson/omp-studio/releases/tag/v0.13.4) (`f679973a370`, 2026-12-08).**
 > Based on official `d735985f` (36 commits after v0.13.4, the snapshot just before v0.13.5); renderer and contract additions made by this port are recorded in `test/parity/allowlist.json`.
-> This repository's `0.13.15` is its own release sequence, not an official version number. Official is at `0.14.1`; those later releases are not synced yet.
+> This repository's `0.13.16` is its own release sequence, not an official version number. Official is at `0.14.1`; those later releases are not synced yet.
 
 omp-studio is the desktop app for [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi). Each task launches a real omp process; the window only renders the node tree it emits over TSP. Logins, settings and session files keep using `~/.omp` and the official desktop app's userData formats. This repository keeps the same React UI and `window.studio` contract, and replaces the Electron/Node main process with Rust + Tauri 2 + WebView2.
 
@@ -50,7 +50,7 @@ One continuous demo (about 55 seconds): in the core loop, send an instruction an
 | Port baseline | Official omp-studio **v0.13.4**, commit `f679973a370` (2026-12-08) |
 | Current reference snapshot | Official `d735985f` (36 commits after v0.13.4, 2026-12-12; just before v0.13.5) |
 | Official current release | `0.14.1` (as of 2026-12-13, not synced) |
-| This repository | `0.13.15` (independent release sequence) |
+| This repository | `0.13.16` (independent release sequence) |
 | Runtime | Rust + Tauri 2 + WebView2 (official: Electron + Node) |
 | Artifacts | NSIS installer + portable exe + signed updater feed |
 
@@ -59,7 +59,7 @@ One continuous demo (about 55 seconds): in the core loop, send an instruction an
 | Kind | Content |
 |---|---|
 | **Upstream additions already synced (not invented here)** | The session-graph rewrite (shared prefixes, branches, rename, auto-layout), full context details and copy, pre-compaction history by default, file-preview line numbers, workflow trigger editing, path links, subagent/workflow transcript styling, project-level session graph, and more. |
-| **Added by this port** | The native Rust/Tauri host and portable exe; **Dynamic Workflow bundled with the app** and enabled from one setting (official requires installing the plugin separately); **a plan → build session is connected back to its plan branch in the session graph**; fixed-height context details with per-subtype proportions; sidebar path/semantic/tag/recent grouping, flattening and multi-select batches; multi-tab Studio-styled built-in terminal; natural-language Studio commands (user-explicit instructions only); queued-message numbering, removal and drag reordering; middle-click tab close and unified menu icons. |
+| **Added by this port** | The native Rust/Tauri host and portable exe; **Dynamic Workflow bundled with the app** and enabled from one setting (official requires installing the plugin separately); **a plan → build session is connected back to its plan branch in the session graph**; fixed-height context details with per-subtype proportions; sidebar path/semantic/tag/recent grouping, flattening, multi-select batches, list refresh and row dragging, hashed colorful multi-line tag shapes; multi-tab Studio-styled built-in terminal; natural-language Studio commands (user-explicit instructions only); queued-message numbering, removal and drag reordering; middle-click tab close and unified menu icons. |
 | **Fixed by this port** | The model picker now refreshes live; BTW follow-ups send correctly; and parity-audit gaps such as event subscriptions, file drag-and-drop, process cleanup and update hand-off are closed. The full list and remaining platform boundaries are in [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md). |
 
 > "Upstream additions" are features official merged after v0.13.4 and before v0.13.5. They came over with the snapshot and are not claimed as original work of this port.
@@ -69,7 +69,7 @@ One continuous demo (about 55 seconds): in the core loop, send an instruction an
 | Area | Capabilities |
 |---|---|
 | Tasks & TSP | Multiple tasks, real PTY, TSP node tree, pause/resume, plan/build, fork/branch, goals, BTW, queued messages (numbering / removal / drag reorder), natural-language Studio commands (user-explicit instructions only) |
-| Sessions | History search, session graph, context details, pre-compaction history, drafts, export and share, sidebar path/semantic/tag/recent grouping and flattening, multi-select batches |
+| Sessions | History search, session graph, context details, pre-compaction history, drafts, export and share, sidebar path/semantic/tag/recent grouping and flattening, multi-select batches, list refresh and drag reorder, hashed colorful tag shapes |
 | Models | Model picker, provider login, custom models, thinking/effort, usage and quotas |
 | Extensions | Subagents, Dynamic Workflow, todos, skills, MCP, plugins |
 | Tools | Multi-tab Studio-styled built-in terminal, browser panel, file preview, Git/worktree, review comments |
@@ -165,7 +165,7 @@ node test/parity/audit.mjs
 - **The browser panel's in-frame Esc/CDP injection is Windows-only**; other platforms have no equivalent native relay.
 - **The portable exe does not auto-update.**
 - Third-party OAuth, production NSIS installation and real model requests have only been verified in limited environments; see [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md) for evidence and platform boundaries.
-- `0.13.15` is this repository's own release sequence, not the official omp-studio version.
+- `0.13.16` is this repository's own release sequence, not the official omp-studio version.
 
 ## Documentation
 

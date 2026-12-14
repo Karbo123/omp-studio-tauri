@@ -576,6 +576,19 @@ export function tagKey(raw: string): string {
 }
 
 /**
+ * 标签色相：对规范化后的标签名做 FNV-1a 32 位哈希，取 0..359。
+ * 只由内容决定（同一标签在任何视图、重启、不同会话里颜色一致）；大小写 / 前后空白 / 开头 # 不影响结果。
+ */
+export function tagHue(raw: string): number {
+  let hash = 0x811c9dc5;
+  for (const char of tagKey(raw)) {
+    hash ^= char.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return (hash >>> 0) % 360;
+}
+
+/**
  * "标签"视图：按选中标签取交集（未选 = 全部），再按设置 nestForks 或展平。
  * 会话标签名字按后端规范化后的名字比较，大小写不敏感。
  */

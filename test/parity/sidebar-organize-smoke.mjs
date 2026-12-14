@@ -523,6 +523,10 @@ try {
   await pressKey('[data-testid="tag-editor-input"]', "Enter");
   await setInput('[data-testid="tag-editor-input"]', "Long Tag Two");
   await pressKey('[data-testid="tag-editor-input"]', "Enter");
+  check(
+    await evaluate(`document.querySelector('[data-testid="tag-editor-dialog"]')?.textContent?.includes('#') === false`),
+    "标签编辑器选项不显示 # 前缀",
+  );
   await click('[data-testid="tag-editor-save"]');
   await waitFor(`document.querySelector('[data-testid="tag-editor-dialog"]') === null`, "tag editor closed");
   org = await organize();
@@ -539,18 +543,63 @@ try {
     return {
       rowHeight: row.getBoundingClientRect().height,
       areaHeight: area?.getBoundingClientRect().height ?? 0,
-      chips: chips.map(c => ({
-        text: c.textContent.trim(),
-        color: c.getAttribute('data-color'),
-        bg: getComputedStyle(c).backgroundColor,
-        border: getComputedStyle(c).borderTopColor,
-      })),
+      hasHashPrefix: row.textContent.includes("#"),
+      chips: chips.map(c => {
+        const style = getComputedStyle(c);
+        const tip = c.querySelector('.sb-tag-tip');
+        const tipFill = tip?.querySelector('.sb-tag-tip-fill');
+        const tipLine = tip?.querySelector('.sb-tag-tip-line');
+        const body = c.querySelector('.sb-tag-body');
+        const dot = c.querySelector('.sb-tag-dot');
+        return {
+          text: c.querySelector('.sb-tag-chip-text')?.textContent?.trim() ?? '',
+          hue: c.getAttribute('data-hue'),
+          cssHue: style.getPropertyValue('--tag-hue').trim(),
+          color: style.color,
+          bg: body ? getComputedStyle(body).backgroundColor : '',
+          dot: dot !== null,
+          dotBg: dot ? getComputedStyle(dot).backgroundColor : '',
+          hasTip: tip !== null,
+          tipWidth: tip?.getBoundingClientRect().width ?? 0,
+          tipFill: tipFill ? getComputedStyle(tipFill).fill : '',
+          tipStroke: tipLine ? getComputedStyle(tipLine).stroke : '',
+          bodyBorderLeft: body ? getComputedStyle(body).borderLeftWidth : '',
+          beforeContent: getComputedStyle(c, '::before').content,
+        };
+      }),
     };
   `);
-  check(tagVisual.chips.length === 4 && tagVisual.chips.some(c => c.text === "#Alpha Tag"), "行内每个标签都画成彩色胶囊", tagVisual.chips);
+  check(tagVisual.hasHashPrefix === false, "行内标签显示不带 # 前缀", tagVisual);
   check(
-    tagVisual.chips.every(c => c.color >= "1" && c.color <= "6" && c.bg !== "rgba(0, 0, 0, 0)" && c.border !== "rgba(0, 0, 0, 0)"),
-    "标签胶囊颜色由 --chart-* 提供",
+    tagVisual.chips.length === 4 &&
+      tagVisual.chips.some(c => c.text === "Alpha Tag") &&
+      tagVisual.chips.every(c => c.text !== "" && !c.text.startsWith("#")),
+    "行内每个标签都画成彩色标签片（无 #）",
+    tagVisual.chips,
+  );
+  check(
+    tagVisual.chips.every(c => Number(c.hue) >= 0 && Number(c.hue) < 360 && c.cssHue === c.hue && c.bg !== "rgba(0, 0, 0, 0)"),
+    "标签颜色由内容哈希的 --tag-hue 生成",
+    tagVisual.chips,
+  );
+  check(
+    tagVisual.chips.every(c => c.dot && c.dotBg !== "rgba(0, 0, 0, 0)"),
+    "标签片带小圆点",
+    tagVisual.chips,
+  );
+  check(
+    tagVisual.chips.every(
+      c =>
+        c.hasTip &&
+        c.tipWidth >= 9 &&
+        c.tipFill !== "none" &&
+        c.tipFill !== "rgba(0, 0, 0, 0)" &&
+        c.tipStroke !== "none" &&
+        c.tipStroke !== "rgba(0, 0, 0, 0)" &&
+        c.bodyBorderLeft === "0px" &&
+        c.beforeContent === "none",
+    ),
+    "标签片是单一描边的左侧尖角轮廓（没有重叠伪元素折角）",
     tagVisual.chips,
   );
   check(tagVisual.rowHeight > 50 && tagVisual.areaHeight > 30, "多标签自动换行（行高与标签区增高）", tagVisual);
@@ -600,22 +649,62 @@ try {
     })()`,
     "alpha and delta both in Work Updated",
   );
-  const dragged = await evaluate(`(() => {
+  // 真实鼠标输入拖动（CDP Input.dispatchMouseEvent）：验证 pointer 拖拽，不依赖被 Tauri 拦截的 HTML5 DnD。
+  const dragPoints = await evaluate(`(() => {
     const section = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]');
     const rows = [...section.querySelectorAll('.sb-row[data-reorder-group]')];
     const source = rows.find(r => r.textContent.includes('Alpha task session'));
     const target = rows.find(r => r.textContent.includes('Delta newest'));
     if (!source || !target) return { ok: false, rows: rows.map(r => r.textContent) };
-    const dt = new DataTransfer();
-    const box = target.getBoundingClientRect();
-    const init = (y) => ({ bubbles: true, cancelable: true, dataTransfer: dt, clientX: box.left + 12, clientY: y });
-    source.dispatchEvent(new DragEvent('dragstart', init(box.top + 2)));
-    target.dispatchEvent(new DragEvent('dragover', init(box.top + 2)));
-    target.dispatchEvent(new DragEvent('drop', init(box.top + 2)));
-    source.dispatchEvent(new DragEvent('dragend', init(box.top + 2)));
-    return { ok: true };
+    const sb = source.querySelector('.sb-row-main')?.getBoundingClientRect() ?? source.getBoundingClientRect();
+    const tb = target.getBoundingClientRect();
+    return {
+      ok: true,
+      sx: sb.left + Math.min(sb.width / 2, 110),
+      sy: sb.top + sb.height / 2,
+      tx: tb.left + 70,
+      ty: tb.top + 4,
+    };
   })()`);
-  check(dragged.ok, "语义文件夹行发出拖拽事件", dragged);
+  check(dragPoints.ok, "语义文件夹拖拽源 / 目标行存在", dragPoints);
+  if (dragPoints.ok) {
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: dragPoints.sx, y: dragPoints.sy });
+    await send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: dragPoints.sx,
+      y: dragPoints.sy,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    for (let step = 1; step <= 6; step += 1) {
+      const ratio = step / 6;
+      await send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: dragPoints.sx + (dragPoints.tx - dragPoints.sx) * ratio,
+        y: dragPoints.sy + (dragPoints.ty - dragPoints.sy) * ratio,
+        button: "left",
+        buttons: 1,
+      });
+      await sleep(35);
+    }
+    const dragState = await evaluate(`(() => {
+      const section = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]');
+      const rows = [...section.querySelectorAll('.sb-row[data-reorder-group]')];
+      const src = rows.find(r => r.textContent.includes('Alpha task session'));
+      const dst = rows.find(r => r.textContent.includes('Delta newest'));
+      return { dragging: src?.getAttribute('data-dragging') ?? null, drop: dst?.getAttribute('data-drop') ?? null };
+    })()`);
+    check(dragState.dragging === "true" && dragState.drop === "before", "真实鼠标拖拽语义文件夹行显示插入线", dragState);
+    await send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: dragPoints.tx,
+      y: dragPoints.ty,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+    });
+  }
   await waitFor(
     `window.studio.getSidebarOrganize().then(o => {
       const order = o.itemOrder[${JSON.stringify(semanticGroup)}] ?? [];
@@ -642,26 +731,52 @@ try {
   await waitFor(`document.querySelector('[data-testid="sidebar-tag-bar"]') !== null`, "tag bar");
   const tagBar = await run(`
     return {
-      pills: [...document.querySelectorAll('.sb-tag-pill')].map(p => ({
-        text: p.textContent.trim(),
-        color: p.getAttribute('data-color'),
-        bg: getComputedStyle(p).backgroundColor,
-      })),
+      pills: [...document.querySelectorAll('.sb-tag-pill')].map(p => {
+        const style = getComputedStyle(p);
+        return {
+          text: p.querySelector('.sb-tag-chip-text')?.textContent?.trim() ?? '',
+          hue: p.getAttribute('data-hue'),
+          cssHue: style.getPropertyValue('--tag-hue').trim(),
+          color: style.color,
+          bg: p.querySelector('.sb-tag-body') ? getComputedStyle(p.querySelector('.sb-tag-body')).backgroundColor : '',
+          dot: p.querySelector('.sb-tag-dot') !== null,
+          hasTip: p.querySelector('.sb-tag-tip') !== null,
+          tipWidth: p.querySelector('.sb-tag-tip')?.getBoundingClientRect().width ?? 0,
+          beforeContent: getComputedStyle(p, '::before').content,
+        };
+      }),
+      hasHash: document.querySelector('.sb-tag-bar')?.textContent?.includes('#') ?? false,
       rows: [...document.querySelectorAll(${JSON.stringify(rowSelector)})].some(r => r.textContent.includes("Delta newest")),
       rowChips: [...document.querySelectorAll('[data-testid="sidebar-tag-chip"]')].length,
     };
   `);
   check(
-    ["#Alpha Tag", "#Beta", "#Long Tag One", "#Long Tag Two"].every(text => tagBar.pills.some(p => p.text === text)),
-    "标签视图胶囊显示四个标签",
+    ["Alpha Tag", "Beta", "Long Tag One", "Long Tag Two"].every(text => tagBar.pills.some(p => p.text === text)),
+    "标签视图标签片显示四个标签（无 #）",
+    tagBar.pills,
+  );
+  check(tagBar.hasHash === false, "标签筛选条不带 # 前缀", tagBar);
+  check(
+    tagBar.pills.every(
+      p =>
+        Number(p.hue) >= 0 &&
+        Number(p.hue) < 360 &&
+        p.cssHue === p.hue &&
+        p.bg !== "rgba(0, 0, 0, 0)" &&
+        p.dot &&
+        p.hasTip &&
+        p.tipWidth >= 9 &&
+        p.beforeContent === "none",
+    ),
+    "标签筛选标签片使用相同的哈希色相、小圆点与干净尖角",
     tagBar.pills,
   );
   check(
-    tagBar.pills.every(p => p.color >= "1" && p.color <= "6" && p.bg !== "rgba(0, 0, 0, 0)"),
-    "标签筛选胶囊使用同样的彩色配色",
-    tagBar.pills,
+    tagBar.pills.every(p => tagVisual.chips.some(c => c.text === p.text && c.hue === p.hue)),
+    "同一标签在行内与筛选条色相一致",
+    { pills: tagBar.pills, chips: tagVisual.chips },
   );
-  check(tagBar.rows && tagBar.rowChips >= 4, "标签视图行里显示彩色胶囊而非单行文本", tagBar);
+  check(tagBar.rows && tagBar.rowChips >= 4, "标签视图行里显示彩色标签片而非单行文本", tagBar);
   await click('[data-testid="sidebar-tag-alpha tag"]');
   await waitFor(`document.querySelectorAll(${JSON.stringify(rowSelector)}).length === 1`, "filtered by Alpha Tag");
   check(await evaluate(`document.querySelector('[data-testid="sidebar-tags-clear"]') !== null`), "选中标签出现清除筛选按钮");

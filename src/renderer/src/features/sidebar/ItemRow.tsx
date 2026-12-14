@@ -68,7 +68,7 @@ const SessionRow = memo(function SessionRow({
       data-reorder-group={reorderGroup ?? undefined}
       data-reorder-key={reorderGroup ? navId : undefined}
       data-reorder-parent={reorderGroup ? (reorderParent ?? "") : undefined}
-      draggable={Boolean(reorderGroup) && !selectionMode}
+      draggable={false}
       data-testid="sidebar-session"
       {...depthProps(depth)}
       onContextMenu={(event) => {

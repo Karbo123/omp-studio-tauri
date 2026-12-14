@@ -26,10 +26,12 @@ export async function reorderQueuedMessages(
   taskId: TaskId,
   itemIds: readonly string[],
   t: TFunction,
-): Promise<void> {
+): Promise<boolean> {
   try {
     await window.studio.reorderQueuedMessages(taskId, [...itemIds]);
+    return true;
   } catch (error) {
     reportError(t, error);
+    return false;
   }
 }
