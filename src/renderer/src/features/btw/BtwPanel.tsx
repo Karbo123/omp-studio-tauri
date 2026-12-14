@@ -225,7 +225,43 @@ function BtwPanelBody({ taskId, open }: { taskId: TaskId; open: boolean }) {
           ask();
         }}
       >
-        <div className="btw-model">
+        <div className="btw-ask-row">
+          <div className="btw-pill">
+            <input
+              ref={inputRef}
+              type="text"
+              className="btw-input"
+              data-testid="btw-input"
+              value={text}
+              placeholder={topic === null ? t("btw.placeholder") : t("btw.placeholderFollowUp")}
+              aria-label={t("btw.title")}
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={(event) => {
+                // 输入法选词的回车不是提交；Esc 交给 section 的处理。
+                if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
+              }}
+            />
+            {!running && (
+              <button
+                type="submit"
+                className="btw-send"
+                data-testid="btw-send"
+                disabled={sending || !canAsk(records, text)}
+                aria-label={t("btw.send")}
+                title={t("btw.send")}
+              >
+                <ArrowUp size={15} />
+              </button>
+            )}
+          </div>
+          {running && (
+            <Button size="sm" variant="danger" testId="btw-cancel" onClick={() => void cancelBtwQuestion(taskId, t)}>
+              {t("btw.cancel")}
+            </Button>
+          )}
+        </div>
+        {/* 这一问用的模型胶囊放在输入行下面一行，和主输入框的工具行同一套度量（owner request，2026-12-14）。 */}
+        <div className="btw-tools">
           <ModelChip
             model={chipModel}
             thinkingLevel={chipLevel}
@@ -243,49 +279,7 @@ function BtwPanelBody({ taskId, open }: { taskId: TaskId; open: boolean }) {
             }}
             shortcuts={false}
           />
-          {choice !== null && (
-            <IconButton
-              label={t("btw.modelReset")}
-              testId="btw-model-reset"
-              onClick={() => setBtwModel(taskId, null)}
-            >
-              <Close size={12} />
-            </IconButton>
-          )}
         </div>
-        <div className="btw-pill">
-          <input
-            ref={inputRef}
-            type="text"
-            className="btw-input"
-            data-testid="btw-input"
-            value={text}
-            placeholder={topic === null ? t("btw.placeholder") : t("btw.placeholderFollowUp")}
-            aria-label={t("btw.title")}
-            onChange={(event) => setText(event.target.value)}
-            onKeyDown={(event) => {
-              // 输入法选词的回车不是提交；Esc 交给 section 的处理。
-              if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
-            }}
-          />
-          {!running && (
-            <button
-              type="submit"
-              className="btw-send"
-              data-testid="btw-send"
-              disabled={sending || !canAsk(records, text)}
-              aria-label={t("btw.send")}
-              title={t("btw.send")}
-            >
-              <ArrowUp size={15} />
-            </button>
-          )}
-        </div>
-        {running && (
-          <Button size="sm" variant="danger" testId="btw-cancel" onClick={() => void cancelBtwQuestion(taskId, t)}>
-            {t("btw.cancel")}
-          </Button>
-        )}
       </form>
     </section>
   );

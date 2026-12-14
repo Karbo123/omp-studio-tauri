@@ -358,14 +358,23 @@ try {
       const panel = document.querySelector('[data-testid="btw-panel"]');
       return {
         chip: panel?.querySelector('[data-testid="model-chip"]')?.textContent?.trim() ?? null,
-        reset: Boolean(panel?.querySelector('[data-testid="btw-model-reset"]')),
       };
     })()`);
     if (typeof chosenChip.chip === "string" && chosenChip.chip.includes("1017")) break;
     await sleep(300);
   }
   check(typeof chosenChip?.chip === "string" && chosenChip.chip.includes("1017"), "胶囊换成面板选的模型", chosenChip);
-  check(chosenChip?.reset === true, "出现重置按钮（回到会话模型）", chosenChip?.reset);
+  check(
+    await evaluate(`(() => {
+      const panel = document.querySelector('[data-testid="btw-panel"]');
+      const chip = panel?.querySelector('[data-testid="model-chip-group"]');
+      const input = panel?.querySelector('[data-testid="btw-input"]');
+      if (!chip || !input) return false;
+      return chip.getBoundingClientRect().top >= input.getBoundingClientRect().bottom - 1;
+    })()`),
+    "模型胶囊在输入框下边（同主输入框的工具行）",
+    null,
+  );
 
   await evaluate(`(() => {
     const input = document.querySelector('[data-testid="btw-input"]');
@@ -580,12 +589,14 @@ try {
         rows: Array.from(menu.querySelectorAll('[data-testid="tabs-menu-row"]')).length,
         strip: document.querySelectorAll('[data-testid="task-tabs"] [data-testid="task-tab"]').length,
         first: menu.querySelector('[data-testid="tabs-menu-open"]')?.textContent?.trim() ?? null,
+        hint: menu.querySelector('[data-testid="tabs-menu-row"][data-active] .ui-menu-hint')?.textContent?.trim() ?? null,
       };
     })()`);
     if (tabsMenu !== null) break;
     await sleep(200);
   }
   check(tabsMenu !== null && tabsMenu.rows > 0 && tabsMenu.rows === tabsMenu.strip, "标签清单列出打开的任务（和标签条一致）", tabsMenu);
+  check(typeof tabsMenu?.hint === "string" && tabsMenu.hint.length > 0, "当前标签在提示列有「当前」标记", tabsMenu?.hint);
   // 关一个标签：菜单不关（owner request），清单少一行。
   await evaluate(`document.querySelector('[data-testid="tabs-menu"] [data-testid="tabs-menu-close"]')?.click()`);
   let afterClose = null;

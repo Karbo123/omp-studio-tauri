@@ -109,23 +109,33 @@
   color: var(--st-error);
 }
 
-/* 底部提问条：与主输入框、子代理插话框同系的紧凑胶囊（比主输入框轻一档，无大阴影） */
+/* 底部提问条：与主输入框、子代理插话框同系的紧凑胶囊（比主输入框轻一档，无大阴影）。
+   上下两行：输入行（胶囊 + 提问中的取消），工具行（模型胶囊）——和主输入框一样，模型放在输入下面一行。 */
 .btw-ask {
   display: flex;
   flex: none;
-  gap: var(--space-2);
-  align-items: center;
+  flex-direction: column;
+  gap: var(--space-1);
+  align-items: stretch;
   padding: var(--space-2) var(--space-2-5);
   border-top: 1px solid var(--border-subtle);
 }
-/* 这一问用的模型胶囊：和输入框工具行上的那个同款（尺寸收一档；浮层里的胶囊不动），右边是"回到会话模型"的叉。 */
-.btw-model {
+.btw-ask-row {
   display: flex;
-  flex: none;
+  gap: var(--space-2);
   align-items: center;
-  gap: var(--space-0-5);
 }
-.btw-model .ui-chip:not(.ui-popover .ui-chip) {
+/* 模型胶囊行：度量照抄主输入框的工具行（.composer-tools）——--chip-pad 收一档、--fs-xs、--radius-md；
+   思考档位的刻度方块和那边一样是正方形（默认的 --chip-pad 会让它被撑宽）。 */
+.btw-tools {
+  --chip-pad: var(--space-1);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h-sm);
+  padding: 0;
+}
+.btw-tools .ui-chip:not(.ui-popover .ui-chip) {
   font-size: var(--fs-xs);
   border-radius: var(--radius-md);
 }

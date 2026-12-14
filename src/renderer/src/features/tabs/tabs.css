@@ -18,7 +18,9 @@
   margin-left: auto;
 }
 
-/* 标签清单：固定宽度（标题尽量多显示开头几个字，别太宽）、一行一个；放不下时整份限高自己滚（placeMenu 的 --fit 由 Menu 那套处理）。 */
+/* 标签清单：外框就是 .ui-menu（和所有菜单同一套）；行按 .ui-menu-item 的度量——16px 图标列、行高 --row-menu、
+   悬停 --bg-hover、--radius-md、--fs-sm。一行 = 状态点 + 标题（截断）+ "当前"提示 + 关闭按钮。
+   固定宽度（标题尽量多显示开头几个字，别太宽）；放不下时整份限高自己滚（placeMenu 的 --fit 由 Menu 那套处理）。 */
 .tabs-menu {
   width: 260px;
 }
@@ -31,23 +33,18 @@
 .tabs-menu-row:focus-within {
   background: var(--bg-hover);
 }
-.tabs-menu-row[data-active] .tabs-menu-open {
-  color: var(--text);
-}
-.tabs-menu-row[data-active] .tabs-menu-title {
-  box-shadow: inset 0 -1.5px 0 var(--selection-ring);
-}
 .tabs-menu-open {
-  display: flex;
-  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
   gap: var(--space-2);
   align-items: center;
+  flex: 1 1 auto;
   min-width: 0;
   min-height: var(--row-menu);
   padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-2);
   font: inherit;
   font-size: var(--fs-sm);
-  color: var(--text-2);
+  color: var(--text);
   text-align: left;
   cursor: pointer;
   background: transparent;
@@ -63,14 +60,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tabs-menu-row > .ui-icon-button {
+.tabs-menu-row > .ui-icon-btn {
   flex: none;
   margin-right: var(--space-1);
 }
 .tabs-menu-empty {
-  padding: var(--space-2) var(--space-2-5);
+  padding: var(--space-1-5) var(--space-2-5) var(--space-1) calc(var(--space-2) + 16px + var(--space-2));
   margin: 0;
-  font-size: var(--fs-sm);
+  font-size: var(--fs-2xs);
   color: var(--text-3);
 }
 

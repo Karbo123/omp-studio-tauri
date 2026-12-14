@@ -5,6 +5,7 @@ export const tabs = {
   close: "关闭标签",
   list: "打开的标签",
   listEmpty: "没有打开的标签",
+  current: "当前",
   closeRunningTitle: "关闭标签？",
   closeRunningBody: "「{title}」还在运行，关闭标签会停止它。",
   closeManyRunningBody: "其中 {count} 个任务还在运行，关闭标签会停止它们。",

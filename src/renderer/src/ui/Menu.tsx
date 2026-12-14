@@ -157,8 +157,8 @@ function MenuItems({
   );
 }
 
-/** 方向键 / Home / End 在菜单项间移动（跳过不可用项也停留，原因要能读到）；Tab 不离开菜单。 */
-function moveFocus(event: KeyboardEvent, root: HTMLElement | null): boolean {
+/** 方向键 / Home / End 在菜单项间移动（跳过不可用项也停留，原因要能读到）；Tab 不离开菜单。标签清单（TabsMenu）也用它。 */
+export function moveFocus(event: KeyboardEvent, root: HTMLElement | null): boolean {
   const buttons = [...(root?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ?? [])];
   const at = buttons.indexOf(document.activeElement as HTMLElement);
   const to =

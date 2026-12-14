@@ -2,6 +2,8 @@
 // 标题按可用宽度截断（悬停看全名）；每行带关闭按钮，关一个标签菜单不关（能连着关几个），
 // 点行本身切到那个标签并关菜单。只有点到菜单外面 / Esc 才关（点关闭按钮、点确认框都不算"失焦"）。
 // 位置在顶栏左段的最右端，也就是紧挨任务标签条，和"切换侧栏"按钮之间自然隔开。
+// 样子和键盘跟 Menu 一套：外框 .ui-menu，行按 .ui-menu-item 的度量（16px 图标列、--row-menu、悬停 --bg-hover、
+// --radius-md），当前标签在提示列写"当前"；方向键在行间走，Tab 不离开（owner request，2026-12-14）。
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { TaskState } from "../../../../shared/ipc.ts";
@@ -13,7 +15,7 @@ import { selectTask, useMainView, useSelectedTaskId, useTasksState } from "../..
 import { IconButton } from "../../ui/controls.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { floatingChanged } from "../../ui/floating.ts";
-import { anchorBelow, type MenuAnchor } from "../../ui/Menu.tsx";
+import { anchorBelow, moveFocus, type MenuAnchor } from "../../ui/Menu.tsx";
 import { placeMenu } from "../../ui/menu-place.ts";
 import { usePresence } from "../../ui/presence.ts";
 import { useHiddenTasks } from "../sidebar/archive-store.ts";
@@ -91,7 +93,7 @@ function TabsMenuPanel({ anchor, onClose }: { anchor: MenuAnchor; onClose(): voi
   useEffect(() => {
     const node = ref.current;
     if (!node) return;
-    (node.querySelector<HTMLElement>("button") ?? node).focus();
+    (node.querySelector<HTMLElement>('[role^="menuitem"]') ?? node).focus();
   }, []);
 
   // 退出动画放完（卸载）才通知父级真正关掉。
@@ -110,17 +112,21 @@ function TabsMenuPanel({ anchor, onClose }: { anchor: MenuAnchor; onClose(): voi
       ref={ref}
       className="ui-menu tabs-menu"
       data-floating=""
-      role="group"
+      role="menu"
       aria-label={t("tabs.list")}
       tabIndex={-1}
       style={position}
       data-testid="tabs-menu"
       onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        event.stopPropagation();
-        requestClose();
-        anchor.returnFocus?.focus();
+        if (moveFocus(event, ref.current)) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          requestClose();
+          anchor.returnFocus?.focus();
+        } else if (event.key === "Tab") {
+          event.preventDefault();
+        }
       }}
       {...presence.exitProps}
     >
@@ -136,6 +142,7 @@ function TabsMenuPanel({ anchor, onClose }: { anchor: MenuAnchor; onClose(): voi
             <div key={task.id} className="tabs-menu-row" data-active={active || undefined} data-testid="tabs-menu-row">
               <button
                 type="button"
+                role="menuitem"
                 className="tabs-menu-open"
                 data-testid="tabs-menu-open"
                 data-task-id={task.id}
@@ -149,8 +156,14 @@ function TabsMenuPanel({ anchor, onClose }: { anchor: MenuAnchor; onClose(): voi
               >
                 <StatusDot task={task} t={t} />
                 <span className="tabs-menu-title">{title}</span>
+                {active && <span className="ui-menu-hint">{t("tabs.current")}</span>}
               </button>
-              <IconButton label={t("tabs.close")} testId="tabs-menu-close" onClick={() => closeTaskTab(t, task.id)}>
+              <IconButton
+                role="menuitem"
+                label={t("tabs.close")}
+                testId="tabs-menu-close"
+                onClick={() => closeTaskTab(t, task.id)}
+              >
                 <Close size={12} />
               </IconButton>
             </div>

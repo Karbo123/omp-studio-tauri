@@ -6,6 +6,7 @@ export const tabs = {
   close: "Close tab",
   list: "Open tabs",
   listEmpty: "No open tabs",
+  current: "Current",
   closeRunningTitle: "Close tab?",
   closeRunningBody: "“{title}” is still running. Closing the tab stops it.",
   closeManyRunningBody: "{count} of these tasks are still running. Closing the tabs stops them.",
