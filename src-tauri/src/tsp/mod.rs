@@ -15,6 +15,7 @@ pub mod osc7;
 #[cfg(test)]
 mod parity_fixtures;
 pub mod parser;
+pub mod queue;
 pub mod run_status;
 pub mod session;
 pub mod session_files;

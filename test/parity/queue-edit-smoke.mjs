@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// 排队消息编辑回填验收（隔离 userData / agent + 假 provider 挂起回答 + 真实 omp + release exe + CDP）。
-// 覆盖：运行中 follow-up 排队显示「稍后」且使用 Studio Badge / quiet Button；
-// 点编辑后回到 studio 输入框的文字不带 omp 内部 `=> ` 前缀。
+// 排队消息操作验收（隔离 userData / agent + 假 provider 挂起回答 + 真实 omp + release exe + CDP）。
+// 覆盖：运行中排队显示 #N 序号 / Studio Badge / quiet 编辑按钮 / 移除按钮（不显示 omp 的 N queued 徽标）；
+// 三条消息顺序（插话在前、稍后在后的先后顺序）；按按钮移除指定条目并重新编号；拖拽同类型条目重排；
+// 按指定条目编辑（不带 omp 内部 `=> ` 前缀）并保留其余队列；omp 内部回填状态行不显示。
 //
 // 用法：node test/parity/queue-edit-smoke.mjs [--exe <path>] [--keep]
 import fs from "node:fs";
@@ -30,6 +31,9 @@ const SCREEN_DIR = path.join(USER_DATA, "screens");
 fs.mkdirSync(SCREEN_DIR, { recursive: true });
 const PORT = 9700 + Math.floor(Math.random() * 250);
 const FOLLOW_UP_TEXT = "编辑后的待发送消息：为什么没有箭头";
+const SECOND_TEXT = "第二条待发送消息";
+const THIRD_TEXT = "第三条需要拖到前面";
+const STEER_TEXT = "插话：先处理这一条";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const failures = [];
@@ -239,6 +243,34 @@ async function startFakeProvider() {
 const taskExpr = (id) =>
   `window.studio.listTasks().then((tasks) => tasks.find((task) => task.id === ${JSON.stringify(id)}))`;
 
+const queueRows = () =>
+  run(`
+    return [...document.querySelectorAll(".tsp-row.tsp-queue-item")].map((row) => ({
+      id: row.getAttribute("data-id"),
+      index: row.querySelector('[data-testid="tsp-queue-index"]')?.textContent?.trim() ?? null,
+      kind: row.getAttribute("data-queue-kind"),
+      badge: row.querySelector('[data-testid="tsp-queue-kind"]')?.textContent?.trim() ?? null,
+      text: row.querySelector(".tsp-queue-body")?.textContent?.trim() ?? null,
+      dragging: row.getAttribute("data-dragging"),
+      drop: row.getAttribute("data-drop"),
+    }));
+  `);
+
+async function waitQueueTexts(expected, label, timeout = 20_000) {
+  const deadline = Date.now() + timeout;
+  let last;
+  while (Date.now() < deadline) {
+    try {
+      last = (await queueRows()).map((row) => row.text);
+      if (JSON.stringify(last) === JSON.stringify(expected)) return last;
+    } catch (error) {
+      last = error.message;
+    }
+    await sleep(150);
+  }
+  throw new Error(`timeout waiting for ${label} (last=${JSON.stringify(last)})`);
+}
+
 try {
   await startFakeProvider();
   console.log(`[smoke] launching ${exe}`);
@@ -295,23 +327,30 @@ try {
   );
   const queued = await waitFor(
     `() => {
-      const item = document.querySelector('.tsp-row.tsp-queue-item');
+      const item = document.querySelector(".tsp-row.tsp-queue-item");
       if (!item) return null;
       const kind = item.querySelector('[data-testid="tsp-queue-kind"]');
       const edit = item.querySelector('[data-testid="tsp-queue-edit"]');
+      const remove = item.querySelector('[data-testid="tsp-queue-remove"]');
+      const index = item.querySelector('[data-testid="tsp-queue-index"]');
       return {
         queueKind: item.getAttribute("data-queue-kind"),
+        indexText: index?.textContent?.trim() ?? null,
         kindText: kind?.textContent?.trim() ?? null,
         kindClass: kind?.className ?? null,
         editText: edit?.textContent?.trim() ?? null,
         editClass: edit?.className ?? null,
         editVariant: edit?.getAttribute("data-variant") ?? null,
+        removeClass: remove?.className ?? null,
+        removeLabel: remove?.getAttribute("aria-label") ?? null,
+        hasCountBadge: item.querySelector(".tsp-badge:not([data-testid])") !== null,
       };
     }`,
     "queued follow-up row",
     20_000,
   );
   check(queued?.queueKind === "follow-up", "follow-up 排队条目识别为稍后类型", queued?.queueKind);
+  check(queued?.indexText === "#1", "排队条目带 #1 序号", queued?.indexText);
   check(queued?.kindText === "稍后", "follow-up 排队条目显示「稍后」标签", queued?.kindText);
   check(
     queued?.kindClass?.includes("ui-badge") === true,
@@ -324,24 +363,146 @@ try {
     { className: queued?.editClass, variant: queued?.editVariant },
   );
   check(queued?.editText === "编辑", "编辑按钮显示「编辑」", queued?.editText);
+  check(
+    queued?.removeClass?.includes("ui-icon-btn") === true && queued?.removeLabel === "移除这条排队消息",
+    "移除按钮复用 Studio IconButton",
+    { className: queued?.removeClass, label: queued?.removeLabel },
+  );
+  check(queued?.hasCountBadge === false, "不再显示 omp 的 N queued 原生徽标", queued?.hasCountBadge);
 
   const shot = await send("Page.captureScreenshot", { format: "png" });
   const shotFile = path.join(SCREEN_DIR, "01-queue-row.png");
   fs.writeFileSync(shotFile, Buffer.from(shot.data, "base64"));
   console.log(`  shot: ${shotFile}`);
 
-  await run(`document.querySelector('[data-testid="tsp-queue-edit"]')?.click();`);
+  await evaluate(
+    `window.studio.sendPrompt(${JSON.stringify(created.taskId)}, ${JSON.stringify({ text: SECOND_TEXT, whenBusy: "followUp" })})`,
+  );
+  await sleep(600);
+  await evaluate(
+    `window.studio.sendPrompt(${JSON.stringify(created.taskId)}, ${JSON.stringify({ text: STEER_TEXT, whenBusy: "steer" })})`,
+  );
+  const threeTexts = await waitQueueTexts([STEER_TEXT, FOLLOW_UP_TEXT, SECOND_TEXT], "three queued rows in display order");
+  check(
+    JSON.stringify(threeTexts) === JSON.stringify([STEER_TEXT, FOLLOW_UP_TEXT, SECOND_TEXT]),
+    "三条消息按显示顺序排队",
+    threeTexts,
+  );
+  const multiple = await queueRows();
+  check(multiple.length === 3, "队列显示三条待发送消息", multiple.length);
+  check(
+    multiple.map((row) => row.index).join(",") === "#1,#2,#3",
+    "排队序号按显示顺序编号",
+    multiple.map((row) => row.index),
+  );
+  check(
+    multiple.map((row) => row.kind).join(",") === "steering,follow-up,follow-up",
+    "插话排在稍后之前",
+    multiple.map((row) => row.kind),
+  );
+  check(
+    multiple.map((row) => row.text).join("|") === [STEER_TEXT, FOLLOW_UP_TEXT, SECOND_TEXT].join("|"),
+    "三条消息文字与发送顺序一致",
+    multiple.map((row) => row.text),
+  );
+
+  await run(`
+    const row = [...document.querySelectorAll(".tsp-row.tsp-queue-item")].find(
+      (item) => (item.querySelector(".tsp-queue-body")?.textContent ?? "").trim() === ${JSON.stringify(SECOND_TEXT)},
+    );
+    row?.querySelector('[data-testid="tsp-queue-remove"]')?.click();
+  `);
+  const afterRemove = await waitQueueTexts([STEER_TEXT, FOLLOW_UP_TEXT], "queue after removing second follow-up");
+  check(afterRemove.length === 2, "移除按钮删掉指定条目并保留其余顺序", afterRemove);
+  const rowsAfterRemove = await queueRows();
+  check(
+    rowsAfterRemove.map((row) => row.index).join(",") === "#1,#2",
+    "移除后序号重新连号",
+    rowsAfterRemove.map((row) => row.index),
+  );
+  const composerAfterRemove = await evaluate(
+    `document.querySelector('[data-testid="composer-input"]')?.value ?? null`,
+  );
+  check(composerAfterRemove === "", "移除不会把消息放进输入框", composerAfterRemove);
+
+  await evaluate(
+    `window.studio.sendPrompt(${JSON.stringify(created.taskId)}, ${JSON.stringify({ text: THIRD_TEXT, whenBusy: "followUp" })})`,
+  );
+  await waitQueueTexts([STEER_TEXT, FOLLOW_UP_TEXT, THIRD_TEXT], "third follow-up queued");
+
+  const drag = await evaluate(`(async () => {
+    const rows = [...document.querySelectorAll(".tsp-row.tsp-queue-item")];
+    const textOf = (row) => (row.querySelector(".tsp-queue-body")?.textContent ?? "").trim();
+    const src = rows.find((row) => textOf(row) === ${JSON.stringify(THIRD_TEXT)});
+    const dst = rows.find((row) => textOf(row) === ${JSON.stringify(FOLLOW_UP_TEXT)});
+    if (!src || !dst) return { error: "missing rows" };
+    const dt = new DataTransfer();
+    src.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const box = dst.getBoundingClientRect();
+    const clientX = box.left + box.width / 2;
+    const clientY = box.top + box.height / 4;
+    const over = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY });
+    dst.dispatchEvent(over);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const state = {
+      dragging: src.getAttribute("data-dragging"),
+      drop: dst.getAttribute("data-drop"),
+      accepted: over.defaultPrevented,
+    };
+    dst.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt, clientX, clientY }));
+    src.dispatchEvent(new DragEvent("dragend", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    return state;
+  })()`);
+  check(drag?.accepted === true, "拖到目标行上半部被接受", drag);
+  check(drag?.drop === "before", "拖拽悬停显示插入位置", drag?.drop);
+  check(typeof drag?.dragging === "string", "拖拽源行带拖拽状态", drag?.dragging);
+  const reorderedTexts = await waitQueueTexts([STEER_TEXT, THIRD_TEXT, FOLLOW_UP_TEXT], "queue reordered by drag");
+  check(
+    reorderedTexts.join("|") === [STEER_TEXT, THIRD_TEXT, FOLLOW_UP_TEXT].join("|"),
+    "拖拽后队列按新顺序显示",
+    reorderedTexts,
+  );
+  const rowsReordered = await queueRows();
+  check(
+    rowsReordered.map((row) => row.index).join(",") === "#1,#2,#3",
+    "拖拽后序号仍是连续顺序",
+    rowsReordered.map((row) => row.index),
+  );
+
+  await run(`
+    const row = [...document.querySelectorAll(".tsp-row.tsp-queue-item")].find(
+      (item) => (item.querySelector(".tsp-queue-body")?.textContent ?? "").trim() === ${JSON.stringify(THIRD_TEXT)},
+    );
+    row?.querySelector('[data-testid="tsp-queue-edit"]')?.click();
+  `);
   const draft = await waitFor(
     `() => {
       const input = document.querySelector('[data-testid="composer-input"]');
       const value = input?.value ?? null;
-      return value === ${JSON.stringify(FOLLOW_UP_TEXT)} ? value : null;
+      return value === ${JSON.stringify(THIRD_TEXT)} ? value : null;
     }`,
-    "edited follow-up draft without arrow",
+    "edited middle queued message without arrow",
     20_000,
   );
-  check(draft === FOLLOW_UP_TEXT, "编辑后输入框只显示用户原文，不带 omp 的 => 前缀", draft);
+  check(draft === THIRD_TEXT, "编辑指定的中间条目只回填那一条原文", draft);
   check(!draft.startsWith("=>") && !draft.startsWith("->") && !draft.startsWith("→"), "回填草稿无排队前缀");
+  const afterEdit = await waitQueueTexts([STEER_TEXT, FOLLOW_UP_TEXT], "remaining queue after targeted edit");
+  check(afterEdit.length === 2, "编辑指定条目后其余排队消息仍在", afterEdit);
+  const rowsAfterEdit = await queueRows();
+  check(
+    rowsAfterEdit.map((row) => row.index).join(",") === "#1,#2",
+    "编辑后剩余条目重新编号",
+    rowsAfterEdit.map((row) => row.index),
+  );
+  const statusNotes = await evaluate(
+    `[...document.querySelectorAll('[data-testid="tsp-status-note"]')].map((el) => el.textContent ?? "")`,
+  );
+  check(
+    !statusNotes.some((text) => text.includes("Restored last queued message to editor")),
+    "omp 内部的排队回填状态行不在对话里显示",
+    statusNotes,
+  );
   const editShot = await send("Page.captureScreenshot", { format: "png" });
   const editShotFile = path.join(SCREEN_DIR, "02-edited-draft.png");
   fs.writeFileSync(editShotFile, Buffer.from(editShot.data, "base64"));

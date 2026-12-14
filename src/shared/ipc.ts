@@ -1452,6 +1452,12 @@ export interface StudioInvokeApi {
   sendPrompt(taskId: TaskId, input: PromptInput): Promise<void>;
   /** 中断当前轮并处理 omp 已有队列；不取回、不重新发送消息。 */
   submitQueuedMessages(taskId: TaskId): Promise<void>;
+  /** 编辑 omp 队列里指定的一条消息：取出放进 Studio 草稿，其余按原顺序留在队列里。返回的草稿不含 omp 的 `=>` 内部标记。 */
+  editQueuedMessage(taskId: TaskId, itemId: string): Promise<RestoredDraft>;
+  /** 移除 omp 队列里指定的一条消息：不放进草稿，其余按原顺序留在队列里。 */
+  removeQueuedMessage(taskId: TaskId, itemId: string): Promise<void>;
+  /** 按 itemIds 给出的顺序重排 omp 队列（当前队列全部条目；只能在插话 / 稍后各自的组内调整）。 */
+  reorderQueuedMessages(taskId: TaskId, itemIds: string[]): Promise<void>;
   /** 停止：撤回排队消息并中止当前一轮。 */
   stopTask(taskId: TaskId): Promise<RestoredQueue>;
   renameTask(taskId: TaskId, title: string): Promise<void>;
@@ -2173,6 +2179,9 @@ export const invokeNames = {
   resizeTsp: true,
   sendPrompt: true,
   submitQueuedMessages: true,
+  editQueuedMessage: true,
+  removeQueuedMessage: true,
+  reorderQueuedMessages: true,
   stopTask: true,
   renameTask: true,
   archiveTask: true,

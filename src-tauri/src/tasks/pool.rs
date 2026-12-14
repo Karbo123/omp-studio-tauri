@@ -397,6 +397,16 @@ impl RunnerHost for PoolHost {
         inherit_session_tags_between(&self.app, &from_id, &to_id);
     }
 
+    fn queue_dequeue_keys(&self) -> Vec<String> {
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return vec!["\x1b[1;3A".to_string()];
+        };
+        crate::features::omp_config::keybindings::action_key_sequences(
+            &state,
+            "app.message.dequeue",
+        )
+    }
+
     fn appearance(&self) -> (bool, bool) {
         let state = self.app.state::<AppState>();
         let settings = state.settings.get();
@@ -1328,6 +1338,18 @@ impl TaskPool {
 
     pub fn submit_queued_messages(&self, id: &str) -> Result<(), String> {
         self.runner(id)?.submit_queued_messages()
+    }
+
+    pub fn edit_queued_message(&self, id: &str, item_id: &str) -> Result<Value, String> {
+        self.runner(id)?.edit_queued_message(item_id)
+    }
+
+    pub fn remove_queued_message(&self, id: &str, item_id: &str) -> Result<(), String> {
+        self.runner(id)?.remove_queued_message(item_id)
+    }
+
+    pub fn reorder_queued_messages(&self, id: &str, ordered_ids: &[String]) -> Result<(), String> {
+        self.runner(id)?.reorder_queued_messages(ordered_ids)
     }
 
     pub fn run_task_command(&self, id: &str, cmd: &Value) -> Result<Value, String> {

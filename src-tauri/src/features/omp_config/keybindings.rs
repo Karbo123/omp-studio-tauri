@@ -349,6 +349,228 @@ pub fn read_omp_keybindings(agent_dir: &Path) -> Vec<OmpKeybinding> {
     resolve_omp_keybindings(read_user_keybindings(agent_dir).as_ref())
 }
 
+/// 某个 omp 动作实际绑定的键（不做“可转发”过滤）：主进程自己往 omp 的伪终端写键时用
+/// （例如操作排队消息时发 `app.message.dequeue`；用户把它改成 Shift+Up 或别的键也要跟着用）。
+fn resolve_action_chords(user: Option<&Value>, action: &str) -> Vec<String> {
+    let Some(def) = ACTIONS.iter().find(|def| def.action == action) else {
+        return Vec::new();
+    };
+    let record = user.and_then(Value::as_object);
+    let overridden = record
+        .and_then(|map| valid_keys(map.get(def.action)))
+        .or_else(|| record.and_then(|map| valid_keys(map.get(def.legacy))));
+    let keys: Vec<String> = match overridden {
+        Some(keys) => keys,
+        None => def.defaults.iter().map(|key| (*key).to_string()).collect(),
+    };
+    let mut chords = Vec::new();
+    for key in keys {
+        let Some(chord) = chord_from_kbd(&[key]) else {
+            continue;
+        };
+        if !chords.contains(&chord) {
+            chords.push(chord);
+        }
+    }
+    chords
+}
+
+/// 规范写法 `ctrl+alt+shift+键` → 写进伪终端的字节序列（和渲染进程 `keys.ts` 的 `encodeKey` 对齐，用于主进程内部发送键）。
+pub fn encode_chord_keys(chord: &str) -> Option<String> {
+    let parts: Vec<&str> = chord.split('+').collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let key = *parts.last()?;
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    for part in &parts[..parts.len() - 1] {
+        match *part {
+            "ctrl" => ctrl = true,
+            "alt" => alt = true,
+            "shift" => shift = true,
+            _ => return None,
+        }
+    }
+    let modifier =
+        1 + (if shift { 1 } else { 0 }) + (if alt { 2 } else { 0 }) + (if ctrl { 4 } else { 0 });
+    let has_modifier = modifier != 1;
+    let esc = '\x1b';
+    let cursor = match key {
+        "up" => Some('A'),
+        "down" => Some('B'),
+        "right" => Some('C'),
+        "left" => Some('D'),
+        "home" => Some('H'),
+        "end" => Some('F'),
+        _ => None,
+    };
+    if let Some(final_byte) = cursor {
+        return Some(if has_modifier {
+            format!("{esc}[1;{modifier}{final_byte}")
+        } else {
+            format!("{esc}[{final_byte}")
+        });
+    }
+    let tilde = match key {
+        "insert" => Some(2),
+        "delete" => Some(3),
+        "pageup" => Some(5),
+        "pagedown" => Some(6),
+        "f5" => Some(15),
+        "f6" => Some(17),
+        "f7" => Some(18),
+        "f8" => Some(19),
+        "f9" => Some(20),
+        "f10" => Some(21),
+        "f11" => Some(23),
+        "f12" => Some(24),
+        _ => None,
+    };
+    if let Some(code) = tilde {
+        return Some(if has_modifier {
+            format!("{esc}[{code};{modifier}~")
+        } else {
+            format!("{esc}[{code}~")
+        });
+    }
+    let ss3 = match key {
+        "f1" => Some('P'),
+        "f2" => Some('Q'),
+        "f3" => Some('R'),
+        "f4" => Some('S'),
+        _ => None,
+    };
+    if let Some(final_byte) = ss3 {
+        return Some(if has_modifier {
+            format!("{esc}[1;{modifier}{final_byte}")
+        } else {
+            format!("{esc}O{final_byte}")
+        });
+    }
+    let csi_u = |code: u32, mods: i32| format!("{esc}[{code};{mods}u");
+    match key {
+        "enter" => {
+            if !ctrl && !shift {
+                Some(if alt { format!("{esc}\r") } else { "\r".into() })
+            } else {
+                Some(csi_u(13, modifier))
+            }
+        }
+        "escape" => Some(if alt {
+            format!("{esc}{esc}")
+        } else {
+            esc.to_string()
+        }),
+        "tab" => {
+            if !ctrl && !alt {
+                Some(if shift {
+                    format!("{esc}[Z")
+                } else {
+                    "\t".into()
+                })
+            } else {
+                Some(csi_u(9, modifier))
+            }
+        }
+        "backspace" => Some(if ctrl && alt {
+            format!("{esc}\x08")
+        } else if ctrl {
+            "\x08".into()
+        } else if alt {
+            format!("{esc}\x7f")
+        } else {
+            "\x7f".into()
+        }),
+        "space" => {
+            if ctrl {
+                Some(if alt { format!("{esc}\0") } else { "\0".into() })
+            } else if alt {
+                Some(format!("{esc} "))
+            } else {
+                Some(" ".into())
+            }
+        }
+        _ => {
+            let mut chars = key.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            let base = if shift && ch.is_ascii_lowercase() {
+                ch.to_ascii_uppercase()
+            } else {
+                ch
+            };
+            if ctrl {
+                if base.is_ascii_alphabetic() {
+                    let code = base.to_ascii_lowercase() as u32;
+                    if shift {
+                        return Some(csi_u(code, modifier));
+                    }
+                    let control = char::from_u32(code - 96)?;
+                    return Some(if alt {
+                        format!("{esc}{control}")
+                    } else {
+                        control.to_string()
+                    });
+                }
+                if !shift {
+                    if let Some(control) = match base {
+                        '@' => Some('\0'),
+                        '[' => Some('\x1b'),
+                        '\\' => Some('\x1c'),
+                        ']' => Some('\x1d'),
+                        '^' => Some('\x1e'),
+                        '_' | '/' => Some('\x1f'),
+                        '?' => Some('\x7f'),
+                        '2' => Some('\0'),
+                        '3' => Some('\x1b'),
+                        '4' => Some('\x1c'),
+                        '5' => Some('\x1d'),
+                        '6' => Some('\x1e'),
+                        '7' => Some('\x1f'),
+                        '8' => Some('\x7f'),
+                        _ => None,
+                    } {
+                        return Some(if alt {
+                            format!("{esc}{control}")
+                        } else {
+                            control.to_string()
+                        });
+                    }
+                }
+                return Some(csi_u(base as u32, modifier));
+            }
+            if alt {
+                return Some(format!("{esc}{base}"));
+            }
+            Some(base.to_string())
+        }
+    }
+}
+
+/// 主进程往 omp 发某个动作的键序列：读用户的 keybindings 覆盖（没有文件用默认键），换算成伪终端字节。
+pub fn read_action_key_sequences(agent_dir: &Path, action: &str) -> Vec<String> {
+    let user = read_user_keybindings(agent_dir);
+    let chords = resolve_action_chords(user.as_ref(), action);
+    let mut sequences = Vec::new();
+    for chord in chords {
+        if let Some(keys) = encode_chord_keys(&chord) {
+            if !sequences.contains(&keys) {
+                sequences.push(keys);
+            }
+        }
+    }
+    sequences
+}
+
+/// 给任务运行时用：按当前 `AppState` 的 agent 目录算键序列。
+pub fn action_key_sequences(state: &AppState, action: &str) -> Vec<String> {
+    read_action_key_sequences(&agent_dir(state), action)
+}
+
 pub fn handle_get(state: &AppState) -> Result<Value, String> {
     let bindings = read_omp_keybindings(&agent_dir(state));
     serde_json::to_value(bindings).map_err(|error| error.to_string())
@@ -432,5 +654,39 @@ mod tests {
         let user = json!({"app.model.cycleForward": "ctrl+shift+o"});
         let bindings = resolve_omp_keybindings(Some(&user));
         assert!(chords_of(&bindings, "app.model.cycleForward").is_empty());
+    }
+
+    #[test]
+    fn action_chords_keep_non_forwardable_overrides() {
+        assert_eq!(
+            resolve_action_chords(None, "app.message.dequeue"),
+            vec!["alt+up", "shift+up"]
+        );
+        let user = json!({"app.message.dequeue": ["shift+up"]});
+        assert_eq!(
+            resolve_action_chords(Some(&user), "app.message.dequeue"),
+            vec!["shift+up"]
+        );
+        let disabled = json!({"app.message.dequeue": []});
+        assert!(resolve_action_chords(Some(&disabled), "app.message.dequeue").is_empty());
+    }
+
+    #[test]
+    fn encodes_chords_to_terminal_sequences() {
+        assert_eq!(encode_chord_keys("alt+up").as_deref(), Some("\x1b[1;3A"));
+        assert_eq!(encode_chord_keys("shift+up").as_deref(), Some("\x1b[1;2A"));
+        assert_eq!(
+            encode_chord_keys("ctrl+alt+up").as_deref(),
+            Some("\x1b[1;7A")
+        );
+        assert_eq!(encode_chord_keys("up").as_deref(), Some("\x1b[A"));
+        assert_eq!(encode_chord_keys("alt+r").as_deref(), Some("\x1br"));
+        assert_eq!(encode_chord_keys("shift+tab").as_deref(), Some("\x1b[Z"));
+        assert_eq!(encode_chord_keys("f5").as_deref(), Some("\x1b[15~"));
+        assert_eq!(
+            encode_chord_keys("ctrl+shift+a").as_deref(),
+            Some("\x1b[97;6u")
+        );
+        assert_eq!(encode_chord_keys("meta+up"), None);
     }
 }

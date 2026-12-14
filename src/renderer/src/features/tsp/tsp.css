@@ -199,8 +199,8 @@
 .tsp-dock[data-blank] {
   display: none;
 }
-/* 排队区（omp.queue）：studio 输入框上方的小卡片列表。每条 = 类型标签（插话 / 稍后）+ 单行消息 + 编辑按钮；
-   omp 原本的 `⌥ ↑ Edit` 键帽行改成真正的按钮（layout.tsx 的 QueueEditButton），不再把快捷键图标和文字拼在一起。 */
+/* 排队区（omp.queue）：studio 输入框上方的小卡片列表。每条 = 序号 #N + 类型标签（插话 / 稍后）+ 单行消息 + 编辑 / 移除按钮；
+   同类型组内可以拖拽重排（omp 原生只提供取回最后一条，具体操作见 queue-actions.ts / runner.rs）。 */
 .tsp-col.tsp-queue {
   gap: 2px;
   padding: 5px;
@@ -209,10 +209,53 @@
   background: var(--bg-sunken);
 }
 .tsp-row.tsp-queue-item {
+  position: relative;
   gap: var(--space-2);
   min-width: 0;
   padding: 4px 5px 4px 7px;
   border-radius: calc(var(--radius-control) - 2px);
+  cursor: grab;
+  user-select: none;
+  transition: background-color var(--dur-instant) var(--ease-out);
+}
+.tsp-row.tsp-queue-item:hover {
+  background: var(--bg-hover);
+}
+.tsp-row.tsp-queue-item:active {
+  cursor: grabbing;
+}
+.tsp-row.tsp-queue-item[data-dragging] {
+  opacity: 0.5;
+}
+.tsp-row.tsp-queue-item[data-drop]::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.tsp-row.tsp-queue-item[data-drop="before"]::before {
+  top: -2px;
+}
+.tsp-row.tsp-queue-item[data-drop="after"]::before {
+  bottom: -2px;
+}
+.tsp-col.tsp-queue[data-busy] .tsp-row.tsp-queue-item {
+  cursor: default;
+}
+.tsp-queue-index {
+  flex: none;
+  min-width: 2.2ch;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--fw-medium);
+  line-height: 1;
+  text-align: right;
+  white-space: nowrap;
 }
 .tsp-queue-lead {
   flex: none;
@@ -236,6 +279,12 @@
 .tsp-queue-body > .tsp-text {
   flex: 1 1 0;
   min-width: 0;
+}
+.tsp-queue-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 /* layer：浮层容器（picker / overlay / toast 由 interactive/ 画）。铺满整个 surface，自己不接指针 */

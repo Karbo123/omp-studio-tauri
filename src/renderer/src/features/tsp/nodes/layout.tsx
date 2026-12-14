@@ -1,12 +1,21 @@
 // 布局类节点：col、row、card、section、rule、spacer（规范 Layout）。
-import { useMemo, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useState,
+  type DragEvent,
+  type FocusEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { ASK_BUTTON_ROLE, isAskGateRole } from "../../../../../shared/tsp/ask-gate.ts";
 import type { TspSpace, TspText } from "../../../../../shared/tsp/tsp.generated.ts";
-import { ChevronDown, Pencil } from "../../../icons.tsx";
+import { ChevronDown, Close, Pencil } from "../../../icons.tsx";
 import { AskGateCol } from "../interactive/AskGate.tsx";
 import { AskGateRoleContext } from "../interactive/List.tsx";
 import { Button } from "../interactive/Button.tsx";
-import { Badge, Button as UiButton } from "../../../ui/controls.tsx";
+import { Badge, Button as UiButton, IconButton } from "../../../ui/controls.tsx";
 import { ERROR_CARD_ROLE } from "../../../../../shared/tsp/error-turn.ts";
 import { RetryButton } from "../../session-info/RetryButton.tsx";
 import { Clamp, USER_BUBBLE_LINES } from "../Clamp.tsx";
@@ -36,7 +45,8 @@ import { answerText } from "../../../../../shared/tsp/last-answer.ts";
 import { useSessionExtras } from "../session-extras-store.ts";
 import { useTaskValue } from "../../../store/index.ts";
 import { formatTurnFooter, matchesTurnTitle, withTurnDetails } from "../turn-footer.ts";
-import { copyAnswerPlainText, nodeActionHandlers, showAnswerCopyMenu, TURN_COPY_ROLE } from "../actions.ts";
+import { copyAnswerPlainText, showAnswerCopyMenu, TURN_COPY_ROLE } from "../actions.ts";
+import { editQueuedMessage, removeQueuedMessage, reorderQueuedMessages } from "../queue-actions.ts";
 import { editUserCard, forkAfterAnswer, forkFromUserCard } from "../../conversation/fork-actions.ts";
 import { reportErrorNow } from "../../../ui/errors.ts";
 import { useT } from "../../../i18n/use-t.ts";
@@ -92,6 +102,7 @@ export function Col(props: NodeProps) {
   if (props.node.p.role === "omp.assistant") return <AssistantCol {...props} />;
   if (isAskGateRole(props.node.p.role)) return <GateCol {...props} />;
   if (props.node.p.role === "omp.run") return <RunCol {...props} />;
+  if (props.node.p.role === "omp.queue") return <QueueCol {...props} />;
   return <PlainCol {...props} />;
 }
 
@@ -130,9 +141,7 @@ function GateCol(props: NodeProps) {
 
 function PlainCol(props: NodeProps) {
   const blank = useBlank(props);
-  const classes = [stackClasses(props.node.p), props.node.p.role === "omp.queue" ? "tsp-queue" : ""]
-    .filter(Boolean)
-    .join(" ");
+  const classes = stackClasses(props.node.p);
   return (
     <div
       {...nodeDomProps(props, "tsp-col", { className: classes, blank })}
@@ -226,16 +235,141 @@ export function Row(props: NodeProps) {
   if (props.node.p.role === "omp.turn.usage") return <UsageRow {...props} />;
   if (props.node.p.role === "omp.user.tools") return <UserToolsRow {...props} />;
   if (props.node.p.role === "omp.queue.item") return <QueueItemRow {...props} />;
-  if (props.node.p.role === "omp.queue.edit") return <QueueEditButton {...props} />;
   return <PlainRow {...props} />;
+}
+
+type QueueDropEdge = "before" | "after";
+
+interface QueueContextValue {
+  busy: boolean;
+  dragId: string | null;
+  drop: { id: string; edge: QueueDropEdge } | null;
+  indexOf(id: string): number;
+  edit(id: string): void;
+  remove(id: string): void;
+  dragStart(id: string, followUp: boolean, event: DragEvent<HTMLDivElement>): void;
+  dragOver(id: string, followUp: boolean, event: DragEvent<HTMLDivElement>): void;
+  dropOn(id: string, followUp: boolean, event: DragEvent<HTMLDivElement>): void;
+  dragEnd(): void;
+}
+
+const QueueContext = createContext<QueueContextValue | null>(null);
+
+function queueItemFollowUp(taskId: NodeProps["ctx"]["taskId"], sf: string, node: NonNullable<NodeProps["node"]>): boolean {
+  const children = node.c.map((id) => peekTspNode(taskId, sf, id));
+  const icon = children.find(
+    (child) =>
+      child?.k === "icon" &&
+      (child.p.role === "omp.queue.icon.follow-up" || child.p.role === "omp.queue.icon.steering"),
+  );
+  return (
+    icon?.p.role === "omp.queue.icon.follow-up" ||
+    (icon?.p.role !== "omp.queue.icon.steering" && node.p.title === "After yield")
+  );
+}
+
+function queueEdgeAt(row: HTMLElement, clientY: number): QueueDropEdge {
+  const box = row.getBoundingClientRect();
+  return clientY < box.top + box.height / 2 ? "before" : "after";
+}
+
+/**
+ * 排队区（omp.queue）：编号 `#N` 表示发送顺序；每条有编辑和移除按钮；同类型（插话 / 稍后）之间可以拖拽重排。
+ * 移除 / 重排 / 编辑都走主进程按条目操作（omp 原生 `queue.edit` 永远只取回最后一条），这里只管交互状态。
+ */
+function QueueCol(props: NodeProps) {
+  const t = useT();
+  const { taskId, sf } = props.ctx;
+  const blank = useBlank(props);
+  const entries = props.node.c.flatMap((id) => {
+    const child = peekTspNode(taskId, sf, id);
+    if (child === null || child.p.role !== "omp.queue.item") return [];
+    return [{ id: child.id, followUp: queueItemFollowUp(taskId, sf, child) }];
+  });
+  const ids = entries.map((entry) => entry.id);
+  const [drag, setDrag] = useState<{ id: string; followUp: boolean } | null>(null);
+  const [drop, setDrop] = useState<{ id: string; edge: QueueDropEdge } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = (work: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    void work().finally(() => setBusy(false));
+  };
+  const context: QueueContextValue = {
+    busy,
+    dragId: drag?.id ?? null,
+    drop,
+    indexOf: (id) => {
+      const index = ids.indexOf(id);
+      return index < 0 ? 0 : index + 1;
+    },
+    edit: (id) => run(() => editQueuedMessage(taskId, id, t)),
+    remove: (id) => run(() => removeQueuedMessage(taskId, id, t)),
+    dragStart: (id, followUp, event) => {
+      if (busy) {
+        event.preventDefault();
+        return;
+      }
+      event.dataTransfer?.setData("text/plain", id);
+      if (event.dataTransfer) event.dataTransfer.effectAllowed = "move";
+      setDrag({ id, followUp });
+    },
+    dragOver: (id, followUp, event) => {
+      if (busy || drag === null || drag.id === id || drag.followUp !== followUp) {
+        if (drop !== null) setDrop(null);
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      const edge = queueEdgeAt(event.currentTarget, event.clientY);
+      if (drop?.id !== id || drop.edge !== edge) setDrop({ id, edge });
+    },
+    dropOn: (id, followUp, event) => {
+      if (busy || drag === null || drag.id === id || drag.followUp !== followUp) {
+        setDrop(null);
+        return;
+      }
+      event.preventDefault();
+      const edge = queueEdgeAt(event.currentTarget, event.clientY);
+      const next = ids.filter((candidate) => candidate !== drag.id);
+      const target = next.indexOf(id);
+      if (target < 0) {
+        setDrag(null);
+        setDrop(null);
+        return;
+      }
+      next.splice(edge === "before" ? target : target + 1, 0, drag.id);
+      setDrag(null);
+      setDrop(null);
+      if (next.every((candidate, index) => candidate === ids[index])) return;
+      run(() => reorderQueuedMessages(taskId, next, t));
+    },
+    dragEnd: () => {
+      setDrag(null);
+      setDrop(null);
+    },
+  };
+  const dom = nodeDomProps(props, "tsp-col", {
+    className: [stackClasses(props.node.p), "tsp-queue"].filter(Boolean).join(" "),
+    blank,
+  });
+  return (
+    <div {...dom} data-busy={busy || undefined} data-testid="tsp-queue">
+      <QueueContext.Provider value={context}>
+        <TspChildren {...props} />
+      </QueueContext.Provider>
+    </div>
+  );
 }
 
 /**
  * 排队区里的一条消息（omp.queue.item）。omp 把它画成普通行 + 原生键帽 `⌥ ↑ Edit`；
- * studio 统一成输入框风格的小卡片：类型标签（插话 / 稍后）+ 截断的消息文字 + 正式的「编辑」按钮。
+ * studio 统一成 Studio 风格的小卡片：序号 `#N` + 类型标签（插话 / 稍后）+ 截断的消息文字 + 编辑 / 移除按钮。
+ * 行本身可拖拽（按钮区域除外），只在同类型组内调整顺序。
  */
 function QueueItemRow(props: NodeProps) {
   const t = useT();
+  const queue = useContext(QueueContext);
   const { node, ctx } = props;
   const children = node.c.map((id) => peekTspNode(ctx.taskId, ctx.sf, id));
   const iconIndex = children.findIndex(
@@ -244,15 +378,46 @@ function QueueItemRow(props: NodeProps) {
       (child.p.role === "omp.queue.icon.follow-up" || child.p.role === "omp.queue.icon.steering"),
   );
   const icon = iconIndex >= 0 ? children[iconIndex] : undefined;
-  const editIndex = children.findIndex((child) => child?.p.role === "omp.queue.edit");
-  const edit = editIndex >= 0 ? children[editIndex] : undefined;
-  const followUp =
-    icon?.p.role === "omp.queue.icon.follow-up" ||
-    (icon?.p.role !== "omp.queue.icon.steering" && node.p.title === "After yield");
-  const body = node.c.filter((_, index) => index !== iconIndex && index !== editIndex);
+  const followUp = queueItemFollowUp(ctx.taskId, ctx.sf, node);
+  const body = node.c.filter((_, index) => {
+    if (index === iconIndex) return false;
+    const role = children[index]?.p.role;
+    return role !== "omp.queue.edit" && role !== "omp.queue.count";
+  });
+  const index = queue?.indexOf(node.id) ?? 0;
+  const busy = queue?.busy ?? false;
   const dom = nodeDomProps(props, "tsp-row", { className: "tsp-queue-item", noTitle: true });
+  const label = t("tsp.queueEditTitle");
+  const removeLabel = t("tsp.queueRemoveTitle");
   return (
-    <div {...dom} data-queue-kind={followUp ? "follow-up" : "steering"}>
+    <div
+      {...dom}
+      data-queue-kind={followUp ? "follow-up" : "steering"}
+      data-dragging={queue?.dragId === node.id || undefined}
+      data-drop={queue !== null && queue.drop?.id === node.id ? queue.drop.edge : undefined}
+      draggable={queue !== null && !busy}
+      onDragStart={(event) => {
+        if (queue === null || busy) {
+          event.preventDefault();
+          return;
+        }
+        if ((event.target as Element | null)?.closest("button") !== null) {
+          event.preventDefault();
+          return;
+        }
+        queue.dragStart(node.id, followUp, event);
+      }}
+      onDragOver={(event) => queue?.dragOver(node.id, followUp, event)}
+      onDrop={(event) => queue?.dropOn(node.id, followUp, event)}
+      onDragEnd={() => queue?.dragEnd()}
+    >
+      <span
+        className="tsp-queue-index"
+        data-testid="tsp-queue-index"
+        title={`${t("tsp.queueIndexTitle", { index })} · ${t("tsp.queueReorderHint")}`}
+      >
+        #{index}
+      </span>
       <span className="tsp-queue-lead">
         {icon != null && <TspNode id={icon.id} ctx={ctx} />}
         <Badge testId="tsp-queue-kind">{t(followUp ? "tsp.queueFollowUp" : "tsp.queueSteering")}</Badge>
@@ -262,30 +427,32 @@ function QueueItemRow(props: NodeProps) {
           <TspNode key={id} id={id} ctx={ctx} />
         ))}
       </div>
-      {edit != null && <TspNode id={edit.id} ctx={ctx} />}
+      {queue !== null && (
+        <span className="tsp-queue-actions">
+          <UiButton
+            size="sm"
+            variant="quiet"
+            icon={<Pencil size={14} />}
+            testId="tsp-queue-edit"
+            title={label}
+            aria-label={label}
+            disabled={busy}
+            onClick={() => queue.edit(node.id)}
+          >
+            {t("tsp.queueEdit")}
+          </UiButton>
+          <IconButton
+            size="sm"
+            label={removeLabel}
+            testId="tsp-queue-remove"
+            disabled={busy}
+            onClick={() => queue.remove(node.id)}
+          >
+            <Close size={14} />
+          </IconButton>
+        </span>
+      )}
     </div>
-  );
-}
-
-/** omp.queue.edit 的改画：复用 Studio 的 quiet Button（pencil + 文案），取代 omp 的 `⌥ ↑ Edit` 键帽行。 */
-function QueueEditButton(props: NodeProps) {
-  const t = useT();
-  const handlers = nodeActionHandlers(props.node, props.ctx);
-  const label = t("tsp.queueEditTitle");
-  return (
-    <UiButton
-      size="sm"
-      variant="quiet"
-      icon={<Pencil size={14} />}
-      data-id={props.node.id}
-      data-role="omp.queue.edit"
-      testId="tsp-queue-edit"
-      title={label}
-      aria-label={label}
-      onClick={handlers.onClick}
-    >
-      {t("tsp.queueEdit")}
-    </UiButton>
   );
 }
 

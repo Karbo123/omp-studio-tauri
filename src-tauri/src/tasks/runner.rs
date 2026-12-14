@@ -23,6 +23,9 @@ use crate::tsp::image_paste::{
     queued_follow_up_draft, remove_staged_images, staged_images_root, strip_queue_edit_prefix,
     ImagePart,
 };
+use crate::tsp::queue::{
+    pop_order, queue_items, validate_reorder, without_item, QueuedItem, QueuedKind,
+};
 use crate::tsp::run_status::{apply_run_status, begin_run, observe_gate, turn_result, RunSignal};
 use crate::tsp::session::{
     LaunchSpec, TspSession, TspSessionBatch, TspSessionCallbacks, TspSessionExit, TspSessionOptions,
@@ -53,6 +56,8 @@ const CONFIRM_TIMEOUT_MS: u64 = 5_000;
 const TAKE_EDITOR_TIMEOUT_MS: u64 = 3_000;
 /// 按 Esc 后 omp 把排队消息写回自己输入框的上限。
 const QUEUE_RESTORE_MS: u64 = 3_000;
+/// 主进程操作排队消息时，每次发 omp 的取回键到它把消息放进输入框的上限。
+const QUEUE_DEQUEUE_MS: u64 = 3_000;
 /// 旁路提问选了别的模型时，问完换回前的宽限：刚发出去、状态还没变成 running 的一小段（免得提前换回，把提问换成旧模型）。
 const BTW_RESTORE_GRACE_MS: u64 = 1_500;
 /// 旁路提问卡死时等换回的上限：超过就放弃（真换回会把还在跑的提问打断），下次提问时兜底。
@@ -383,6 +388,10 @@ pub trait RunnerHost: Send + Sync {
     }
     /// 回溯换文件（含撤销回溯）时把离开的会话文件里的标签继承给新会话文件；默认不处理。
     fn inherit_session_tags(&self, _from_file: &str, _to_file: &str) {}
+    /// omp 的 `app.message.dequeue` 当前绑定的键序列（主进程操作排队消息时往伪终端写）；默认 Alt+Up。
+    fn queue_dequeue_keys(&self) -> Vec<String> {
+        vec!["\x1b[1;3A".to_string()]
+    }
 }
 
 struct FinalSnapshot {
@@ -513,6 +522,35 @@ struct NewTaskDefaultResolved {
 struct QueuedFollowUpImage {
     key: String,
     draft: Value,
+}
+
+/// 主进程操作排队消息时取回的一条：原文稿（文字 + 图片占位/图片）和它在原队列里的位置（失败时按原顺序放回）。
+#[derive(Clone, Debug)]
+struct WithdrawnQueueItem {
+    id: String,
+    kind: QueuedKind,
+    index: usize,
+    draft: Value,
+}
+
+enum QueueChange<'a> {
+    Remove { item_id: &'a str },
+    Edit { item_id: &'a str },
+    Reorder { ordered_ids: &'a [String] },
+}
+
+fn draft_images(draft: &Value) -> Vec<(String, String)> {
+    let Some(images) = draft.get("images").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    images
+        .iter()
+        .filter_map(|image| {
+            let mime = image.get("mimeType").and_then(Value::as_str)?;
+            let data = image.get("data").and_then(Value::as_str)?;
+            Some((mime.to_string(), data.to_string()))
+        })
+        .collect()
 }
 
 fn now_ms() -> i64 {
@@ -2231,19 +2269,32 @@ impl TspRunner {
         self.touch(at);
         self.publish();
         let follow_up = when_busy == "followUp" && self.working();
+        self.send_images_locked(&session, target, &text, &images, follow_up)
+    }
+
+    /// 带图片的提交（调用方持有 `ui_lock` / `submit_gate` 和输入框占用）：发文字、贴图、提交；
+    /// follow-up 同时记下原稿，供之后取回时补回图片。
+    fn send_images_locked(
+        &self,
+        session: &Arc<TspSession>,
+        target: (String, String),
+        text: &str,
+        images: &[(String, String)],
+        follow_up: bool,
+    ) -> Result<(), String> {
         // omp 19.4.8 对 `/queue` 的图片：排队时保留，Edit / Esc 退回输入框只回文字、丢掉图片。先记下原稿和图片。
         let queued_draft = (follow_up && !text.starts_with(['/', '!', '$']) && !images.is_empty())
             .then(|| QueuedFollowUpImage {
-                key: follow_up_image_key(&text),
-                draft: queued_follow_up_draft(&text, &images),
+                key: follow_up_image_key(text),
+                draft: queued_follow_up_draft(text, images),
             });
         let wire = if follow_up {
-            follow_up_text(&text)
+            follow_up_text(text)
         } else {
-            text
+            text.to_string()
         };
-        let staged = self.stage_images(&images)?;
-        let result = self.send_staged_images(&session, target, &wire, &staged);
+        let staged = self.stage_images(images)?;
+        let result = self.send_staged_images(session, target, &wire, &staged);
         if result.is_err() {
             for file in &staged {
                 let _ = std::fs::remove_file(file);
@@ -2797,6 +2848,234 @@ impl TspRunner {
         }
         let _submit = self.submit_gate.lock();
         self.commands().submit_queued_messages()
+    }
+
+    /// 编辑指定的一条排队消息：把它取回放进 Studio 草稿（返回 RestoredDraft），其余按原顺序放回队列。
+    pub fn edit_queued_message(self: &Arc<Self>, item_id: &str) -> Result<Value, String> {
+        self.change_queued_messages(QueueChange::Edit { item_id })
+    }
+
+    /// 移除指定的一条排队消息：其余按原顺序放回队列，不放进草稿。
+    pub fn remove_queued_message(self: &Arc<Self>, item_id: &str) -> Result<(), String> {
+        self.change_queued_messages(QueueChange::Remove { item_id })
+            .map(|_| ())
+    }
+
+    /// 按给定顺序重排队列（只在同类型组内调整）。
+    pub fn reorder_queued_messages(self: &Arc<Self>, ordered_ids: &[String]) -> Result<(), String> {
+        self.change_queued_messages(QueueChange::Reorder { ordered_ids })
+            .map(|_| ())
+    }
+
+    /// omp 的 TUI 只暴露“取回最后一条排队消息”（Alt+Up 的 `popLastQueuedMessage`）：先所有 Steering 从后往前，
+    /// 再所有 Follow-Up 从后往前；没有按条目移除 / 重排的协议。所以这里把队列全部取回主进程（期间 `ui_lock` +
+    /// `claim_editor` 挡住其它输入框操作和通用回填），按目标顺序重新发送（Steering 直接 `send`，Follow-Up 发 `/queue`）。
+    fn change_queued_messages(self: &Arc<Self>, change: QueueChange<'_>) -> Result<Value, String> {
+        if !self.machine.lock().working {
+            return Err("queued messages can only be changed while omp is working".into());
+        }
+        let session = self
+            .session
+            .lock()
+            .clone()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        let _submit = self.submit_gate.lock();
+        let target = self.await_composer(&session, true)?;
+        let current = session.probe(queue_items)?;
+        if current.is_empty() {
+            return Err("there are no queued messages".into());
+        }
+        let desired = match &change {
+            QueueChange::Remove { item_id } | QueueChange::Edit { item_id } => {
+                without_item(&current, item_id)?
+            }
+            QueueChange::Reorder { ordered_ids } => validate_reorder(&current, ordered_ids)?,
+        };
+        let dequeue_key = self
+            .host
+            .queue_dequeue_keys()
+            .into_iter()
+            .next()
+            .ok_or_else(|| "omp's dequeue queued message shortcut is disabled".to_string())?;
+
+        let initial = current;
+        let mut captured: HashMap<String, WithdrawnQueueItem> = HashMap::new();
+        let mut remaining = initial.clone();
+        for expected in pop_order(&initial) {
+            let index = initial
+                .iter()
+                .position(|item| item.id == expected.id)
+                .unwrap_or_default();
+            let live = match session.probe(queue_items) {
+                Ok(live) => live,
+                Err(error) => {
+                    self.restore_withdrawn(&session, &target, &captured);
+                    return Err(error);
+                }
+            };
+            if live != remaining {
+                self.restore_withdrawn(&session, &target, &captured);
+                return Err("the queued message list changed; try again".into());
+            }
+            *self.queue_edit_pending.lock() = Some(Instant::now());
+            session.send_keys(dequeue_key.clone());
+            let want_len = remaining.len() - 1;
+            let waited = session.wait_for(
+                move |doc| {
+                    (queue_items(doc).len() == want_len && foreign_editor_text(doc).is_some())
+                        .then_some(())
+                },
+                Duration::from_millis(QUEUE_DEQUEUE_MS),
+                "omp did not restore the queued message to its input box",
+            );
+            if let Err(error) = waited {
+                self.queue_edit_pending.lock().take();
+                let _ = self.take_editor_text(&session, false);
+                self.restore_withdrawn(&session, &target, &captured);
+                return Err(error);
+            }
+            let allow_follow_up_claim = expected.kind == QueuedKind::FollowUp;
+            let draft = self.take_editor_text(&session, allow_follow_up_claim);
+            self.queue_edit_pending.lock().take();
+            let draft = match draft {
+                Ok(Some(draft)) => draft,
+                Ok(None) => {
+                    self.restore_withdrawn(&session, &target, &captured);
+                    return Err("omp did not return the queued message to its input box".into());
+                }
+                Err(error) => {
+                    self.restore_withdrawn(&session, &target, &captured);
+                    return Err(error);
+                }
+            };
+            let mut next_remaining = remaining.clone();
+            next_remaining.retain(|item| item.id != expected.id);
+            let after = session.probe(queue_items);
+            let withdrawn = WithdrawnQueueItem {
+                id: expected.id.clone(),
+                kind: expected.kind,
+                index,
+                draft,
+            };
+            match after {
+                Ok(live) if live == next_remaining => {
+                    captured.insert(withdrawn.id.clone(), withdrawn);
+                    remaining = next_remaining;
+                }
+                Ok(_) => {
+                    captured.insert(withdrawn.id.clone(), withdrawn);
+                    self.restore_withdrawn(&session, &target, &captured);
+                    return Err("the queued message list changed; try again".into());
+                }
+                Err(error) => {
+                    captured.insert(withdrawn.id.clone(), withdrawn);
+                    self.restore_withdrawn(&session, &target, &captured);
+                    return Err(error);
+                }
+            }
+        }
+
+        let mut enqueued: HashSet<String> = HashSet::new();
+        for item in &desired {
+            let Some(withdrawn) = captured.get(&item.id) else {
+                self.restore_withdrawn_unsent(
+                    &session, &target, &initial, &captured, &desired, &enqueued,
+                );
+                return Err("the queued message list changed; try again".into());
+            };
+            if let Err(error) = self.enqueue_withdrawn(&session, &target, withdrawn) {
+                self.restore_withdrawn_unsent(
+                    &session, &target, &initial, &captured, &desired, &enqueued,
+                );
+                return Err(error);
+            }
+            enqueued.insert(item.id.clone());
+        }
+        Ok(match change {
+            QueueChange::Edit { item_id } => captured
+                .remove(item_id)
+                .map(|item| item.draft)
+                .unwrap_or(Value::Null),
+            QueueChange::Remove { .. } | QueueChange::Reorder { .. } => Value::Null,
+        })
+    }
+
+    /// 取回中途出错：把已经取回的条目按原来在队列里的先后顺序放回去。
+    fn restore_withdrawn(
+        &self,
+        session: &Arc<TspSession>,
+        target: &(String, String),
+        captured: &HashMap<String, WithdrawnQueueItem>,
+    ) {
+        let mut items: Vec<&WithdrawnQueueItem> = captured.values().collect();
+        items.sort_by_key(|item| item.index);
+        for item in items {
+            if let Err(error) = self.enqueue_withdrawn(session, target, item) {
+                log::warn!(
+                    "task {} restoring queued message {} failed: {error}",
+                    self.id,
+                    item.id
+                );
+            }
+        }
+    }
+
+    /// 重新排队中途出错：把还没放回的目标条目（不含本来就要移除 / 编辑的那条）按原顺序放回。
+    #[allow(clippy::too_many_arguments)]
+    fn restore_withdrawn_unsent(
+        &self,
+        session: &Arc<TspSession>,
+        target: &(String, String),
+        initial: &[QueuedItem],
+        captured: &HashMap<String, WithdrawnQueueItem>,
+        desired: &[QueuedItem],
+        enqueued: &HashSet<String>,
+    ) {
+        let restore: HashMap<String, WithdrawnQueueItem> = captured
+            .iter()
+            .filter(|(id, _)| {
+                !enqueued.contains(*id)
+                    && desired.iter().any(|item| &item.id == *id)
+                    && initial.iter().any(|item| &item.id == *id)
+            })
+            .map(|(id, item)| (id.clone(), item.clone()))
+            .collect();
+        self.restore_withdrawn(session, target, &restore);
+    }
+
+    /// 把取回的一条重新交给 omp：Steering 用普通 `send`，Follow-Up 用 `/queue`；带图片走粘贴编辑器再提交。
+    fn enqueue_withdrawn(
+        &self,
+        session: &Arc<TspSession>,
+        target: &(String, String),
+        item: &WithdrawnQueueItem,
+    ) -> Result<(), String> {
+        let text = item
+            .draft
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let follow_up = item.kind == QueuedKind::FollowUp;
+        let images = draft_images(&item.draft);
+        if images.is_empty() {
+            let wire = if follow_up {
+                follow_up_text(&text)
+            } else {
+                text
+            };
+            session.send_event(json!({
+                "ev": "send",
+                "sf": target.0,
+                "id": target.1,
+                "text": wire,
+            }));
+            Ok(())
+        } else {
+            self.send_images_locked(session, target.clone(), &text, &images, follow_up)
+        }
     }
 
     pub fn run_task_command(self: &Arc<Self>, cmd: &Value) -> Result<String, String> {

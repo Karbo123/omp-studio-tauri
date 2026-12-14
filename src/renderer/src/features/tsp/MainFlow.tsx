@@ -25,6 +25,8 @@ import { useTspDerived, useTspNode, useTspStatusNotes } from "./tsp-store.ts";
 
 const STATUS_NOTE_LINES = 2;
 const NO_RUNS: readonly ToolRun[] = [];
+/** Alt+Up / queue.edit 取回排队消息时 omp 的内部状态行；Studio 自己把消息放进输入框或队列操作时不需要它占一行。 */
+const INTERNAL_QUEUE_RESTORE_NOTE = "Restored last queued message to editor";
 
 // omp 19.2 起回溯的状态行带一个按钮（Undo，toast 的 `action` / `label`）：点了发 `{ev:"action", sf, id:<toast 节点>, act}`，
 // 按钮随即收起（规范：点了 toast 就撤下）；omp 删掉 toast 节点时 status-notes 也去掉它。
@@ -66,6 +68,7 @@ export const MainFlow = memo(function MainFlow({ taskId, sf, ctx }: { taskId: Ta
   const atStart: StatusNote[] = [];
   const after = new Map<string, StatusNote[]>();
   for (const note of notes) {
+    if (note.text.trim() === INTERNAL_QUEUE_RESTORE_NOTE) continue;
     if (note.anchor === null) atStart.push(note);
     else after.set(note.anchor, [...(after.get(note.anchor) ?? []), note]);
   }

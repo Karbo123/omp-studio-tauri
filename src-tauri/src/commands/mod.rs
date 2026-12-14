@@ -29,6 +29,14 @@ fn at(args: &[Value], index: usize) -> Value {
     args.get(index).cloned().unwrap_or(Value::Null)
 }
 
+fn queued_item_id(value: &Value) -> Result<String, String> {
+    let id = arg::string(value, "itemId")?;
+    if id.is_empty() || arg::utf16_len(&id) > 1000 {
+        return Err("itemId 必须是 1-1000 个字符".into());
+    }
+    Ok(id)
+}
+
 /// 渲染进程能发给 omp 的 TSP 事件（和 src/main/ipc/validate.ts 的 TSP_RENDERER_EVENTS 一致；
 /// `ack` / `error` / `gone` 由会话自己发）。
 const TSP_RENDERER_EVENTS: [&str; 16] = [
@@ -667,6 +675,33 @@ pub fn dispatch(
         "submitQueuedMessages" => {
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.submit_queued_messages(&task_id)?;
+            Ok(Value::Null)
+        }
+        "editQueuedMessage" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let item_id = queued_item_id(&at(args, 1))?;
+            pool(state)?.edit_queued_message(&task_id, &item_id)
+        }
+        "removeQueuedMessage" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let item_id = queued_item_id(&at(args, 1))?;
+            pool(state)?.remove_queued_message(&task_id, &item_id)?;
+            Ok(Value::Null)
+        }
+        "reorderQueuedMessages" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let ids_value = at(args, 1);
+            let list = ids_value
+                .as_array()
+                .ok_or_else(|| "itemIds 必须是数组".to_string())?;
+            if list.is_empty() || list.len() > 1000 {
+                return Err("itemIds 必须是 1-1000 个条目".into());
+            }
+            let mut ids = Vec::with_capacity(list.len());
+            for item in list {
+                ids.push(queued_item_id(item)?);
+            }
+            pool(state)?.reorder_queued_messages(&task_id, &ids)?;
             Ok(Value::Null)
         }
         "runTaskCommand" => {

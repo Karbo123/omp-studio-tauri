@@ -13,8 +13,11 @@ export const tsp = {
   editMessage: "编辑这条消息（放进输入框）",
   queueEdit: "编辑",
   queueEditTitle: "编辑这条排队消息",
+  queueRemoveTitle: "移除这条排队消息",
   queueSteering: "插话",
   queueFollowUp: "稍后",
+  queueIndexTitle: "第 {index} 条待发送消息",
+  queueReorderHint: "拖动调整同类型排队消息的顺序",
   /** doc 节点（计划评审正文）：选中文字后的批注按钮、批注输入框的名称和提交按钮。 */
   docComment: "批注",
   docEditNote: "修改批注",
