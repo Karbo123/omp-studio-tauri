@@ -25,6 +25,25 @@
 
 omp-studio 是 [oh-my-pi（omp）](https://github.com/can1357/oh-my-pi) 的桌面端。每个任务启动一个真正的 omp 进程，窗口只负责按 TSP 协议画它发来的节点树；登录、设置、会话文件沿用 `~/.omp` 和官方桌面版的 userData 格式。这个仓库保留同一套 React 界面和 `window.studio` 契约，把主进程从 Electron/Node 换成 Rust + Tauri 2 + WebView2。
 
+## 演示
+
+<div align="center">
+  <img src="docs/demo/hero.gif" width="760" alt="主流程：发一条指令，omp 在真实终端里跑工具、流式回答">
+</div>
+
+主流程：发一条指令，omp 在真实终端里跑工具、流式回答；模型和思考档位就在输入框下面切换，多个任务以标签并行。
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/demo/workflow.gif" width="460" alt="Dynamic Workflow：一句「用 workflow 分析这个项目」拉起多视角 agent 编排"></td>
+    <td width="50%"><img src="docs/demo/graph.gif" width="460" alt="会话图：对话的分支曲线、回溯、从这里新建会话"></td>
+  </tr>
+  <tr>
+    <td><b>Dynamic Workflow</b>：一句「用 workflow 分析这个项目」就拉起多视角 agent 编排，面板里实时看执行图、进度和用量。</td>
+    <td><b>会话图</b>：对话的分支曲线——回溯至此、从这里新建会话、在对话中查看。</td>
+  </tr>
+</table>
+
 ## 为什么用这个版本
 
 - **不背 Node 运行时。** Electron 主进程换成 Rust + Tauri 2；Windows 上提供单文件 portable exe，装好 WebView2 就能直接运行。

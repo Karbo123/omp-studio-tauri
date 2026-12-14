@@ -445,6 +445,8 @@ fn read_object(file: &Path) -> Option<Map<String, Value>> {
 }
 
 fn settings_path(home: &Path) -> PathBuf {
+    // 插件自己把设置写在 <home>/.omp/workflows（workflow-paths.js 的 workflowHomeDir），不看 PI_CONFIG_DIR；
+    // 这里跟着它，两边读同一份（和 Electron 版一致）。
     home.join(".omp").join("workflows").join("settings.json")
 }
 

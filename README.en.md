@@ -25,6 +25,25 @@
 
 omp-studio is the desktop app for [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi). Each task launches a real omp process; the window only renders the node tree it emits over TSP. Logins, settings and session files keep using `~/.omp` and the official desktop app's userData formats. This repository keeps the same React UI and `window.studio` contract, and replaces the Electron/Node main process with Rust + Tauri 2 + WebView2.
 
+## Demo
+
+<div align="center">
+  <img src="docs/demo/hero.gif" width="760" alt="Core loop: send an instruction; omp runs tools in a real terminal and streams the answer">
+</div>
+
+The core loop: send an instruction, omp runs tools in a real terminal and streams the answer; model and thinking level switch right under the input, and tasks run side by side as tabs.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/demo/workflow.gif" width="460" alt="Dynamic Workflow: one request spins up a multi-perspective agent run"></td>
+    <td width="50%"><img src="docs/demo/graph.gif" width="460" alt="Chat graph: branch curves, rewind, fork from here"></td>
+  </tr>
+  <tr>
+    <td><b>Dynamic Workflow</b>: “use a workflow to analyze this project” spins up a multi-perspective agent run — the panel shows the live execution graph, progress and cost.</td>
+    <td><b>Chat graph</b>: the branch curves of a conversation — rewind to here, fork from here, view in conversation.</td>
+  </tr>
+</table>
+
 ## Why this port
 
 - **No Node runtime in the box.** The Electron main process is now Rust + Tauri 2. On Windows you can also use a single portable exe; WebView2 is the only runtime prerequisite.
