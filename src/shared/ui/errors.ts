@@ -29,6 +29,7 @@ const knownMessages: [RegExp, Parameters<TFunction>[0]][] = [
   [/executable files are not opened directly/i, "error.executableBlocked"],
   [/omp stats\.db schema mismatch/i, "error.statsSchema"],
   [/^unknown (task|project) /i, "error.notFound"],
+  [/找不到这个会话|会话的项目目录已不存在/, "error.notFound"],
   [/worktrees need a git repository/i, "git.err.notGit"],
   [/must be the repository root/i, "git.err.notRoot"],
   [/repository has no commits yet/i, "git.err.noCommits"],

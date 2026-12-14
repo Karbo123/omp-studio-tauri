@@ -898,7 +898,8 @@
   flex: none;
   color: var(--text-3);
 }
-.sb-flatten-btn {
+.sb-flatten-btn,
+.sb-refresh-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -911,11 +912,13 @@
     color var(--dur-instant) var(--ease-out),
     opacity var(--dur-instant) var(--ease-out);
 }
-.sb-flatten-btn .icon {
+.sb-flatten-btn .icon,
+.sb-refresh-btn .icon {
   width: 16px;
   height: 16px;
 }
-.sb-flatten-btn:hover:not(:disabled) {
+.sb-flatten-btn:hover:not(:disabled),
+.sb-refresh-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text);
 }
@@ -923,10 +926,27 @@
   background: var(--bg-active);
   color: var(--accent);
 }
-.sb-flatten-btn:disabled {
+.sb-flatten-btn:disabled,
+.sb-refresh-btn:disabled {
   color: var(--text-3);
   opacity: 0.5;
   cursor: default;
+}
+.sb-refresh-icon {
+  display: inline-flex;
+}
+.sb-refresh-btn[data-refreshing] .sb-refresh-icon {
+  animation: sb-refresh-spin 0.75s linear infinite;
+}
+@keyframes sb-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sb-refresh-btn[data-refreshing] .sb-refresh-icon {
+    animation: none;
+  }
 }
 
 /* 多选模式的头部：同高（.sb-history-head），左「已选 n 项」，右三个动作 + × */

@@ -82,7 +82,7 @@ import {
   type SidebarItem,
 } from "../../../../shared/ui/sidebar-model.ts";
 import type { RowHandlers, SelectModifiers } from "./TaskRow.tsx";
-import { useHistorySessions, useHistorySessionsLoaded } from "./use-history-sessions.ts";
+import { refreshHistorySessions, useHistorySessions, useHistorySessionsLoaded } from "./use-history-sessions.ts";
 import { useSidebarMenus } from "./use-sidebar-menus.tsx";
 import { OrganizeDialogs } from "./organize-dialogs.tsx";
 import { refreshSidebarOrganize, useSidebarOrganize } from "./sidebar-organize-store.ts";
@@ -163,6 +163,13 @@ export function Sidebar() {
   const shellLoaded = useShellValue("loaded");
   const sessions = useHistorySessions(searching, historyKey);
   const sessionsLoaded = useHistorySessionsLoaded();
+  const [refreshingList, setRefreshingList] = useState(false);
+  const refreshList = () => {
+    if (refreshingList) return;
+    setRefreshingList(true);
+    refreshSidebarOrganize();
+    void Promise.allSettled([refreshHistorySessions(), refreshProjects()]).finally(() => setRefreshingList(false));
+  };
   // "归档"不记进外壳状态：重开应用回到平常的列表。最后一条归档的恢复后自己回到平常的列表。
   const [showArchived, setShowArchived] = useState(false);
   const hasArchived = useMemo(() => sessions.some((session) => session.archived), [sessions]);
@@ -541,7 +548,12 @@ export function Sidebar() {
       .resumeSession(session.id)
       // 恢复会让主进程重新显示移出列表的文件夹、加入新项目。
       .then((task) => Promise.all([selectTask(task.id), refreshProjects()]))
-      .catch((error: unknown) => reportError(t, error, (message) => t("history.resumeFailed", { message })));
+      .catch((error: unknown) => {
+        // 会话可能已在终端 omp 或磁盘上被移动 / 删除：列表已经过期，马上重取让失效行消失。
+        void refreshHistorySessions();
+        void refreshProjects();
+        reportError(t, error, (message) => t("history.resumeFailed", { message }));
+      });
   };
   const openTaskRowMenu = (task: TaskState, anchor: MenuAnchor) => {
     if (selectionMode) openBatchForRow(`task:${task.id}`, anchor);
@@ -749,6 +761,7 @@ export function Sidebar() {
         view={effectiveView}
         hasArchived={hasArchived}
         flatten={flatten}
+        refreshing={refreshingList}
         selectionMode={selectionMode}
         selectedCount={selectedItems.length}
         canPin={canPin}
@@ -756,6 +769,7 @@ export function Sidebar() {
         t={t}
         onViewChange={onViewChange}
         onToggleFlatten={() => setSidebarFlatten(!flatten)}
+        onRefresh={refreshList}
         onBatchPin={() => runBatchPin(selectedItems)}
         onBatchArchive={() => runBatchArchive(selectedItems)}
         onBatchDelete={headerDelete}

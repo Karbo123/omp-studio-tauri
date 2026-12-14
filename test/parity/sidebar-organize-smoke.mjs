@@ -359,6 +359,62 @@ try {
   check(shell0.folderOrder.every((k) => k !== defaultKey), "默认文件夹不写进 folderOrder", shell0.folderOrder);
   check(shell0.sidebarView === "path" && shell0.sidebarFlatten === false, "默认视图 path、展平关闭", shell0);
 
+  // 刷新按钮：位于视图下拉和展平之间，点击立刻拉取运行期间新增 / 删除的会话；失效会话行恢复失败后自动移除。
+  const refreshControl = await run(`
+    const view = document.querySelector('[data-testid="sidebar-view-toggle"]');
+    const refresh = document.querySelector('[data-testid="sidebar-refresh"]');
+    const flatten = document.querySelector('[data-testid="sidebar-flatten"]');
+    if (!view || !refresh || !flatten) return null;
+    return {
+      between:
+        Boolean(view.compareDocumentPosition(refresh) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+        Boolean(refresh.compareDocumentPosition(flatten) & Node.DOCUMENT_POSITION_FOLLOWING),
+      hasIcon: refresh.querySelector('svg') !== null,
+      label: refresh.getAttribute('aria-label') ?? '',
+      title: refresh.getAttribute('title') ?? '',
+    };
+  `);
+  check(refreshControl?.between === true, "刷新按钮位于视图下拉与展平按钮之间", refreshControl);
+  check(refreshControl?.hasIcon === true, "刷新按钮带刷新图标", refreshControl);
+  check(
+    (refreshControl?.label.length ?? 0) > 0 && (refreshControl?.title.length ?? 0) > 0,
+    "刷新按钮有无障碍名称与悬停提示",
+    refreshControl,
+  );
+  const liveSessionPath = path.join(bucket, "sess-refresh-live.jsonl");
+  fs.writeFileSync(
+    liveSessionPath,
+    sessionFile({ id: "sess-refresh-live", title: "Refresh live session", cwd: CHATS_DIR, parent: null, at: NOW - 500 }),
+  );
+  fs.utimesSync(liveSessionPath, new Date(NOW - 500), new Date(NOW - 500));
+  await click('[data-testid="sidebar-refresh"]');
+  await waitFor(`${rowMatches("Refresh live session")}.length === 1`, "refresh picks up new session");
+  await waitFor(`document.querySelector('[data-testid="sidebar-refresh"]')?.disabled === false`, "refresh idle");
+  check(true, "点刷新拉取到运行期间新增的会话");
+  fs.rmSync(liveSessionPath);
+  await click('[data-testid="sidebar-refresh"]');
+  await waitFor(`${rowMatches("Refresh live session")}.length === 0`, "refresh drops removed session");
+  await waitFor(`document.querySelector('[data-testid="sidebar-refresh"]')?.disabled === false`, "refresh idle");
+  check(true, "点刷新去掉磁盘上已删除的会话");
+
+  const staleSessionPath = path.join(bucket, "sess-refresh-stale.jsonl");
+  fs.writeFileSync(
+    staleSessionPath,
+    sessionFile({ id: "sess-refresh-stale", title: "Stale refresh session", cwd: CHATS_DIR, parent: null, at: NOW - 400 }),
+  );
+  fs.utimesSync(staleSessionPath, new Date(NOW - 400), new Date(NOW - 400));
+  await click('[data-testid="sidebar-refresh"]');
+  await waitFor(`${rowMatches("Stale refresh session")}.length === 1`, "refresh picks up stale candidate");
+  await waitFor(`document.querySelector('[data-testid="sidebar-refresh"]')?.disabled === false`, "refresh idle");
+  fs.rmSync(staleSessionPath);
+  await clickRow("Stale refresh session");
+  await waitFor(`${rowMatches("Stale refresh session")}.length === 0`, "stale session row removed", 15_000);
+  check(
+    await evaluate(`Boolean(document.querySelector('.toast[data-level="error"]'))`),
+    "点击已失效会话行会报错并自动刷新移除该行",
+  );
+  await run(`[...document.querySelectorAll('.toast .ui-icon-btn')].forEach((btn) => btn.click());`);
+
   // 其它文件夹默认收起：展开后看到 Gamma。
   await run(`
     const other = [...document.querySelectorAll('[data-testid="sidebar-folder"]')].find(f => !f.hasAttribute('data-default'));

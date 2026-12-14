@@ -1,5 +1,5 @@
 // 侧栏的"任务"列表（spec §4.2–§4.5）：studio 任务和 omp 里还没挂在任务上的会话合在这一个列表里。
-// 标题右边换成视图按钮（路径 / 语义 / 标签 / 最近，有归档时加归档）+ 展平开关；多选模式下整行换成批量操作头。
+// 标题右边换成视图按钮（路径 / 语义 / 标签 / 最近，有归档时加归档）+ 刷新按钮 + 展平开关；多选模式下整行换成批量操作头。
 // 列表主体：路径视图按真实文件夹分组（FolderList）；标签 / 最近 / 归档是平铺或分叉嵌套的一列（FlatList）；
 // 语义视图由 SemanticFolders 自己画。分叉缩进在原会话下面，原会话行可收起分叉；搜索时只列匹配的行。
 import { useState } from "react";
@@ -16,7 +16,7 @@ import { IconButton } from "../../ui/controls.tsx";
 import { Menu, anchorBelowEnd, type MenuEntry } from "../../ui/Menu.tsx";
 import { FolderGroup, type DropEdge } from "./FolderGroup.tsx";
 import { ItemRow } from "./ItemRow.tsx";
-import { ArchiveIcon, FolderTreeIcon, ListFlatIcon, SessionIcon } from "./icons.tsx";
+import { ArchiveIcon, FolderTreeIcon, ListFlatIcon, RefreshIcon, SessionIcon } from "./icons.tsx";
 import { flatLimitKey, initialFlat, initialPerFolder, moreNavId, showMoreStep } from "./list-view.ts";
 import type { RowHandlers } from "./TaskRow.tsx";
 
@@ -57,6 +57,7 @@ interface SidebarViewHeadProps {
   /** 有归档的会话（不看搜索）：视图菜单里才出现"归档"。 */
   hasArchived: boolean;
   flatten: boolean;
+  refreshing: boolean;
   selectionMode: boolean;
   selectedCount: number;
   canPin: boolean;
@@ -65,6 +66,7 @@ interface SidebarViewHeadProps {
   t: TFunction;
   onViewChange(view: SidebarEffectiveView): void;
   onToggleFlatten(): void;
+  onRefresh(): void;
   onBatchPin(): void;
   onBatchArchive(): void;
   onBatchDelete(): void;
@@ -72,7 +74,7 @@ interface SidebarViewHeadProps {
 }
 
 /**
- * 列表头部（在滚动区外，滚动时不动）：「任务」+ 视图按钮 + 展平开关；
+ * 列表头部（在滚动区外，滚动时不动）：「任务」+ 视图按钮 + 刷新 + 展平开关；
  * 多选模式下整行换成「已选 n 项」+ 置顶 / 归档 / 删除 + 退出多选。
  */
 export function SidebarViewHead(props: SidebarViewHeadProps) {
@@ -196,6 +198,20 @@ export function SidebarViewHead(props: SidebarViewHeadProps) {
           <span className="sb-view-name">{label}</span>
           <span className="sb-view-chevron" aria-hidden="true">
             <ChevronDown size={12} />
+          </span>
+        </button>
+        <button
+          type="button"
+          className="sb-refresh-btn"
+          data-testid="sidebar-refresh"
+          data-refreshing={props.refreshing || undefined}
+          aria-label={t("sidebar.refresh")}
+          title={`${t("sidebar.refresh")}\n${t("sidebar.refreshTip")}`}
+          disabled={props.refreshing}
+          onClick={props.onRefresh}
+        >
+          <span className="sb-refresh-icon">
+            <RefreshIcon />
           </span>
         </button>
         <button

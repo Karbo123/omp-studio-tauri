@@ -105,6 +105,7 @@
     "shared/i18n/zh-CN/tspi.ts": "Extra keys for the Auto-QA consent panel.",
     "shared/ipc.ts": "Contract additions: Tauri runtime info shape, setDynamicWorkflowEnabled, browserClosed event, askBtw model choice, SidebarOrganize types + 6 commands + sidebarView/sidebarFlatten shell fields, and queued-message edit/remove/reorder commands (owner requests). Electron-only fields removed.",
     "shared/mcp-edit.ts": "Adds the read-failed outcome code for Tauri file read errors.",
+    "shared/ui/errors.ts": "Owner request: missing session / missing project directory errors map to the localized not-found message; sidebar refresh also reconciles stale rows.",
     "shared/tsp/auto-qa-consent.ts": "Owner request: recognize omp's report_issue consent picker and extract the report it will send.",
     "shared/ui/sidebar-model.ts": "Sidebar shows running workflows; owner request adds path/semantic/tags/recent views, flatten and multi-select pure helpers.",
     "shared/workflows.ts": "Run-status helpers shared by tabs/tray/workflows.",

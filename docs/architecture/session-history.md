@@ -60,7 +60,7 @@ omp 没有"列出会话"的 RPC。omp 自己的文档给出存储格式，我们
   - 索引无法提前判断文件是否被占用。
   - 现在的做法（issue #11，仓库所有者批准，2026-11-12）：studio `--resume` 之前问 `omp session lease`，别的 omp 占着就不起进程（`session_in_use`，[task-model.md](task-model.md)「恢复前看租约」）；反过来终端要接着用 studio 开着的会话时，先在 studio 关掉这个任务的标签页（结束它的 omp），不然终端那边第一次写盘就分叉，侧栏又多一条同名会话。分叉规则 omp 18.19.0 的文档写明了（`omp://session.md`「Persistence Guarantees and Failure Model」：租约按会话 id，只有写的时候才占，进程退出由内核释放）；18.19.0 上没重新实测 [推测：和上面 18.18.2 的实测一致]。
 - **重新读会话文件的时机**：只在起 omp 进程时——重开会话（`TspRunner.restart`：关进程再起）和打开一个已停止的任务，都用 `omp --resume=<会话文件>`，omp 从文件重放整段对话，skill、MCP、插件和配置也一起重新读。别的进程往同一个会话文件写了新内容后，想在 studio 看到就重开会话（按钮提示 `task.restartTip` 写明，issue #9）；**studio 不监听文件变化、不提示（仓库所有者定，不做）**。
-- 没有增量监听：第一次装好（或升级后）的首次扫描要读每个文件的前缀和末尾，之后走存盘的缓存。重扫的时机：侧栏换 refreshKey（任务列表变化）、进出搜索、窗口重新获得焦点（终端 omp 在这期间可能新建或删掉了会话，issue #8；顺带对账，issue #10）、每次打开命令面板。
+- 没有增量监听：第一次装好（或升级后）的首次扫描要读每个文件的前缀和末尾，之后走存盘的缓存。重扫的时机：侧栏换 refreshKey（任务列表变化）、进出搜索、窗口重新获得焦点（终端 omp 在这期间可能新建或删掉了会话，issue #8；顺带对账，issue #10）、每次打开命令面板，以及侧栏任务区头部视图下拉与展平之间的刷新按钮（`sidebar-refresh`，点击并行重取 `listSessions` / `listProjects` / `sidebar-organize`；`listSessions` 在主进程里顺带 `prune_missing_sessions`）。打开历史会话行时如果 `resumeSession` 报「找不到这个会话，它的文件可能已被移动或删除」，`Sidebar.selectSessionRow` 也会立刻自动重取历史会话和项目列表，把过期的行清掉，不再让失效条目一直留在侧栏。
 
 ## 删除会话（`/delete`，2026-11-10，issue #10）
 

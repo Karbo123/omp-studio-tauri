@@ -41,6 +41,8 @@ export const sidebar = {
   flatten: "Flatten forks",
   flattenTip: "Show sessions flat within each group",
   flattenDisabledTip: "This view is already flat",
+  refresh: "Refresh list",
+  refreshTip: "Reload tasks, sessions and projects",
   selectedCount: { one: "{n} selected", other: "{n} selected" },
   exitSelection: "Exit selection",
   batchMenu: "Batch actions",

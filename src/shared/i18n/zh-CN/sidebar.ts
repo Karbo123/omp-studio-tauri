@@ -40,6 +40,8 @@ export const sidebar = {
   flatten: "展平子会话",
   flattenTip: "同一分组内不按分叉缩进",
   flattenDisabledTip: "这个视图本身已平铺",
+  refresh: "刷新列表",
+  refreshTip: "重新读取任务、会话和项目",
   selectedCount: "已选 {n} 项",
   exitSelection: "退出多选",
   batchMenu: "批量操作",
