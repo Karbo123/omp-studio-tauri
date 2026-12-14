@@ -424,47 +424,59 @@ try {
     await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, clickCount: 1 });
     return true;
   };
-  const rowPoint = await evaluate(`(() => {
-    const row = document.querySelector('[data-testid="task-row"][data-flip-key=${JSON.stringify(created.taskId)}]');
-    if (!row) return null;
-    const box = row.getBoundingClientRect();
-    return { x: box.x + Math.min(80, box.width / 2), y: box.y + box.height / 2 };
-  })()`);
-  check(await clickAt(rowPoint, "right"), "右键任务行", rowPoint);
-  let menuOpen = false;
-  const menuDeadline = Date.now() + 15_000;
-  while (Date.now() < menuDeadline) {
-    menuOpen = await evaluate(`Boolean(document.querySelector('[data-testid="task-menu-chat-graph"]'))`);
-    if (menuOpen) break;
-    await sleep(200);
-  }
-  check(menuOpen === true, "任务菜单里有会话图入口", menuOpen);
-  await evaluate(`document.querySelector('[data-testid="task-menu-chat-graph"]')?.click()`);
+  // 右键任务行 → 任务菜单 → 会话图。菜单偶尔会自己收掉（点击落空）：整段重试几次，每次先 Esc 收干净。
   let graph = null;
-  const graphDeadline = Date.now() + 30_000;
-  while (Date.now() < graphDeadline) {
-    graph = await evaluate(`(() => {
-      const dialog = document.querySelector('[data-testid="chat-graph-dialog"]');
-      const ticks = dialog ? Array.from(dialog.querySelectorAll('[data-testid="chat-graph-tick"]')) : [];
-      return { open: Boolean(dialog), ticks: ticks.length };
+  for (let attempt = 0; attempt < 3 && graph === null; attempt += 1) {
+    await call("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await call("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await sleep(200);
+    const rowPoint = await evaluate(`(() => {
+      const row = document.querySelector('[data-testid="task-row"][data-flip-key=${JSON.stringify(created.taskId)}]');
+      if (!row) return null;
+      const box = row.getBoundingClientRect();
+      return { x: box.x + Math.min(80, box.width / 2), y: box.y + box.height / 2 };
     })()`);
-    if (graph.open && graph.ticks > 0) break;
+    if (!(await clickAt(rowPoint, "right"))) break;
+    let menuOpen = false;
+    const menuDeadline = Date.now() + 10_000;
+    while (Date.now() < menuDeadline) {
+      menuOpen = await evaluate(`Boolean(document.querySelector('[data-testid="task-menu-chat-graph"]'))`);
+      if (menuOpen) break;
+      await sleep(200);
+    }
+    if (!menuOpen) continue;
+    await evaluate(`document.querySelector('[data-testid="task-menu-chat-graph"]')?.click()`);
+    const graphDeadline = Date.now() + 15_000;
+    while (Date.now() < graphDeadline) {
+      graph = await evaluate(
+        `document.querySelector('[data-testid="chat-graph-dialog"]') === null ? null : { open: true }`,
+      );
+      if (graph !== null) break;
+      await sleep(300);
+    }
+  }
+  check(graph !== null, "会话图打开（右键任务行 → 会话图）", graph);
+  // 曲线路径（含两端）+ 先点一下选中分支：未选中分支时不画普通刻度，刻度点击也只在有选中分支时生效。
+  // 图的数据是异步读的：等曲线画出来再取坐标。
+  let curvePoints = null;
+  const curveDeadline = Date.now() + 30_000;
+  while (Date.now() < curveDeadline) {
+    curvePoints = await evaluate(`(() => {
+      const path = document.querySelector('[data-testid="chat-graph-dialog"] [data-testid="chat-graph-curve"] path');
+      if (!path) return null;
+      const ctm = path.getScreenCTM();
+      const total = path.getTotalLength();
+      if (total <= 0) return null;
+      const points = [];
+      for (let index = 0; index <= 40; index += 1) {
+        const point = path.getPointAtLength((total * index) / 40).matrixTransform(ctm);
+        points.push({ x: point.x, y: point.y });
+      }
+      return points;
+    })()`);
+    if (curvePoints !== null) break;
     await sleep(300);
   }
-  check(graph?.open === true, "会话图打开", graph);
-  // 曲线路径（含两端）+ 先点一下选中分支：未选中分支时不画普通刻度，刻度点击也只在有选中分支时生效。
-  const curvePoints = await evaluate(`(() => {
-    const path = document.querySelector('[data-testid="chat-graph-dialog"] [data-testid="chat-graph-curve"] path');
-    if (!path) return null;
-    const ctm = path.getScreenCTM();
-    const total = path.getTotalLength();
-    const points = [];
-    for (let index = 0; index <= 40; index += 1) {
-      const point = path.getPointAtLength((total * index) / 40).matrixTransform(ctm);
-      points.push({ x: point.x, y: point.y });
-    }
-    return points;
-  })()`);
   check(curvePoints !== null, "会话图里有分支曲线", curvePoints?.length ?? null);
   await clickAt(curvePoints?.[0]);
   // 沿着曲线扫一遍：指针靠近刻度时才会画出普通刻度（悬停波包）。
@@ -539,6 +551,70 @@ try {
   check(aiCard?.fork?.icon === true, "AI 卡片的分叉主按钮也带图标", aiCard?.fork);
   await evaluate(`document.querySelector('[data-testid="chat-graph-dialog-close"]')?.click()`);
   await sleep(500);
+
+  // 顶栏"打开的标签"按钮（owner request）：位置贴着标签条、清单列出打开的任务、关一个不关菜单、点外面才关。
+  const geometry = await evaluate(`(() => {
+    const toggle = document.querySelector('[data-testid="topbar-sidebar"]')?.getBoundingClientRect();
+    const button = document.querySelector('[data-testid="topbar-tabs-menu"]')?.getBoundingClientRect();
+    const strip = document.querySelector('[data-testid="task-tabs"]')?.getBoundingClientRect();
+    if (!toggle || !button || !strip) return null;
+    return {
+      sidebar: document.querySelector("#app")?.getAttribute("data-sidebar") ?? null,
+      gapToggle: Math.round(button.left - toggle.right),
+      gapStrip: Math.round(strip.left - button.right),
+    };
+  })()`);
+  check(
+    geometry?.sidebar === "shown" && geometry.gapToggle > 16 && geometry.gapStrip >= 0 && geometry.gapStrip < 24,
+    "新按钮贴着标签条、与切换侧栏之间留出空白",
+    geometry,
+  );
+  await evaluate(`document.querySelector('[data-testid="topbar-tabs-menu"]')?.click()`);
+  let tabsMenu = null;
+  const tabsMenuDeadline = Date.now() + 15_000;
+  while (Date.now() < tabsMenuDeadline) {
+    tabsMenu = await evaluate(`(() => {
+      const menu = document.querySelector('[data-testid="tabs-menu"]');
+      if (!menu) return null;
+      return {
+        rows: Array.from(menu.querySelectorAll('[data-testid="tabs-menu-row"]')).length,
+        strip: document.querySelectorAll('[data-testid="task-tabs"] [data-testid="task-tab"]').length,
+        first: menu.querySelector('[data-testid="tabs-menu-open"]')?.textContent?.trim() ?? null,
+      };
+    })()`);
+    if (tabsMenu !== null) break;
+    await sleep(200);
+  }
+  check(tabsMenu !== null && tabsMenu.rows > 0 && tabsMenu.rows === tabsMenu.strip, "标签清单列出打开的任务（和标签条一致）", tabsMenu);
+  // 关一个标签：菜单不关（owner request），清单少一行。
+  await evaluate(`document.querySelector('[data-testid="tabs-menu"] [data-testid="tabs-menu-close"]')?.click()`);
+  let afterClose = null;
+  const afterCloseDeadline = Date.now() + 15_000;
+  while (Date.now() < afterCloseDeadline) {
+    afterClose = await evaluate(`(() => {
+      const menu = document.querySelector('[data-testid="tabs-menu"]');
+      return {
+        open: Boolean(menu),
+        rows: menu ? menu.querySelectorAll('[data-testid="tabs-menu-row"]').length : -1,
+        strip: document.querySelectorAll('[data-testid="task-tabs"] [data-testid="task-tab"]').length,
+      };
+    })()`);
+    if (afterClose.open && afterClose.rows === 0) break;
+    await sleep(300);
+  }
+  check(afterClose?.open === true, "点关闭按钮后菜单不消失", afterClose);
+  check(afterClose?.strip === 0, "关闭标签把标签条也关掉", afterClose);
+  // 点菜单外面才关（"失焦"）。
+  await call("Input.dispatchMouseEvent", { type: "mousePressed", x: 8, y: 300, button: "left", clickCount: 1 });
+  await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: 8, y: 300, button: "left", clickCount: 1 });
+  let closed = true;
+  const closedDeadline = Date.now() + 10_000;
+  while (Date.now() < closedDeadline) {
+    closed = await evaluate(`document.querySelector('[data-testid="tabs-menu"]') === null`);
+    if (closed) break;
+    await sleep(200);
+  }
+  check(closed === true, "点菜单外面菜单才消失", closed);
 
   await evaluate(`window.studio.deleteTask(${JSON.stringify(created.taskId)})`);
   const tasks = await evaluate("window.studio.listTasks()");

@@ -13,6 +13,67 @@
   -webkit-app-region: no-drag;
 }
 
+/* 顶栏"打开的标签"按钮（owner request）：贴着标签条那一端，和"切换侧栏"按钮之间留出中间的空白。 */
+.tabs-menu-button {
+  margin-left: auto;
+}
+
+/* 标签清单：固定宽度（标题尽量多显示开头几个字，别太宽）、一行一个；放不下时整份限高自己滚（placeMenu 的 --fit 由 Menu 那套处理）。 */
+.tabs-menu {
+  width: 260px;
+}
+.tabs-menu-row {
+  display: flex;
+  align-items: center;
+  border-radius: var(--radius-md);
+}
+.tabs-menu-row:hover,
+.tabs-menu-row:focus-within {
+  background: var(--bg-hover);
+}
+.tabs-menu-row[data-active] .tabs-menu-open {
+  color: var(--text);
+}
+.tabs-menu-row[data-active] .tabs-menu-title {
+  box-shadow: inset 0 -1.5px 0 var(--selection-ring);
+}
+.tabs-menu-open {
+  display: flex;
+  flex: 1 1 auto;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+  min-height: var(--row-menu);
+  padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+}
+.tabs-menu-open:focus-visible {
+  outline: none;
+}
+.tabs-menu-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tabs-menu-row > .ui-icon-button {
+  flex: none;
+  margin-right: var(--space-1);
+}
+.tabs-menu-empty {
+  padding: var(--space-2) var(--space-2-5);
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+}
+
 .task-tabs-strip {
   display: flex;
   flex: 0 1 auto;

@@ -4,6 +4,8 @@ import type { tabs as zhCN } from "../zh-CN/tabs.ts";
 export const tabs = {
   label: "Task tabs",
   close: "Close tab",
+  list: "Open tabs",
+  listEmpty: "No open tabs",
   closeRunningTitle: "Close tab?",
   closeRunningBody: "“{title}” is still running. Closing the tab stops it.",
   closeManyRunningBody: "{count} of these tasks are still running. Closing the tabs stops them.",

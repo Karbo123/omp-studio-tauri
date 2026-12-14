@@ -10,7 +10,7 @@ import { SidebarIcon } from "./icons.tsx";
 import { useSelectedTaskId, useTask } from "../store/index.ts";
 import { IconButton } from "../ui/controls.tsx";
 import { PixelLogo } from "../ui/PixelLogo.tsx";
-import { TaskTabs } from "../features/tabs/index.ts";
+import { TaskTabs, TabsMenuButton } from "../features/tabs/index.ts";
 import { WindowControls } from "./WindowControls.tsx";
 
 interface TopBarProps {
@@ -52,6 +52,7 @@ export function TopBar(props: TopBarProps) {
         >
           <SidebarIcon shown={props.sidebarShown} />
         </IconButton>
+        <TabsMenuButton />
       </div>
       <TaskTabs />
       <span className="topbar-fill" aria-hidden="true" />
