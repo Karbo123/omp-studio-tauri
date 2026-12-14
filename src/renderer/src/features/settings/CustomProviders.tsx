@@ -8,7 +8,7 @@ import type { CustomProviderInfo } from "../../../../shared/custom-models.ts";
 import { pushToast } from "../dialogs/toast-store.ts";
 import { describeError, reportError } from "../../ui/errors.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Pencil, Plus, Trash } from "../../icons.tsx";
+import { FileIcon, KeyIcon, Pencil, Plus, Trash } from "../../icons.tsx";
 import { modelLogo, ProviderLogo } from "./ProviderLogo.tsx";
 import { Badge, Button, IconButton, ListRow, Notice, SectionHead } from "../../ui/controls.tsx";
 import { ConfirmDialog } from "../../ui/Dialog.tsx";
@@ -145,12 +145,14 @@ export function CustomProviders() {
                 {
                   id: "open-env",
                   label: t("custom.openEnv"),
+                  icon: <KeyIcon />,
                   onSelect: () => void window.studio.openEnvFile().catch((e: unknown) => reportError(t, e)),
                   testId: "custom-open-env",
                 },
                 {
                   id: "open-models",
                   label: t("custom.open"),
+                  icon: <FileIcon />,
                   onSelect: () => void window.studio.openModelsFile().catch((e: unknown) => reportError(t, e)),
                   testId: "custom-open",
                 },

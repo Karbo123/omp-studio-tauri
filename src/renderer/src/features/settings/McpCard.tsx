@@ -9,7 +9,7 @@ import { isManageableMcpName, type McpServerRow, type McpTestResult } from "../.
 import type { McpEditErrorCode, McpServerFile } from "../../../../shared/mcp-edit.ts";
 import { errorDetail } from "../../../../shared/ui/errors.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Plug, Plus, Restart, SignIn } from "../../icons.tsx";
+import { Pencil, Plug, Plus, Restart, SignIn, Trash } from "../../icons.tsx";
 import { useOmpStatus } from "../../store/index.ts";
 import { Badge, IconButton, ListRow, Notice, SectionHead, Switch } from "../../ui/controls.tsx";
 import { Skeleton } from "../../ui/Skeleton.tsx";
@@ -67,14 +67,29 @@ function McpRow({
   const needsLogin = failed?.needsLogin === true && onLogin !== null;
   const menuItems = [
     ...(onLogin !== null
-      ? [{ id: "login", label: t("integrations.mcp.login"), testId: `mcp-login-${row.name}`, onSelect: onLogin }]
+      ? [
+          {
+            id: "login",
+            label: t("integrations.mcp.login"),
+            icon: <SignIn />,
+            testId: `mcp-login-${row.name}`,
+            onSelect: onLogin,
+          },
+        ]
       : []),
     ...(removable
       ? [
-          { id: "edit", label: t("integrations.mcp.edit"), testId: `mcp-edit-${row.name}`, onSelect: onEdit },
+          {
+            id: "edit",
+            label: t("integrations.mcp.edit"),
+            icon: <Pencil />,
+            testId: `mcp-edit-${row.name}`,
+            onSelect: onEdit,
+          },
           {
             id: "remove",
             label: t("integrations.remove"),
+            icon: <Trash />,
             tone: "danger" as const,
             testId: `mcp-remove-${row.name}`,
             onSelect: onRemove,

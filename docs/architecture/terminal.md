@@ -2,6 +2,8 @@
 
 xterm.js + node-pty，每个任务的终端在它的有效目录（worktree 或项目目录）里打开。界面规格见 `docs/design/spec.md` §4.26，安全边界见 [security.md](security.md)「preload 和 IPC」。
 
+> Tauri 版（2026-12-15）已实现**多终端标签与 Studio 风格面板**：渲染层 `features/terminal/` 按任务 / 草稿记录标签列表、当前标签和打开状态（只在内存），每个标签使用一个独立的 `TerminalSlotKey`（基础任务 / 草稿键 + `\u001f` + 标签 id），主进程 `src-tauri/src/features/terminal.rs` 的 `TerminalManager` 为每个标签键各起一个 pty、各有独立 backlog 和输出订阅；切换标签只卸载当前 xterm，后台 shell 继续运行并写入 backlog，再切回来用 `reopen` 回放；`+` 新建标签、标签上 `×` 只结束对应 pty，关闭最后一个标签收起面板；任务归档 / 结束和草稿清理按基础键关闭该任务的全部终端标签；`rekeyTerminal(from, to)` 把草稿的全部标签整体搬到新任务（标签 id 后缀不变）。`closeTerminal(key)` 对 `TerminalSlotKey` 只关该标签，对基础键关整组。面板外观使用 Studio tokens：`--bg-tool` 卡片底、`--bg-raised` 标签头、圆角卡片和细边框；xterm 主题底色由 `--bg-tool` 推出，不再是纯黑。多标签目前没有持久化（应用重启后终端进程本来就不存在）。
+
 标注约定：**实测** = 本机亲手测的；**推测** = 没有证据，只是推断。实测环境：Windows 11（10.0.26300）、Electron 44.9.0、node-pty 1.1.0、@xterm/xterm 6.0.0、@xterm/addon-fit 0.11.0、PowerShell 7.6.7（`pwsh.exe`）。
 
 ## 启动提示
@@ -25,7 +27,7 @@ shell 起来后到第一个输出字节之间（pwsh 加载 profile 要 3–5 �
 
 IPC（`src/shared/ipc.ts`，参数上限在 `limits`、校验在 `input.ts`）：
 
-- `openTerminal(key, cols, rows) → { cwd, shell, reopened, backlog }`：`key` 是 `TerminalKey` = `TaskId` 或 `DraftKey`（`new:<projectId>`，无项目的草稿是 `new:chats`；`draftKey()` 生成，`parseDraftKey()` 解析，和草稿输入框的存储键是同一个字符串）。
+- `openTerminal(key, cols, rows) → { cwd, shell, reopened, backlog }`：`key` 是 `TerminalSlotKey` = `TerminalKey`（任务 id 或 `DraftKey` `new:<projectId>` / `new:chats`）+ `\u001f` + 标签 id；`terminalSlotKey(base, tabId)` 生成，`terminalSlotBase()` / `terminalSlotTab()` 解析。目录按基础键解析（任务的有效目录 / 草稿项目目录 / 默认 chats 目录），渲染进程不传路径。
 - `writeTerminal(key, data)`：非空字符串，长度有上限（`limits.terminalInputMaxChars`）；没有终端时静默忽略。粘贴更大的文本时渲染进程按代理对边界分块发。
 - `resizeTerminal(key, cols, rows)`：有范围的整数。
 - `unsubscribeTerminal(key)`：面板卸载时发。shell 照跑，输出照进 backlog，但不再发 `terminalData`（面板关着时不往渲染进程推）。下一次 `openTerminal` 重新订阅。没有终端时静默忽略。
@@ -118,5 +120,5 @@ backlog 只留最近一段（`Backlog`）：超过上限 2 倍才裁剪，读取
 
 - macOS：`shell.ts` 有分支，单测覆盖了选择逻辑；mac CI 跑过起 pty 的单测，没有在真机上开过内置终端。Linux：CI 上跑过起 pty 的单测（node-pty 从源码编译，见 `linux.md`），内置终端的 e2e（`terminal.e2e.ts`）里的命令按 PowerShell / zsh 写，没在 Linux 上跑。
 - 非 ASCII 输入法（IME）在 xterm 里的组合输入没专门测。
-- 多终端标签（一个任务多个终端）、终端里的链接可点击（`@xterm/addon-web-links`）、搜索：不做，v1 每个任务一个终端。
+- 终端里的链接可点击（`@xterm/addon-web-links`）、终端内搜索：未做；多终端标签已在 Tauri 版实现（见顶部说明）。面板里每个标签只显示通用的「终端 n」标题，不按 shell / 工作目录自动命名。
 - 终端输出的大流量背压（见上）。

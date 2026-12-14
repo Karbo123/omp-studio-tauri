@@ -1,39 +1,40 @@
-/* 内置终端面板（spec §4.19）。只用 tokens.css 里的变量；终端内的配色由 xterm 主题从同一批 token 推出。 */
+/* 内置终端面板（spec §4.19）：Studio 风格卡片 + 标签头 + xterm。只用 tokens.css 里的变量；终端内配色由 xterm 主题从同一批 token 推出。 */
 
-/* 高度是拖出来的（TerminalPanelBody 按主区高度夹取）；和旁路提问、输入框一起放不下时（窗口矮）终端让出高度，最低 120（spec：最小 120px），
-   输入框和终端的提示行都留在主区里，不被面板底边裁掉（2026-11-09）。 */
 .terminal-panel {
   position: relative;
   display: flex;
   flex: 0 1 auto;
   flex-direction: column;
   min-height: 120px;
-  background: var(--bg-sunken);
-  /* 底色已经换成 sunken，分隔线用最轻的一档（2026-10-29） */
-  border-top: 1px solid var(--border-subtle);
-  /* 只淡入加轻微上移；高度一步到位，不逐帧动画 */
+  margin: 0 var(--space-3) var(--space-3);
+  overflow: hidden;
+  background: var(--bg-tool);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-1);
   animation: view-in var(--dur-base) var(--ease-out);
 }
 
-/* 顶边拖拽条：命中区 4px，盖在边线上方；悬停 / 聚焦时边线那 1px 加深，不刷一整条色块（同右栏面板的拖拽条） */
+/* 顶边拖拽条：盖在卡片上沿的 5px 里，悬停 / 聚焦时顶线加深 */
 .terminal-resizer {
   position: absolute;
-  top: calc(-1 * var(--space-0-5));
+  top: 0;
   right: 0;
   left: 0;
   z-index: var(--z-sticky);
-  height: var(--space-1);
+  height: 5px;
   cursor: row-resize;
 }
 .terminal-resizer::after {
   position: absolute;
-  top: calc(50% - 0.5px);
+  top: 0;
   right: 0;
   left: 0;
   height: 1px;
   content: "";
   background: var(--border-strong);
   opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 .terminal-resizer:hover::after,
 .terminal-resizer:active::after,
@@ -48,48 +49,180 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--space-2);
-  height: var(--row-tool);
-  padding: 0 var(--space-2) 0 var(--space-3);
+  gap: var(--space-1);
+  height: calc(var(--control-h-sm) + var(--space-2));
+  padding: 0 var(--space-2);
   font-size: var(--fs-xs);
   color: var(--text-2);
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border-subtle);
   user-select: none;
 }
-/* 头是一条 28px 的紧凑条：图标按钮用 24px，上下各留 2px，不顶到边线 */
+/* 头里的图标按钮用 24px 紧凑档，和标签同高 */
 .terminal-head .ui-icon-btn {
   --btn-h: var(--control-h-xs);
 }
 
-.terminal-shell {
-  font-family: var(--font-mono);
-  color: var(--text);
-}
-
-.terminal-cwd {
+.terminal-tabs {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
+  max-width: 62%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.terminal-tabs::-webkit-scrollbar {
+  display: none;
+}
+.terminal-tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: var(--control-h-xs);
+  color: var(--text-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+.terminal-tab:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.terminal-tab[data-active] {
+  color: var(--text);
+  background: var(--bg-tool);
+  border-color: var(--border-subtle);
+  box-shadow: var(--shadow-1);
+}
+.terminal-tab-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 100%;
+  padding: 0 var(--space-0-5) 0 var(--space-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.terminal-tab-main .icon {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--text-3);
+  transition: color var(--dur-fast) var(--ease-out);
+}
+.terminal-tab[data-active] .terminal-tab-main .icon {
+  color: var(--accent);
+}
+.terminal-tab-label {
+  max-width: 130px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.terminal-tab-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 4px;
+  padding: 0;
   color: var(--text-3);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out);
+}
+.terminal-tab-close:hover {
+  color: var(--text);
+  background: var(--bg-active);
+}
+.terminal-tab-main:focus-visible,
+.terminal-tab-close:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -1px;
+  border-radius: var(--radius-sm);
+}
+.terminal-head .terminal-new {
+  color: var(--text-3);
+}
+.terminal-head .terminal-new:hover {
+  color: var(--accent);
 }
 
 .terminal-spacer {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: var(--space-1);
+}
+.terminal-meta {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  max-width: 42%;
+  overflow: hidden;
+}
+.terminal-shell {
+  flex: none;
+  padding: 2px var(--space-1-5);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--text-2);
+  background: var(--bg-hover);
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+.terminal-cwd {
+  min-width: 0;
+  overflow: hidden;
+  vertical-align: middle;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
 }
 
 .terminal-body {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
-  padding: var(--space-1) var(--space-3) var(--space-2);
+  padding: var(--space-2) var(--space-2-5) var(--space-2);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--accent) 4%, transparent), transparent 54px),
+    var(--bg-tool);
 }
 
 .terminal-host {
   width: 100%;
   height: 100%;
 }
+.terminal-host .xterm {
+  height: 100%;
+  padding: 0 var(--space-1);
+}
 
 /* xterm 的滚动条走全局细滚动条（ui/scrollbars.css）；背景交给主题，不让它画自己的底色 */
 .terminal-host .xterm .xterm-viewport {
   background: transparent !important;
+}
+
+@media (max-width: 720px) {
+  .terminal-meta {
+    display: none;
+  }
 }

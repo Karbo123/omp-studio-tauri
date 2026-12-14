@@ -1,7 +1,7 @@
 // 审批模式胶囊（spec 5.8）：显示和修改的都是 omp 自己的 tools.approvalMode（按项目目录解析：项目配置盖过全局，见 use-approval-mode.ts），
 // omp-studio 不另存、启动时不传 --approval-mode。omp 的审批模式在进程启动时读一次：改了之后新启动的任务生效，已在运行的任务要重启。
 // 胶囊 = 图标 + 模式名（ui-chip，全自动用 warning 色；还没读到模式时图标 + 骨架条，不写假的省略文字）；点开是选择菜单（ui/MenuList，
-// 当前项只靠 ✓，每档的说明放悬停提示，不写第二行）；切到全自动先出行内确认（Popover kind="confirm"，危险样式按钮）。
+// 每档带图标、当前项在行尾画 ✓，每档的说明放悬停提示，不写第二行）；切到全自动先出行内确认（Popover kind="confirm"，危险样式按钮）。
 import { reportError } from "../../ui/errors.ts";
 import { useEffect, useRef, useState } from "react";
 import type { ApprovalMode, ProjectId, TaskId } from "../../../../shared/ipc.ts";
@@ -12,6 +12,7 @@ import { PENCIL_GLYPH, SHIELD_CHECK_GLYPH, SHIELD_GLYPH, SHIELD_OFF_GLYPH } from
 import { useSettings } from "../../store/index.ts";
 import { startupSnapshot } from "../../store/startup-snapshot.ts";
 import { ensureOmpConfigLoaded } from "../settings/config-store.ts";
+import { Reset } from "../../icons.tsx";
 import { Button } from "../../ui/controls.tsx";
 import { MenuList, type MenuEntry } from "../../ui/Menu.tsx";
 import { Popover } from "../../ui/Popover.tsx";
@@ -99,6 +100,7 @@ export function ApprovalChip({
     ...modes.map((entry) => ({
       id: entry.mode,
       label: t(entry.label),
+      icon: <MorphIcon glyph={entry.glyph} size={16} />,
       title: t(entry.desc),
       disabled: locked,
       checked: entry.mode === current,
@@ -109,6 +111,7 @@ export function ApprovalChip({
     {
       id: "forget",
       label: t("approval.forget"),
+      icon: <Reset />,
       title: forgetTaskId === null ? t("approval.forgetUnavailable") : t("approval.desc.forget"),
       disabled: forgetTaskId === null,
       onSelect: forget,

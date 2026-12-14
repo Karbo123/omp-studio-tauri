@@ -24,6 +24,8 @@ export interface SplitActionProps {
   /** 紧凑形态用于会话树行：主按钮只显示图标。 */
   compact?: boolean;
   icon?: ReactNode;
+  /** 菜单里"不包含当前节点"一项的图标；不给时用下拉箭头。 */
+  excludeIcon?: ReactNode;
   size?: "sm" | "md";
   variant?: "primary" | "secondary" | "quiet";
 }
@@ -40,6 +42,7 @@ export function SplitAction({
   includeDisabled = disabled,
   compact = false,
   icon,
+  excludeIcon,
   size = "sm",
   variant = "secondary",
 }: SplitActionProps) {
@@ -55,6 +58,7 @@ export function SplitAction({
       id: "exclude",
       label: excludeLabel,
       note: excludeTip,
+      icon: excludeIcon ?? <ChevronDown size={14} />,
       title: excludeTip,
       testId: `${testId}-exclude`,
       onSelect: () => onSelect(false),

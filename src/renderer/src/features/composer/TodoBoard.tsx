@@ -12,7 +12,7 @@ import type { TaskId } from "../../../../shared/ipc.ts";
 import type { TodoPhase } from "../../../../shared/omp-wire/rpc-wire.generated.ts";
 import { todoItemOps, todoMarkdown, type TodoItemOp } from "../../../../shared/tsp/todos.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Dots, Plus } from "../../icons.tsx";
+import { Check, Close, Dots, Play, Plus, Trash } from "../../icons.tsx";
 import { CopyGlyph, useCopy } from "../../ui/CopyGlyph.tsx";
 import { Button, IconButton, TextField } from "../../ui/controls.tsx";
 import { MenuList, type MenuEntry } from "../../ui/Menu.tsx";
@@ -29,6 +29,19 @@ const OP_LABEL = {
   drop: "board.todoDrop",
   rm: "board.todoRemove",
 } as const satisfies Record<TodoItemOp, `board.${string}`>;
+
+function opIcon(op: TodoItemOp) {
+  switch (op) {
+    case "start":
+      return <Play />;
+    case "done":
+      return <Check />;
+    case "drop":
+      return <Close />;
+    case "rm":
+      return <Trash />;
+  }
+}
 
 export function TodoBoard({
   taskId,
@@ -175,6 +188,7 @@ export function TodoBoard({
                         const entry: MenuEntry = {
                           id: op,
                           label: t(OP_LABEL[op]),
+                          icon: opIcon(op),
                           testId: `todo-op-${op}`,
                           ...(op === "rm" ? { tone: "danger" as const } : {}),
                           onSelect: () => void run({ kind: "todo", op, target: item.content }),

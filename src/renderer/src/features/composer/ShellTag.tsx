@@ -43,6 +43,9 @@ export function ShellTag({ taskId }: { taskId: TaskId }) {
       <Popover open={open} onClose={() => setOpen(false)} label={t("board.shellOptions")} width={320} align="end">
         <div className="shell-pop" data-testid="shell-pop">
           <div className="shell-pop-row">
+            <span className="shell-pop-icon" aria-hidden="true">
+              <Terminal size={16} />
+            </span>
             <span id={labelId} className="shell-pop-label">
               {t("board.shellInContext")}
             </span>

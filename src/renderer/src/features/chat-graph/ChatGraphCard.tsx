@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import type { ProjectChatGraphLayoutNode } from "../../../../shared/project-chat-graph-layout.ts";
 import { useTaskIdle, useTaskRunning } from "../../store/tasks-store.ts";
-import { Branch, Close, CopyIcon, Dots, Rewind, Tag } from "../../icons.tsx";
+import { Branch, ChevronDown, ChevronUp, Close, CopyIcon, Dots, Rewind, Tag } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
 import { Badge, Button, IconButton, TextField } from "../../ui/controls.tsx";
 import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
@@ -108,6 +108,7 @@ export function ChatGraphCard({
           {
             id: "branch-summary-exclude",
             label: t("tree.chatGraphBranchSummaryExclude"),
+            icon: <Branch size={14} />,
             disabledReason: branchDisabled,
             onSelect: () => onBranch(node, false, true),
           },
@@ -116,6 +117,7 @@ export function ChatGraphCard({
           {
             id: "branch-summary",
             label: t("tree.chatGraphBranchSummary"),
+            icon: <Branch size={14} />,
             disabledReason: branchDisabled,
             onSelect: () => onBranch(node, true, true),
           },
@@ -127,6 +129,7 @@ export function ChatGraphCard({
             label: collapsed
               ? t("tree.chatGraphExpandChildren", { count: node.hidden })
               : t("tree.chatGraphCollapseChildrenPlain"),
+            icon: collapsed ? <ChevronDown size={14} /> : <ChevronUp size={14} />,
             onSelect: () => onToggleCollapse(node.nodeKey),
           },
         ]
@@ -266,6 +269,7 @@ export function ChatGraphCard({
           <SplitAction
             variant="primary"
             icon={<Branch size={14} />}
+            excludeIcon={<Branch size={14} />}
             label={t("tree.forkInclude")}
             tip={t("tree.forkIncludeTip")}
             excludeLabel={t("tree.forkExclude")}

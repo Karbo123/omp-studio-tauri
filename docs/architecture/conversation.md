@@ -114,6 +114,10 @@
   - 显示层再压前缀：System Block 1 → `#1`；消息前缀收成 `dev` / `user` / `reply` / `think` / `tool`；内置工具正文开头的 `builtin · <builtin:…>`、工具调用 id 和时间戳只在预览里去掉。复制仍用原始全文。
 - 新任务草稿没有 omp 进程：已用 0，只画剩余空间和按压缩设置算的自动压缩预留（`composer/context-rows.ts`）。
 
+## 对话线覆盖整块主区（2026-12-15，所有者要求）
+
+`ConversationLine` 的刻度列和悬停大纲原先绝对定位在过程区 `.tsp-surface` 里，高度只跟着对话区，不覆盖下方输入框。现在只有当前选中且显示着对话页的 `TspView` 渲染它（`App.tsx` 给 `TspView` 传 `active`，`InlineSurface` 的 `showLine = active && !parked`），组件用 `createPortal` 把 `.tsp-convline` / `.tsp-outline` 直接挂到 `[data-testid="main-panel"]`（`.panel`，`position: relative`）。CSS 的 `.panel > .tsp-convline` 覆盖整块主区的高度（上下各留 `--space-4`），`.panel > .tsp-outline` 以整块主区为上限；层级在输入框栈（`--z-sticky + 1`）之上、菜单 / 对话框之下。隐藏的最近任务视图和设置页不 portal，不会在面板上留下重复的刻度或大纲。点击刻度仍通过 `scroller` 引用滚动对话区，落点 / 当前刻度 / 键盘上一轮下一轮逻辑不变。
+
 ## 压缩上下文
 
 命令面板"压缩 context"（`cmd.compact`）→ `window.studio.compactTask(taskId)` → `TaskPool.compactTask` → `TspRunner.compact()`：发 `/compact`，等 omp 画出压缩分隔（成功）或 "Error: Compaction failed: …"（失败，原文作为错误抛出），有超时；没有进程时先拉起。omp 18.12.5 实测见 [tsp-migration.md](tsp-migration.md) §10.6「`/compact` 的结局」。输入框里直接输入 `/compact` 是 omp 自己的命令，同样会压缩（没有等待结果的封装）。

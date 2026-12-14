@@ -6,8 +6,9 @@
 //                                             打开 Dynamic Workflow 并写好 keyword 触发。
 //   node test/demo/record-demo.mjs record   — 启动 release，按分镜驱动界面（真 omp、真模型），逐帧截图到 frames/，
 //                                             时间轴（帧号 + 毫秒 + 分镜标记）写 timeline.json。
-//   node test/demo/record-demo.mjs encode   — 用 ffmpeg（FFMPEG 环境变量，或 PATH 上的 ffmpeg）把分镜编成
-//                                             docs/demo/*.gif（两遍调色板）。
+//   node test/demo/record-demo.mjs encode   — 用 ffmpeg ≥ 4.3（FFMPEG 环境变量，或 PATH 上的 ffmpeg）把分镜按
+//                                             核心对话 / Dynamic Workflow / 会话图 加转场合成一条
+//                                             docs/demo/demo.gif（两遍调色板），并打印尺寸、帧数、时长、大小。
 //   node test/demo/record-demo.mjs probe    — 调试：打开会话图点一个刻度，打印曲线/刻度/卡片状态并截图。
 //   node test/demo/record-demo.mjs all      — 顺序跑 seed / record / encode。
 //
@@ -1219,23 +1220,95 @@ function run(command, commandArgs) {
   }
 }
 
+/** 中间无损视频（ffv1 恒定 12fps）的实际帧数；用来算转场 offset，不靠估算时长。 */
+function videoFrames(command, file) {
+  const result = spawnSync(command, ["-hide_banner", "-i", file, "-map", "0:v", "-f", "null", "-"], {
+    encoding: "utf8",
+  });
+  const matches = [...(result.stderr ?? "").matchAll(/frame=\s*(\d+)/g)];
+  if (result.status !== 0 || matches.length === 0) {
+    throw new Error(`could not read the frame count of ${file}`);
+  }
+  return Number(matches[matches.length - 1][1]);
+}
+
+/** 读成品 GIF 的尺寸、帧数、时长；encode 结束时打印出来，方便核对 README 内嵌的演示文件。 */
+function gifInfo(file) {
+  const bytes = fs.readFileSync(file);
+  if (bytes.length < 13 || bytes.toString("ascii", 0, 6) !== "GIF89a") throw new Error(`not a GIF: ${file}`);
+  const width = bytes.readUInt16LE(6);
+  const height = bytes.readUInt16LE(8);
+  let p = 13;
+  if (bytes[10] & 0x80) p += 3 * (1 << ((bytes[10] & 7) + 1));
+  let frames = 0;
+  let delayCs = 0;
+  let pendingDelay = 0;
+  while (p < bytes.length) {
+    const block = bytes[p++];
+    if (block === 0x3b) break;
+    if (block === 0x21) {
+      const label = bytes[p++];
+      if (label === 0xf9) {
+        const len = bytes[p++];
+        pendingDelay = bytes.readUInt16LE(p + 1);
+        p += len;
+      }
+      while (p < bytes.length) {
+        const size = bytes[p++];
+        if (size === 0) break;
+        p += size;
+      }
+    } else if (block === 0x2c) {
+      const flags = bytes[p + 8];
+      p += 9;
+      if (flags & 0x80) p += 3 * (1 << ((flags & 7) + 1));
+      p += 1; // LZW minimum code size
+      while (p < bytes.length) {
+        const size = bytes[p++];
+        if (size === 0) break;
+        p += size;
+      }
+      delayCs += pendingDelay || 10;
+      pendingDelay = 0;
+      frames += 1;
+    } else {
+      throw new Error(`unexpected GIF block 0x${block.toString(16)} in ${file}`);
+    }
+  }
+  return { width, height, frames, duration: delayCs / 100, bytes: bytes.length };
+}
+
 /** 演示里的等待段压快一点（hero / workflow 各带一个 1.2-1.4 倍速）。 */
 const SCENE_SPEED = { hero: 1.3, workflow: 1.25, graph: 1 };
+/** README 里只内嵌一条演示 GIF：按这个顺序把分镜串起来。 */
+const SCENE_ORDER = ["hero", "workflow", "graph"];
+const GIF_SIZE = "960:641";
+const GIF_FPS = 12;
+/** 分镜之间在深色底上淡出再淡入（0.6s），首尾各淡入淡出，循环时不跳帧。 */
+const XFADE_DURATION = 0.6;
+const FADE_IN = 0.4;
+const FADE_OUT = 0.5;
+const FADE_TAIL = 0.05;
+const FADE_COLOR = "0x0b0c10";
 
 async function phaseEncode() {
   const ffmpeg = ffmpegPath();
   const timeline = JSON.parse(fs.readFileSync(TIMELINE, "utf8"));
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  for (const name of ["hero", "workflow", "graph"]) {
+  const sceneFiles = [];
+  const sceneDurations = [];
+  for (const name of SCENE_ORDER) {
     const ranges = sceneRanges(timeline, name);
     const listPath = path.join(DEMO_ROOT, `${name}.txt`);
     concatList(ranges, listPath);
-    const palette = path.join(DEMO_ROOT, `${name}-palette.png`);
-    const out = path.join(OUT_DIR, `${name}.gif`);
+    const scene = path.join(DEMO_ROOT, `${name}-scene.mkv`);
     const speed = SCENE_SPEED[name] ?? 1;
     const pre = speed === 1 ? "" : `setpts=PTS/${speed},`;
     run(ffmpeg, [
       "-y",
+      "-hide_banner",
+      "-loglevel",
+      "error",
       "-f",
       "concat",
       "-safe",
@@ -1243,30 +1316,77 @@ async function phaseEncode() {
       "-i",
       listPath,
       "-vf",
-      `${pre}fps=12,scale=960:-1:flags=lanczos,palettegen=stats_mode=diff:max_colors=170`,
-      palette,
+      `${pre}fps=${GIF_FPS},scale=${GIF_SIZE}:flags=lanczos,setsar=1,format=gbrp`,
+      "-an",
+      "-c:v",
+      "ffv1",
+      "-level",
+      "3",
+      scene,
     ]);
-    run(ffmpeg, [
-      "-y",
-      "-f",
-      "concat",
-      "-safe",
-      "0",
-      "-i",
-      listPath,
-      "-i",
-      palette,
-      "-lavfi",
-      `${pre}fps=12,scale=960:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`,
-      "-loop",
-      "0",
-      out,
-    ]);
-    const size = fs.statSync(out).size;
-    const frames = ranges.reduce((total, frames) => total + frames.length, 0);
-    console.log(
-      `[demo] ${path.relative(repoRoot, out)}  ${frames} frames  ${(size / 1048576).toFixed(2)} MB  speed=${speed}`,
+    const frames = videoFrames(ffmpeg, scene);
+    sceneFiles.push(scene);
+    sceneDurations.push(frames / GIF_FPS);
+    console.log(`[demo] scene ${name}: ${frames} frames, ${(frames / GIF_FPS).toFixed(2)}s, speed=${speed}`);
+  }
+  // 每条分镜先转到恒定 12fps 的无损中间文件，再按实际时长用 xfade 接起来（需要 ffmpeg ≥ 4.3）。
+  const filters = sceneFiles.map(
+    (_, index) => `[${index}:v]fps=${GIF_FPS},setpts=PTS-STARTPTS,format=gbrp[v${index}]`,
+  );
+  let previous = "v0";
+  let total = sceneDurations[0];
+  for (let index = 1; index < sceneFiles.length; index += 1) {
+    const label = `x${index}`;
+    const offset = Math.max(0, total - XFADE_DURATION);
+    filters.push(
+      `[${previous}][v${index}]xfade=transition=fadeblack:duration=${XFADE_DURATION}:offset=${offset.toFixed(3)}[${label}]`,
     );
+    previous = label;
+    total += sceneDurations[index] - XFADE_DURATION;
+  }
+  const fadeOutStart = Math.max(0, total - FADE_OUT - FADE_TAIL);
+  filters.push(
+    `[${previous}]fade=t=in:st=0:d=${FADE_IN}:color=${FADE_COLOR},fade=t=out:st=${fadeOutStart.toFixed(3)}:d=${FADE_OUT}:color=${FADE_COLOR}[vout]`,
+  );
+  const chain = filters.join(";");
+  const inputArgs = sceneFiles.flatMap((file) => ["-i", file]);
+  const palette = path.join(DEMO_ROOT, "demo-palette.png");
+  const out = path.join(OUT_DIR, "demo.gif");
+  run(ffmpeg, [
+    "-y",
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    ...inputArgs,
+    "-filter_complex",
+    `${chain};[vout]palettegen=stats_mode=diff:max_colors=220`,
+    "-frames:v",
+    "1",
+    "-update",
+    "1",
+    palette,
+  ]);
+  run(ffmpeg, [
+    "-y",
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    ...inputArgs,
+    "-i",
+    palette,
+    "-filter_complex",
+    `${chain};[vout][${sceneFiles.length}:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`,
+    "-loop",
+    "0",
+    out,
+  ]);
+  for (const file of [...sceneFiles, palette]) fs.rmSync(file, { force: true });
+  const info = gifInfo(out);
+  console.log(
+    `[demo] ${path.relative(repoRoot, out)}  ${info.width}x${info.height}  ${info.frames} frames  ${info.duration.toFixed(2)}s  ${(info.bytes / 1048576).toFixed(2)} MB`,
+  );
+  if (info.bytes > 25 * 1048576) {
+    console.warn(`[demo] WARN: ${path.relative(repoRoot, out)} is over 25 MB; trim a scene or lower max_colors`);
   }
   // 还原用户真实的 workflow 设置（seed 前备份的）。
   const backup = path.join(DEMO_ROOT, "settings-backup.json");

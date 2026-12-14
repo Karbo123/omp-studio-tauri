@@ -3190,8 +3190,10 @@ impl TspRunner {
         let had_queue = session
             .probe(crate::tsp::composer::has_queued_messages)
             .unwrap_or(false);
-        let had_follow_up =
-            had_queue && session.probe(has_queued_follow_up_messages).unwrap_or(false);
+        let had_follow_up = had_queue
+            && session
+                .probe(has_queued_follow_up_messages)
+                .unwrap_or(false);
         self.stop_requested.store(true, Ordering::SeqCst);
         // 有排队消息时 omp 把它们写回自己的输入框：这条路径自己读、自己清，通用回填先让开。
         let claim = had_queue.then(|| self.claim_editor());
@@ -3576,7 +3578,10 @@ impl BtwAskModel {
             key.get("modelId").unwrap_or(&Value::Null),
             "model.key.modelId",
         )?;
-        for (name, text) in [("model.key.provider", &provider), ("model.key.modelId", &model_id)] {
+        for (name, text) in [
+            ("model.key.provider", &provider),
+            ("model.key.modelId", &model_id),
+        ] {
             if text.trim().is_empty() {
                 return Err(format!("{name} 不能为空"));
             }
@@ -4188,7 +4193,10 @@ impl TspRunner {
 
     /// 把会话换成面板给这一问选的模型（调用方已持有 ui_lock）。和会话当前一致时什么都不做；
     /// 返回换回时要用的存档号（会话还没有明确模型、没有可换回的原值时是 None，问完就用选的这个）。
-    fn switch_btw_model_locked(self: &Arc<Self>, choice: &BtwAskModel) -> Result<Option<u64>, String> {
+    fn switch_btw_model_locked(
+        self: &Arc<Self>,
+        choice: &BtwAskModel,
+    ) -> Result<Option<u64>, String> {
         let current = self.current_model_key();
         let current_level = self
             .composer
@@ -4272,7 +4280,10 @@ impl TspRunner {
         // 会话还在就经 omp 换回去；不在了至少把记录改回原值，别让下次 `--resume` 用临时模型。
         let switched = self.session.lock().is_some()
             && self
-                .switch_model_locked(&pending.original_model, pending.original_thinking.as_deref())
+                .switch_model_locked(
+                    &pending.original_model,
+                    pending.original_thinking.as_deref(),
+                )
                 .is_ok();
         if !switched {
             let mut patch = json!({
@@ -4320,7 +4331,8 @@ impl TspRunner {
                 && self.btw_records.lock().iter().any(btw_record_running);
             if running {
                 saw_running = true;
-            } else if saw_running || started.elapsed() >= Duration::from_millis(BTW_RESTORE_GRACE_MS)
+            } else if saw_running
+                || started.elapsed() >= Duration::from_millis(BTW_RESTORE_GRACE_MS)
             {
                 break;
             }
@@ -5298,7 +5310,8 @@ mod runtime_tests {
             .claim_queued_follow_up_image("=> 为什么 如题", json!({ "text": "=> 为什么 如题" }));
         assert!(again.get("images").is_none());
         // 普通文字没有图片原稿可认领时，omp 的 `=> ` 排队前缀同样不进 studio 草稿。
-        let restored = TspRunner::strip_restored_follow_up_marker(json!({ "text": "=> 为什么 如题" }));
+        let restored =
+            TspRunner::strip_restored_follow_up_marker(json!({ "text": "=> 为什么 如题" }));
         assert_eq!(restored["text"], "为什么 如题");
         let untouched = TspRunner::strip_restored_follow_up_marker(json!({ "text": "=>foo" }));
         assert_eq!(untouched["text"], "=>foo");
@@ -5329,7 +5342,8 @@ mod runtime_tests {
             })
         );
         // 档位缺省（null / 没有这个字段）都当"不指定"。
-        let no_level = json!({ "key": { "provider": "local", "modelId": "m" }, "thinkingLevel": null });
+        let no_level =
+            json!({ "key": { "provider": "local", "modelId": "m" }, "thinkingLevel": null });
         assert_eq!(
             BtwAskModel::from_value(&no_level).map(|model| model.thinking_level),
             Ok(None)
@@ -5341,21 +5355,21 @@ mod runtime_tests {
         );
         // 不可信输入：缺 key、空键、控制字符、超长、未知档位都拒绝。
         assert!(BtwAskModel::from_value(&json!({})).is_err());
-        assert!(BtwAskModel::from_value(&json!({ "key": { "provider": "", "modelId": "m" } })).is_err());
         assert!(
-            BtwAskModel::from_value(&json!({ "key": { "provider": "p\u{7}", "modelId": "m" } }))
-                .is_err()
+            BtwAskModel::from_value(&json!({ "key": { "provider": "", "modelId": "m" } })).is_err()
         );
-        assert!(
-            BtwAskModel::from_value(&json!({ "key": { "provider": "p", "modelId": "x".repeat(201) } }))
-                .is_err()
-        );
-        assert!(
-            BtwAskModel::from_value(
-                &json!({ "key": { "provider": "p", "modelId": "m" }, "thinkingLevel": "ultra" })
-            )
-            .is_err()
-        );
+        assert!(BtwAskModel::from_value(
+            &json!({ "key": { "provider": "p\u{7}", "modelId": "m" } })
+        )
+        .is_err());
+        assert!(BtwAskModel::from_value(
+            &json!({ "key": { "provider": "p", "modelId": "x".repeat(201) } })
+        )
+        .is_err());
+        assert!(BtwAskModel::from_value(
+            &json!({ "key": { "provider": "p", "modelId": "m" }, "thinkingLevel": "ultra" })
+        )
+        .is_err());
     }
 
     #[test]
@@ -5450,9 +5464,15 @@ mod runtime_tests {
             Some(("deepseek".into(), "deepseek-v4-flash".into()))
         );
         *runner.session_model.lock() = Some(("session".into(), "model".into()));
-        assert_eq!(runner.current_model_key(), Some(("session".into(), "model".into())));
+        assert_eq!(
+            runner.current_model_key(),
+            Some(("session".into(), "model".into()))
+        );
         *runner.chosen_key.lock() = Some(("chosen".into(), "model".into()));
-        assert_eq!(runner.current_model_key(), Some(("chosen".into(), "model".into())));
+        assert_eq!(
+            runner.current_model_key(),
+            Some(("chosen".into(), "model".into()))
+        );
     }
 
     #[test]

@@ -114,7 +114,7 @@ export interface TerminalPalette {
 
 /** 配色用到的 token；调用方把它们解析成颜色字符串传进来（见 TerminalPanel 的 readToken）。 */
 const paletteTokens = [
-  "--bg-sunken",
+  "--bg-tool",
   "--text",
   "--text-2",
   "--text-3",
@@ -138,7 +138,7 @@ const fallback: Rgba = { r: 128, g: 128, b: 128, a: 1 };
  */
 export function buildTerminalPalette(read: (token: PaletteToken) => string): TerminalPalette {
   const color = (token: PaletteToken) => parseColor(read(token)) ?? fallback;
-  const background = color("--bg-sunken");
+  const background = color("--bg-tool");
   const text = color("--text");
   const dark = luminance(background) < 0.4;
   const brighten = (base: Rgba) => mixColor(base, text, dark ? 0.28 : 0.18);

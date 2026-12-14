@@ -8,6 +8,31 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.15] - 2026-12-15
+
+### Added
+
+- The left task panel has four views — path, semantic, tags, recent — plus a flatten switch: path groups sessions by real folder, semantic folders form an editable nested tree, tags assign multiple labels and filter by intersection, and recent lists pinned and recently active sessions together; semantic folders can be created, renamed and deleted inline, and session tags added or removed.
+- The left task panel supports Ctrl / Shift multi-select: selected rows show a filled circle, and the header and right-click menu batch-pin / unpin, archive or delete sessions; Esc exits multi-select.
+- Whole-sentence natural-language commands in the composer can switch the model, thinking effort, plan / build mode, approval mode, Dynamic Workflow and session toggles; only an explicit full-sentence instruction you send is parsed, model thinking or replies never trigger it, sensitive permission changes still ask for confirmation, and a failed command restores the draft.
+- The built-in terminal supports multiple tabs per task: each tab keeps its shell running in the background, and tabs can be switched, closed and added; the panel now uses Studio-matching theme colors, tab header and card styling.
+- Queued pending messages show #1, #2… numbers, can be removed with a × at the end and reordered by dragging; editing preserves images and no longer shows the internal `=> ` prefix.
+- After a plan is approved, the conversation shows an "Approved plan" entry that opens the plan file directly; relative paths, full file paths and `local://` internal paths in the conversation are recognized as clickable links.
+- Middle-clicking a task tab in the top tab bar closes it.
+- The conversation rail on the right now spans the entire main panel (including the composer), so taller windows can use the full range.
+- Menus across the app (sidebar, task path dropdown, composer settings, settings pages, session / tag right-click menus, model picker, command palette and more) show an icon before action items.
+
+### Fixed
+
+- Path detection in conversations and tool output now matches a complete path with its file name first; relative paths resolve against the current project folder instead of stopping at the folder.
+- The session graph connects an automatically created plan → build session back to the plan branch, and no longer drops sessions that have no formal question/answer messages; sidebar and session graph counts now match.
+- Editing a queued message no longer injects internal markers or loses images; the queued row and edit control were restyled to match Studio components.
+
+### Changed
+
+- The three README demo GIFs are merged into one roughly 55-second continuous demo (core loop, Dynamic Workflow, session graph), with updated Chinese and English descriptions.
+- Menu action icons, middle-click tab closing and multi-tab terminal behavior are recorded in the parity audit approval list.
+
 ## [0.13.14] - 2026-12-14
 
 ### Added

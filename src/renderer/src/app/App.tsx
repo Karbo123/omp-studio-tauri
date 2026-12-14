@@ -559,7 +559,7 @@ export function App() {
               返回那一帧卡 100ms 以上。 */}
           {kept.map((id) => (
             <Activity key={`tsp:${id}`} mode={id === taskId ? "visible" : "hidden"}>
-              <TspView taskId={id} parked={view !== "conversation"} />
+              <TspView taskId={id} parked={view !== "conversation"} active={view === "conversation" && id === taskId} />
             </Activity>
           ))}
           {view === "settings" ? (

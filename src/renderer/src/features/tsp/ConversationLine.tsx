@@ -7,6 +7,7 @@
 import {
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,6 +15,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import {
   outlineLabel,
@@ -101,6 +103,11 @@ function moveFocus(event: KeyboardEvent<HTMLElement>, container: HTMLElement | n
 
 export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scroller: RefObject<HTMLElement | null> }) {
   const t = useT();
+  // 对话线 / 大纲挂到主区面板上：高度覆盖整块主区（包括下方输入框），不受过程区滚动区高度限制。
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    setHost(document.querySelector<HTMLElement>('[data-testid="main-panel"]'));
+  }, []);
   const parked = useContext(TspParkedCtx);
   const tspMessages = useTspDerived(taskId, userMessages, sameUserMessages, USER_MESSAGE_NODES) ?? NONE;
   const showHistory = useSettings()?.showPreCompactionHistory ?? true;
@@ -292,7 +299,7 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
     }
   }, [open, focusRow, current]);
 
-  if (messages.length < 2) return null;
+  if (messages.length < 2 || host === null) return null;
 
   const hoverOn = () => {
     clearTimeout(closeTimer.current);
@@ -325,7 +332,7 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
     return true;
   };
 
-  return (
+  return createPortal(
     <>
       {open && (
         <div
@@ -385,6 +392,7 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
           );
         })}
       </nav>
-    </>
+    </>,
+    host,
   );
 }

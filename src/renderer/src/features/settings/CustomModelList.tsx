@@ -12,7 +12,7 @@ import {
   type FetchedModel,
 } from "../../../../shared/custom-models.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Close } from "../../icons.tsx";
+import { Check, Close, ImageIcon, Reset, TextLines } from "../../icons.tsx";
 import { Badge, Button, Checkbox, IconButton, Notice, NumberField, Switch, TextField } from "../../ui/controls.tsx";
 import { Select } from "../../ui/Select.tsx";
 import { formatCount } from "../composer/usage-format.ts";
@@ -172,8 +172,8 @@ export function CustomModelList({
         width="100%"
         value={row.image === true ? "image" : "chat"}
         options={[
-          { value: "chat", label: t("custom.form.meta.kind.chat") },
-          { value: "image", label: t("custom.form.meta.kind.image") },
+          { value: "chat", label: t("custom.form.meta.kind.chat"), icon: <TextLines /> },
+          { value: "image", label: t("custom.form.meta.kind.image"), icon: <ImageIcon /> },
         ]}
         disabled={!supported && row.image !== true}
         label={t("custom.form.meta.cell", { column: columns.kind, model: row.id })}
@@ -189,9 +189,9 @@ export function CustomModelList({
       width="100%"
       value={flagOf(row[key])}
       options={[
-        { value: "auto", label: autoLabel(hint === null ? null : hint ? yes : no) },
-        { value: "yes", label: yes },
-        { value: "no", label: no },
+        { value: "auto", label: autoLabel(hint === null ? null : hint ? yes : no), icon: <Reset /> },
+        { value: "yes", label: yes, icon: <Check /> },
+        { value: "no", label: no, icon: <Close /> },
       ]}
       label={t("custom.form.meta.cell", { column: columns[key], model: row.id })}
       testId={`custom-model-${key}-${row.id}`}

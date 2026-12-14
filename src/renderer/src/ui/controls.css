@@ -869,7 +869,7 @@
   border: 0;
   box-shadow: none;
 }
-/* 第一列 16px：动作菜单放图标，选择菜单放 ✓（当前项）；同一个菜单里不混用 */
+/* 第一列 16px：动作菜单放图标；选择菜单有图标时第一列放图标、行尾放 ✓，没有图标时第一列放 ✓ */
 .ui-menu-item {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) auto;
@@ -930,6 +930,24 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: var(--ls-label);
   color: var(--text-3);
+}
+.ui-menu-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.ui-menu-check {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-2);
+}
+.ui-menu-check > svg {
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
+.ui-menu-item[data-tone="danger"] .ui-menu-check,
+.ui-menu-item[aria-disabled="true"] .ui-menu-check {
+  color: currentColor;
 }
 .ui-menu-sep {
   height: 1px;

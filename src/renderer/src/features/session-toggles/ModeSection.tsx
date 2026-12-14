@@ -7,6 +7,7 @@ import { useState } from "react";
 import type { TaskId, TaskState } from "../../../../shared/ipc.ts";
 import { LOOP_LIMIT, parseTaskCommand, type TaskCommand } from "../../../../shared/omp-output/index.ts";
 import { useT } from "../../i18n/use-t.ts";
+import { MapIcon, Restart, Sparkle } from "../../icons.tsx";
 import { Button, Segmented, TextField } from "../../ui/controls.tsx";
 import { reportOmpError } from "../../ui/errors.ts";
 import { stopAndRestore } from "../composer/actions.ts";
@@ -139,6 +140,7 @@ export function ModeSection({ taskId, task }: { taskId: TaskId; task: TaskState 
     <ToggleRow
       id="plan"
       label={t("modes.plan")}
+      icon={<MapIcon />}
       tip={t("modes.plan.hint")}
       checked={on}
       session={false}
@@ -151,6 +153,7 @@ export function ModeSection({ taskId, task }: { taskId: TaskId; task: TaskState 
     <ToggleRow
       id="vibe"
       label={t("modes.vibe")}
+      icon={<Sparkle />}
       tip={t("modes.vibe.hint")}
       checked={on}
       session={false}
@@ -173,7 +176,10 @@ export function ModeSection({ taskId, task }: { taskId: TaskId; task: TaskState 
           {planRow(false)}
           {vibeRow(false)}
           <div className="tg-loop">
-            <div className="tg-text" title={t("modes.loop.hint")}>
+            <div className="tg-loop-head" title={t("modes.loop.hint")}>
+              <span className="tg-icon" aria-hidden="true">
+                <Restart />
+              </span>
               <span className="tg-label">{t("modes.loop")}</span>
             </div>
             <LoopForm busy={disabled} onStart={(command) => runCommand("loop", command)} />
@@ -237,7 +243,12 @@ export function ModeSection({ taskId, task }: { taskId: TaskId; task: TaskState 
       const details = [loopLimitText(t, mode), loopConditionText(t, mode)].filter((text) => text !== null);
       body = (
         <div className="tg-block" data-testid="mode-loop-status" data-state={mode.state}>
-          <p className="tg-label">{t("modes.loop")}</p>
+          <p className="tg-label">
+            <span className="tg-icon" aria-hidden="true">
+              <Restart />
+            </span>
+            {t("modes.loop")}
+          </p>
           <p className="tg-note" data-testid="mode-loop-state">
             {t(`modes.loop.${mode.state}`)}
           </p>

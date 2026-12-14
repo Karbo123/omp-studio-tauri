@@ -13,7 +13,7 @@ import {
   type ToggleName,
 } from "../../../../shared/omp-output/toggles.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Sliders } from "../../icons.tsx";
+import { Bulb, Globe, Monitor, Rewind, Sliders, Sparkle, TextLines } from "../../icons.tsx";
 import { reportOmpError } from "../../ui/errors.ts";
 import { Button, Segmented } from "../../ui/controls.tsx";
 import { Popover } from "../../ui/Popover.tsx";
@@ -27,6 +27,19 @@ import "./toggles.css";
 
 type SessionToggleName = Exclude<ToggleName, "fast" | "slow">;
 const sessionRows: readonly SessionToggleName[] = ["skillful", "extendedContext", "computer", "advisor"];
+
+function toggleIcon(name: SessionToggleName) {
+  switch (name) {
+    case "skillful":
+      return <Sparkle />;
+    case "extendedContext":
+      return <TextLines />;
+    case "computer":
+      return <Monitor />;
+    case "advisor":
+      return <Bulb />;
+  }
+}
 
 export function SessionTogglesMenu({ taskId, task }: { taskId: TaskId; task: TaskState }) {
   const t = useT();
@@ -136,6 +149,7 @@ export function SessionTogglesMenu({ taskId, task }: { taskId: TaskId; task: Tas
                   key={name}
                   id={name}
                   label={t(`toggles.${name}`)}
+                  icon={toggleIcon(name)}
                   tip={name === "extendedContext" ? t("toggles.extendedContext.hint") : undefined}
                   checked={view.value ?? false}
                   session={view.session && !SAVED_TO_CONFIG.has(name)}
@@ -146,6 +160,9 @@ export function SessionTogglesMenu({ taskId, task }: { taskId: TaskId; task: Tas
               );
             })}
             <div className="tg-row" data-testid="toggle-browser">
+              <span className="tg-icon" aria-hidden="true">
+                <Globe />
+              </span>
               <div className="tg-text">
                 <span id="tg-browser-label" className="tg-label">
                   {t("toggles.browser")}
@@ -179,6 +196,7 @@ export function SessionTogglesMenu({ taskId, task }: { taskId: TaskId; task: Tas
             <ToggleRow
               id="pre-compaction-history"
               label={t("toggles.preCompactionHistory")}
+              icon={<Rewind />}
               tip={t("toggles.preCompactionHistory.hint")}
               checked={settings?.showPreCompactionHistory ?? true}
               session={false}

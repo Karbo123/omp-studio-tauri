@@ -1,6 +1,7 @@
 // `@` 文件菜单：和斜杠菜单同一套外观（上方放不下时一样缩到主区顶边为止），每行一个相对路径（目录部分 --text-3，文件名正常色）。键盘由 Composer 处理。
 import { useEffect, useRef } from "react";
 import { useT } from "../../i18n/use-t.ts";
+import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
 import { useFitInside } from "../../ui/Popover.tsx";
 import { usePresence } from "../../ui/presence.ts";
 
@@ -52,6 +53,9 @@ export function FileMenu({ id, open, files: liveFiles, active, onHover, onPick }
             onMouseEnter={() => onHover(index)}
             onClick={() => onPick(file)}
           >
+            <span className="slash-icon" aria-hidden="true">
+              <FileTypeIcon name={file.slice(cut)} size={16} />
+            </span>
             <span className="slash-name">{file.slice(cut)}</span>
             {cut > 0 && <span className="slash-desc">{file.slice(0, cut - 1)}</span>}
           </button>

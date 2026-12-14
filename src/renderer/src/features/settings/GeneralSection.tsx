@@ -15,6 +15,7 @@ import type { PetSpend, VoiceSpend } from "../../../../shared/pet/model.ts";
 import { normalizeProxyUrl } from "../../../../shared/proxy.ts";
 import { chordKeys } from "../../../../shared/tsp/omp-keybindings.ts";
 import { useT } from "../../i18n/use-t.ts";
+import { Terminal } from "../../icons.tsx";
 import { shortcutKeys } from "../../app/platform-keys.ts";
 import { useAppInfo, useSettings } from "../../store/index.ts";
 import { Badge, Button, Row, SectionHead, Segmented, Switch, TextField } from "../../ui/controls.tsx";
@@ -209,11 +210,11 @@ export function GeneralSection() {
   ] as const;
   const terminalShell = settings?.terminalShell ?? null;
   const shellOptions = [
-    { value: "", label: t("settings.terminalShell.auto") },
-    ...shells.map((shell) => ({ value: shell.path, label: shell.name })),
+    { value: "", label: t("settings.terminalShell.auto"), icon: <Terminal /> },
+    ...shells.map((shell) => ({ value: shell.path, label: shell.name, icon: <Terminal /> })),
     // 文件对话框选的、不在检测列表里的：照样列出来，显示文件名。
     ...(terminalShell !== null && !shells.some((shell) => shell.path === terminalShell)
-      ? [{ value: terminalShell, label: terminalShell.split(/[\\/]/).pop() ?? terminalShell }]
+      ? [{ value: terminalShell, label: terminalShell.split(/[\\/]/).pop() ?? terminalShell, icon: <Terminal /> }]
       : []),
   ];
 

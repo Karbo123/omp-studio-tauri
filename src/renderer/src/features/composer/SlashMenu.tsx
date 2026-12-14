@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef } from "react";
 import type { AvailableSlashCommand } from "../../../../shared/omp-wire/rpc-wire.generated.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { External } from "../../icons.tsx";
+import { CommandIcon } from "../sidebar/icons.tsx";
 import { useFitInside } from "../../ui/Popover.tsx";
 import { usePresence } from "../../ui/presence.ts";
 import { handledCommands, type SlashHost } from "./studio-slash.ts";
@@ -63,6 +64,9 @@ export function SlashMenu({ id, open, host, commands: liveCommands, active, onHo
           onMouseEnter={() => onHover(index)}
           onClick={() => onPick(command)}
         >
+          <span className="slash-icon" aria-hidden="true">
+            <CommandIcon />
+          </span>
           <span className="slash-name">/{command.name}</span>
           {command.input?.hint && <span className="slash-hint">{command.input.hint}</span>}
           <span className="slash-desc">{command.description ?? ""}</span>

@@ -3,7 +3,8 @@
 // （SettingsCompactNav，由 SettingsView 渲染）。当前节和搜索词在 ui-store（SettingsView 读同一份）。
 import type { KeyboardEvent } from "react";
 import { useT } from "../../i18n/use-t.ts";
-import { ChevronLeft, Close, Search } from "../../icons.tsx";
+import { ChevronLeft, Close, Info, KeyIcon, Puzzle, Search, Sliders, TextLines, Users, Wrench } from "../../icons.tsx";
+import { GearIcon, ModelIcon } from "../sidebar/icons.tsx";
 import {
   setSettingsPage,
   setSettingsQuery,
@@ -28,6 +29,29 @@ const settingsPages: readonly SettingsPage[] = [
   "advanced",
   "about",
 ];
+
+function pageIcon(page: SettingsPage) {
+  switch (page) {
+    case "general":
+      return <GearIcon />;
+    case "models":
+      return <ModelIcon />;
+    case "providers":
+      return <KeyIcon />;
+    case "extensions":
+      return <Puzzle />;
+    case "tools":
+      return <Wrench />;
+    case "context":
+      return <TextLines />;
+    case "agents":
+      return <Users />;
+    case "advanced":
+      return <Sliders />;
+    case "about":
+      return <Info />;
+  }
+}
 
 // 同一时刻只挂一个搜索框（侧栏里的，或内容顶上的）：Ctrl+F 聚焦它。
 let searchInput: HTMLInputElement | null = null;
@@ -146,7 +170,7 @@ export function SettingsCompactNav() {
         size="sm"
         value={searching ? ("" as SettingsPage) : page}
         placeholder={t(`settings.${page}`)}
-        options={settingsPages.map((item) => ({ value: item, label: t(`settings.${item}`) }))}
+        options={settingsPages.map((item) => ({ value: item, label: t(`settings.${item}`), icon: pageIcon(item) }))}
         label={t("settings.sections")}
         onChange={setSettingsPage}
         testId="settings-nav-select"

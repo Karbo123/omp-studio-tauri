@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import { listModelPresets, presetNameUsable, presetRefUsable } from "../../../../shared/omp-output/toggles.ts";
 import { useT } from "../../i18n/use-t.ts";
+import { Sliders } from "../../icons.tsx";
 import { Button, TextField } from "../../ui/controls.tsx";
 import { reportOmpError } from "../../ui/errors.ts";
 import { Select } from "../../ui/Select.tsx";
@@ -109,6 +110,7 @@ export function PresetSection({ taskId, onApplied }: { taskId: TaskId; onApplied
                     return {
                       value: preset.name,
                       label: preset.name,
+                      icon: <Sliders />,
                       note: presetRefUsable(preset.name) ? summary || undefined : t("toggles.presets.nameUnusable"),
                     };
                   })}

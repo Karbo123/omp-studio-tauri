@@ -311,10 +311,13 @@ function InlineSurface({
   taskId,
   sf,
   pendingText,
+  showLine,
 }: {
   taskId: TaskId;
   sf: string | null;
   pendingText?: string | undefined;
+  /** 只有当前显示着的任务对话才把对话线 portal 到主区面板，hidden / 设置页里的缓存视图不画。 */
+  showLine: boolean;
 }) {
   const t = useT();
   const surfaceId = sf ?? "";
@@ -356,7 +359,7 @@ function InlineSurface({
         </>
       }
       tail={pendingText !== undefined && !hasUser ? <PendingUser text={pendingText} /> : null}
-      line={<ConversationLine taskId={taskId} scroller={scroller} />}
+      line={showLine ? <ConversationLine taskId={taskId} scroller={scroller} /> : null}
       find={<ConversationFind taskId={taskId} scroller={scroller} column={column} />}
       resizer={<ColumnResizer column={column} scroller={scroller} />}
       jump={
@@ -406,7 +409,16 @@ function useEndedAt(ended: boolean): number | null {
 
 /** parked：设置页盖着当前任务（spec §4.19）：节点和 effect 都留着、只停画（content-visibility），键盘和 omp 的弹层、通知不再作用。 */
 // memo：App 每次重渲染（切任务、开关面板）时，留着的几个对话区 props 没变就不重渲染（props 只有 id 和布尔值）。
-export const TspView = memo(function TspView({ taskId, parked }: { taskId: TaskId; parked: boolean }) {
+export const TspView = memo(function TspView({
+  taskId,
+  parked,
+  active,
+}: {
+  taskId: TaskId;
+  parked: boolean;
+  /** 当前选中的任务且显示着对话页：只有它把对话线 / 大纲挂到主区面板上。 */
+  active: boolean;
+}) {
   const surfaces = useTspSurfaces(taskId);
   const firstPrompt = useFirstPrompt(taskId);
   const status = useTaskValue(taskId, (task) => task?.status);
@@ -461,6 +473,7 @@ export const TspView = memo(function TspView({ taskId, parked }: { taskId: TaskI
                   taskId={taskId}
                   sf={inline?.id ?? null}
                   pendingText={firstPrompt?.text}
+                  showLine={active && !parked}
                 />
               ) : (
                 <div className="tsp-empty" role="status" />

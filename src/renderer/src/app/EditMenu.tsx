@@ -6,6 +6,7 @@ import type { EditCommand } from "../../../shared/ipc.ts";
 import { useT } from "../i18n/use-t.ts";
 import { shortcutLabel } from "./platform-keys.ts";
 import { reportError } from "../ui/errors.ts";
+import { CopyIcon, Cut, Paste, SelectAll, Undo } from "../icons.tsx";
 import { Menu, type MenuAnchor, type MenuEntry } from "../ui/Menu.tsx";
 
 type Field = HTMLInputElement | HTMLTextAreaElement;
@@ -40,10 +41,25 @@ export function EditMenu() {
         field.focus();
         window.studio.editField(command).catch((error: unknown) => reportError(t, error));
       };
+      const icon = (command: EditCommand) => {
+        switch (command) {
+          case "undo":
+            return <Undo />;
+          case "cut":
+            return <Cut />;
+          case "copy":
+            return <CopyIcon />;
+          case "paste":
+            return <Paste />;
+          case "selectAll":
+            return <SelectAll />;
+        }
+      };
       const item = (command: EditCommand, label: string, shortcut: string): MenuEntry => ({
         id: command,
         label,
         shortcut,
+        icon: icon(command),
         testId: `edit-menu-${command}`,
         onSelect: run(command),
       });

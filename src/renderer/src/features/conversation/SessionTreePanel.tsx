@@ -8,7 +8,7 @@ import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type K
 import type { SessionTreeNode, TaskId } from "../../../../shared/ipc.ts";
 import { discardedTurns, filterTreeNodes } from "../../../../shared/session-tree-view.ts";
 import { useTaskIdle } from "../../store/tasks-store.ts";
-import { Branch, CopyIcon, Dots, Rewind, Search, Tag } from "../../icons.tsx";
+import { Branch, CopyIcon, Dots, Eye, Rewind, Search, Tag } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
 import { Badge, Checkbox, IconButton, TextField } from "../../ui/controls.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
@@ -253,6 +253,7 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
               id: "fork-exclude",
               label: t("tree.menuForkExclude"),
               note: t("tree.forkExcludeTip"),
+              icon: <Branch size={14} />,
               testId: "session-tree-fork-exclude",
               disabledReason: idle ? undefined : t("tree.forkBusy"),
               onSelect: () => fork(node, false),
@@ -300,6 +301,7 @@ function TreeDialog({ taskId, open, onExited }: { taskId: TaskId; open: boolean;
         id: "jump",
         label: t("tree.jumpToMessage"),
         note: t("tree.menuJumpNote"),
+        icon: <Eye size={14} />,
         testId: "session-tree-jump",
         disabledReason: actionableNode ? undefined : t("tree.rewindUserOnly"),
         onSelect: () => jump(node),

@@ -95,6 +95,7 @@ export function DraftPlace({ projectId, path }: { projectId: ProjectId; path: st
             {
               id: "worktree",
               label: t("git.draft.worktree"),
+              icon: <Branch />,
               checked: on,
               ...(blocked !== null && { disabledReason: t("git.draft.blocked", { reason: t(blocked) }) }),
               onSelect: () => setWorktreeOn(projectId, !on),

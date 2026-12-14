@@ -593,8 +593,16 @@
 }
 
 .workflows-trigger-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
   font-size: var(--fs-xs);
   color: var(--text-2);
+}
+.workflows-trigger-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-3);
 }
 
 /* Four mode segments share the popover width; keep the labels on one line. */

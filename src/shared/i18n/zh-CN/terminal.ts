@@ -2,6 +2,10 @@ import type { MessageEntry } from "../index.ts";
 
 export const terminal = {
   title: "终端",
+  tabs: "终端标签",
+  tab: "终端 {n}",
+  newTab: "新建终端",
+  closeTab: "关闭终端 {n}",
   toggle: "切换终端",
   restart: "重启终端",
   hide: "隐藏终端",

@@ -3,6 +3,10 @@ import type { terminal as zhCN } from "../zh-CN/terminal.ts";
 
 export const terminal = {
   title: "Terminal",
+  tabs: "Terminal tabs",
+  tab: "Terminal {n}",
+  newTab: "New terminal",
+  closeTab: "Close terminal {n}",
   toggle: "Toggle terminal",
   restart: "Restart terminal",
   hide: "Hide terminal",

@@ -378,6 +378,17 @@
   scrollbar-width: none;
   pointer-events: none;
 }
+/* 对话线 / 大纲 portal 到主区面板（ConversationLine.tsx）：高度覆盖整块主区（包括输入框 / 终端），
+ * 不再被过程区滚动区的高度限制；层级在输入框栈（--z-sticky + 1）之上。 */
+.panel > .tsp-convline {
+  top: var(--space-4);
+  bottom: var(--space-4);
+  z-index: calc(var(--z-sticky) + 2);
+}
+.panel > .tsp-outline {
+  max-height: calc(100% - 2 * var(--space-4));
+  z-index: calc(var(--z-sticky) + 3);
+}
 .tsp-convline-tick {
   flex: 0 1 var(--space-3);
   min-height: 3px;

@@ -19,7 +19,7 @@
 }
 
 /* 标签清单：外框就是 .ui-menu（和所有菜单同一套）；行按 .ui-menu-item 的度量——16px 图标列、行高 --row-menu、
-   悬停 --bg-hover、--radius-md、--fs-sm。一行 = 状态点 + 标题（截断）+ "当前"提示 + 关闭按钮。
+   悬停 --bg-hover、--radius-md、--fs-sm。一行 = 任务图标 + 状态点 + 标题（截断）+ "当前"提示 + 关闭按钮。
    固定宽度（标题尽量多显示开头几个字，别太宽）；放不下时整份限高自己滚（placeMenu 的 --fit 由 Menu 那套处理）。 */
 .tabs-menu {
   width: 260px;
@@ -35,7 +35,7 @@
 }
 .tabs-menu-open {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
+  grid-template-columns: 16px 16px minmax(0, 1fr) auto;
   gap: var(--space-2);
   align-items: center;
   flex: 1 1 auto;
@@ -50,6 +50,11 @@
   background: transparent;
   border: 0;
   border-radius: var(--radius-md);
+}
+.tabs-menu-open > svg {
+  width: var(--icon-md);
+  height: var(--icon-md);
+  color: var(--text-2);
 }
 .tabs-menu-open:focus-visible {
   outline: none;

@@ -20,29 +20,18 @@
 
 > [!IMPORTANT]
 > **移植基线是官方 omp-studio [`v0.13.4`](https://github.com/DawnJson/omp-studio/releases/tag/v0.13.4)（`f679973a370`，2026-12-08）。**
-> 当前 `src/renderer`、`src/shared`、`docs/design` 和 `fixtures/` 与官方 `d735985f` 对齐（v0.13.4 之后 36 个提交，v0.13.5 之前的快照）。
-> 本仓库的 `0.13.12` 是独立发版序列，不是官方版本号；官方仓库目前最新为 `0.14.1`，这些后续版本尚未同步。
+> 以官方 `d735985f`（v0.13.4 之后 36 个提交，v0.13.5 之前的快照）为基线；本移植版的界面和契约增量登记在 `test/parity/allowlist.json`。
+> 本仓库的 `0.13.15` 是独立发版序列，不是官方版本号；官方仓库目前最新为 `0.14.1`，这些后续版本尚未同步。
 
 omp-studio 是 [oh-my-pi（omp）](https://github.com/can1357/oh-my-pi) 的桌面端。每个任务启动一个真正的 omp 进程，窗口只负责按 TSP 协议画它发来的节点树；登录、设置、会话文件沿用 `~/.omp` 和官方桌面版的 userData 格式。这个仓库保留同一套 React 界面和 `window.studio` 契约，把主进程从 Electron/Node 换成 Rust + Tauri 2 + WebView2。
 
 ## 演示
 
 <div align="center">
-  <img src="docs/demo/hero.gif" width="760" alt="主流程：发一条指令，omp 在真实终端里跑工具、流式回答">
+  <img src="docs/demo/demo.gif" width="960" alt="omp-studio 演示：核心对话、Dynamic Workflow 与会话图">
 </div>
 
-主流程：发一条指令，omp 在真实终端里跑工具、流式回答；模型和思考档位就在输入框下面切换，多个任务以标签并行。
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/demo/workflow.gif" width="460" alt="Dynamic Workflow：一句「用 workflow 分析这个项目」拉起多视角 agent 编排"></td>
-    <td width="50%"><img src="docs/demo/graph.gif" width="460" alt="会话图：对话的分支曲线、回溯、从这里新建会话"></td>
-  </tr>
-  <tr>
-    <td><b>Dynamic Workflow</b>：一句「用 workflow 分析这个项目」就拉起多视角 agent 编排，面板里实时看执行图、进度和用量。</td>
-    <td><b>会话图</b>：对话的分支曲线——回溯至此、从这里新建会话、在对话中查看。</td>
-  </tr>
-</table>
+一段完整演示（约 55 秒）：核心对话里发一条指令，omp 在真实终端里跑工具、流式回答，模型和思考档位就在输入框下面切换；Dynamic Workflow 用一句「用 workflow 分析这个项目」拉起多视角 agent 编排，面板里实时看执行图、进度和用量；最后是会话图——对话的分支曲线，回溯至此、从这里新建会话、在对话中查看。
 
 ## 为什么用这个版本
 
@@ -61,7 +50,7 @@ omp-studio 是 [oh-my-pi（omp）](https://github.com/can1357/oh-my-pi) 的桌�
 | 移植基线 | 官方 omp-studio **v0.13.4**，commit `f679973a370`（2026-12-08） |
 | 当前对照快照 | 官方 `d735985f`（v0.13.4 后 36 个提交，2026-12-12；v0.13.5 之前） |
 | 官方当前版本 | `0.14.1`（截至 2026-12-13，未同步） |
-| 本仓库版本 | `0.13.12`（独立发版序列） |
+| 本仓库版本 | `0.13.15`（独立发版序列） |
 | 运行时 | Rust + Tauri 2 + WebView2（官方为 Electron + Node） |
 | 发布物 | NSIS 安装包 + portable exe + 签名自动更新 feed |
 
@@ -70,7 +59,7 @@ omp-studio 是 [oh-my-pi（omp）](https://github.com/can1357/oh-my-pi) 的桌�
 | 类型 | 内容 |
 |---|---|
 | **官方上游新增（已同步，不是本仓库发明）** | 会话图改版（共享前缀、分支、改名、自动布局）、上下文详情全文与复制、压缩前历史默认保留、文件预览行号、工作流触发编辑、路径链接、子代理/工作流转录样式、项目级会话图等。 |
-| **本移植版新增** | Rust/Tauri 原生宿主和单文件 portable；**Dynamic Workflow 插件随应用打包**，设置里一键启用（官方版需要另行安装插件）；**plan → build 的新会话在会话图上连回 plan 分支**；上下文详情高度固定、按子类显示比例。 |
+| **本移植版新增** | Rust/Tauri 原生宿主和单文件 portable；**Dynamic Workflow 插件随应用打包**，设置里一键启用（官方版需要另行安装插件）；**plan → build 的新会话在会话图上连回 plan 分支**；上下文详情高度固定、按子类显示比例；侧栏路径 / 语义 / 标签 / 最近分类、展平与多选批量操作；多标签 Studio 风格内置终端；自然语言 Studio 命令（只认用户明确指令）；队列消息序号 / 移除 / 拖拽重排；任务标签中键关闭与菜单图标统一。 |
 | **本移植版修复** | 模型选择器实时刷新、BTW 追问发送，以及逐项 parity 审计中确认的移植缺口（如事件订阅、文件拖放、进程收尾、更新交接等）。完整清单和仍未验证的平台边界见 [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md)。 |
 
 > “上游新增”是官方在 v0.13.4 之后、v0.13.5 之前已经合入的功能，随快照一起移植；它们不列为本仓库的原创功能。
@@ -79,11 +68,12 @@ omp-studio 是 [oh-my-pi（omp）](https://github.com/can1357/oh-my-pi) 的桌�
 
 | 领域 | 能力 |
 |---|---|
-| 任务与 TSP | 多任务、真实 PTY、TSP 节点树、暂停/继续、计划/构建、fork/branch、目标、BTW |
-| 会话 | 历史搜索、会话图、上下文详情、压缩前历史、草稿、导出与分享 |
+| 任务与 TSP | 多任务、真实 PTY、TSP 节点树、暂停/继续、计划/构建、fork/branch、目标、BTW、队列消息（序号 / 移除 / 拖拽重排）、自然语言 Studio 命令（只认用户明确指令） |
+| 会话 | 历史搜索、会话图、上下文详情、压缩前历史、草稿、导出与分享、侧栏按路径/语义/标签/最近分类与展平、多选批量操作 |
 | 模型 | 模型选择器、provider 登录、自定义模型、thinking/effort、用量与额度 |
 | 扩展 | 子代理、Dynamic Workflow、待办、技能、MCP、插件 |
-| 工具 | 内置终端、浏览器面板、文件预览、Git/worktree、评审评论 |
+| 工具 | 多标签 Studio 风格内置终端、浏览器面板、文件预览、Git/worktree、评审评论 |
+| 交互 | 菜单图标统一、任务标签中键关闭、对话线覆盖整块主区 |
 | 桌面 | 托盘、通知、窗口状态、主题/背景/玻璃、宠物、自动更新 |
 
 ## 快速开始
@@ -175,7 +165,7 @@ node test/parity/audit.mjs
 - **浏览器面板的帧内 Esc/CDP 注入目前是 Windows 实现**，非 Windows 没有等价的原生 relay。
 - **portable exe 不参与自动更新。**
 - 第三方 OAuth、生产环境 NSIS 安装和真实模型请求只在有限环境验证；完整证据和平台边界见 [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md)。
-- 版本号 `0.13.12` 是本仓库自己的发版序列，不代表官方 omp-studio 的版本。
+- 版本号 `0.13.15` 是本仓库自己的发版序列，不代表官方 omp-studio 的版本。
 
 ## 文档
 

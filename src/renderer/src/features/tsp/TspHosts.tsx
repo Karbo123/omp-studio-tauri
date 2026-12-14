@@ -41,10 +41,12 @@ export function TspMenuHost() {
         if (item.kind === "separator") return { kind: "separator", id };
         if (item.kind === "header") return { kind: "label", id, label: item.label };
         // 行的 detail 是第二行小字；不可用的原因也写在那里（Menu 的 disabledReason）。
+        // omp 没给图标的复制动作补一个复制图标（右键菜单末尾自动接的 copy 项、答案复制菜单）。
+        const iconName = item.icon ?? (item.act.startsWith("copy") ? "copy" : undefined);
         return {
           id,
           label: item.label ?? (item.act === "copy" ? t("common.copy") : labelFromId(item.act)),
-          icon: item.icon === undefined ? undefined : <TspIcon name={item.icon} size={16} />,
+          icon: iconName === undefined ? undefined : <TspIcon name={iconName} size={16} />,
           note: item.detail,
           disabledReason: typeof item.disabled === "string" ? item.disabled : undefined,
           disabled: item.disabled === true,

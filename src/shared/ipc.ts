@@ -88,6 +88,26 @@ export const TERMINAL_LOGIN_ID = "terminal-login" as TaskId;
  */
 export type DraftKey = `new:${string}`;
 export type TerminalKey = TaskId | DraftKey;
+/**
+ * 终端标签页的键：`<TerminalKey><分隔符><标签 id>`。一个任务 / 草稿可以同时开多个终端标签；
+ * 主进程按这个键各管一个 pty，按分隔符前的基础键解析 cwd，退出 / 归档 / 交接时按基础键整组处理。
+ * 分隔符用 ASCII 单元分隔符，不会出现在任务 id 或草稿键里。
+ */
+export const TERMINAL_SLOT_SEP = "\u001f";
+export type TerminalSlotKey = string & { readonly __brand: "TerminalSlotKey" };
+export function terminalSlotKey(key: TerminalKey, tabId: string): TerminalSlotKey {
+  return `${key}${TERMINAL_SLOT_SEP}${tabId}` as TerminalSlotKey;
+}
+/** 终端标签键对应的任务 / 草稿基础键（没有分隔符的原样返回）。 */
+export function terminalSlotBase(key: string): TerminalKey {
+  const at = key.lastIndexOf(TERMINAL_SLOT_SEP);
+  return (at < 0 ? key : key.slice(0, at)) as TerminalKey;
+}
+/** 终端标签键里的标签 id；没有分隔符时返回 null。 */
+export function terminalSlotTab(key: string): string | null {
+  const at = key.lastIndexOf(TERMINAL_SLOT_SEP);
+  return at < 0 ? null : key.slice(at + 1);
+}
 
 /** 草稿的键：草稿存储（文字、图片）和草稿终端共用。projectId 为 null 表示无项目的"聊天"草稿。 */
 export function draftKey(projectId: ProjectId | null): DraftKey {
@@ -1473,17 +1493,17 @@ export interface StudioInvokeApi {
   /** `/slow`：模型不支持时 reject（omp 的 toast 原文）。 */
   setTaskSlowMode(taskId: TaskId, enabled: boolean): Promise<void>;
 
-  // 内置终端（阶段 6）：每个任务至多一个终端，cwd 由主进程按任务定（worktree 根或项目目录），渲染进程不传路径。
-  /** 打开终端：已有活着的就复用（返回 backlog），否则在目录里新起 shell（任务的有效目录；草稿的项目目录，无项目时是 chats 目录）。目录已不存在时 reject。 */
-  openTerminal(key: TerminalKey, cols: number, rows: number): Promise<TerminalOpenResult>;
+  // 内置终端（阶段 6）：一个任务 / 草稿可以开多个终端标签，每个标签用 TerminalSlotKey 区分；cwd 仍由主进程按基础键定（worktree 根或项目目录），渲染进程不传路径。
+  /** 打开某个终端标签：已有活着的就复用（返回 backlog），否则在目录里新起 shell（任务的有效目录；草稿的项目目录，无项目时是 chats 目录）。目录已不存在时 reject。 */
+  openTerminal(key: TerminalSlotKey, cols: number, rows: number): Promise<TerminalOpenResult>;
   /** 把键盘输入写给终端；没有终端时静默忽略。 */
-  writeTerminal(key: TerminalKey, data: string): Promise<void>;
-  resizeTerminal(key: TerminalKey, cols: number, rows: number): Promise<void>;
+  writeTerminal(key: TerminalSlotKey, data: string): Promise<void>;
+  resizeTerminal(key: TerminalSlotKey, cols: number, rows: number): Promise<void>;
   /** 面板卸载：shell 照跑，输出只进 backlog、不再发 terminalData，直到下一次 openTerminal。没有终端时静默忽略。 */
-  unsubscribeTerminal(key: TerminalKey): Promise<void>;
-  /** 结束终端（整棵进程树）；没有终端时静默成功。 */
-  closeTerminal(key: TerminalKey): Promise<void>;
-  /** 草稿建出任务后把草稿的终端交给任务（同一个 shell、同一份 backlog）；草稿没有终端时返回 false。任务已有终端时不动草稿的。 */
+  unsubscribeTerminal(key: TerminalSlotKey): Promise<void>;
+  /** 结束终端（整棵进程树）。传 TerminalSlotKey 只关这个标签；传基础键（任务 / 草稿）关掉它的全部终端标签。没有终端时静默成功。 */
+  closeTerminal(key: TerminalKey | TerminalSlotKey): Promise<void>;
+  /** 草稿建出任务后把草稿的全部终端标签交给任务（同一个 shell、同一份 backlog，标签 id 保持不变）；草稿没有终端时返回 false。任务已有终端时不动草稿的。 */
   rekeyTerminal(from: DraftKey, to: TaskId): Promise<boolean>;
   /** 设置里可选的 shell：本机检测到的（只列存在的）。 */
   listTerminalShells(): Promise<TerminalShellOption[]>;
@@ -2029,10 +2049,10 @@ export interface StudioEventPayloads {
   slashCommands: { taskId: TaskId; commands: AvailableSlashCommand[] };
   /** omp 往它自己的输入框里写了 studio 没发的草稿（Ctrl+R 选中的历史、`/annotate`、`/plan` 预填、排队消息的 Edit，可带图片）：主进程已清空 omp 那边，渲染进程把它接进这个任务的草稿。 */
   composerPrefill: { taskId: TaskId; draft: RestoredDraft };
-  /** 终端输出（主进程已按 ~16ms 合并）。 */
-  terminalData: { key: TerminalKey; data: string };
+  /** 终端输出（主进程已按 ~16ms 合并）。key 是这个终端标签的 TerminalSlotKey。 */
+  terminalData: { key: TerminalSlotKey; data: string };
   /** 终端里的 shell 自己退出了（主动 closeTerminal 不发这个事件）。 */
-  terminalExit: { key: TerminalKey; exitCode: number };
+  terminalExit: { key: TerminalSlotKey; exitCode: number };
   /** 浏览器面板的页面状态变了（地址、标题、加载中、能否前进后退）。 */
   browserState: BrowserState;
   /** omp 连上了这个任务的浏览器（AI 开始用它）：当前任务是它时，渲染进程打开浏览器面板。 */

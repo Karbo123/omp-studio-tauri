@@ -40,7 +40,7 @@ Electron 版在 `C:\Users\Karbo\dev-omp-studio-dynamic-workflows\omp-studio-refe
 
 1. **契约不动**：`src/shared/ipc.ts` 的函数名、事件名、参数顺序、返回类型、错误文案是 Electron 版和 Rust 版的共同契约。Rust 命令按 `studio_invoke` 的名字分发，事件名是 `studio:event:<name>`。
 2. **行为对齐**：状态机、持久化文件格式（`settings.json`、`tasks.json`、`window-state.json`、`drafts.json`、`input-history.json`）和 `~/.omp` 的读写边界与 Electron 版一致；同一份 userData 两边可接续使用。
-3. **界面不改**：渲染进程从 `../omp-studio` 移植，除 Tauri 运行环境差异（拖放、窗口三键、文件协议）外不重排、不改文案。视觉以 `docs/design/spec.md` 为准。所有者明确要求的界面差异可以改，但必须登记到 `test/parity/allowlist.json` 并写明原因，保证 `node test/parity/audit.mjs` 退出码为 0。
+3. **界面默认不改**：渲染进程从 `../omp-studio` 移植，除 Tauri 运行环境差异（拖放、窗口三键、文件协议）外不重排、不改文案；视觉以 `docs/design/spec.md` 为准。所有者明确要求的界面差异可以改，但必须登记到 `test/parity/allowlist.json` 并写明原因，保证 `node test/parity/audit.mjs` 退出码为 0。
 4. **不留桩**：没有实现的命令返回明确的 `unknown command` / 错误，不返回假数据让界面看起来正常。每接入一个功能，同时接上它的测试。
 5. **一个功能一条路径**：渲染进程 → bridge → `studio_invoke` → Rust 模块；不要为单个功能另开一套 IPC 或事件。
 6. **删旧留新**：替换 Electron 实现时整段删除，不留兼容 shim；同一逻辑只有一份。
@@ -56,9 +56,21 @@ Electron 版在 `C:\Users\Karbo\dev-omp-studio-dynamic-workflows\omp-studio-refe
 
 ## 构建与发布
 
+### 本地交付（每次收工）
+
 - **每次完成改动（代码或界面）收工前，必须编译免安装（portable）exe 交付**：`npm run tauri:build -- --no-bundle`，产物 `src-tauri/target/release/omp-studio.exe`；再复制一份带版本号的 `src-tauri/target/release/omp-studio-<package.json 里的版本>.exe`。交付说明里给出绝对路径（和哈希）。
-- 不升版本号、不打 tag、不 push、不跑 GitHub Release——只有所有者明确说"push / 发版 / 编译一个新版本"时才做，顺序：升 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 版本 → 写 CHANGELOG → 提交 → 打 tag → push → 等 CI 产物。
-- 没被要求发布时，改动提交到本地即可；交付说明里写清"未 push、未发版"。
+- 只做本地交付时按所有者要求提交到本地：不升版本号、不打 tag、不 push、不跑 GitHub Release；交付说明里写清"未 push、未发版"。
+
+### push 与 GitHub Actions 发布（仅所有者明确要求时）
+
+只有所有者明确说"push / 发版 / 编译一个新版本"时，才执行整条流程。push 前必须先回读 README，确保视频和文字与当前界面一致；这是必检项，不能跳过。
+
+1. **回读 README**：重新完整读 `README.md` 和 `README.en.md`，对照上次发布以来的改动，逐项检查视频、文字、版本号、限制、命令和链接。
+2. **更新视频（需要时）**：如果改动涉及演示覆盖的 UI，或新增 / 改动了值得展示的界面，就重新生成单文件 `docs/demo/demo.gif`；如果 UI 范围没有变化，可保留现有视频，但要确认它与当前界面一致。README 只内嵌这一个居中大视频，不拆成多个视频或并排表格。视频要有审美：统一画幅与帧率、节奏流畅、转场自然、文字清晰、文件大小可控。
+3. **更新文字**：同步更新 README 的功能、界面、版本号、限制、命令和演示说明，中英文两版保持一致；确认没有过时的链接或媒体引用。功能或行为变化同时写入 `CHANGELOG.md` / `CHANGELOG.en.md`，并按需同步 `docs/architecture/`。
+4. **升版本**：同时更新 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 的版本号；`src-tauri/Cargo.lock` 随构建更新。不升版本号时不要打发布 tag。
+5. **提交、打 tag、push**：把本次改动、README / 视频 / CHANGELOG 和版本号作为一个发布提交；打 `v<版本>` tag；push `main` 与 tag，触发 GitHub Actions。
+6. **核对产物**：在 GitHub Actions 等待并检查 Release workflow 产物——NSIS 安装包、portable exe、签名与 `latest.json`。失败时修复、提交并重新走受影响的步骤。
 
 ## 怎么干活
 
@@ -67,7 +79,7 @@ Electron 版在 `C:\Users\Karbo\dev-omp-studio-dynamic-workflows\omp-studio-refe
 - 沿整条路径查：渲染进程 → bridge → Rust 命令 → omp → 界面。
 - 回归测试要撤掉修复跑一次，确认会失败；只读代码不算验证。
 - 交付带证据：跑了什么、结果、没试什么。真实 omp 冒烟只用 DeepSeek 的小请求（默认模型 `local/deepseek-v4.1-flash`），不要用别的模型跑长文本，节省费用。
-- 改完同步更新对应的 `docs/architecture/<功能>.md`；写"现在是什么、为什么这样"，改动经过留给 git。
+- 改完同步更新对应的 `docs/architecture/<功能>.md`；写"现在是什么、为什么这样"，改动经过留给 git。改动用户可见的功能或界面时，同时检查 README 与演示视频（流程见"构建与发布"）。
 - 提交：`feat(scope): …` / `fix(scope): …` / `docs:` / `test:` / `chore:`，一次提交只做一件事。
 
 ## 代码看不出来的事

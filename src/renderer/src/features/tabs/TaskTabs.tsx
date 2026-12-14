@@ -3,12 +3,20 @@
 // 右键：重命名（就地改，改的是任务标题，侧栏跟着变）、颜色、关闭 / 关闭其他 / 关闭右侧 / 全部关闭。
 // 放不下时标签先收窄（标题省略），收到最窄再横向滚动，竖着的滚轮也能滚；当前标签总滚进视野。
 // 键盘：标签上 ←/→/Home/End 换标签（焦点跟着走），Delete 关；中键点标签也关。× 和重开不进 Tab 顺序。
-import { useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { limits, type TaskId, type TaskState } from "../../../../shared/ipc.ts";
 import { taskTitle } from "../../../../shared/ui/sidebar-model.ts";
 import { withShortcut } from "../../app/platform-keys.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Close, Pencil, Plus, Restart } from "../../icons.tsx";
+import { ArrowRight, Close, Pencil, Plus, Restart } from "../../icons.tsx";
 import { selectTask, showView, useMainView, useSelectedTaskId, useTasksState } from "../../store/index.ts";
 import { IconButton } from "../../ui/controls.tsx";
 import { reportError } from "../../ui/errors.ts";
@@ -147,9 +155,10 @@ export function TaskTabs() {
 
   const tabMenuItems = (id: TaskId): MenuEntry[] => {
     const current = colors[id] ?? null;
-    const closeScope = (scope: "others" | "right" | "all", label: string): MenuEntry => ({
+    const closeScope = (scope: "others" | "right" | "all", label: string, icon: ReactNode): MenuEntry => ({
       id: `close-${scope}`,
       label,
+      icon,
       disabled: tabsToClose(scope, id).length === 0,
       testId: `task-tab-menu-${scope}`,
       onSelect: () => closeTaskTabs(t, tabsToClose(scope, id)),
@@ -187,9 +196,9 @@ export function TaskTabs() {
         testId: "task-tab-menu-close",
         onSelect: () => closeTaskTab(t, id),
       },
-      closeScope("others", t("tabs.closeOthers")),
-      closeScope("right", t("tabs.closeRight")),
-      closeScope("all", t("tabs.closeAll")),
+      closeScope("others", t("tabs.closeOthers"), <Close />),
+      closeScope("right", t("tabs.closeRight"), <ArrowRight />),
+      closeScope("all", t("tabs.closeAll"), <Close />),
     ];
   };
 

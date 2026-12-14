@@ -1,10 +1,11 @@
-// 下拉（替换原生 <select>）：触发器是 .ui-field.ui-select，展开的列表是选择菜单（.ui-menu，当前项只靠第一列的 ✓）。
+// 下拉（替换原生 <select>）：触发器是 .ui-field.ui-select，展开的列表是选择菜单（.ui-menu）。选项可带 16px 行首图标；
+// 带图标时选中项在行尾画 ✓，不带图标时当前项仍在第一列画 ✓。
 // 键盘 ↑↓/Home/End 移动、Enter/空格选择、Esc 关闭、首字母跳转；焦点一直在触发器上（combobox + aria-activedescendant）。
 // 给了 search 时列表上方有搜索框，打开后焦点在搜索框里（↑↓、Enter、Esc 照旧，空格和 Home/End 留给输入）。
 // 选项带 group 时按组排（同组的要挨着），组标题可以点开 / 收起，打开时只展开当前值所在的组；有搜索词时只看匹配、组都展开。
 // 列表 portal 到 body、fixed 定位（设置行在带 contain 的卡片和滚动容器里，不 portal 会被裁掉）；下方放不下就向上展开；
 // 展开那一侧剩的高度不够整张列表（窗口矮）时整个弹层不超过它，列表在里面滚。滚动或窗口变化时关闭，免得列表和触发器错位。
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useT } from "../i18n/use-t.ts";
 import { Check, ChevronDown, ChevronRight, Search } from "../icons.tsx";
@@ -20,6 +21,8 @@ export interface SelectOption<T extends string> extends Option<T> {
   display?: string | undefined;
   /** 所在的组（模型下拉按 provider）。没有组的排在最前、不折叠。 */
   group?: string | undefined;
+  /** 行首的 16px 图标；任一选项带图标时所有行都留出图标列，选中项在行尾画 ✓。 */
+  icon?: ReactNode | undefined;
 }
 
 /** 选项和它在可移动列表里的位置；收起的组里的选项是 null（还要画出来放收起动画，但不能移动到、不能选）。 */
@@ -104,6 +107,7 @@ export function Select<T extends string>({
   });
 
   const current = options.find((option) => option.value === value);
+  const withIcons = options.some((option) => option.icon !== undefined);
   const { rows, visible } = layout(options, query, openGroups);
 
   const close = useCallback(() => setOpen(false), []);
@@ -266,13 +270,24 @@ export function Select<T extends string>({
       }}
       onPointerMove={() => at !== null && setActive(at)}
     >
-      {option.value === value ? <Check /> : <span />}
+      {withIcons ? (
+        (option.icon ?? <span />)
+      ) : option.value === value ? (
+        <Check />
+      ) : (
+        <span />
+      )}
       {option.note === undefined ? (
         <span className="ui-menu-label-text">{option.label}</span>
       ) : (
         <span className="ui-menu-text">
           {option.label}
           <span className="ui-menu-note">{option.note}</span>
+        </span>
+      )}
+      {withIcons && option.value === value && (
+        <span className="ui-menu-check" aria-hidden="true">
+          <Check size={14} />
         </span>
       )}
     </div>

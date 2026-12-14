@@ -314,6 +314,7 @@ try {
       const el = document.querySelector('[data-testid="plan-notice"]');
       if (!el) return null;
       const uriLink = el.querySelector('[data-testid="plan-notice-uri"] [data-testid="path-link"]');
+      if (!uriLink) return null;
       const open = el.querySelector('[data-testid="plan-notice-open"]');
       const icon = el.querySelector('[data-icon]');
       return {
@@ -355,6 +356,41 @@ try {
     { className: notice?.openClass, variant: notice?.openVariant },
   );
   check(notice?.openDisabled === false && notice?.missing === false, "计划存在时打开按钮可用且不标缺失", notice);
+
+  // 对话线 portal 到整块主区：高度覆盖输入框区域，不再被过程区高度限制。
+  const rail = await waitFor(
+    `() => {
+      const line = document.querySelector('[data-testid="conversation-line"]');
+      const panel = document.querySelector('[data-testid="main-panel"]');
+      const composer = document.querySelector('[data-testid="composer-stack"]');
+      if (!line || !panel || !composer) return null;
+      const lr = line.getBoundingClientRect();
+      const pr = panel.getBoundingClientRect();
+      const cr = composer.getBoundingClientRect();
+      return {
+        parent: line.parentElement?.getAttribute('data-testid'),
+        ticks: line.querySelectorAll('[data-testid="conversation-line-tick"]').length,
+        lineHeight: lr.height,
+        lineBottom: lr.bottom,
+        panelHeight: pr.height,
+        composerTop: cr.top,
+        composerBottom: cr.bottom,
+      };
+    }`,
+    "conversation rail portal",
+    20_000,
+  );
+  check(rail?.parent === "main-panel", "对话线挂到主区面板上", rail);
+  check(rail?.ticks >= 2, "对话线显示用户消息刻度", rail);
+  check(
+    typeof rail?.lineBottom === "number" &&
+      typeof rail?.composerTop === "number" &&
+      typeof rail?.composerBottom === "number" &&
+      rail.lineBottom > rail.composerTop + 20 &&
+      rail.lineBottom >= rail.composerBottom - 40,
+    "对话线高度覆盖输入框区域",
+    rail,
+  );
   await screenshot("01-plan-notice");
 
   const messageLinks = await run(`

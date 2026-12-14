@@ -1416,6 +1416,11 @@ button.usage-context:hover,
   align-items: center;
   padding: var(--space-1-5) var(--space-2-5);
 }
+.shell-pop-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-2);
+}
 .shell-pop-label {
   flex: 1;
   min-width: 0;
@@ -1498,6 +1503,12 @@ button.usage-context:hover,
 }
 .slash-row[data-active] {
   background: var(--bg-hover);
+}
+.slash-icon {
+  display: inline-flex;
+  flex: none;
+  align-self: center;
+  color: var(--text-2);
 }
 .slash-empty {
   margin: var(--space-1-5) var(--space-2-5);
@@ -2164,6 +2175,18 @@ button.usage-context:hover,
   outline: 3px solid var(--focus-ring);
   outline-offset: -1px;
 }
+.enhance-style-main {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.enhance-style-icon,
+.enhance-toggle-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-2);
+}
 .enhance-style-check {
   display: inline-flex;
   flex: none;
@@ -2209,7 +2232,13 @@ button.usage-context:hover,
 .enhance-toggle-row[data-disabled] .enhance-toggle-label {
   color: var(--text-disabled);
 }
+.enhance-toggle-row[data-disabled] .enhance-toggle-icon {
+  color: var(--text-disabled);
+}
 .enhance-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   font-size: var(--fs-sm);
   color: var(--text);
 }

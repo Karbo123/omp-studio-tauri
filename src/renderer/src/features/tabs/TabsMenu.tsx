@@ -20,6 +20,7 @@ import { placeMenu } from "../../ui/menu-place.ts";
 import { usePresence } from "../../ui/presence.ts";
 import { useHiddenTasks } from "../sidebar/archive-store.ts";
 import { StatusDot } from "../sidebar/StatusDot.tsx";
+import { TaskIcon } from "../sidebar/icons.tsx";
 import { closeTaskTab } from "./tabs-store.tsx";
 
 /** 清单：打开的任务标签，一行一个（标题截断、右侧关闭）。锚在按钮下沿。 */
@@ -154,6 +155,7 @@ function TabsMenuPanel({ anchor, onClose }: { anchor: MenuAnchor; onClose(): voi
                   void selectTask(task.id).catch((error: unknown) => reportError(t, error));
                 }}
               >
+                <TaskIcon />
                 <StatusDot task={task} t={t} />
                 <span className="tabs-menu-title">{title}</span>
                 {active && <span className="ui-menu-hint">{t("tabs.current")}</span>}

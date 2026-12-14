@@ -181,8 +181,14 @@ export function showAnswerCopyMenu(
   event.stopPropagation();
   const t = createT(currentLocale());
   showTspMenu({ x: event.clientX, y: event.clientY }, [
-    { kind: "row", act: "copy-markdown", label: t("tsp.copyMarkdown"), run: copyMarkdown },
-    { kind: "row", act: "copy-plain-text", label: t("tsp.copyPlainText"), run: () => copyAnswerPlainText(button, ctx) },
+    { kind: "row", act: "copy-markdown", label: t("tsp.copyMarkdown"), icon: "copy", run: copyMarkdown },
+    {
+      kind: "row",
+      act: "copy-plain-text",
+      label: t("tsp.copyPlainText"),
+      icon: "copy",
+      run: () => copyAnswerPlainText(button, ctx),
+    },
   ]);
 }
 

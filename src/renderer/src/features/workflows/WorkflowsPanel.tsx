@@ -20,7 +20,8 @@ import type {
   WorkflowTriggerSettings,
 } from "../../../../shared/workflows.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Branch, Close, Sliders, WorkflowIcon } from "../../icons.tsx";
+import { Bolt, Branch, Close, Sliders, Tag, Target, TextLines, Users, WorkflowIcon } from "../../icons.tsx";
+import { ModelIcon } from "../sidebar/icons.tsx";
 import { useTaskValue } from "../../store/tasks-store.ts";
 import {
   Button,
@@ -353,6 +354,7 @@ function WorkflowDetail({
       value: item.runId,
       label: item.name,
       display: item.name,
+      icon: <WorkflowIcon />,
       note: `${t(runStatusKey(item.status))} · ${itemCounts.done}/${itemCounts.total}`,
     };
   });
@@ -360,6 +362,7 @@ function WorkflowDetail({
     value: String(agent.id),
     label: agent.label,
     display: `#${agent.id} ${agent.label}`,
+    icon: <Users />,
     note: [
       t(agentStatusKey(agent.status)),
       agent.phase ?? t("workflows.noPhaseAgent"),
@@ -576,7 +579,12 @@ function TriggerSettingsForm({
   return (
     <div className="workflows-trigger-form" data-testid="workflows-trigger-form">
       <div className="workflows-trigger-row">
-        <span className="workflows-trigger-label">{t("workflows.triggerEnabled")}</span>
+        <span className="workflows-trigger-label">
+          <span className="workflows-trigger-icon" aria-hidden="true">
+            <Bolt />
+          </span>
+          {t("workflows.triggerEnabled")}
+        </span>
         <Switch
           checked={settings.enabled}
           onChange={(enabled) => onChange({ enabled })}
@@ -586,7 +594,12 @@ function TriggerSettingsForm({
       </div>
 
       <div className="workflows-trigger-field">
-        <span className="workflows-trigger-label">{t("workflows.triggerMode")}</span>
+        <span className="workflows-trigger-label">
+          <span className="workflows-trigger-icon" aria-hidden="true">
+            <Sliders />
+          </span>
+          {t("workflows.triggerMode")}
+        </span>
         <Segmented<WorkflowTriggerMode>
           value={settings.mode}
           options={modes}
@@ -598,7 +611,12 @@ function TriggerSettingsForm({
       </div>
 
       <div className="workflows-trigger-field">
-        <span className="workflows-trigger-label">{t("workflows.triggerWords")}</span>
+        <span className="workflows-trigger-label">
+          <span className="workflows-trigger-icon" aria-hidden="true">
+            <Tag />
+          </span>
+          {t("workflows.triggerWords")}
+        </span>
         <div className="workflows-trigger-words">
           {settings.words.map((word) => (
             <span key={word} className="workflows-trigger-word">
@@ -640,7 +658,12 @@ function TriggerSettingsForm({
       {(settings.mode === "semantic" || settings.mode === "hybrid") && (
         <>
           <div className="workflows-trigger-field">
-            <span className="workflows-trigger-label">{t("workflows.triggerSemanticModel")}</span>
+            <span className="workflows-trigger-label">
+              <span className="workflows-trigger-icon" aria-hidden="true">
+                <ModelIcon />
+              </span>
+              {t("workflows.triggerSemanticModel")}
+            </span>
             <TextField
               value={settings.semanticModel ?? ""}
               onChange={(value) => onChange({ semanticModel: value.trim() === "" ? null : value }, true)}
@@ -653,7 +676,12 @@ function TriggerSettingsForm({
             />
           </div>
           <div className="workflows-trigger-field">
-            <span className="workflows-trigger-label">{t("workflows.triggerThreshold")}</span>
+            <span className="workflows-trigger-label">
+              <span className="workflows-trigger-icon" aria-hidden="true">
+                <Target />
+              </span>
+              {t("workflows.triggerThreshold")}
+            </span>
             <NumberField
               value={thresholdText}
               onChange={(value) => {
@@ -677,7 +705,12 @@ function TriggerSettingsForm({
 
       {(settings.mode === "heuristic" || settings.mode === "hybrid") && (
         <div className="workflows-trigger-field">
-          <span className="workflows-trigger-label">{t("workflows.triggerHeuristicMinChars")}</span>
+          <span className="workflows-trigger-label">
+            <span className="workflows-trigger-icon" aria-hidden="true">
+              <TextLines />
+            </span>
+            {t("workflows.triggerHeuristicMinChars")}
+          </span>
           <NumberField
             value={minCharsText}
             onChange={(value) => {

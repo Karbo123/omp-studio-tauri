@@ -451,3 +451,51 @@ export const Storefront = (props: IconProps) => (
     <path d="M2.5 6.5 3.5 3h9l1 3.5a1.83 1.83 0 0 1-3.67 0 1.83 1.83 0 0 1-3.66 0 1.83 1.83 0 0 1-3.67 0ZM3.5 8.3v5.2h9V8.3M6.5 13.5v-3h3v3" />
   </Icon>
 );
+/** 撤销：向左的弯箭头 */
+export const Undo = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M3.5 6h6a3.5 3.5 0 0 1 0 7H6M3.5 6 6 3.5M3.5 6 6 8.5" />
+  </Icon>
+);
+/** 剪切：剪刀 */
+export const Cut = (props: IconProps) => (
+  <Icon {...props}>
+    <circle cx="4.5" cy="4.5" r="1.5" />
+    <circle cx="4.5" cy="11.5" r="1.5" />
+    <path d="M5.8 5.5 13 11.5M5.8 10.5 13 4.5" />
+  </Icon>
+);
+/** 粘贴：剪贴板 */
+export const Paste = (props: IconProps) => (
+  <Icon {...props}>
+    <rect x="3.5" y="3.5" width="9" height="10" rx="1.5" />
+    <path d="M6 2.5h4v2.5H6z" />
+  </Icon>
+);
+/** 全选：虚线框 + 对勾 */
+export const SelectAll = (props: IconProps) => (
+  <Icon {...props}>
+    <rect x="2.5" y="3.5" width="11" height="9" rx="1.5" strokeDasharray="2 1.5" />
+    <path d="m5.5 8 1.8 1.8L10.5 6" />
+  </Icon>
+);
+/** 开始：向右的三角 */
+export const Play = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M5 3.5v9l7-4.5z" />
+  </Icon>
+);
+/** 电脑操作：显示器 */
+export const Monitor = (props: IconProps) => (
+  <Icon {...props}>
+    <rect x="2.5" y="3" width="11" height="7.5" rx="1.5" />
+    <path d="M8 10.5V13M5.5 13h5" />
+  </Icon>
+);
+/** 并排布局：两栏 */
+export const Columns = (props: IconProps) => (
+  <Icon {...props}>
+    <rect x="2.5" y="3" width="11" height="10" rx="1.5" />
+    <path d="M8 3v10" />
+  </Icon>
+);

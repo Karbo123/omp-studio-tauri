@@ -53,6 +53,7 @@ export function CommentQueue({
             label: `${comment.file}:${rangeText(comment.startLine, comment.endLine)}`,
             note:
               comment.side === "old" ? `${t("review.commentOld")} · ${preview(comment.body)}` : preview(comment.body),
+            icon: <Comment />,
             testId: "queued-comment",
             onSelect: () => onJump(comment),
           }))}

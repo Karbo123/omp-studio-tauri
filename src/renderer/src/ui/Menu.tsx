@@ -1,5 +1,5 @@
-// 菜单（spec §4.23 Menu）：一种样式、一种键盘行为。项高 32，第一列 16px：动作菜单放图标，选择菜单放 ✓（当前项只靠 ✓，
-// 灰底只表示悬停 / 键盘焦点）；破坏性项红字、放最后、前面一条分隔线；不可用项灰字、原因写在第二行小字。
+// 菜单（spec §4.23 Menu）：一种样式、一种键盘行为。项高 32，第一列 16px：动作菜单放图标；选择菜单若有图标，第一列放图标、
+// 当前项在右端放 ✓，没有图标的选择菜单仍只在第一列画 ✓（当前项只靠 ✓，灰底只表示悬停 / 键盘焦点）；破坏性项红字、放最后、前面一条分隔线；不可用项灰字、原因写在第二行小字。
 // Menu：按锚点 fixed 弹出（右键菜单、⋯ 菜单）。右键菜单以鼠标为准：左上角贴鼠标，下方放不下就限高自己滚，
 // 只有鼠标贴近窗口底部才翻到鼠标上方（menu-place.ts）。Esc / 点外面关闭，焦点回到打开它的元素。
 // MenuList：嵌在 Popover 里的同一种菜单（审批模式等），外框由浮层给。
@@ -19,7 +19,7 @@ export interface MenuAction {
   note?: string | undefined;
   /** 右侧的快捷键提示，如 "F2"。 */
   shortcut?: string | undefined;
-  /** 给了就是选择项：选中的第一列画 ✓。一个菜单里多项可选是单选（menuitemradio），只有一项是开关（menuitemcheckbox）。同一个菜单里不和图标混用。 */
+  /** 给了就是选择项：有图标时第一列放图标、选中的在右端画 ✓；没有图标时选中的在第一列画 ✓。一个菜单里多项可选是单选（menuitemradio），只有一项是开关（menuitemcheckbox）。 */
   checked?: boolean | undefined;
   tone?: "danger" | undefined;
   /** 有值表示这一项现在不能用（灰显、不执行），值写在第二行。 */
@@ -83,6 +83,8 @@ function MenuItems({
   const checkable = items.filter((entry) => isAction(entry) && entry.checked !== undefined).length;
   // 一组里选一个是单选（menuitemradio）；只有一项可勾的是开关（menuitemcheckbox，如"在独立 worktree 里开始"）。
   const selection = checkable === 0 ? null : checkable === 1 ? "menuitemcheckbox" : "menuitemradio";
+  // 选择菜单里有图标时：第一列留给图标，选中态用右端的 ✓ 表示（避免和图标挤在同一列）。
+  const withIcons = items.some((entry) => isAction(entry) && entry.icon !== undefined);
   return (
     <>
       {items.map((entry) => {
@@ -122,6 +124,7 @@ function MenuItems({
         }
         const disabled = entry.disabled === true || entry.disabledReason !== undefined;
         const note = entry.disabledReason ?? entry.note;
+        const trailingCheck = selection !== null && withIcons && entry.checked === true;
         return (
           <button
             key={entry.id}
@@ -140,7 +143,11 @@ function MenuItems({
               entry.onSelect();
             }}
           >
-            {selection ? entry.checked === true ? <Check /> : <span /> : (entry.icon ?? <span />)}
+            {selection !== null && !withIcons ? (
+              entry.checked === true ? <Check /> : <span />
+            ) : (
+              (entry.icon ?? <span />)
+            )}
             {note === undefined ? (
               <span className="ui-menu-label-text">{entry.label}</span>
             ) : (
@@ -149,7 +156,16 @@ function MenuItems({
                 <span className="ui-menu-note">{note}</span>
               </span>
             )}
-            {entry.shortcut !== undefined && <span className="ui-menu-hint">{entry.shortcut}</span>}
+            {trailingCheck ? (
+              <span className="ui-menu-trail">
+                {entry.shortcut !== undefined && <span className="ui-menu-hint">{entry.shortcut}</span>}
+                <span className="ui-menu-check" aria-hidden="true">
+                  <Check />
+                </span>
+              </span>
+            ) : (
+              entry.shortcut !== undefined && <span className="ui-menu-hint">{entry.shortcut}</span>
+            )}
           </button>
         );
       })}

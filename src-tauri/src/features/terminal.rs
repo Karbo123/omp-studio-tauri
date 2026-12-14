@@ -1,4 +1,5 @@
-// 内置终端：每个键（任务 id，或新任务草稿的 `new:<projectId|chats>`）至多一个 pty，重新打开时复用还活着的那个。
+// 内置终端：每个标签键（`<任务 id 或草稿键>\u001f<标签 id>`）一个 pty，重新打开时复用还活着的那个；
+// 同一任务 / 草稿可以开多个标签，按基础键解析 cwd，归档 / 结束 / 交接时整组处理。
 // 和 Electron 版 src/main/terminal/terminal-manager.ts + runtime.ts 对齐：输出进有界 backlog、按 16ms 合批发
 // terminalData、隐藏面板只退订不杀进程、close 先 taskkill 整棵树再 pty.kill；每个 shell 放进自己的 Job Object。
 // cwd 由主进程按键解析（任务的有效目录，或草稿的项目目录 / chats 目录），渲染进程不传路径。
@@ -156,6 +157,33 @@ impl Session {
     }
 }
 
+/// 终端的标签键格式和渲染进程 `src/shared/ipc.ts` 的 `terminalSlotKey` 一致。
+const SLOT_SEP: char = '\u{1f}';
+
+fn slot_base(key: &str) -> &str {
+    key.rsplit_once(SLOT_SEP).map_or(key, |(base, _)| base)
+}
+
+fn rekey_slot_key(key: &str, to_base: &str) -> String {
+    match key.rsplit_once(SLOT_SEP) {
+        Some((_, tab)) => format!("{to_base}{SLOT_SEP}{tab}"),
+        None => to_base.to_owned(),
+    }
+}
+
+/// 从管理器里摘掉一个基础键下的全部终端标签（任务归档 / 退出 / 草稿清理用）；调用方释放锁后再 shutdown。
+fn take_base_sessions(manager: &mut TerminalManager, base: &str) -> Vec<Arc<Session>> {
+    let keys: Vec<String> = manager
+        .entries
+        .keys()
+        .filter(|key| slot_base(key) == base)
+        .cloned()
+        .collect();
+    keys.into_iter()
+        .filter_map(|key| manager.entries.remove(&key))
+        .collect()
+}
+
 #[derive(Default)]
 struct TerminalManager {
     entries: HashMap<String, Arc<Session>>,
@@ -174,20 +202,33 @@ impl TerminalManager {
         Some(key)
     }
 
-    /// 草稿建出任务后把草稿的终端交给任务：同一个 shell、同一份 backlog，之后的事件带新的键。
-    /// 草稿没有终端、或任务已经有终端时什么也不动，返回 false。
+    /// 草稿建出任务后把草稿的全部终端标签交给任务：同一个 shell、同一份 backlog，标签后缀保持不变。
+    /// 草稿没有终端、或任务已有同名标签时什么也不动，返回 false。
     fn rekey(&mut self, from: &str, to: &str) -> bool {
-        if self.entries.contains_key(to) {
+        let moves: Vec<(String, String)> = self
+            .entries
+            .keys()
+            .filter(|key| slot_base(key) == from)
+            .map(|key| (key.clone(), rekey_slot_key(key, to)))
+            .collect();
+        if moves.is_empty() {
             return false;
         }
-        let Some(session) = self.entries.get(from).cloned() else {
+        if moves
+            .iter()
+            .any(|(old, new)| old != new && self.entries.contains_key(new))
+        {
             return false;
-        };
-        // 还没发出去的输出以旧键发出去，渲染进程还在旧键上订阅。
-        session.out.batcher.flush();
-        self.entries.remove(from);
-        *session.key.lock() = to.to_owned();
-        self.entries.insert(to.to_owned(), session);
+        }
+        for (old, new) in moves {
+            let Some(session) = self.entries.remove(&old) else {
+                continue;
+            };
+            // 还没发出去的输出以旧键发出去，渲染进程还在旧键上订阅。
+            session.out.batcher.flush();
+            *session.key.lock() = new.clone();
+            self.entries.insert(new, session);
+        }
         true
     }
 
@@ -444,7 +485,7 @@ fn open_terminal(app: &AppHandle, state: &AppState, args: &[Value]) -> Result<Va
             return Ok(session.reopen(cols, rows));
         }
     }
-    let cwd = resolve_cwd(state, &key)?;
+    let cwd = resolve_cwd(state, slot_base(&key))?;
     if !std::path::Path::new(&cwd).is_dir() {
         return Err(
             "the task directory no longer exists, so a terminal cannot be opened there".to_owned(),
@@ -514,8 +555,15 @@ fn unsubscribe_terminal(state: &AppState, args: &[Value]) -> Result<Value, Strin
 fn close_terminal(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let key = input::terminal_key(args.first().unwrap_or(&Value::Null))?;
     let manager = manager(state);
-    let session = manager.lock().entries.remove(&key);
-    if let Some(session) = session {
+    let removed = {
+        let mut guard = manager.lock();
+        if let Some(session) = guard.entries.remove(&key) {
+            vec![session]
+        } else {
+            take_base_sessions(&mut guard, &key)
+        }
+    };
+    for session in removed {
         session.shutdown();
     }
     Ok(Value::Null)
@@ -579,8 +627,11 @@ fn choose_terminal_shell(app: &AppHandle, state: &AppState) -> Result<Value, Str
 /// 任务池在 archive / delete / dispose runner 三处调用（pool.rs），退出链的 close_all 另外兜底。
 pub fn close_task_terminal(key: &str) {
     let Some(manager) = MANAGER.get() else { return };
-    let session = manager.lock().entries.remove(key);
-    if let Some(session) = session {
+    let removed = {
+        let mut guard = manager.lock();
+        take_base_sessions(&mut guard, key)
+    };
+    for session in removed {
         session.shutdown();
     }
 }
@@ -618,5 +669,24 @@ mod tests {
         assert_eq!(draft_project("task-1"), None);
         assert_eq!(draft_project("new"), None);
         assert_eq!(draft_project(""), None);
+    }
+
+    #[test]
+    fn slot_keys_keep_base_and_tab_suffix() {
+        let slot = format!("task-1{SLOT_SEP}3");
+        assert_eq!(slot_base(&slot), "task-1");
+        assert_eq!(slot_base("task-1"), "task-1");
+        assert_eq!(
+            rekey_slot_key(&slot, "task-2"),
+            format!("task-2{SLOT_SEP}3")
+        );
+        assert_eq!(rekey_slot_key("task-1", "task-2"), "task-2");
+        // 标签 id 里即使带点什么也只按最后一个分隔符切，不会把基础键切坏。
+        let weird = format!("new:project-1{SLOT_SEP}a{SLOT_SEP}2");
+        assert_eq!(slot_base(&weird), format!("new:project-1{SLOT_SEP}a"));
+        assert_eq!(
+            rekey_slot_key(&format!("new:project-1{SLOT_SEP}3"), "task-9"),
+            format!("task-9{SLOT_SEP}3")
+        );
     }
 }

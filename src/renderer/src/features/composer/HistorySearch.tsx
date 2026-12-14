@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { searchHistory } from "../../../../shared/input-history.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Search } from "../../icons.tsx";
+import { Rewind, Search } from "../../icons.tsx";
 import { useFitInside } from "../../ui/Popover.tsx";
 import { usePresence } from "../../ui/presence.ts";
 import { TextField } from "../../ui/controls.tsx";
@@ -116,6 +116,9 @@ export function HistorySearch({ open, entries, onPick, onClose }: HistorySearchP
             onMouseEnter={() => setActive(index)}
             onClick={() => onPick(text)}
           >
+            <span className="slash-icon" aria-hidden="true">
+              <Rewind size={16} />
+            </span>
             <span className="history-text">{oneLine(text)}</span>
           </button>
         ))}

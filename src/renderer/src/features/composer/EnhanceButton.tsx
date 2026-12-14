@@ -11,7 +11,8 @@ import {
 } from "../../../../shared/prompt-enhance.ts";
 import { withShortcut } from "../../app/platform-keys.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Check } from "../../icons.tsx";
+import { Check, Diff, FileIcon, Pencil, Sparkle, TextLines, Wrench } from "../../icons.tsx";
+import { CompactIcon } from "../sidebar/icons.tsx";
 import { IconButton, Switch } from "../../ui/controls.tsx";
 import { MorphIcon } from "../../ui/MorphIcon.tsx";
 import { CLOSE_GLYPH, SPARKLE_GLYPH } from "../../ui/morph-glyphs.ts";
@@ -28,6 +29,21 @@ const STYLE_LABELS: Record<PromptEnhanceStyle, { label: MessageKey; tip: Message
   concise: { label: "composer.enhance.style.concise", tip: "composer.enhance.style.conciseTip" },
   custom: { label: "composer.enhance.style.custom", tip: "composer.enhance.style.customTip" },
 };
+
+function styleIcon(style: PromptEnhanceStyle) {
+  switch (style) {
+    case "polish":
+      return <Sparkle />;
+    case "spec":
+      return <FileIcon />;
+    case "debug":
+      return <Wrench />;
+    case "concise":
+      return <CompactIcon />;
+    case "custom":
+      return <Pencil />;
+  }
+}
 
 export function EnhanceButton({
   enhance,
@@ -200,7 +216,12 @@ export function EnhanceButton({
                   title={t(STYLE_LABELS[style].tip)}
                   onClick={() => pickStyle(style)}
                 >
-                  <span>{t(STYLE_LABELS[style].label)}</span>
+                  <span className="enhance-style-main">
+                    <span className="enhance-style-icon" aria-hidden="true">
+                      {styleIcon(style)}
+                    </span>
+                    <span>{t(STYLE_LABELS[style].label)}</span>
+                  </span>
                   <span className="enhance-style-check" aria-hidden="true">
                     {selected && <Check size={14} />}
                   </span>
@@ -251,6 +272,9 @@ export function EnhanceButton({
             title={t("composer.enhance.context.historyTip")}
           >
             <span id="enhance-ctx-history" className="enhance-toggle-label">
+              <span className="enhance-toggle-icon" aria-hidden="true">
+                <TextLines />
+              </span>
               {t("composer.enhance.context.history")}
             </span>
             <Switch
@@ -263,6 +287,9 @@ export function EnhanceButton({
           </div>
           <div className="enhance-toggle-row" title={t("composer.enhance.context.gitTip")}>
             <span id="enhance-ctx-git" className="enhance-toggle-label">
+              <span className="enhance-toggle-icon" aria-hidden="true">
+                <Diff />
+              </span>
               {t("composer.enhance.context.git")}
             </span>
             <Switch

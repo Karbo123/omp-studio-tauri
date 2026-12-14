@@ -32,7 +32,7 @@ export function RowMenu({
         onClick={only.onSelect}
         testId={only.testId}
       >
-        <Trash />
+        {only.icon ?? <Trash />}
       </IconButton>
     );
   return (

@@ -3,7 +3,7 @@
 import { useState, useSyncExternalStore } from "react";
 import type { GitDiffContext } from "../../../../shared/git.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Sliders, Whitespace, Wrap } from "../../icons.tsx";
+import { Code, Columns, Diff, FileIcon, Sliders, Whitespace, Wrap } from "../../icons.tsx";
 import { setReviewMode, setReviewScope, setReviewWrap } from "../../store/review-store.ts";
 import { Button, IconButton, Segmented } from "../../ui/controls.tsx";
 import { anchorBelowEnd, Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
@@ -44,24 +44,46 @@ export function ViewControls({
       {
         id: "unified",
         label: t("review.unified"),
+        icon: <Diff />,
         checked: mode === "unified",
         onSelect: () => setReviewMode("unified"),
       },
-      { id: "split", label: t("review.split"), checked: mode === "split", onSelect: () => setReviewMode("split") },
+      {
+        id: "split",
+        label: t("review.split"),
+        icon: <Columns />,
+        checked: mode === "split",
+        onSelect: () => setReviewMode("split"),
+      },
       { kind: "separator", id: "sep-scope" },
       { kind: "label", id: "label-scope", label: t("review.scope") },
       {
         id: "hunks",
         label: t("review.scopeHunks"),
+        icon: <Code />,
         checked: scope === "hunks",
         onSelect: () => setReviewScope("hunks"),
       },
-      { id: "file", label: t("review.scopeFile"), checked: scope === "file", onSelect: () => setReviewScope("file") },
+      {
+        id: "file",
+        label: t("review.scopeFile"),
+        icon: <FileIcon />,
+        checked: scope === "file",
+        onSelect: () => setReviewScope("file"),
+      },
       { kind: "separator", id: "sep-wrap" },
-      { id: "wrap", label: t("review.wrap"), checked: wrap, shortcut: "W", onSelect: () => setReviewWrap(!wrap) },
+      {
+        id: "wrap",
+        label: t("review.wrap"),
+        icon: <Wrap />,
+        checked: wrap,
+        shortcut: "W",
+        onSelect: () => setReviewWrap(!wrap),
+      },
       {
         id: "ignore-space",
         label: t("review.ignoreSpace"),
+        icon: <Whitespace />,
         checked: ignoreSpace,
         onSelect: () => onIgnoreSpace(!ignoreSpace),
       },
