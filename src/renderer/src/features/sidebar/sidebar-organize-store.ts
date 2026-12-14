@@ -4,7 +4,7 @@ import type { SidebarOrganize } from "../../../../shared/ipc.ts";
 import { createStore, useStoreValue } from "../../store/create-store.ts";
 import { reportErrorNow } from "../../ui/errors.ts";
 
-const empty: SidebarOrganize = { folders: [], sessionFolders: {}, tags: [], sessionTags: {} };
+const empty: SidebarOrganize = { folders: [], sessionFolders: {}, tags: [], sessionTags: {}, itemOrder: {} };
 
 interface OrganizeState {
   loaded: boolean;

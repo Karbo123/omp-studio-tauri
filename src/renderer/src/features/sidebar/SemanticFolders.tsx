@@ -5,6 +5,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { SidebarOrganize, TaskId } from "../../../../shared/ipc.ts";
 import {
+  semanticOrderGroup,
+  semanticUnclassifiedOrderGroup,
   visibleItems,
   type SemanticFolderView,
   type SemanticTree,
@@ -54,6 +56,8 @@ interface SemanticFoldersProps {
   tabStopId: string;
   renamingId: TaskId | null;
   selectionMode: boolean;
+  /** 行可以拖拽重排（非搜索 / 非多选模式）。 */
+  reorderable: boolean;
   checkedKeys: ReadonlySet<string>;
   tagsOfItem(item: SidebarItem): readonly string[] | undefined;
   rows: RowHandlers;
@@ -217,7 +221,7 @@ export function SemanticFolders(props: SemanticFoldersProps) {
     );
   };
 
-  const renderItems = (items: readonly SidebarItem[], limitKey: string) => {
+  const renderItems = (items: readonly SidebarItem[], limitKey: string, reorderGroup: string) => {
     const limit = props.searching ? Infinity : (props.limits[limitKey] ?? initialPerFolder);
     const { shown, remaining, forks } = visibleItems(items, limit, props.selectedTaskId, props.collapsedForks);
     const moreId = moreNavId(limitKey);
@@ -235,6 +239,7 @@ export function SemanticFolders(props: SemanticFoldersProps) {
             selectionMode={selectionMode}
             checked={checkedKeys.has(item.key)}
             tags={tagsOfItem(item)}
+            reorderGroup={props.reorderable ? reorderGroup : null}
             rows={rows}
           />
         ))}
@@ -405,7 +410,7 @@ export function SemanticFolders(props: SemanticFoldersProps) {
             {view.folders.length === 0 && view.items.length === 0 && createHere === null && (
               <p className="sb-group-empty">{t("sidebar.semanticEmpty")}</p>
             )}
-            {renderItems(view.items, limitKey)}
+            {renderItems(view.items, limitKey, semanticOrderGroup(view.id))}
           </div>
         </Reveal>
       </section>
@@ -462,7 +467,9 @@ export function SemanticFolders(props: SemanticFoldersProps) {
             </button>
           </div>
           <Reveal open={unclassifiedOpen}>
-            <div className="sb-group-body">{renderItems(tree.unclassified, semanticUnclassifiedKey)}</div>
+            <div className="sb-group-body">
+              {renderItems(tree.unclassified, semanticUnclassifiedKey, semanticUnclassifiedOrderGroup)}
+            </div>
           </Reveal>
         </section>
       )}

@@ -10,6 +10,7 @@ import { Button, Checkbox, TextField } from "../../ui/controls.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { applySidebarOrganize, useSidebarOrganize } from "./sidebar-organize-store.ts";
+import { TagChip } from "./TagChips.tsx";
 
 type OrganizeRequest =
   | { key: number; kind: "tags"; sessionId: string; title: string }
@@ -180,7 +181,9 @@ function TagEditorDialog({
                   onChange={(on) => toggle(tag, on)}
                   testId={`tag-option-${key}`}
                 />
-                <span className="sb-pick-label">#{tag}</span>
+                <span className="sb-pick-label">
+                  <TagChip tag={tag} />
+                </span>
               </label>
             );
           })}

@@ -3,6 +3,7 @@
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import { tagKey } from "../../../../shared/ui/sidebar-model.ts";
 import { Close } from "../../icons.tsx";
+import { tagColorIndex } from "./TagChips.tsx";
 
 export function TagBar({
   tags,
@@ -40,6 +41,7 @@ export function TagBar({
           key={tagKey(tag)}
           type="button"
           className="sb-tag-pill"
+          data-color={tagColorIndex(tag)}
           data-testid={`sidebar-tag-${tagKey(tag)}`}
           aria-pressed={selectedKeys.has(tagKey(tag))}
           onClick={() => onToggle(tag)}

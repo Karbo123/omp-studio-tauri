@@ -5,11 +5,12 @@ import { memo, useMemo } from "react";
 import type { SessionSummary, TaskId } from "../../../../shared/ipc.ts";
 import { sessionTitle, type ForkInfo, type SidebarItem } from "../../../../shared/ui/sidebar-model.ts";
 import { formatTaskTime } from "../../../../shared/ui/task-time.ts";
-import { Dots, Tag } from "../../icons.tsx";
+import { Dots } from "../../icons.tsx";
 import { IconButton } from "../../ui/controls.tsx";
 import { anchorBelow } from "../../ui/Menu.tsx";
 import { SessionStatusDot } from "./StatusDot.tsx";
 import { useCoarseClock } from "./task-time.ts";
+import { TagChips } from "./TagChips.tsx";
 import {
   depthProps,
   forkArrowKey,
@@ -30,6 +31,8 @@ interface SessionRowProps {
   selectionMode: boolean;
   checked: boolean;
   tags?: readonly string[] | undefined;
+  reorderGroup?: string | null | undefined;
+  reorderParent?: string | null | undefined;
   rows: RowHandlers;
 }
 
@@ -42,12 +45,18 @@ const SessionRow = memo(function SessionRow({
   selectionMode,
   checked,
   tags,
+  reorderGroup,
+  reorderParent,
   rows,
 }: SessionRowProps) {
   const { t, locale } = rows;
   const label = sessionTitle(session) ?? t("history.untitled");
   const navId = `session:${session.id}`;
   const time = useCoarseClock((now) => formatTaskTime(t, locale, session.modifiedAt, now));
+  const hasTags = tags !== undefined && tags.length > 0;
+  const selectionCircle = selectionMode ? (
+    <span className="sb-row-circle" data-checked={checked || undefined} aria-hidden="true" />
+  ) : null;
   return (
     <div
       className="sb-row"
@@ -55,6 +64,11 @@ const SessionRow = memo(function SessionRow({
       data-menu=""
       data-selecting={selectionMode || undefined}
       data-checked={checked || undefined}
+      data-has-tags={hasTags || undefined}
+      data-reorder-group={reorderGroup ?? undefined}
+      data-reorder-key={reorderGroup ? navId : undefined}
+      data-reorder-parent={reorderGroup ? (reorderParent ?? "") : undefined}
+      draggable={Boolean(reorderGroup) && !selectionMode}
       data-testid="sidebar-session"
       {...depthProps(depth)}
       onContextMenu={(event) => {
@@ -86,25 +100,28 @@ const SessionRow = memo(function SessionRow({
           })
         }
       >
-        {selectionMode && (
-          <span className="sb-row-circle" data-checked={checked || undefined} aria-hidden="true" />
+        {hasTags ? (
+          <>
+            <span className="sb-row-line">
+              {selectionCircle}
+              <SessionStatusDot session={session} t={t} />
+              <ForkMarks depth={depth} forks={forks} />
+              <span className="sb-row-title">{label}</span>
+              {pinned && <PinMark t={t} />}
+              <span className="sb-row-tail">{time}</span>
+            </span>
+            <TagChips tags={tags} t={t} />
+          </>
+        ) : (
+          <>
+            {selectionCircle}
+            <SessionStatusDot session={session} t={t} />
+            <ForkMarks depth={depth} forks={forks} />
+            <span className="sb-row-title">{label}</span>
+            {pinned && <PinMark t={t} />}
+            <span className="sb-row-tail">{time}</span>
+          </>
         )}
-        <SessionStatusDot session={session} t={t} />
-        <ForkMarks depth={depth} forks={forks} />
-        <span className="sb-row-title">{label}</span>
-        {tags !== undefined && tags.length > 0 && (
-          <span
-            className="sb-row-tag"
-            data-testid="sidebar-row-tags"
-            role="img"
-            title={t("sidebar.tagsTooltip", { tags: tags.join(", ") })}
-            aria-label={t("sidebar.tagsTooltip", { tags: tags.join(", ") })}
-          >
-            <Tag size={12} />
-          </span>
-        )}
-        {pinned && <PinMark t={t} />}
-        <span className="sb-row-tail">{time}</span>
       </button>
       {!selectionMode && <ForkToggle navId={navId} forks={forks} tabStop={tabStop} rows={rows} />}
       {!selectionMode && (
@@ -134,6 +151,7 @@ interface ItemRowProps {
   selectionMode: boolean;
   checked: boolean;
   tags?: readonly string[] | undefined;
+  reorderGroup?: string | null | undefined;
   rows: RowHandlers;
 }
 
@@ -147,6 +165,7 @@ export function ItemRow({
   selectionMode,
   checked,
   tags,
+  reorderGroup,
   rows,
 }: ItemRowProps) {
   // 拆成数字再合回一个对象：行是 memo 的，每次重算的 ForkInfo 是新对象，数字没变就不重画。
@@ -167,6 +186,8 @@ export function ItemRow({
         selectionMode={selectionMode}
         checked={checked}
         tags={tags}
+        reorderGroup={reorderGroup}
+        reorderParent={item.parent}
         rows={rows}
       />
     );
@@ -182,6 +203,8 @@ export function ItemRow({
       selectionMode={selectionMode}
       checked={checked}
       tags={tags}
+      reorderGroup={reorderGroup}
+      reorderParent={item.parent}
       rows={rows}
     />
   );

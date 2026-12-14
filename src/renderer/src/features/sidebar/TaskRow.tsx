@@ -4,7 +4,7 @@
 import { memo, useRef, type CSSProperties } from "react";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import { limits, type Locale, type SessionSummary, type TaskState } from "../../../../shared/ipc.ts";
-import { Branch, Dots, Pin, Tag } from "../../icons.tsx";
+import { Branch, Dots, Pin } from "../../icons.tsx";
 import { IconButton } from "../../ui/controls.tsx";
 import { anchorBelow, type MenuAnchor } from "../../ui/Menu.tsx";
 import { WipeText } from "../../ui/WipeText.tsx";
@@ -13,6 +13,7 @@ import { TaskColorBar } from "../tabs/TaskColorBar.tsx";
 import { taskTail } from "../../../../shared/ui/task-time.ts";
 import { dotKind, taskTitle } from "../../../../shared/ui/sidebar-model.ts";
 import { useCoarseClock } from "./task-time.ts";
+import { TagChips } from "./TagChips.tsx";
 import { ChevronIcon } from "./icons.tsx";
 
 /** 分叉缩进：行上带 data-depth 和 --sb-depth，sidebar.css 按层数加左外边距并画竖向引导线；顶层什么都不加。 */
@@ -134,8 +135,12 @@ interface TaskRowProps {
   selectionMode: boolean;
   /** 选择模式下这一行是否选中。 */
   checked: boolean;
-  /** 会话的标签显示名（有标签时标题后画 Tag 图标）。 */
+  /** 会话的标签显示名（有标签时在标题下面显示彩色标签胶囊）。 */
   tags?: readonly string[] | undefined;
+  /** 当前分组的 reorder key；null / undefined = 这一行不能拖拽排序。 */
+  reorderGroup?: string | null | undefined;
+  /** 分叉父行的 key（拖拽只允许同一父行下的兄弟互换）。 */
+  reorderParent?: string | null | undefined;
   rows: RowHandlers;
 }
 
@@ -210,15 +215,34 @@ export const TaskRow = memo(function TaskRow({
   selectionMode,
   checked,
   tags,
+  reorderGroup,
+  reorderParent,
   rows,
 }: TaskRowProps) {
   const { t } = rows;
   const cleanTitle = taskTitle(task);
   const title = cleanTitle === "" ? t("task.untitled") : cleanTitle;
   const tail = useCoarseClock((now) => taskTail(t, rows.locale, task, now));
+  const hasTags = tags !== undefined && tags.length > 0;
 
   if (renaming)
     return <RenameInput task={task} title={title} t={t} onDone={(value) => rows.onCommitRename(task, value)} />;
+
+  const selectionCircle = selectionMode ? (
+    <span className="sb-row-circle" data-checked={checked || undefined} aria-hidden="true" />
+  ) : null;
+  const titleNode = <WipeText className="sb-row-title" title={title} text={title} />;
+  const branchMark =
+    task.worktreeBranch !== null ? (
+      <span
+        className="sb-row-branch"
+        data-testid="task-row-worktree"
+        title={t("git.row.worktree", { branch: task.worktreeBranch })}
+        aria-label={t("git.row.worktree", { branch: task.worktreeBranch })}
+      >
+        <Branch size={12} />
+      </span>
+    ) : null;
 
   return (
     <div
@@ -230,6 +254,11 @@ export const TaskRow = memo(function TaskRow({
       data-checked={checked || undefined}
       data-status={task.status}
       data-unread={dotKind(task) === "unread" || undefined}
+      data-has-tags={hasTags || undefined}
+      data-reorder-group={reorderGroup ?? undefined}
+      data-reorder-key={reorderGroup ? taskNavId(task) : undefined}
+      data-reorder-parent={reorderGroup ? (reorderParent ?? "") : undefined}
+      draggable={Boolean(reorderGroup) && !selectionMode}
       {...depthProps(depth)}
       data-testid="task-row"
       onContextMenu={(event) => {
@@ -269,36 +298,31 @@ export const TaskRow = memo(function TaskRow({
           } else if (forkArrowKey(event.key, taskNavId(task), forks, rows)) event.preventDefault();
         }}
       >
-        {selectionMode && (
-          <span className="sb-row-circle" data-checked={checked || undefined} aria-hidden="true" />
+        {hasTags ? (
+          <>
+            <span className="sb-row-line">
+              {selectionCircle}
+              <StatusDot task={task} t={t} />
+              <ForkMarks depth={depth} forks={forks} />
+              {titleNode}
+              {pinned && <PinMark t={t} />}
+              {branchMark}
+              {/* 没有时间也占着位置：⋯ 盖在这一格上，标题不跑到按钮底下 */}
+              <span className="sb-row-tail">{tail}</span>
+            </span>
+            <TagChips tags={tags} t={t} />
+          </>
+        ) : (
+          <>
+            {selectionCircle}
+            <StatusDot task={task} t={t} />
+            <ForkMarks depth={depth} forks={forks} />
+            {titleNode}
+            {pinned && <PinMark t={t} />}
+            {branchMark}
+            <span className="sb-row-tail">{tail}</span>
+          </>
         )}
-        <StatusDot task={task} t={t} />
-        <ForkMarks depth={depth} forks={forks} />
-        <WipeText className="sb-row-title" title={title} text={title} />
-        {tags !== undefined && tags.length > 0 && (
-          <span
-            className="sb-row-tag"
-            data-testid="sidebar-row-tags"
-            role="img"
-            title={t("sidebar.tagsTooltip", { tags: tags.join(", ") })}
-            aria-label={t("sidebar.tagsTooltip", { tags: tags.join(", ") })}
-          >
-            <Tag size={12} />
-          </span>
-        )}
-        {pinned && <PinMark t={t} />}
-        {task.worktreeBranch !== null && (
-          <span
-            className="sb-row-branch"
-            data-testid="task-row-worktree"
-            title={t("git.row.worktree", { branch: task.worktreeBranch })}
-            aria-label={t("git.row.worktree", { branch: task.worktreeBranch })}
-          >
-            <Branch size={12} />
-          </span>
-        )}
-        {/* 没有时间也占着位置：⋯ 盖在这一格上，标题不跑到按钮底下 */}
-        <span className="sb-row-tail">{tail}</span>
       </button>
       {!selectionMode && <ForkToggle navId={taskNavId(task)} forks={forks} tabStop={tabStop} rows={rows} />}
       {!selectionMode && (

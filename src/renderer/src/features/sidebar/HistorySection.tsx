@@ -252,6 +252,7 @@ interface FlatListProps {
   selectionMode: boolean;
   checkedKeys: ReadonlySet<string>;
   tagsOfItem(item: SidebarItem): readonly string[] | undefined;
+  reorderGroup?: string | null | undefined;
   onShowMore(key: string): void;
 }
 
@@ -275,6 +276,7 @@ export function FlatList(props: FlatListProps) {
           selectionMode={props.selectionMode}
           checked={props.checkedKeys.has(item.key)}
           tags={props.tagsOfItem(item)}
+          reorderGroup={props.reorderGroup}
           rows={rows}
         />
       ))}
@@ -306,6 +308,7 @@ interface FolderListProps {
   renamingId: TaskId | null;
   rows: RowHandlers;
   selectionMode: boolean;
+  reorderable: boolean;
   checkedKeys: ReadonlySet<string>;
   tagsOfItem(item: SidebarItem): readonly string[] | undefined;
   onToggle(folder: SidebarFolder, open: boolean): void;
@@ -346,6 +349,7 @@ export function FolderList(props: FolderListProps) {
           tabStopId={props.tabStopId}
           renamingId={props.renamingId}
           selectionMode={props.selectionMode}
+          reorderable={props.reorderable}
           checkedKeys={props.checkedKeys}
           tagsOfItem={props.tagsOfItem}
           rows={rows}

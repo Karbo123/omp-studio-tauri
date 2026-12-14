@@ -519,15 +519,41 @@ try {
   check(await evaluate(`document.querySelector('[data-testid="tag-option-alpha tag"]') !== null`), "标签输入生成选项（去掉 # 并规范化）");
   await setInput('[data-testid="tag-editor-input"]', "Beta");
   await pressKey('[data-testid="tag-editor-input"]', "Enter");
+  await setInput('[data-testid="tag-editor-input"]', "Long Tag One");
+  await pressKey('[data-testid="tag-editor-input"]', "Enter");
+  await setInput('[data-testid="tag-editor-input"]', "Long Tag Two");
+  await pressKey('[data-testid="tag-editor-input"]', "Enter");
   await click('[data-testid="tag-editor-save"]');
   await waitFor(`document.querySelector('[data-testid="tag-editor-dialog"]') === null`, "tag editor closed");
   org = await organize();
   const deltaId = "sess-delta";
   const deltaTags = (org.sessionTags[deltaId] ?? []).slice().sort();
-  check(JSON.stringify(deltaTags) === JSON.stringify(["Alpha Tag", "Beta"]), "标签保存进 sessionTags", org.sessionTags);
-  check(JSON.stringify(org.tags.slice().sort()) === JSON.stringify(["Alpha Tag", "Beta"]), "标签字典含两个新标签", org.tags);
-  await waitFor(`${rowMatches("Delta newest")}[0]?.querySelector('[data-testid="sidebar-row-tags"]') !== null`, "row tag icon");
-  check(true, "行标题旁出现标签图标");
+  const expectedTags = ["Alpha Tag", "Beta", "Long Tag One", "Long Tag Two"];
+  check(JSON.stringify(deltaTags) === JSON.stringify(expectedTags), "标签保存进 sessionTags", org.sessionTags);
+  check(JSON.stringify(org.tags.slice().sort()) === JSON.stringify(expectedTags), "标签字典含四个新标签", org.tags);
+  await waitFor(`${rowMatches("Delta newest")}[0]?.querySelector('[data-testid="sidebar-row-tags"]') !== null`, "row tag chips");
+  const tagVisual = await run(`
+    const row = ${rowMatches("Delta newest")}[0];
+    const area = row.querySelector('[data-testid="sidebar-row-tags"]');
+    const chips = [...row.querySelectorAll('[data-testid="sidebar-tag-chip"]')];
+    return {
+      rowHeight: row.getBoundingClientRect().height,
+      areaHeight: area?.getBoundingClientRect().height ?? 0,
+      chips: chips.map(c => ({
+        text: c.textContent.trim(),
+        color: c.getAttribute('data-color'),
+        bg: getComputedStyle(c).backgroundColor,
+        border: getComputedStyle(c).borderTopColor,
+      })),
+    };
+  `);
+  check(tagVisual.chips.length === 4 && tagVisual.chips.some(c => c.text === "#Alpha Tag"), "行内每个标签都画成彩色胶囊", tagVisual.chips);
+  check(
+    tagVisual.chips.every(c => c.color >= "1" && c.color <= "6" && c.bg !== "rgba(0, 0, 0, 0)" && c.border !== "rgba(0, 0, 0, 0)"),
+    "标签胶囊颜色由 --chart-* 提供",
+    tagVisual.chips,
+  );
+  check(tagVisual.rowHeight > 50 && tagVisual.areaHeight > 30, "多标签自动换行（行高与标签区增高）", tagVisual);
 
   // 语义归属对话框：选了 Work Updated -> 保存
   await contextRow("Delta newest");
@@ -557,16 +583,85 @@ try {
   await click('[data-testid="sidebar-flatten"]');
   await waitFor(`${rowMatches("Beta child session")}[0]?.getAttribute('data-depth') === '1'`, "semantic unflatten");
 
+  // 语义文件夹内拖拽排序：把 Alpha 也放进 Work Updated，再拖到 Delta 前面。
+  const semanticGroup = `semantic:${work.id}`;
+  await evaluate(`window.studio.assignSessionFolder("sess-alpha", ${JSON.stringify(work.id)}).then(() => true)`);
+  await click('[data-testid="sidebar-refresh"]');
+  await waitFor(
+    `window.studio.getSidebarOrganize().then(o => o.sessionFolders["sess-alpha"] === ${JSON.stringify(work.id)})`,
+    "alpha assigned to Work Updated",
+  );
+  await waitFor(
+    `(() => {
+      const section = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]');
+      if (!section) return false;
+      const text = section.textContent;
+      return text.includes("Alpha task session") && text.includes("Delta newest");
+    })()`,
+    "alpha and delta both in Work Updated",
+  );
+  const dragged = await evaluate(`(() => {
+    const section = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]');
+    const rows = [...section.querySelectorAll('.sb-row[data-reorder-group]')];
+    const source = rows.find(r => r.textContent.includes('Alpha task session'));
+    const target = rows.find(r => r.textContent.includes('Delta newest'));
+    if (!source || !target) return { ok: false, rows: rows.map(r => r.textContent) };
+    const dt = new DataTransfer();
+    const box = target.getBoundingClientRect();
+    const init = (y) => ({ bubbles: true, cancelable: true, dataTransfer: dt, clientX: box.left + 12, clientY: y });
+    source.dispatchEvent(new DragEvent('dragstart', init(box.top + 2)));
+    target.dispatchEvent(new DragEvent('dragover', init(box.top + 2)));
+    target.dispatchEvent(new DragEvent('drop', init(box.top + 2)));
+    source.dispatchEvent(new DragEvent('dragend', init(box.top + 2)));
+    return { ok: true };
+  })()`);
+  check(dragged.ok, "语义文件夹行发出拖拽事件", dragged);
+  await waitFor(
+    `window.studio.getSidebarOrganize().then(o => {
+      const order = o.itemOrder[${JSON.stringify(semanticGroup)}] ?? [];
+      const a = order.indexOf("sid:sess-alpha");
+      const d = order.indexOf("sid:sess-delta");
+      return a !== -1 && d !== -1 && a < d;
+    })`,
+    "semantic drag order persisted",
+  );
+  await waitFor(
+    `(() => {
+      const section = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]');
+      const names = [...section.querySelectorAll('.sb-row')].map(r => r.textContent);
+      const a = names.findIndex(t => t.includes("Alpha task session"));
+      const d = names.findIndex(t => t.includes("Delta newest"));
+      return a !== -1 && d !== -1 && a < d;
+    })()`,
+    "semantic drag order rendered",
+  );
+  check(true, "语义文件夹内拖拽互换会话顺序并持久化");
+
   // 标签视图：胶囊筛选交集 + 清除
   await openView("tags");
   await waitFor(`document.querySelector('[data-testid="sidebar-tag-bar"]') !== null`, "tag bar");
   const tagBar = await run(`
     return {
-      pills: [...document.querySelectorAll('.sb-tag-pill')].map(p => p.textContent.trim()),
-      rows: document.querySelectorAll(${JSON.stringify(rowSelector)}).length,
+      pills: [...document.querySelectorAll('.sb-tag-pill')].map(p => ({
+        text: p.textContent.trim(),
+        color: p.getAttribute('data-color'),
+        bg: getComputedStyle(p).backgroundColor,
+      })),
+      rows: [...document.querySelectorAll(${JSON.stringify(rowSelector)})].some(r => r.textContent.includes("Delta newest")),
+      rowChips: [...document.querySelectorAll('[data-testid="sidebar-tag-chip"]')].length,
     };
   `);
-  check(tagBar.pills.includes("#Alpha Tag") && tagBar.pills.includes("#Beta"), "标签视图胶囊显示两个标签", tagBar.pills);
+  check(
+    ["#Alpha Tag", "#Beta", "#Long Tag One", "#Long Tag Two"].every(text => tagBar.pills.some(p => p.text === text)),
+    "标签视图胶囊显示四个标签",
+    tagBar.pills,
+  );
+  check(
+    tagBar.pills.every(p => p.color >= "1" && p.color <= "6" && p.bg !== "rgba(0, 0, 0, 0)"),
+    "标签筛选胶囊使用同样的彩色配色",
+    tagBar.pills,
+  );
+  check(tagBar.rows && tagBar.rowChips >= 4, "标签视图行里显示彩色胶囊而非单行文本", tagBar);
   await click('[data-testid="sidebar-tag-alpha tag"]');
   await waitFor(`document.querySelectorAll(${JSON.stringify(rowSelector)}).length === 1`, "filtered by Alpha Tag");
   check(await evaluate(`document.querySelector('[data-testid="sidebar-tags-clear"]') !== null`), "选中标签出现清除筛选按钮");
@@ -576,13 +671,15 @@ try {
   await waitFor(`document.querySelectorAll(${JSON.stringify(rowSelector)}).length >= 3`, "tag filter cleared");
   await screenshot("03-tags-view");
 
-  // 删掉最后两个标签：字典、胶囊、图标都消失；标签视图显示空提示。
+  // 删掉所有标签：字典、胶囊、标签区都消失；标签视图显示空提示。
   await contextRow("Delta newest");
   await waitFor(`document.querySelector('[data-testid="task-menu-tags"]') !== null`, "task menu tags again");
   await click('[data-testid="task-menu-tags"]');
   await waitFor(`document.querySelector('[data-testid="tag-editor-dialog"]') !== null`, "tag editor again");
   await click('[data-testid="tag-option-alpha tag"]');
   await click('[data-testid="tag-option-beta"]');
+  await click('[data-testid="tag-option-long tag one"]');
+  await click('[data-testid="tag-option-long tag two"]');
   await click('[data-testid="tag-editor-save"]');
   await waitFor(`window.studio.getSidebarOrganize().then(o => o.tags.length === 0)`, "tag dictionary empty");
   org = await organize();
@@ -776,6 +873,24 @@ try {
   check(
     await evaluate(`[...document.querySelectorAll('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"] [data-testid="task-row"], [data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"] [data-testid="sidebar-session"]')].some(r => r.textContent.includes("Delta newest"))`),
     "重启后会话语义归属保留",
+  );
+  const restartedOrder = await evaluate(`(() => {
+    const order = (${JSON.stringify(semanticGroup)});
+    return window.studio.getSidebarOrganize().then(o => o.itemOrder[order] ?? []);
+  })()`);
+  const alphaAt = restartedOrder.indexOf("sid:sess-alpha");
+  const deltaAt = restartedOrder.indexOf("sid:sess-delta");
+  check(alphaAt !== -1 && deltaAt !== -1 && alphaAt < deltaAt, "重启后手动行顺序保留", restartedOrder);
+  check(
+    await evaluate(`(() => {
+      const section = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]');
+      if (!section) return false;
+      const names = [...section.querySelectorAll('.sb-row')].map(r => r.textContent);
+      const a = names.findIndex(t => t.includes("Alpha task session"));
+      const d = names.findIndex(t => t.includes("Delta newest"));
+      return a !== -1 && d !== -1 && a < d;
+    })()`),
+    "重启后语义文件夹行顺序与手动顺序一致",
   );
 } catch (error) {
   failures.push(error.message);

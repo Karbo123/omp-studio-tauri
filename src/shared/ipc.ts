@@ -965,6 +965,8 @@ export interface SidebarOrganize {
   tags: string[];
   /** 会话 id → 标签显示名（引用 tags 字典）。 */
   sessionTags: Record<string, string[]>;
+  /** 分组 key → 手动顺序（行 key：`sid:<会话 id>` 或 `tid:<任务 id>`）；没记过的组按默认排序。 */
+  itemOrder: Record<string, string[]>;
 }
 
 // ───────── 会话信息、请求记录、分享（S3） ─────────
@@ -1544,6 +1546,8 @@ export interface StudioInvokeApi {
   assignSessionFolder(sessionId: string, folderId: string | null): Promise<SidebarOrganize>;
   /** 设置会话标签（去重、规范化、忽略大小写复用已有名字）；未使用的标签自动移除。 */
   setSessionTags(sessionId: string, tags: string[]): Promise<SidebarOrganize>;
+  /** 记住某个分组（路径 / 语义 / 标签）里的手动行顺序；为空表示恢复默认排序。 */
+  setSidebarItemOrder(groupKey: string, order: string[]): Promise<SidebarOrganize>;
   /** 在系统文件管理器里显示项目目录（主进程用自己记的路径，渲染进程不传路径）。 */
   revealProject(projectId: ProjectId): Promise<void>;
   /** 在系统文件管理器里选中任务的会话文件；任务还没有会话文件时拒绝。 */
@@ -2222,6 +2226,7 @@ export const invokeNames = {
   deleteSemanticFolder: true,
   assignSessionFolder: true,
   setSessionTags: true,
+  setSidebarItemOrder: true,
   revealProject: true,
   revealTaskSession: true,
   getTaskSessionRef: true,

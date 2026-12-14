@@ -97,6 +97,75 @@ function byRecentItem(a: SidebarItem, b: SidebarItem): number {
   return pinRank(a) - pinRank(b) || b.at - a.at || (a.kind === b.kind ? 0 : a.kind === "task" ? -1 : 1);
 }
 
+/** 手动顺序的分组键：路径文件夹、语义文件夹（含未分类）、标签视图各用一组。 */
+export function pathOrderGroup(folderKey: string): string {
+  return `path:${folderKey}`;
+}
+export function semanticOrderGroup(folderId: string): string {
+  return `semantic:${folderId}`;
+}
+export const semanticUnclassifiedOrderGroup = "semantic:__uncategorized";
+export const tagsOrderGroup = "tags:all";
+
+/** 一行在手动顺序里的 key：有会话用会话 id（sid:），还没会话的任务用任务 id（tid:）。 */
+export function orderKeyOfItem(
+  item: SidebarItem,
+  taskSessions: ReadonlyMap<TaskId, SessionSummary>,
+): string {
+  const sessionId = sessionIdOfItem(item, taskSessions);
+  if (sessionId !== null) return `sid:${sessionId}`;
+  return `tid:${item.kind === "task" ? item.task.id : item.key}`;
+}
+
+/** 把 source 移到 target 前 / 后，保持其余相对顺序。target 不在列表里时原样返回。 */
+export function moveKeyInOrder(
+  order: readonly string[],
+  source: string,
+  target: string,
+  edge: "before" | "after",
+): string[] {
+  if (source === target) return order.slice();
+  const rest = order.filter((key) => key !== source);
+  const at = rest.indexOf(target);
+  if (at === -1) return order.slice();
+  rest.splice(at + (edge === "after" ? 1 : 0), 0, source);
+  return rest;
+}
+
+type OrderRank = (item: SidebarItem) => number | undefined;
+
+/** 把存盘的 key 列表变成按行查 rank 的函数；未记录的组 / 空列表返回 null（按默认排序）。 */
+function orderRanker(
+  order: readonly string[] | undefined,
+  sessions: readonly SessionSummary[],
+): OrderRank | null {
+  if (order === undefined || order.length === 0) return null;
+  const index = new Map<string, number>();
+  for (let at = 0; at < order.length; at += 1) {
+    const key = order[at];
+    if (key !== undefined && !index.has(key)) index.set(key, at);
+  }
+  if (index.size === 0) return null;
+  const byTask = taskSessionMap(sessions);
+  return (item) => {
+    const sessionId = sessionIdOfItem(item, byTask);
+    const key =
+      sessionId !== null ? `sid:${sessionId}` : item.kind === "task" ? `tid:${item.task.id}` : item.key;
+    return index.get(key);
+  };
+}
+
+/** 有手动顺序时：记录了优先于没记录（新行排最前），两边都有记录按 index；都没有返回 null 走默认比较。 */
+function compareManual(rank: OrderRank | null, a: SidebarItem, b: SidebarItem): number | null {
+  if (rank === null) return null;
+  const ra = rank(a);
+  const rb = rank(b);
+  if (ra === undefined && rb === undefined) return null;
+  if (ra === undefined) return -1;
+  if (rb === undefined) return 1;
+  return ra === rb ? null : ra - rb;
+}
+
 export interface SidebarInput {
   /** 全部项目，含移出列表的（hidden）：它们的任务和同一目录的历史会话都不列出。 */
   projects: readonly Project[];
@@ -117,6 +186,8 @@ export interface SidebarInput {
   hiddenSessions?: ReadonlySet<string>;
   /** 分组内展平子会话：不按分叉缩进（默认 false）。 */
   flatten?: boolean;
+  /** 分组手动顺序（SidebarOrganize.itemOrder）；没记录的组按默认排序。 */
+  itemOrder?: Readonly<Record<string, readonly string[]>>;
 }
 
 function matches(needle: string, title: string | null): boolean {
@@ -174,7 +245,12 @@ const MAX_DEPTH = 3;
  * 任务的会话 id 和父会话从 `sessions` 里挂在它上面的那一条取。一组（原会话和它下面的分叉）按组里最新的一行排位，
  * 兄弟之间也按各自那一组最新的一行，新的在前：一直在用的分叉连同原会话排在前面，不被旧的原会话拖到后面。有环时环上的都按顶层画。
  */
-function nestForks(items: readonly SidebarItem[], sessions: readonly SessionSummary[]): SidebarItem[] {
+function nestForks(
+  items: readonly SidebarItem[],
+  sessions: readonly SessionSummary[],
+  order?: readonly string[],
+): SidebarItem[] {
+  const rank = orderRanker(order, sessions);
   const byTask = new Map<TaskId, SessionSummary>();
   for (const session of sessions) if (session.taskId !== null) byTask.set(session.taskId, session);
   const summaryOf = (item: SidebarItem) => (item.kind === "session" ? item.session : byTask.get(item.task.id));
@@ -202,8 +278,14 @@ function nestForks(items: readonly SidebarItem[], sessions: readonly SessionSumm
     latest.set(item, value);
     return value;
   };
-  // 置顶照旧在最前；同为置顶 / 非置顶时按组里最新的一行，一样新保持原来的顺序（sort 稳定）。
-  const byLatest = (a: SidebarItem, b: SidebarItem) => pinRank(a) - pinRank(b) || latestOf(b) - latestOf(a);
+  // 置顶照旧在最前；有手动顺序先按顺序；否则按组里最新的一行，一样新保持原来的顺序（sort 稳定）。
+  const byLatest = (a: SidebarItem, b: SidebarItem) => {
+    const pin = pinRank(a) - pinRank(b);
+    if (pin !== 0) return pin;
+    const manual = compareManual(rank, a, b);
+    if (manual !== null) return manual;
+    return latestOf(b) - latestOf(a);
+  };
   const out: SidebarItem[] = [];
   const placed = new Set<SidebarItem>();
   const place = (item: SidebarItem, depth: number, parent: string | null): void => {
@@ -218,16 +300,32 @@ function nestForks(items: readonly SidebarItem[], sessions: readonly SessionSumm
   return out;
 }
 
-/** 展平：按置顶优先、最近活动排序，全部回到顶层（depth 0、parent null），不看分叉父子关系。 */
-export function flattenItems(items: readonly SidebarItem[]): SidebarItem[] {
+/** 展平：按置顶优先、手动顺序（有的话）或最近活动排序，全部回到顶层（depth 0、parent null），不看分叉父子关系。 */
+export function flattenItems(
+  items: readonly SidebarItem[],
+  order?: readonly string[],
+  sessions: readonly SessionSummary[] = [],
+): SidebarItem[] {
+  const rank = orderRanker(order, sessions);
   return items
     .slice()
-    .sort(byRecentItem)
+    .sort((a, b) => {
+      const pin = pinRank(a) - pinRank(b);
+      if (pin !== 0) return pin;
+      const manual = compareManual(rank, a, b);
+      if (manual !== null) return manual;
+      return b.at - a.at || (a.kind === b.kind ? 0 : a.kind === "task" ? -1 : 1);
+    })
     .map((item) => (item.depth === 0 && item.parent === null ? item : { ...item, depth: 0, parent: null }));
 }
 
-function organizeForks(items: readonly SidebarItem[], sessions: readonly SessionSummary[], flatten: boolean): SidebarItem[] {
-  return flatten ? flattenItems(items) : nestForks(items, sessions);
+function organizeForks(
+  items: readonly SidebarItem[],
+  sessions: readonly SessionSummary[],
+  flatten: boolean,
+  order?: readonly string[],
+): SidebarItem[] {
+  return flatten ? flattenItems(items, order, sessions) : nestForks(items, sessions, order);
 }
 
 /**
@@ -277,7 +375,14 @@ export function buildPathFolders(input: SidebarInput): SidebarFolder[] {
       });
     }
   }
-  for (const folder of folders.values()) folder.items = organizeForks(folder.items, input.sessions, flatten);
+  for (const folder of folders.values()) {
+    folder.items = organizeForks(
+      folder.items,
+      input.sessions,
+      flatten,
+      input.itemOrder?.[pathOrderGroup(folder.key)],
+    );
+  }
 
   const fixed = input.defaultCwd == null ? null : folderKey(input.defaultCwd);
   let defaultFolder: SidebarFolder | null = null;
@@ -292,7 +397,7 @@ export function buildPathFolders(input: SidebarInput): SidebarFolder[] {
       cwd: input.defaultCwd,
       label: folderName(input.defaultCwd),
       project: existing?.project ?? null,
-      items: organizeForks(raw, input.sessions, flatten),
+      items: organizeForks(raw, input.sessions, flatten, input.itemOrder?.[pathOrderGroup(fixed)]),
       isDefault: true,
     };
     folders.delete(fixed);
@@ -435,7 +540,12 @@ export function buildSemanticFolders(
     id: folder.id,
     name: folder.name,
     depth,
-    items: organizeForks(rawItems.get(folder.id) ?? [], sessions, flatten),
+    items: organizeForks(
+      rawItems.get(folder.id) ?? [],
+      sessions,
+      flatten,
+      organize.itemOrder?.[semanticOrderGroup(folder.id)],
+    ),
     folders: (children.get(folder.id) ?? []).map((child) => build(child, depth + 1)),
   });
   const prune = (views: SemanticFolderView[]): SemanticFolderView[] =>
@@ -444,7 +554,12 @@ export function buildSemanticFolders(
       .filter((view) => needle === "" || countSemanticItems(view) > 0);
   return {
     folders: prune((children.get(null) ?? []).map((folder) => build(folder, 0))),
-    unclassified: organizeForks(unclassifiedRaw, sessions, flatten),
+    unclassified: organizeForks(
+      unclassifiedRaw,
+      sessions,
+      flatten,
+      organize.itemOrder?.[semanticUnclassifiedOrderGroup],
+    ),
   };
 }
 
@@ -473,7 +588,8 @@ export function buildTagsItems(
 ): SidebarItem[] {
   const selected = new Set(selectedTags.map(tagKey).filter((key) => key !== ""));
   const universe = collectSidebarItems({ ...input, sessions });
-  if (selected.size === 0) return organizeForks(universe, sessions, flatten);
+  const order = organize.itemOrder?.[tagsOrderGroup];
+  if (selected.size === 0) return organizeForks(universe, sessions, flatten, order);
   const byTask = taskSessionMap(sessions);
   const filtered = universe.filter((item) => {
     const sessionId = sessionIdOfItem(item, byTask);
@@ -482,7 +598,7 @@ export function buildTagsItems(
     for (const key of selected) if (!keys.has(key)) return false;
     return true;
   });
-  return organizeForks(filtered, sessions, flatten);
+  return organizeForks(filtered, sessions, flatten, order);
 }
 
 /** 当前 universe 里至少被一个会话用到的标签，保持 organize.tags 的字典顺序。 */

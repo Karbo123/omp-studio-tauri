@@ -25,14 +25,19 @@ import {
   flattenItems,
   foldForks,
   moveFolder,
+  moveKeyInOrder,
   nextWaitingTask,
+  orderKeyOfItem,
+  pathOrderGroup,
   pinTarget,
   projectLabels,
   rangeKeys,
+  semanticOrderGroup,
   sessionDotKind,
   sessionIdForTask,
   sessionIdOfItem,
   sessionTitle,
+  tagsOrderGroup,
   taskTitle,
   tagKey,
   toggleKey,
@@ -82,6 +87,7 @@ const organize = (patch: Partial<SidebarOrganize> = {}): SidebarOrganize => ({
   sessionFolders: {},
   tags: [],
   sessionTags: {},
+  itemOrder: {},
   ...patch,
 });
 const ids = (items: readonly SidebarItem[]) => items.map((item) => item.key);
@@ -653,6 +659,103 @@ describe("标签视图（buildTagsItems / usedTags）", () => {
     expect(usedTags(base, org, sessions)).toEqual(["工作", "Bug"]);
     expect(usedTags({ ...base, query: "s2" }, org, sessions)).toEqual(["工作"]);
     expect(usedTags({ ...base, query: "不存在" }, org, sessions)).toEqual([]);
+  });
+});
+
+describe("手动行顺序（itemOrder）", () => {
+  it("路径文件夹按手动顺序排列；没记录的组照旧按最近活动", () => {
+    const app = "C:\\work\\app";
+    const sessions = [
+      past("s1", app, 1),
+      past("s2", app, 2),
+      past("s3", app, 3),
+    ];
+    const base = {
+      projects: [project("p1", app, "app")],
+      tasks: [],
+      sessions,
+      hidden: new Set<TaskId>(),
+      query: "",
+      defaultCwd: app,
+    };
+    expect(ids(buildPathFolders(base)[0]!.items)).toEqual(["session:s3", "session:s2", "session:s1"]);
+    const ordered = buildPathFolders({
+      ...base,
+      itemOrder: { [pathOrderGroup("c:/work/app")]: ["sid:s1", "sid:s3", "sid:s2"] },
+    });
+    expect(ids(ordered[0]!.items)).toEqual(["session:s1", "session:s3", "session:s2"]);
+  });
+
+  it("语义文件夹内按手动顺序排列（含展平 / 未分类组）", () => {
+    const app = "C:\\work\\app";
+    const sessions = [past("s1", app, 1), past("s2", app, 2), past("s3", app, 3)];
+    const org = organize({
+      folders: [{ id: "f1", name: "工作", parentId: null }],
+      sessionFolders: { s1: "f1", s2: "f1", s3: "f1" },
+      itemOrder: { [semanticOrderGroup("f1")]: ["sid:s3", "sid:s1", "sid:s2"] },
+    });
+    const tree = buildSemanticFolders(
+      { projects: [], tasks: [], sessions, hidden: new Set<TaskId>(), query: "" },
+      org,
+      sessions,
+      false,
+    );
+    expect(ids(tree.folders[0]!.items)).toEqual(["session:s3", "session:s1", "session:s2"]);
+  });
+
+  it("标签视图按手动顺序排列，筛选后保留相对顺序", () => {
+    const app = "C:\\work\\app";
+    const sessions = [past("s1", app, 1), past("s2", app, 2), past("s3", app, 3)];
+    const org = organize({
+      tags: ["A", "B"],
+      sessionTags: { s1: ["A", "B"], s2: ["A", "B"], s3: ["A"] },
+      itemOrder: { [tagsOrderGroup]: ["sid:s2", "sid:s3", "sid:s1"] },
+    });
+    const input: SidebarInput = { projects: [], tasks: [], sessions, hidden: new Set<TaskId>(), query: "" };
+    expect(ids(buildTagsItems(input, org, [], sessions, false))).toEqual([
+      "session:s2",
+      "session:s3",
+      "session:s1",
+    ]);
+    expect(ids(buildTagsItems(input, org, ["A"], sessions, false))).toEqual([
+      "session:s2",
+      "session:s3",
+      "session:s1",
+    ]);
+    expect(ids(buildTagsItems(input, org, ["B"], sessions, false))).toEqual([
+      "session:s2",
+      "session:s1",
+    ]);
+  });
+
+  it("行 key：有会话用 sid，没会话的任务用 tid；moveKeyInOrder 只移动目标相对位置", () => {
+    const t1 = task("t1", "p1");
+    const byTask = new Map<TaskId, SessionSummary>([
+      ["t1" as TaskId, past("s1", "C:\\app", 1, { taskId: "t1" as TaskId })],
+    ]);
+    const itemWithSession: SidebarItem = {
+      kind: "task",
+      key: "task:t1",
+      at: 1,
+      depth: 0,
+      parent: null,
+      pinned: false,
+      task: t1,
+    };
+    const itemWithout: SidebarItem = {
+      kind: "task",
+      key: "task:t2",
+      at: 1,
+      depth: 0,
+      parent: null,
+      pinned: false,
+      task: task("t2", "p1"),
+    };
+    expect(orderKeyOfItem(itemWithSession, byTask)).toBe("sid:s1");
+    expect(orderKeyOfItem(itemWithout, byTask)).toBe("tid:t2");
+    expect(moveKeyInOrder(["a", "b", "c"], "c", "a", "before")).toEqual(["c", "a", "b"]);
+    expect(moveKeyInOrder(["a", "b", "c"], "a", "c", "after")).toEqual(["b", "c", "a"]);
+    expect(moveKeyInOrder(["a", "b"], "a", "missing", "before")).toEqual(["a", "b"]);
   });
 });
 

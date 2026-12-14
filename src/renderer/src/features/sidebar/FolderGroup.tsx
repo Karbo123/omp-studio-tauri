@@ -4,7 +4,13 @@
 // 文件夹的顺序由用户定（spec §4.5）：拖头部换位置（插入线画在落点那个文件夹的上边或下边），焦点在头部时 Alt+↑ / Alt+↓ 上下移一格。
 import { useRef } from "react";
 import type { Project, TaskId } from "../../../../shared/ipc.ts";
-import { dotKind, visibleItems, type SidebarFolder, type SidebarItem } from "../../../../shared/ui/sidebar-model.ts";
+import {
+  dotKind,
+  pathOrderGroup,
+  visibleItems,
+  type SidebarFolder,
+  type SidebarItem,
+} from "../../../../shared/ui/sidebar-model.ts";
 import { ChatGraph, Dots, Plus } from "../../icons.tsx";
 import { openChatGraph } from "../chat-graph/chat-graph-store.ts";
 import { IconButton } from "../../ui/controls.tsx";
@@ -27,6 +33,8 @@ interface FolderGroupProps {
   tabStopId: string;
   renamingId: TaskId | null;
   selectionMode: boolean;
+  /** 行可以拖拽重排（非搜索 / 非多选模式）。 */
+  reorderable: boolean;
   checkedKeys: ReadonlySet<string>;
   tagsOfItem(item: SidebarItem): readonly string[] | undefined;
   rows: RowHandlers;
@@ -217,6 +225,7 @@ export function FolderGroup(props: FolderGroupProps) {
               selectionMode={props.selectionMode}
               checked={props.checkedKeys.has(item.key)}
               tags={props.tagsOfItem(item)}
+              reorderGroup={props.reorderable ? pathOrderGroup(folder.key) : null}
               rows={rows}
             />
           ))}

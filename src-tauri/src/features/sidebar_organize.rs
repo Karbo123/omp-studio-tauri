@@ -20,6 +20,8 @@ pub const MAX_TAGS: usize = 200;
 pub const MAX_TAG_CHARS: usize = 32;
 pub const MAX_SESSION_TAGS: usize = 20;
 pub const MAX_SESSION_KEYS: usize = 5000;
+pub const MAX_ORDER_GROUPS: usize = 500;
+pub const MAX_ORDER_KEYS: usize = 5000;
 const MAX_ID_CHARS: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +39,7 @@ pub struct SidebarOrganize {
     pub session_folders: BTreeMap<String, String>,
     pub tags: Vec<String>,
     pub session_tags: BTreeMap<String, Vec<String>>,
+    pub item_order: BTreeMap<String, Vec<String>>,
 }
 
 pub struct SidebarOrganizeStore {
@@ -169,6 +172,40 @@ impl SidebarOrganizeStore {
         next.folders.retain(|folder| !removed.contains(&folder.id));
         next.session_folders
             .retain(|_, folder| !removed.contains(folder));
+        // 被删语义文件夹的分组顺序也一起丢掉（路径组不受影响）。
+        next.item_order
+            .retain(|key, _| !removed.iter().any(|id| key == &format!("semantic:{id}")));
+        self.commit(next)
+    }
+
+    /// 记住分组里的手动行顺序；空顺序删除该组记录（回到默认排序）。
+    pub fn set_item_order(
+        &mut self,
+        group_key: &str,
+        order: &[String],
+    ) -> Result<SidebarOrganize, String> {
+        validate_id(group_key, "groupKey")?;
+        if order.len() > MAX_ORDER_KEYS {
+            return Err(format!("顺序最多 {MAX_ORDER_KEYS} 项"));
+        }
+        let mut seen = HashSet::new();
+        let mut clean = Vec::with_capacity(order.len());
+        for key in order {
+            validate_id(key, "order")?;
+            if seen.insert(key.clone()) {
+                clean.push(key.clone());
+            }
+        }
+        let mut next = self.value.clone();
+        if clean.is_empty() {
+            next.item_order.remove(group_key);
+        } else {
+            if !next.item_order.contains_key(group_key) && next.item_order.len() >= MAX_ORDER_GROUPS
+            {
+                return Err(format!("手动排序分组最多 {MAX_ORDER_GROUPS} 个"));
+            }
+            next.item_order.insert(group_key.to_string(), clean);
+        }
         self.commit(next)
     }
 
@@ -314,6 +351,14 @@ impl SidebarOrganizeStore {
             .retain(|session_id, _| existing.contains(session_id));
         next.session_tags
             .retain(|session_id, _| existing.contains(session_id));
+        // 手动顺序里引用的历史会话 id 也剪掉；任务行 key（tid:）没有会话文件时仍保留。
+        for keys in next.item_order.values_mut() {
+            keys.retain(|key| match key.strip_prefix("sid:") {
+                Some(session_id) => existing.contains(session_id),
+                None => true,
+            });
+        }
+        next.item_order.retain(|_, keys| !keys.is_empty());
         let used = used_tag_keys(&next.session_tags);
         next.tags
             .retain(|display| used.contains(&display.to_lowercase()));
@@ -630,6 +675,39 @@ fn sanitize(raw: &Value) -> SidebarOrganize {
             }
         }
     }
+    // ── 分组手动顺序：只保留合法 key，去重、限制分组数和每组项数 ──
+    if let Some(map) = record.get("itemOrder").and_then(Value::as_object) {
+        for (group_key, order) in map {
+            if out.item_order.len() >= MAX_ORDER_GROUPS {
+                break;
+            }
+            if group_key.is_empty() || arg::utf16_len(group_key) > MAX_ID_CHARS {
+                continue;
+            }
+            let Some(list) = order.as_array() else {
+                continue;
+            };
+            let mut keys = Vec::new();
+            let mut seen = HashSet::new();
+            for item in list {
+                if keys.len() >= MAX_ORDER_KEYS {
+                    break;
+                }
+                let Some(key) = item.as_str() else {
+                    continue;
+                };
+                if key.is_empty() || arg::utf16_len(key) > MAX_ID_CHARS {
+                    continue;
+                }
+                if seen.insert(key.to_string()) {
+                    keys.push(key.to_string());
+                }
+            }
+            if !keys.is_empty() {
+                out.item_order.insert(group_key.clone(), keys);
+            }
+        }
+    }
     // 未被任何会话使用的标签从字典移除，保持字典创建顺序。
     out.tags = dict_order
         .into_iter()
@@ -726,6 +804,19 @@ fn set_session_tags(state: &AppState, session_id: &Value, tags: &Value) -> Resul
     snapshot(next)
 }
 
+fn set_item_order(state: &AppState, group_key: &Value, order: &Value) -> Result<Value, String> {
+    let group_key = parse_id(group_key, "groupKey")?;
+    let list = order
+        .as_array()
+        .ok_or_else(|| "order 必须是字符串数组".to_string())?;
+    let mut keys = Vec::with_capacity(list.len());
+    for (index, item) in list.iter().enumerate() {
+        keys.push(arg::string(item, &format!("order[{index}]"))?);
+    }
+    let next = state.organize.lock().set_item_order(&group_key, &keys)?;
+    snapshot(next)
+}
+
 pub fn dispatch(
     _app: &AppHandle,
     state: &AppState,
@@ -740,6 +831,7 @@ pub fn dispatch(
         "deleteSemanticFolder" => delete_folder(state, &at(args, 0)),
         "assignSessionFolder" => assign_session_folder(state, &at(args, 0), &at(args, 1)),
         "setSessionTags" => set_session_tags(state, &at(args, 0), &at(args, 1)),
+        "setSidebarItemOrder" => set_item_order(state, &at(args, 0), &at(args, 1)),
         _ => return None,
     };
     Some(result)
@@ -1186,6 +1278,12 @@ mod tests {
         store.assign_session_folder("s2", Some(&folder_id)).unwrap();
         store.set_session_tags("s1", &["keep".to_string()]).unwrap();
         store.set_session_tags("s2", &["gone".to_string()]).unwrap();
+        store
+            .set_item_order(
+                &format!("semantic:{folder_id}"),
+                &["sid:s1".to_string(), "sid:s2".to_string()],
+            )
+            .unwrap();
 
         // 无变化不写盘：在文件里放哨兵内容，调用后应原样保留
         std::fs::write(&temp.file, "sentinel").unwrap();
@@ -1207,10 +1305,64 @@ mod tests {
         assert!(snapshot.session_tags.contains_key("s1"));
         assert!(!snapshot.session_tags.contains_key("s2"));
         assert_eq!(snapshot.tags, ["keep"]);
+        assert_eq!(
+            snapshot
+                .item_order
+                .get(&format!("semantic:{folder_id}"))
+                .unwrap(),
+            &vec!["sid:s1".to_string()]
+        );
 
         // 写盘后的文件能重新加载出同样的状态
         let reloaded = open_store(&temp).get();
         assert_eq!(reloaded, snapshot);
+    }
+
+    #[test]
+    fn set_item_order_sanitizes_and_delete_folder_cleans_group() {
+        let temp = TempFile::new("item-order");
+        let mut store = open_store(&temp);
+        let folder_id = store.create_folder("工作", None).unwrap().folders[0]
+            .id
+            .clone();
+        let group = format!("semantic:{folder_id}");
+        let snapshot = store
+            .set_item_order(&group, &["sid:a".into(), "sid:b".into(), "sid:a".into()])
+            .unwrap();
+        assert_eq!(
+            snapshot.item_order.get(&group).unwrap(),
+            &vec!["sid:a".to_string(), "sid:b".to_string()]
+        );
+        // 空顺序 = 删除该组记录
+        let snapshot = store.set_item_order(&group, &[]).unwrap();
+        assert!(!snapshot.item_order.contains_key(&group));
+
+        store
+            .set_item_order("tags:all", &["sid:a".into(), "sid:b".into()])
+            .unwrap();
+        let snapshot = store.delete_folder(&folder_id).unwrap();
+        assert!(snapshot.item_order.get("tags:all").is_some());
+        assert!(store.set_item_order("", &["sid:a".into()]).is_err());
+        assert!(store.set_item_order("tags:all", &["".into()]).is_err());
+
+        let raw = json!({
+            "version": 1,
+            "folders": [],
+            "itemOrder": {
+                "tags:all": ["sid:a", "sid:a", "", 5],
+                "": ["sid:b"],
+                "p:x": "not-array",
+            }
+        });
+        let sanitized = sanitize(&raw);
+        assert_eq!(
+            sanitized.item_order.get("tags:all").unwrap(),
+            &vec!["sid:a".to_string()]
+        );
+        assert!(!sanitized.item_order.contains_key(""));
+        assert!(!sanitized.item_order.contains_key("p:x"));
+        let reloaded = open_store(&temp).get();
+        assert_eq!(reloaded, store.get());
     }
 
     #[test]

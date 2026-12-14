@@ -64,12 +64,18 @@ import {
   buildTagsItems,
   canPinItems,
   moveFolder,
+  moveKeyInOrder,
   nextWaitingTask,
+  orderKeyOfItem,
+  pathOrderGroup,
   pinTarget,
   projectLabels,
   rangeKeys,
+  semanticOrderGroup,
+  semanticUnclassifiedOrderGroup,
   sessionIdOfItem,
   sessionTitle,
+  tagsOrderGroup,
   taskTitle,
   tagKey,
   toggleKey,
@@ -85,7 +91,7 @@ import type { RowHandlers, SelectModifiers } from "./TaskRow.tsx";
 import { refreshHistorySessions, useHistorySessions, useHistorySessionsLoaded } from "./use-history-sessions.ts";
 import { useSidebarMenus } from "./use-sidebar-menus.tsx";
 import { OrganizeDialogs } from "./organize-dialogs.tsx";
-import { refreshSidebarOrganize, useSidebarOrganize } from "./sidebar-organize-store.ts";
+import { applySidebarOrganize, refreshSidebarOrganize, useSidebarOrganize } from "./sidebar-organize-store.ts";
 import { SidebarFiles } from "../file-preview/SidebarFiles.tsx";
 import "./sidebar.css";
 
@@ -189,8 +195,20 @@ export function Sidebar() {
       folderOrder,
       hiddenSessions,
       flatten,
+      itemOrder: organizeData.itemOrder,
     }),
-    [projectsState.list, tasksState.list, sessions, hidden, query, chatsDir, folderOrder, hiddenSessions, flatten],
+    [
+      projectsState.list,
+      tasksState.list,
+      sessions,
+      hidden,
+      query,
+      chatsDir,
+      folderOrder,
+      hiddenSessions,
+      flatten,
+      organizeData.itemOrder,
+    ],
   );
   const folders = useMemo(() => buildPathFolders(baseInput), [baseInput]);
   const archived = useMemo(() => buildArchived({ sessions, query }), [sessions, query]);
@@ -203,6 +221,10 @@ export function Sidebar() {
   const tagItems = useMemo(
     () => buildTagsItems(baseInput, organizeData, selectedTags, sessions, flatten),
     [baseInput, organizeData, selectedTags, sessions, flatten],
+  );
+  const allTagItems = useMemo(
+    () => (effectiveView === "tags" ? buildTagsItems(baseInput, organizeData, [], sessions, flatten) : []),
+    [effectiveView, baseInput, organizeData, sessions, flatten],
   );
 
   // 标签字典变短（最后一个会话移除了标签）时，把已选筛选里的旧名字丢掉。
@@ -424,6 +446,22 @@ export function Sidebar() {
     else add(archived);
     return map;
   }, [effectiveView, folders, semanticTree, tagItems, recent, archived]);
+  const reorderGroups = useMemo(() => {
+    const map = new Map<string, readonly SidebarItem[]>();
+    if (effectiveView === "path") {
+      for (const folder of folders) map.set(pathOrderGroup(folder.key), folder.items);
+    } else if (effectiveView === "semantic") {
+      const walk = (node: SemanticFolderView) => {
+        map.set(semanticOrderGroup(node.id), node.items);
+        for (const child of node.folders) walk(child);
+      };
+      for (const folder of semanticTree.folders) walk(folder);
+      map.set(semanticUnclassifiedOrderGroup, semanticTree.unclassified);
+    } else if (effectiveView === "tags") {
+      map.set(tagsOrderGroup, allTagItems);
+    }
+    return map;
+  }, [effectiveView, folders, semanticTree, allTagItems]);
   // 折叠文件夹 / 收起分叉 / 显示更多让选中的行看不见时，从选择集合里裁掉（锚点同理）。
   useEffect(() => {
     setSelectedKeys((current) => {
@@ -622,6 +660,106 @@ export function Sidebar() {
 
   const headerDelete = () => runBatchDelete(selectedItems);
 
+  // ───── 行拖拽排序（路径 / 语义 / 标签视图；同一分组、同一父行下的兄弟互换） ─────
+  const rowDragRef = useRef<{
+    groupKey: string;
+    sourceKey: string;
+    parentKey: string;
+    element: Element;
+  } | null>(null);
+  const rowDropRef = useRef<{ targetKey: string; edge: "before" | "after"; element: Element } | null>(null);
+  const clearRowDragVisuals = () => {
+    rowDragRef.current?.element.removeAttribute("data-dragging");
+    rowDropRef.current?.element.removeAttribute("data-drop");
+    rowDragRef.current = null;
+    rowDropRef.current = null;
+  };
+  const onRowDragStart = (event: React.DragEvent<HTMLDivElement>) => {
+    if (selectionMode || searching) return;
+    const row = (event.target as Element | null)?.closest<HTMLElement>(".sb-row[data-reorder-group]");
+    if (!row || row.getAttribute("draggable") !== "true") return;
+    const groupKey = row.getAttribute("data-reorder-group") ?? "";
+    const sourceKey = row.getAttribute("data-reorder-key") ?? "";
+    if (sourceKey === "" || !reorderGroups.has(groupKey)) return;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", sourceKey);
+    row.setAttribute("data-dragging", "true");
+    rowDragRef.current = {
+      groupKey,
+      sourceKey,
+      parentKey: row.getAttribute("data-reorder-parent") ?? "",
+      element: row,
+    };
+  };
+  const onRowDragOver = (event: React.DragEvent<HTMLDivElement>) => {
+    const active = rowDragRef.current;
+    if (active === null) return;
+    const row = (event.target as Element | null)?.closest<HTMLElement>(".sb-row[data-reorder-group]");
+    if (!row || row === active.element) {
+      if (rowDropRef.current !== null) {
+        rowDropRef.current.element.removeAttribute("data-drop");
+        rowDropRef.current = null;
+      }
+      return;
+    }
+    const groupKey = row.getAttribute("data-reorder-group") ?? "";
+    const targetKey = row.getAttribute("data-reorder-key") ?? "";
+    const parentKey = row.getAttribute("data-reorder-parent") ?? "";
+    if (
+      groupKey !== active.groupKey ||
+      targetKey === "" ||
+      targetKey === active.sourceKey ||
+      parentKey !== active.parentKey
+    ) {
+      if (rowDropRef.current !== null) {
+        rowDropRef.current.element.removeAttribute("data-drop");
+        rowDropRef.current = null;
+      }
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    const box = row.getBoundingClientRect();
+    const edge: "before" | "after" = event.clientY < box.top + box.height / 2 ? "before" : "after";
+    if (rowDropRef.current?.element !== row || rowDropRef.current.edge !== edge) {
+      if (rowDropRef.current !== null && rowDropRef.current.element !== row)
+        rowDropRef.current.element.removeAttribute("data-drop");
+      row.setAttribute("data-drop", edge);
+      rowDropRef.current = { targetKey, edge, element: row };
+    }
+  };
+  const onRowDrop = (event: React.DragEvent<HTMLDivElement>) => {
+    const active = rowDragRef.current;
+    const drop = rowDropRef.current;
+    if (active === null || drop === null) {
+      clearRowDragVisuals();
+      return;
+    }
+    event.preventDefault();
+    const { groupKey, sourceKey } = active;
+    const { targetKey, edge } = drop;
+    clearRowDragVisuals();
+    const groupItems = reorderGroups.get(groupKey);
+    const source = itemLookup.get(sourceKey);
+    const target = itemLookup.get(targetKey);
+    if (groupItems === undefined || source === undefined || target === undefined) return;
+    const sourceOrderKey = orderKeyOfItem(source, taskSessions);
+    const targetOrderKey = orderKeyOfItem(target, taskSessions);
+    const seen = new Set<string>();
+    const current: string[] = [];
+    for (const item of groupItems) {
+      const key = orderKeyOfItem(item, taskSessions);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      current.push(key);
+    }
+    if (!seen.has(sourceOrderKey)) current.push(sourceOrderKey);
+    const next = moveKeyInOrder(current, sourceOrderKey, targetOrderKey, edge);
+    window.studio.setSidebarItemOrder(groupKey, next).then(applySidebarOrganize, (error: unknown) =>
+      reportError(t, error),
+    );
+  };
+
   const onListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (selectionMode && event.key === "Escape") {
       event.preventDefault();
@@ -800,6 +938,10 @@ export function Sidebar() {
           onClick={(event) => {
             if (event.target === event.currentTarget && selectionMode) exitSelection();
           }}
+          onDragStart={onRowDragStart}
+          onDragOver={onRowDragOver}
+          onDrop={onRowDrop}
+          onDragEnd={clearRowDragVisuals}
         >
           {tasksState.error !== null && (
             <p className="sb-note sb-note-error">{t("sidebar.loadFailed", { message: tasksState.error })}</p>
@@ -829,6 +971,7 @@ export function Sidebar() {
               tabStopId={tabStopId}
               renamingId={renamingId}
               selectionMode={selectionMode}
+              reorderable={!searching && !selectionMode}
               checkedKeys={selectedKeys}
               tagsOfItem={tagsOfItem}
               rows={rows}
@@ -846,6 +989,7 @@ export function Sidebar() {
               renamingId={renamingId}
               rows={rows}
               selectionMode={selectionMode}
+              reorderable={!searching && !selectionMode}
               checkedKeys={selectedKeys}
               tagsOfItem={tagsOfItem}
               onToggle={(folder, open) => setOpenOverride((current) => ({ ...current, [folder.key]: open }))}
@@ -907,6 +1051,7 @@ export function Sidebar() {
                 renamingId={renamingId}
                 rows={rows}
                 selectionMode={selectionMode}
+                reorderGroup={!searching && !selectionMode ? tagsOrderGroup : null}
                 checkedKeys={selectedKeys}
                 tagsOfItem={tagsOfItem}
                 onShowMore={onShowMore}
