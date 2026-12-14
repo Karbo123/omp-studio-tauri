@@ -50,3 +50,23 @@ jobs:
           $asset = "omp-studio_${version}_x64_portable.exe"
           Copy-Item -LiteralPath $exe.FullName -Destination $asset
           gh release upload "${{ github.ref_name }}" $asset --clobber --repo "${{ github.repository }}"
+      - name: Fill the release notes from the changelogs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          function Get-ChangelogSection([string]$Path, [string]$Version) {
+            $lines = @(Get-Content -LiteralPath $Path -Encoding utf8)
+            $start = -1
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              if ($lines[$i] -match ('^## \[' + [regex]::Escape($Version) + '\]')) { $start = $i; break }
+            }
+            if ($start -lt 0) { throw "no changelog section for $Version in $Path" }
+            $end = $start + 1
+            while ($end -lt $lines.Count -and $lines[$end] -notmatch '^## \[') { $end++ }
+            return (@($lines[($start + 1)..($end - 1)]) -join "`n")
+          }
+          $version = "${{ github.ref_name }}" -replace '^v', ''
+          $notes = "# omp-studio $version`n`n" + (Get-ChangelogSection 'CHANGELOG.en.md' $version) + "`n`n---`n`n# omp-studio $version`n`n" + (Get-ChangelogSection 'CHANGELOG.md' $version)
+          Set-Content -LiteralPath release-notes.md -Value $notes -Encoding utf8
+          gh release edit "${{ github.ref_name }}" --notes-file release-notes.md --repo "${{ github.repository }}"
