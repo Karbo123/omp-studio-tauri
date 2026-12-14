@@ -8,6 +8,17 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.14] - 2026-12-14
+
+### Added
+
+- A new "Open tabs" button sits right of the sidebar toggle in the top bar: it lists every open task tab (one row each, long titles truncated) with a × per row that closes that tab — the list stays open so you can close several in a row; clicking a row switches to it. The list closes only on Esc or a click outside.
+
+### Fixed
+
+- The open-tabs list now uses the same look and keyboard behavior as every other menu in the app (row height, icon column, hover background, a "Current" marker on the active tab, arrow-key navigation).
+- The /btw panel's model picker moved below the input row like the main composer's, the thinking-level bars are square again, and the × next to the chip (easy to read as "close", yet it looked like nothing happened) is gone — to follow the session model, pick the session's model in the picker.
+
 ## [0.13.13] - 2026-12-14
 
 ### Added
