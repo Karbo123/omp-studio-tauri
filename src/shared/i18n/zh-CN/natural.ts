@@ -1,0 +1,32 @@
+import type { MessageEntry } from "../index.ts";
+
+// 用户自然语言 Studio 命令（只从输入框提交路径解析；见 features/composer/natural-command.ts）。
+export const natural = {
+  modelSet: "已切换模型为 {model}",
+  modelSetEffort: "已切换模型为 {model}，思考强度设为 {level}",
+  modelAlready: "当前已经是模型 {model}",
+  modelNotFound: "模型目录里没有找到「{name}」。发送 /model 可以打开模型选择器。",
+  modelAmbiguous: "有多个模型匹配「{name}」，已打开模型选择器，请在里面确认。",
+  effortSet: "已把思考强度设为 {level}",
+  effortNoSupport: "当前模型没有可调的思考强度",
+  effortUnavailable: "当前模型不支持思考强度「{name}」。可用档位：{levels}",
+  modePlanOn: "已进入 Plan 模式",
+  modePlanAlready: "已经是 Plan 模式",
+  modeBuildOn: "已切回 Build 模式（普通模式）",
+  modeBuildAlready: "当前已经是 Build 模式（普通模式）",
+  modePending: "已发送模式切换指令；请在 omp 的确认弹窗里确认后生效。",
+  approvalSet: "审批模式已设为「{mode}」；新任务或重开任务后生效。",
+  approvalAlready: "当前已经是「{mode}」审批模式",
+  approvalUnknown: "无法识别审批模式「{name}」。可用：总是询问 / 询问并记住 / 自动写入 / 全自动",
+  approvalProjectLocked: "审批模式由当前项目的 .omp/config.yml 决定，不能从 Studio 全局设置切换。",
+  approvalOverride: "设置已保存，但被 {source} 覆盖，当前不会生效。",
+  approvalMismatch: "设置没有生效（当前仍是 {mode}）。",
+  dynamicWorkflowOn: "已开启 Dynamic Workflow。当前任务如需加载插件，请重开会话或重启 Studio。",
+  dynamicWorkflowOff: "已关闭 Dynamic Workflow。",
+  dynamicWorkflowAlreadyOn: "Dynamic Workflow 已经是开启状态。",
+  dynamicWorkflowAlreadyOff: "Dynamic Workflow 已经是关闭状态。",
+  toggleOn: "已开启 {name}",
+  toggleOff: "已关闭 {name}",
+  taskOnly: "这个指令要在任务对话的输入框里使用（先发送第一条消息创建任务）。",
+  taskMissing: "当前任务不存在或已关闭。",
+} satisfies Record<string, MessageEntry>;

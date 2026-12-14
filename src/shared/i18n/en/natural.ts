@@ -1,0 +1,32 @@
+import type { MessageEntry } from "../index.ts";
+import type { natural as zhCN } from "../zh-CN/natural.ts";
+
+export const natural = {
+  modelSet: "Switched model to {model}",
+  modelSetEffort: "Switched model to {model} and set thinking effort to {level}",
+  modelAlready: "The current model is already {model}",
+  modelNotFound: "No model matched “{name}”. Send /model to open the model picker.",
+  modelAmbiguous: "Multiple models match “{name}”. The model picker is open — please confirm there.",
+  effortSet: "Set thinking effort to {level}",
+  effortNoSupport: "The current model has no configurable thinking effort",
+  effortUnavailable: "Thinking effort “{name}” is not available for this model. Available: {levels}",
+  modePlanOn: "Plan mode enabled",
+  modePlanAlready: "Already in Plan mode",
+  modeBuildOn: "Switched back to build mode (normal)",
+  modeBuildAlready: "Already in build mode (normal)",
+  modePending: "Mode switch requested; confirm it in omp’s dialog for it to take effect.",
+  approvalSet: "Approval mode set to “{mode}”. New or reopened tasks will use it.",
+  approvalAlready: "Approval mode is already “{mode}”",
+  approvalUnknown: "Unknown approval mode “{name}”. Available: always ask / ask and remember / write / yolo",
+  approvalProjectLocked: "Approval mode is determined by this project’s .omp/config.yml and can’t be changed from Studio’s global setting.",
+  approvalOverride: "Saved, but it is overridden by {source} and won’t take effect.",
+  approvalMismatch: "The setting did not take effect (still {mode}).",
+  dynamicWorkflowOn: "Dynamic Workflow enabled. Reopen the session or restart Studio to load the plugin in a running task.",
+  dynamicWorkflowOff: "Dynamic Workflow disabled.",
+  dynamicWorkflowAlreadyOn: "Dynamic Workflow is already enabled.",
+  dynamicWorkflowAlreadyOff: "Dynamic Workflow is already disabled.",
+  toggleOn: "Enabled {name}",
+  toggleOff: "Disabled {name}",
+  taskOnly: "Use this command in a task conversation’s input box (send the first message to create a task).",
+  taskMissing: "The current task no longer exists or is closed.",
+} satisfies Record<keyof typeof zhCN, MessageEntry>;

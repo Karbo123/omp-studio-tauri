@@ -29,6 +29,8 @@ import { FileMenu } from "./FileMenu.tsx";
 import { SlashMenu } from "./SlashMenu.tsx";
 import { draftSlashRunner, useDraftSlashCommandList } from "./use-draft-slash.ts";
 import { studioSlashCommands } from "./studio-slash-table.ts";
+import { parseNaturalCommand } from "./natural-command.ts";
+import { executeNaturalCommand, isNaturalCommandError } from "./natural-command-runner.ts";
 import { recordSubmittedSlashCommands } from "./slash-usage.ts";
 import { useSlashMenu } from "./use-slash-menu.ts";
 import { useAttach } from "./use-attach.ts";
@@ -106,6 +108,26 @@ export function DraftComposer({ project }: { project: Project | null }) {
       } catch (error) {
         restoreDraft(key, current);
         reportError(t, error);
+      }
+      return;
+    }
+    const natural =
+      runStudio === null && submission.images.length === 0 && submission.files.length === 0
+        ? parseNaturalCommand(text)
+        : null;
+    if (natural !== null) {
+      clearDraft(key);
+      try {
+        const outcome = await executeNaturalCommand(
+          natural,
+          { kind: "draft", key, projectId },
+          t,
+        );
+        if (outcome === "cancelled") restoreDraft(key, current);
+      } catch (error) {
+        restoreDraft(key, current);
+        if (isNaturalCommandError(error)) pushToast({ level: "error", message: error.message });
+        else reportError(t, error);
       }
       return;
     }

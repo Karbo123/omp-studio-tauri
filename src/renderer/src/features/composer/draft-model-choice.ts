@@ -16,6 +16,11 @@ export function useDraftModelChoice(key: TaskId): DraftModelChoice {
   return useStoreValue(choices, (state) => state[key] ?? none);
 }
 
+/** 非 React 代码读草稿当前的模型 / 思考强度选择（自然语言命令用）。 */
+export function getDraftModelChoice(key: TaskId): DraftModelChoice {
+  return choices.get()[key] ?? none;
+}
+
 export function chooseDraftModel(key: TaskId, patch: Partial<DraftModelChoice>): void {
   const state = choices.get();
   choices.set({ ...state, [key]: { ...(state[key] ?? none), ...patch } });

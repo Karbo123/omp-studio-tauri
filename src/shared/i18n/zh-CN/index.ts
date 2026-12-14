@@ -54,6 +54,7 @@ import { board } from "./board.ts";
 import { modes } from "./modes.ts";
 import { pet } from "./pet.ts";
 import { tabs } from "./tabs.ts";
+import { natural } from "./natural.ts";
 
 export const zhCN = {
   shell,
@@ -112,4 +113,5 @@ export const zhCN = {
   modes,
   pet,
   tabs,
+  natural,
 };

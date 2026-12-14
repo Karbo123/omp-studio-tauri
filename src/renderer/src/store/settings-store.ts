@@ -44,6 +44,11 @@ export function useSettings(): StudioSettings | null {
   return useStoreValue(settingsStore, (state) => state.settings);
 }
 
+/** 非 React 代码读当前设置快照（用户自然语言命令判断 yoloConfirmed 等）。 */
+export function getSettingsSnapshot(): StudioSettings | null {
+  return settingsStore.get().settings;
+}
+
 /** 设置读到了，或者读失败了（失败时界面要显示出错，不能一直等）。 */
 export function useSettingsSettled(): boolean {
   return useStoreValue(settingsStore, (state) => state.settings !== null || state.error !== null);

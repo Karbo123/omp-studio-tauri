@@ -21,6 +21,9 @@ export type ModelCommand =
   /** 目录里一个都没匹配到：原样交给 omp。 */
   | { kind: "omp" };
 
+/** 唯一匹配的直接切换结果（自然语言命令与 `/model` 共用）。 */
+export type SwitchModelCommand = Extract<ModelCommand, { kind: "switch" }>;
+
 /** `sonnet:high` → 词 `sonnet`、档位 `high`；档位不是 omp 的几个档位名时 `:` 当作模型 id 的一部分（如 `ollama/llama3:8b`）。 */
 const LEVEL_SUFFIX = /^(.*\S):(off|minimal|low|medium|high|xhigh|max|auto)$/i;
 

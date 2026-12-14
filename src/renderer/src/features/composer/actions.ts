@@ -10,6 +10,8 @@ import { stopToasts } from "./stop-outcome.ts";
 import { findStudioSlash, handledCommands, type SlashRunResult } from "./studio-slash.ts";
 import { studioSlashCommands } from "./studio-slash-table.ts";
 import { recordSubmittedSlashCommands } from "./slash-usage.ts";
+import { parseNaturalCommand } from "./natural-command.ts";
+import { executeNaturalCommand, isNaturalCommandError } from "./natural-command-runner.ts";
 
 export type Delivery = "steer" | "followUp";
 
@@ -24,6 +26,9 @@ export async function sendDraft(taskId: TaskId, whenBusy: Delivery, t: TFunction
   const text = submission.text.trim();
   if (text === "" && submission.images.length === 0 && submission.files.length === 0) return;
   const studio = submission.images.length === 0 ? findStudioSlash(text, handledCommands(studioSlashCommands)) : null;
+  const noAttachments = submission.images.length === 0 && submission.files.length === 0;
+  // 用户自然语言命令：只在用户提交整条输入时解析；带附件 / 斜杠命令 / 模型输出都不走这里。
+  const natural = studio === null && noAttachments ? parseNaturalCommand(text) : null;
   clearDraft(taskId);
   if (studio !== null) {
     let outcome: SlashRunResult | void;
@@ -40,6 +45,17 @@ export async function sendDraft(taskId: TaskId, whenBusy: Delivery, t: TFunction
       recordSubmittedSlashCommands(text, studioSlashCommands);
       return;
     }
+  }
+  if (natural !== null) {
+    try {
+      const outcome = await executeNaturalCommand(natural, { kind: "task", taskId }, t);
+      if (outcome === "cancelled") restoreDraft(taskId, draft);
+    } catch (error) {
+      restoreDraft(taskId, draft);
+      if (isNaturalCommandError(error)) pushToast({ level: "error", message: error.message });
+      else reportError(t, error);
+    }
+    return;
   }
   requestStickToBottom(taskId);
   try {

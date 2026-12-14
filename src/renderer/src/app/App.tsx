@@ -14,7 +14,7 @@ import {
 import { backdropFilePattern, backdropUrl, type TaskId } from "../../../shared/ipc.ts";
 import { resolveTheme, themes } from "../../../shared/themes.ts";
 import { getVisibleTaskIds } from "../features/sidebar/visible-order-store.ts";
-import { Composer } from "../features/composer/index.ts";
+import { Composer, StudioCommandConfirmHost } from "../features/composer/index.ts";
 import { BtwPanel } from "../features/btw/index.ts";
 import { SessionTreePanel } from "../features/conversation/index.ts";
 import { ChatGraphHost } from "../features/chat-graph/ChatGraphDialog.tsx";
@@ -588,6 +588,7 @@ export function App() {
       <GitDialogHost />
       <SessionInfoHost />
       <DeleteSessionHost />
+      <StudioCommandConfirmHost />
       <CloseTabHost />
       <ZoomHost />
       <NoticeLayer />
