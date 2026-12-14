@@ -23,4 +23,10 @@ export const tspi = {
   decrease: "减少",
   increase: "增加",
   dismiss: "关闭通知",
+  // Auto-QA 上报征求同意（owner request）：omp 只给一行搞笑话，这里把门讲清楚。
+  autoQaTag: "omp 问题上报（Auto-QA）· 征求同意",
+  autoQaIntro: "你的 AI 认为某个内置工具出了问题，想向 omp 官方提交一份问题反馈。",
+  autoQaSend: "将发送以下内容（工具名 + AI 写的问题描述，不含你的对话内容）：",
+  autoQaChoice: "Yes = 发送，且以后同类反馈不再询问；No = 不发送，并关闭这个功能。",
+  autoQaReview: "之后可在终端运行 omp grievances 查看或删除这些记录。",
 } satisfies Record<string, MessageEntry>;

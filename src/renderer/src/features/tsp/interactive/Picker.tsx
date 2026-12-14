@@ -14,6 +14,7 @@ import type {
   TspTone,
 } from "../../../../../shared/tsp/tsp.generated.ts";
 import { useT } from "../../../i18n/use-t.ts";
+import { autoQaConsentReport } from "../../../../../shared/tsp/auto-qa-consent.ts";
 import { Badge, Button, IconButton, type Tone } from "../../../ui/controls.tsx";
 import { gateKeyHint } from "../fmt.ts";
 import { resolveIconName, toolIconName } from "../icon-names.ts";
@@ -57,6 +58,8 @@ export function Picker(props: NodeProps) {
   const actions = p.actions ?? [];
   const closeAction = actions.find(isEscape)?.id ?? "close";
   const preview = p.preview ?? (size === "md" ? "none" : "side");
+  // Auto-QA 上报征求同意：omp 的说明（副标题）在 md picker 里只当悬停提示，这里认出来画成完整说明（owner request）。
+  const autoQa = p.subtitle === undefined ? null : autoQaConsentReport(plainText(p.subtitle));
 
   const catalogRef = useRef<PickerCatalog>(emptyCatalog());
   const catalog = updateCatalog(catalogRef.current, p);
@@ -299,6 +302,17 @@ export function Picker(props: NodeProps) {
                 <div className="tspi-pk-colhead">
                   <span className="grow" />
                   {colHeads}
+                </div>
+              ) : null}
+
+              {autoQa !== null ? (
+                <div className="tspi-pk-autoqa" role="note">
+                  <div className="tag">{t("tspi.autoQaTag")}</div>
+                  <p>{t("tspi.autoQaIntro")}</p>
+                  <p>{t("tspi.autoQaSend")}</p>
+                  <pre className="report">{autoQa}</pre>
+                  <p>{t("tspi.autoQaChoice")}</p>
+                  <p className="hint">{t("tspi.autoQaReview")}</p>
                 </div>
               ) : null}
 

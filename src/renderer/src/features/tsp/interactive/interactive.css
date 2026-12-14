@@ -996,6 +996,45 @@
   flex: 1;
   min-width: 0;
 }
+/* Auto-QA 上报征求同意（owner request）：omp 只给一行搞笑话，说明（将发送什么、Yes/No 各做什么）在 md picker 里
+   只当悬停提示，这里把它画全，让用户看得出这个门的意义。 */
+.tspi-pk-autoqa {
+  flex: none;
+  margin: var(--space-2) var(--space-3) 0;
+  padding: var(--space-3) var(--space-3-5);
+  border-radius: var(--radius-lg);
+  background: var(--bg-tool);
+}
+.tspi-pk-autoqa .tag {
+  margin-bottom: var(--space-2);
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-strong);
+}
+.tspi-pk-autoqa p {
+  margin: 0 0 var(--space-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-sm);
+}
+.tspi-pk-autoqa p:last-child {
+  margin-bottom: 0;
+}
+.tspi-pk-autoqa .hint {
+  color: var(--text-3);
+}
+.tspi-pk-autoqa .report {
+  margin: 0 0 var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-sunken);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-sm);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .tspi-pk-state {
   display: flex;
   flex: 1;
