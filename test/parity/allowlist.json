@@ -163,6 +163,7 @@
     "renderer/src/markdown/user-images.ts": "Owner request: map omp <IMG> placeholders to renderer image marks before Markdown parsing.",
     "shared/tsp/image-placeholders.ts": "Owner request: recognize omp <IMG> placeholders, skip code, normalize local image hrefs.",
     "renderer/src/features/tsp/FoldRail.tsx": "Owner request: clickable left fold rail on long thinking and tool output.",
+    "renderer/src/features/tsp/tool-run-context.ts": "Owner request: nested parent-child indentation and guide line for expanded consecutive tool runs (React context only, no DOM).",
     "renderer/src/features/tsp/labels.ts": "Owner request: collapse label for the left fold rail.",
     "renderer/src/features/tsp/nodes/work.tsx": "Owner request: render fold rails in expanded tool output (card and inline) and keep the tool header collapse chevron on the left."
   },

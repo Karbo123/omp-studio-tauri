@@ -24,6 +24,7 @@ import { RetryButton } from "../../session-info/RetryButton.tsx";
 import { Clamp, USER_BUBBLE_LINES } from "../Clamp.tsx";
 import { keyboardFocused } from "../../../ui/input-modality.ts";
 import { FoldCtx, NO_FOLD, OPEN_FOLD, useFoldState } from "../fold-context.ts";
+import { useToolRunChild } from "../tool-run-context.ts";
 import { FoldRail } from "../FoldRail.tsx";
 import { resolveIconName, toolIconName } from "../icon-names.ts";
 import { useEntrance } from "../entrance.ts";
@@ -33,6 +34,7 @@ import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps, TspContext } from "../node-props.ts";
 import { plainText, TspSpans } from "../spans.tsx";
 import type { DocNode } from "../../../../../shared/tsp/document.ts";
+import { isRecord } from "../../../../../shared/type-guards.ts";
 import { previewToLines } from "../props-util.ts";
 import { TspChildren, TspNode } from "../TspChildren.tsx";
 import { useFold } from "../use-fold.ts";
@@ -50,7 +52,7 @@ import { answerText } from "../../../../../shared/tsp/last-answer.ts";
 import { useSessionExtras } from "../session-extras-store.ts";
 import { useTaskValue } from "../../../store/index.ts";
 import { formatTurnFooter, matchesTurnTitle, withTurnDetails } from "../turn-footer.ts";
-import { copyAnswerPlainText, showAnswerCopyMenu, TURN_COPY_ROLE } from "../actions.ts";
+import { copyAnswerPlainText, runAction, showAnswerCopyMenu, TURN_COPY_ROLE } from "../actions.ts";
 import { editQueuedMessage, removeQueuedMessage, reorderQueuedMessages } from "../queue-actions.ts";
 import { editUserCard, forkAfterAnswer, forkFromUserCard } from "../../conversation/fork-actions.ts";
 import { reportErrorNow } from "../../../ui/errors.ts";
@@ -202,8 +204,17 @@ function AssistantCol(props: NodeProps) {
   const text = useMemo(() => (footer === null ? null : formatTurnFooter(footer)), [footer]);
   // 补的用量行是 children 之外的元素，有它就不算空。
   const blank = useBlank(props, text !== null);
+  // 夹在连续工具组里的安静助手列（只有思考块）：也挂到组头的引导线上，避免工具之间的竖线断开。
+  const runChild = useToolRunChild();
+  const classes = [stackClasses(props.node.p), runChild !== null && "tsp-run-child tsp-run-col"]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <div {...nodeDomProps(props, "tsp-col", { className: stackClasses(props.node.p), blank })}>
+    <div
+      {...nodeDomProps(props, "tsp-col", { className: classes, blank })}
+      data-run-first={runChild?.first ? "" : undefined}
+      data-run-last={runChild?.last ? "" : undefined}
+    >
       <TspChildren {...props} />
       {text !== null && (
         <div className="tsp-row" data-role="omp.turn.usage" data-restored="" title={text.title}>
@@ -983,9 +994,10 @@ function AnswerActions({ ctx, anchorId }: { ctx: TspContext; anchorId: string })
 }
 
 /**
- * 用户消息下方的悬停按钮行（omp 的复制、回退）：studio 在后面加两个按钮。
- * "编辑"：把这条消息的文字放进输入框，改完自己发（editUserCard；不回溯、不删对话，任务在跑时也能点）。
- * "分叉"：从这条消息之前分出新任务（同会话树面板的分叉），和面板一样只在任务空闲时能点（一轮没结束时主进程拒绝分叉）。
+ * 用户消息下方的悬停按钮行：omp 的复制 / 回退 + Studio 的编辑 / 分叉。
+ * 排列统一为「所有按钮 → · 时间」：时间不再夹在按钮中间；omp 19.6 新加的编辑图标（edit-turn）和 Studio 编辑重复，
+ * 这里把它接管成 Studio 的编辑（editUserCard：只把文字放进输入框，不回溯、不删记录），不再出现两个铅笔按钮。
+ * omp 给的工具按钮标题（Copy message / Rewind…）在 TSP 里是英文，这里换成当前语言的文案。
  */
 function UserToolsRow(props: NodeProps) {
   const t = useT();
@@ -1009,22 +1021,89 @@ function UserToolsRow(props: NodeProps) {
     if (!idle) return;
     forkFromUserCard(taskId, sf, props.node.id).catch((error: unknown) => reportErrorNow(error));
   };
+  const leading: ReactNode[] = [];
+  const trailing: ReactNode[] = [];
+  let hasOmpEdit = false;
+  for (const id of props.node.c) {
+    const child = peekTspNode(taskId, sf, id);
+    if (child === null) {
+      leading.push(<TspNode key={id} id={id} ctx={props.ctx} />);
+      continue;
+    }
+    const role = child.p.role;
+    if (role === "omp.user.time" || (child.k === "text" && child.p.text === "·")) {
+      trailing.push(<TspNode key={id} id={id} ctx={props.ctx} />);
+      continue;
+    }
+    const actions = isRecord(child.p.actions) ? child.p.actions : null;
+    const action = actions !== null && typeof actions.click === "string" ? actions.click : null;
+    if (action === "edit-turn") {
+      hasOmpEdit = true;
+      leading.push(
+        <span
+          key={id}
+          className="tsp-icon tsp-act"
+          data-id={id}
+          data-role="omp.user.tool"
+          data-testid="tsp-user-edit"
+          role="button"
+          tabIndex={0}
+          title={t("tsp.editMessage")}
+          aria-label={t("tsp.editMessage")}
+          onClick={edit}
+          onKeyDown={onActivate(edit)}
+        >
+          <TspIcon name={typeof child.p.name === "string" ? child.p.name : "pen"} />
+        </span>,
+      );
+      continue;
+    }
+    if (action === "copy-message" || action === "rewind") {
+      const label = action === "copy-message" ? t("tsp.copyMessage") : t("tsp.rewindMessage");
+      const iconName =
+        typeof child.p.name === "string" ? child.p.name : action === "copy-message" ? "copy" : "rewind";
+      const run = () => runAction(action, child, props.ctx);
+      leading.push(
+        <span
+          key={id}
+          className="tsp-icon tsp-act"
+          data-id={id}
+          data-role="omp.user.tool"
+          role="button"
+          tabIndex={0}
+          title={label}
+          aria-label={label}
+          onClick={(event) => {
+            event.stopPropagation();
+            run();
+          }}
+          onKeyDown={onActivate(run)}
+        >
+          <TspIcon name={iconName} />
+        </span>,
+      );
+      continue;
+    }
+    leading.push(<TspNode key={id} id={id} ctx={props.ctx} />);
+  }
   return (
     <div {...nodeDomProps(props, "tsp-row", { className: stackClasses(props.node.p), blank })}>
-      <TspChildren {...props} />
-      <span
-        className="tsp-icon tsp-act"
-        data-role="omp.user.tool"
-        data-testid="tsp-user-edit"
-        role="button"
-        tabIndex={0}
-        title={t("tsp.editMessage")}
-        aria-label={t("tsp.editMessage")}
-        onClick={edit}
-        onKeyDown={onActivate(edit)}
-      >
-        <TspIcon name="pen" />
-      </span>
+      {leading}
+      {!hasOmpEdit && (
+        <span
+          className="tsp-icon tsp-act"
+          data-role="omp.user.tool"
+          data-testid="tsp-user-edit"
+          role="button"
+          tabIndex={0}
+          title={t("tsp.editMessage")}
+          aria-label={t("tsp.editMessage")}
+          onClick={edit}
+          onKeyDown={onActivate(edit)}
+        >
+          <TspIcon name="pen" />
+        </span>
+      )}
       <span
         className="tsp-icon tsp-act"
         data-role="omp.user.tool"
@@ -1039,6 +1118,7 @@ function UserToolsRow(props: NodeProps) {
       >
         <TspIcon name="branch" />
       </span>
+      {trailing}
     </div>
   );
 }

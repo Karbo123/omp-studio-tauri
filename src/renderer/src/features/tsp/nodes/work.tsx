@@ -25,6 +25,7 @@ import { RunGlyph, useRanHere } from "../../../ui/RunGlyph.tsx";
 import { Clamp } from "../Clamp.tsx";
 import { FoldCtx, NO_FOLD, OPEN_FOLD, type FoldState } from "../fold-context.ts";
 import { FoldRail } from "../FoldRail.tsx";
+import { useToolRunChild } from "../tool-run-context.ts";
 import { formatCount } from "../../composer/usage-format.ts";
 import { clamp01, formatCost, formatElapsed } from "../fmt.ts";
 import { toolIconName } from "../icon-names.ts";
@@ -258,6 +259,8 @@ export function Tool(props: NodeProps) {
   const status = ended && (reported === "running" || reported === "pending") ? "cancelled" : reported;
   const collapsible = p.collapsible === true;
   const [collapsed, toggle] = useFold(props, collapsible && p.collapsed === true);
+  // 属于某个展开着的连续工具组：组头是 parent；缩进 + 左侧引导线在视觉上挂到组头下面。
+  const runChild = useToolRunChild();
   const preview = toolPreview(p.preview);
   // 设置"工具调用只显示标题"（toolHeadsOnly）：折叠时不画 omp 给的预览。wait 卡除外：它的预览就是后台作业的进度磁贴。
   const headsOnly = (useSettings()?.toolHeadsOnly ?? false) && p.name !== "wait";
@@ -337,6 +340,7 @@ export function Tool(props: NodeProps) {
     collapsible && "collapsible",
     collapsed && "collapsed",
     collapsed && (preview.mode === "none" || !hasBody || headsOnly) && "nopreview",
+    runChild !== null && "tsp-run-child",
     `st-${status}`,
   ].filter((c): c is string => typeof c === "string");
 
@@ -359,6 +363,8 @@ export function Tool(props: NodeProps) {
       {...nodeDomProps(props, "tsp-tool", { className: classes.join(" "), own, noTitle: true })}
       data-tk={asString(p.targetKind) ?? "text"}
       data-name={asString(p.name)}
+      data-run-first={runChild?.first ? "" : undefined}
+      data-run-last={runChild?.last ? "" : undefined}
     >
       <i className="tsp-tool-bar" />
       <div

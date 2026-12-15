@@ -168,10 +168,52 @@
  * 注意 content-visibility: auto 自带 contain: layout paint style：块的后代画到块外会被裁掉，点击也落不到（块自己的描边、阴影不受影响），
  * fixed 定位以块为参照，所以弹层（菜单、放大图）都放在 TspHosts / layer 里，不要放进节点。用户消息不加：气泡下方的悬停按钮行
  * 和悬停桥（omp.user.tools、::before，top: 100%）在块外；加 overflow-clip-margin 后 e2e 里照样点不到（2026-10-27 实测）。 */
-.tsp-surface[data-mode="inline"] .tsp-column > [data-anchor]:not([data-role="omp.user"]) {
+.tsp-surface[data-mode="inline"] .tsp-column > [data-anchor]:not([data-role="omp.user"]):not(.tsp-run-child) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 160px;
   contain-intrinsic-inline-size: auto none;
+}
+/* 连续工具组展开后的组员：缩进挂在组头下面，左侧画一条父级引导线（对齐组头箭头的中心），
+   不再和组头平级。组员不套 content-visibility：引导线要跨过块间距画出连续的一条。 */
+.tsp-tool.card.tsp-run-child {
+  margin-inline-start: var(--space-2);
+}
+.tsp-tool.inline.tsp-run-child {
+  margin-inline-start: var(--space-5);
+}
+.tsp-tool.tsp-run-child::before {
+  content: "";
+  position: absolute;
+  top: calc(-1 * var(--space-2));
+  bottom: calc(-1 * var(--space-2));
+  width: 1px;
+  background: var(--border);
+  pointer-events: none;
+}
+.tsp-tool.card.tsp-run-child::before {
+  left: calc(-1 * var(--space-0-5));
+}
+.tsp-tool.inline.tsp-run-child::before {
+  left: calc(-1 * (var(--space-3) + var(--space-0-5)));
+}
+.tsp-tool.tsp-run-child[data-run-last]::before,
+.tsp-col.tsp-run-col[data-run-last]::before {
+  bottom: 0;
+}
+/* 工具组里夹着的安静助手列（思考块）：跟着组员缩进，左侧引导线（页面左边 6px）跨过它和块间距连成一条。 */
+.tsp-col.tsp-run-col {
+  position: relative;
+  margin-inline-start: var(--space-5);
+}
+.tsp-col.tsp-run-col::before {
+  content: "";
+  position: absolute;
+  top: calc(-1 * var(--space-2));
+  bottom: calc(-1 * var(--space-2));
+  left: calc(-1 * (var(--space-3) + var(--space-0-5)));
+  width: 1px;
+  background: var(--border);
+  pointer-events: none;
 }
 .tsp-surface[data-mode="screen"] .tsp-column {
   --content-w: clamp(960px, 80cqi, var(--content-w-max));
@@ -2618,7 +2660,8 @@ button.tsp-sh-fold:focus-visible {
   min-width: 0;
 }
 /* 卡片式工具 body 的坐标系从卡片左缘（内容列左边 -12px）开始：命中区占卡片左侧 12px，细线落在内容列左边 6px 处，
-   不挤内容、不改变正文对齐；inline 工具 body 自带左侧缩进，沿用默认的 left: -6px（以细线自身为轴居中）。 */
+   不挤内容、不改变正文对齐；inline 工具 body 自带左侧缩进，沿用默认的 left: -6px（以细线自身为轴居中）。
+   嵌套在连续工具组里的卡片左缘已在列内 8px，折线在卡片内偏移 6px，落在页面左边 14px，和父级引导线（6px）拉开层级。 */
 .tsp-tool.card > .tsp-tool-body > .tsp-fold-rail {
   left: 0;
 }
@@ -3256,6 +3299,10 @@ button.tsp-sh-fold:focus-visible {
   right: 0;
   /* 贴着气泡下沿，间隙用 padding 填：行在气泡的 :hover 范围内，鼠标从气泡移到按钮的路上不会中断悬停 */
   top: 100%;
+  /* 右对齐但按内容定宽：短气泡（如「检查一下界面」）下按钮行不会被气泡宽度压得把时间折成两行。 */
+  width: max-content;
+  max-width: none;
+  white-space: nowrap;
   padding-top: var(--space-0-5);
   gap: var(--space-1);
   color: var(--text-3);
@@ -3263,6 +3310,9 @@ button.tsp-sh-fold:focus-visible {
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-fast) var(--ease-out);
+}
+.tsp-row[data-role="omp.user.tools"] > * {
+  flex: none;
 }
 /* 键盘聚焦（:focus-visible）也显示；鼠标点过按钮留下的焦点不算，否则点完复制鼠标移走按钮还挂着 */
 .tsp-card[data-role="omp.user"]:hover .tsp-row[data-role="omp.user.tools"],

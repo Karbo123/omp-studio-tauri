@@ -11,6 +11,8 @@ export const tsp = {
   forkHere: "从这条消息之前分叉出新任务",
   forkAfterAnswer: "从这条回答之后分叉出新任务",
   editMessage: "编辑这条消息（放进输入框）",
+  copyMessage: "复制消息",
+  rewindMessage: "回溯到这条消息…",
   queueEdit: "编辑",
   queueEditTitle: "编辑这条排队消息",
   queueRemoveTitle: "移除这条排队消息",

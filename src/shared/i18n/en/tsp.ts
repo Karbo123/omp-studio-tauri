@@ -9,6 +9,8 @@ export const tsp = {
   forkHere: "Fork into a new task from before this message",
   forkAfterAnswer: "Fork into a new task after this answer",
   editMessage: "Edit this message (put it in the input box)",
+  copyMessage: "Copy message",
+  rewindMessage: "Rewind to this message…",
   queueEdit: "Edit",
   queueEditTitle: "Edit this queued message",
   queueRemoveTitle: "Remove this queued message",

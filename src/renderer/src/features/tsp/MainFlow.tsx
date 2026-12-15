@@ -20,6 +20,7 @@ import { Clamp } from "./Clamp.tsx";
 import type { TspContext } from "./node-props.ts";
 import { cleanGlyphs } from "./span-tokens.ts";
 import { ToolRunHead, useToolRunStates } from "./ToolRun.tsx";
+import { ToolRunChildContext, type ToolRunChildInfo } from "./tool-run-context.ts";
 import { TspNode } from "./TspChildren.tsx";
 import { useTspDerived, useTspNode, useTspStatusNotes } from "./tsp-store.ts";
 
@@ -83,12 +84,31 @@ export const MainFlow = memo(function MainFlow({ taskId, sf, ctx }: { taskId: Ta
     if (!state.open) for (const id of run.members) folded.add(id);
   }
 
+  // 展开着的组员套一层 Provider（不增加 DOM，卡片仍是 .tsp-column 的直接子节点）：工具卡据此缩进并画出父级引导线。
+  const runChildren = new Map<string, ToolRunChildInfo>();
+  for (const run of runs) {
+    const state = states.get(run.members[0]!);
+    if (state === undefined || !state.open) continue;
+    const last = run.members.length - 1;
+    run.members.forEach((id, index) => {
+      runChildren.set(id, { first: index === 0, last: index === last });
+    });
+  }
   const out: ReactNode[] = atStart.map((note, i) => <StatusLine key={`s-start-${i}`} note={note} ctx={ctx} />);
   for (const id of main.c) {
     const head = heads.get(id);
     if (head !== undefined)
       out.push(<ToolRunHead key={`run-${id}`} run={head.run} open={head.open} onToggle={head.toggle} />);
-    if (!folded.has(id)) out.push(<TspNode key={id} id={id} ctx={ctx} />);
+    const child = runChildren.get(id);
+    if (child !== undefined) {
+      out.push(
+        <ToolRunChildContext.Provider key={id} value={child}>
+          <TspNode id={id} ctx={ctx} />
+        </ToolRunChildContext.Provider>,
+      );
+    } else if (!folded.has(id)) {
+      out.push(<TspNode key={id} id={id} ctx={ctx} />);
+    }
     (after.get(id) ?? []).forEach((note, i) => out.push(<StatusLine key={`s-${id}-${i}`} note={note} ctx={ctx} />));
   }
   return <>{out}</>;
