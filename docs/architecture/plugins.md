@@ -8,9 +8,13 @@
 
 ### 内嵌 Dynamic Workflow（Tauri）
 
-`src-tauri/resources/omp-dynamic-workflows/` 是编译进 exe 的插件包（`include_dir!`，不联网下载）。设置 → 通用 → Dynamic Workflow 默认关闭；打开时 `features/dynamic_workflow.rs` 把插件解包到 `<HOME>/<PI_CONFIG_DIR>/plugins/node_modules/omp-dynamic-workflows`，把 `omp-plugins.lock.json` 里的 `enabled` 置为 `true`，然后才发设置事件。关闭时先发设置事件（右上角入口立即消失，打开的面板同时关闭），再把登记里的 `enabled` 置为 `false`；插件文件保留，重新打开不重复下载/复制。已有插件目录（包括用户自己安装和开发副本）不覆盖；安装失败时设置保持关闭并把错误交给设置页。
+`src-tauri/resources/omp-dynamic-workflows/` 是编译进 exe 的插件包（`build.rs` 按相对路径排序后打成确定性的 zstd 包，运行时由 `resource_pack` 解压；不联网下载；面向 Windows 打包时排除 linux/darwin 原生预编译产物和 node_modules 里的 README/CHANGELOG/map，保留 skills 文档和许可证）。设置 → 通用 → Dynamic Workflow 默认关闭；打开时 `features/dynamic_workflow.rs` 把插件解包到 `<HOME>/<PI_CONFIG_DIR>/plugins/node_modules/omp-dynamic-workflows`，在 `<plugins>/package.json` 的 `dependencies` 里登记 `omp-dynamic-workflows`（已有版本和其他字段原样保留），再把 `omp-plugins.lock.json` 里的 `enabled` 置为 `true`，然后才发设置事件。omp 的加载器会跳过只在锁文件里、没在 `package.json` 声明的插件（`skipping stale lockfile entry not declared in package.json`），所以 `package.json` 必须同步登记。关闭时先发设置事件（右上角入口立即消失，打开的面板同时关闭），再把登记里的 `enabled` 置为 `false`，`package.json` 的依赖保留；插件文件保留，重新打开不重复下载/复制。已有插件目录（包括用户自己安装和开发副本）不覆盖；但 Studio 自己安装的目录带 `.omp-studio-bundle.json` 文件指纹，未被改动的旧副本会在启动/打开开关时原子升级到当前内嵌版本（0.13.18 及以前安装的无 marker 副本按旧版 `src/omp-lazy.js` 指纹识别），用户改过的、开发副本、符号链接和非本插件的目录仍然保留。`package.json` / 锁文件格式坏了就报错且不覆盖（两个文件都校验通过才写）；安装失败时设置保持关闭并把错误交给设置页。
 
-`workflowsAvailable` 先看 `StudioSettings.dynamicWorkflowEnabled`，关闭时直接返回 `false`。前端 `WorkflowsToggle` 也直接读设置做门控，不等 IPC；`workflows-store` 在开关变化时清掉按任务的可用性缓存并重新查询，避免“设置已关闭但图标还在”的滞后。
+**OMP 19.6 兼容**：omp 19.6 的扩展加载器不再允许插件代码里动态 `import("@oh-my-pi/…")`（会报 `Cannot find package`，并且 OMP 19 移除了 `thinking` 子路径），嵌入插件的 `src/omp-lazy.js` 因此改为本地实现：thinking 选择器解析、frontmatter（运行时用 `Bun.YAML`，测试环境退回简单 YAML 解析）、JSON Schema 校验（优先注入的 TypeBox `Type.Unsafe`，没有时用结构校验）、语言映射。这样工作流子代理在真实 omp 任务里才能启动，而不是只在加载命令时成功。
+
+工作流面板的 run 轮询在会话文件还没落盘时也会用文件名尾段的会话 id 先接上刚开始的后台 run，避免等第一条回复写入 `session.jsonl` 才显示；同项目的 run JSON 解析缓存在全局锁外读取/解析，只做瞬时快照和写回，并且不会因为当前任务的会话链不包含其他会话就删掉其他任务的缓存项（只按目录成员和容量淘汰）。历史会话索引扫描同样在进程内串行，避免并发扫描清空/覆盖共享缓存。
+
+`workflowsAvailable` 先看 `StudioSettings.dynamicWorkflowEnabled`，关闭时直接返回 `false`；再按 omp 加载器同样的规则检查 `<plugins>/package.json` 是否声明了该插件（文件不存在或解析失败时按加载器行为退回只看锁文件），避免锁文件里还留着 `enabled=true`、加载器实际跳过插件时界面误报可用。前端 `WorkflowsToggle` 也直接读设置做门控，不等 IPC；`workflows-store` 在开关变化时清掉按任务的可用性缓存并重新查询，避免“设置已关闭但图标还在”的滞后。
 `ipc/plugin-handlers.ts` 用 `runOmpCommand`（和用量查询同一个，args 数组、不走 shell）跑：用户范围在 `userData/service/`，项目范围在项目目录（见下）。
 
 IPC：`listPlugins(projectId | null)`、`discoverPlugins(marketplace)`、`getPluginConfig(plugin)`、`runPluginAction(action, projectId | null)`。

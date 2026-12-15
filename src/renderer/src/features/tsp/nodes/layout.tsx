@@ -1,6 +1,7 @@
 // 布局类节点：col、row、card、section、rule、spacer（规范 Layout）。
 import {
   createContext,
+  Fragment,
   useContext,
   useEffect,
   useMemo,
@@ -31,7 +32,7 @@ import { TspIcon } from "../icons.tsx";
 import { labels } from "../labels.ts";
 import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps, TspContext } from "../node-props.ts";
-import { plainText, TspSpans } from "../spans.tsx";
+import { cleanGlyphs, plainText, TspSpans } from "../spans.tsx";
 import type { DocNode } from "../../../../../shared/tsp/document.ts";
 import { isRecord } from "../../../../../shared/type-guards.ts";
 import { previewToLines } from "../props-util.ts";
@@ -44,6 +45,7 @@ import {
   useBareTurnIndex,
   useIsLatestRecap,
   useTspNoVisibleChild,
+  useTspNode,
   useTspTurnCount,
   useUsageTurnIndex,
 } from "../tsp-store.ts";
@@ -53,6 +55,8 @@ import { useSessionExtras } from "../session-extras-store.ts";
 import { useTaskValue } from "../../../store/index.ts";
 import { formatTurnFooter, matchesTurnTitle, withTurnDetails } from "../turn-footer.ts";
 import { copyAnswerPlainText, runAction, showAnswerCopyMenu, TURN_COPY_ROLE } from "../actions.ts";
+import { imagePathFromHref, splitImagePlaceholders } from "../../../../../shared/tsp/image-placeholders.ts";
+import { UserImageChip } from "../../../markdown/UserImageChip.tsx";
 import {
   editQueuedMessage,
   removeQueuedMessage,
@@ -437,8 +441,159 @@ function queueDropTarget(
   return { id: best.id, edge: pointerY < best.top + best.height / 2 ? "before" : "after" };
 }
 
-function QueueSnapshotBodyNode({ node }: { node: DocNode }) {
-  if (node.k !== "text") return null;
+interface QueueImagePart {
+  kind: "image";
+  href: string;
+  number: number;
+  width: number | null;
+  height: number | null;
+}
+type QueueTextPart = { kind: "spans"; text: TspText } | QueueImagePart;
+
+function queueImageFromSpan(span: Readonly<Record<string, unknown>>): QueueImagePart | null {
+  if (typeof span.href !== "string" || imagePathFromHref(span.href) === null) return null;
+  const text = cleanGlyphs(typeof span.t === "string" ? span.t : "").trim();
+  const number = /#(\d+)/.exec(text)?.[1];
+  if (number === undefined) return null;
+  const hover = isRecord(span.hovercard) ? span.hovercard : null;
+  const p = hover !== null && isRecord(hover.p) ? hover.p : null;
+  const spans = p !== null && Array.isArray(p.spans) ? p.spans : [];
+  let width: number | null = null;
+  let height: number | null = null;
+  for (const candidate of spans) {
+    if (!isRecord(candidate) || typeof candidate.t !== "string") continue;
+    const match = /^(\d+)\s*[×x]\s*(\d+)/.exec(candidate.t.trim());
+    if (match) {
+      width = Number(match[1]);
+      height = Number(match[2]);
+      break;
+    }
+  }
+  return { kind: "image", href: span.href, number: Number(number), width, height };
+}
+
+/** 排队正文的片段：普通 spans 保留样式；`<IMG>` 占位和 omp 19.6 的 `#N` 图片标记都变成图片芯片。 */
+function queueTextParts(content: TspText): QueueTextPart[] | null {
+  const parts: QueueTextPart[] = [];
+  let hasImage = false;
+  const pushSpans = (spans: readonly unknown[]) => {
+    // 纯文本片段用字符串；带样式的片段保留 TSP span，交给 TspSpans 画普通文字/链接/路径。
+    const plain = spans.every(
+      (span) => typeof span === "string" || (isRecord(span) && span.s === undefined && span.href === undefined),
+    );
+    if (plain) {
+      const text = spans
+        .map((span) =>
+          cleanGlyphs(typeof span === "string" ? span : isRecord(span) && typeof span.t === "string" ? span.t : ""),
+        )
+        .join("");
+      if (text !== "") parts.push({ kind: "spans", text });
+      return;
+    }
+    const kept = spans.filter((span) => typeof span !== "string");
+    if (kept.length > 0) parts.push({ kind: "spans", text: kept as unknown as TspText });
+  };
+  if (typeof content === "string") {
+    const cleaned = cleanGlyphs(content);
+    const split = splitImagePlaceholders(cleaned);
+    if (split.every((part) => typeof part === "string")) return null;
+    for (const part of split) {
+      if (typeof part === "string") {
+        if (part !== "") parts.push({ kind: "spans", text: part });
+      } else {
+        hasImage = true;
+        parts.push({
+          kind: "image",
+          href: part.path,
+          number: part.id,
+          width: part.width,
+          height: part.height,
+        });
+      }
+    }
+    return hasImage ? parts : null;
+  }
+  let chunk: unknown[] = [];
+  const flush = () => {
+    if (chunk.length > 0) pushSpans(chunk);
+    chunk = [];
+  };
+  for (const span of content) {
+    if (typeof span !== "string") {
+      const image = queueImageFromSpan(span as unknown as Record<string, unknown>);
+      if (image !== null) {
+        flush();
+        hasImage = true;
+        parts.push(image);
+        continue;
+      }
+    }
+    const text = cleanGlyphs(typeof span === "string" ? span : span.t);
+    const split = splitImagePlaceholders(text);
+    if (split.some((part) => typeof part !== "string")) {
+      for (const part of split) {
+        if (typeof part === "string") {
+          if (part !== "") chunk.push(typeof span === "string" ? part : { ...span, t: part });
+        } else {
+          flush();
+          hasImage = true;
+          parts.push({
+            kind: "image",
+            href: part.path,
+            number: part.id,
+            width: part.width,
+            height: part.height,
+          });
+        }
+      }
+      continue;
+    }
+    if (typeof span === "string") {
+      if (span !== "") chunk.push(span);
+    } else if (span.t !== "") {
+      chunk.push(span);
+    }
+  }
+  flush();
+  return hasImage ? parts : null;
+}
+
+function queueTextTitle(parts: readonly QueueTextPart[] | null, fallback: string): string {
+  if (parts === null) return fallback;
+  return parts
+    .map((part) =>
+      part.kind === "image" ? `#${part.number}` : typeof part.text === "string" ? part.text : plainText(part.text),
+    )
+    .join("");
+}
+
+function QueueTextContent({ content, taskId }: { content: TspText; taskId: TspContext["taskId"] }) {
+  const t = useT();
+  const parts = queueTextParts(content);
+  if (parts === null) return <TspSpans text={content} />;
+  return (
+    <>
+      {parts.map((part, index) =>
+        part.kind === "spans" ? (
+          <TspSpans key={index} text={part.text} />
+        ) : (
+          <UserImageChip
+            key={index}
+            href={part.href}
+            number={part.number}
+            width={part.width}
+            height={part.height}
+            label={t("composer.attachment.image", { n: part.number })}
+            taskId={taskId}
+          />
+        ),
+      )}
+    </>
+  );
+}
+
+/** 排队消息的文本正文：普通文本继续画 spans；`<IMG>` 占位或 `#N` 图片标记画图片芯片（悬停路径、点击预览/放大）。 */
+function QueueTextView({ node, taskId }: { node: DocNode; taskId: TspContext["taskId"] }) {
   const p = node.p;
   const content: TspText = Array.isArray(p.spans) ? (p.spans as TspText) : typeof p.text === "string" ? p.text : "";
   const lines = typeof p.lines === "number" && p.lines > 0 ? Math.floor(p.lines) : null;
@@ -452,16 +607,31 @@ function QueueSnapshotBodyNode({ node }: { node: DocNode }) {
   ]
     .filter((name): name is string => typeof name === "string")
     .join(" ");
+  const parts = queueTextParts(content);
+  const title = queueTextTitle(parts, plainText(content));
   return (
     <div
       className={classes}
       data-id={node.id}
-      title={plainText(content)}
+      title={title}
       style={typeof p.grow === "number" && p.grow > 0 ? { flexGrow: p.grow } : undefined}
     >
-      <TspSpans text={content} />
+      {parts === null ? <TspSpans text={content} /> : <QueueTextContent content={content} taskId={taskId} />}
     </div>
   );
+}
+
+function QueueSnapshotBodyNode({ node, taskId }: { node: DocNode; taskId: TspContext["taskId"] }) {
+  if (node.k !== "text") return null;
+  return <QueueTextView node={node} taskId={taskId} />;
+}
+
+/** 实时排队区里的一条子节点：文本节点走 QueueTextView（图片占位/标记画芯片），其它节点仍按 TSP 注册表画。 */
+function QueueBodyNode({ id, ctx }: { id: string; ctx: TspContext }) {
+  const node = useTspNode(ctx.taskId, ctx.sf, id);
+  if (node === null) return null;
+  if (node.k === "text") return <QueueTextView node={node} taskId={ctx.taskId} />;
+  return <TspNode id={id} ctx={ctx} />;
 }
 
 interface QueueRowPointerHandlers {
@@ -603,7 +773,9 @@ function QueueSnapshotRow({
         <TspIcon name={item.iconName} />
       </span>
     ) : null;
-  const body = item.body.map((node) => <QueueSnapshotBodyNode key={node.id} node={node} />);
+  const body = item.body.map((node) => (
+    <QueueSnapshotBodyNode key={node.id} node={node} taskId={ctx.taskId} />
+  ));
   return (
     <QueueRowView
       node={item.node}
@@ -920,7 +1092,7 @@ function QueueItemRow(props: NodeProps) {
       followUp={followUp}
       icon={icon !== undefined && icon !== null ? <TspNode id={icon.id} ctx={ctx} /> : null}
       body={body.map((id) => (
-        <TspNode key={id} id={id} ctx={ctx} />
+        <QueueBodyNode key={id} id={id} ctx={ctx} />
       ))}
       handlers={handlers}
       style={queue?.transformOf(node.id)}

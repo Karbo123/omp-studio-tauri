@@ -19,7 +19,7 @@ const LOADER_ROLE = "omp.loader";
 
 function labelIn(surface: DocSurface): string | null {
   const label = findNode(surface, (node) => nodeRole(node) === LABEL_ROLE, "dock");
-  const text = label ? plainText(label).trim() : "";
+  const text = label ? stripIconGlyphs(plainText(label)) : "";
   if (text !== "") return text;
   const loader = findNode(surface, (node) => nodeRole(node) === LOADER_ROLE, "dock");
   if (!loader) return null;

@@ -5,6 +5,7 @@ import {
   listImagePlaceholders,
   parseImagePlaceholder,
   replaceImagePlaceholders,
+  splitImagePlaceholders,
 } from "../src/shared/tsp/image-placeholders.ts";
 import { splitMarks } from "../src/renderer/src/markdown/marks.ts";
 import { prepareUserImages } from "../src/renderer/src/markdown/user-images.ts";
@@ -29,6 +30,19 @@ describe("omp image placeholders", () => {
     });
     expect(parseImagePlaceholder('<IMG path="C:/a.png"/>')).toBeNull();
     expect(parseImagePlaceholder('<img id="2" path="C:/a.png">')).toMatchObject({ id: 2, width: null });
+  });
+
+  it("splits placeholders into image and text parts while leaving code alone", () => {
+    const parts = splitImagePlaceholders(`看图 ${IMG} 和 \`${IMG}\` 结束`);
+    expect(parts.map((part) => (typeof part === "string" ? part : `#${part.id}`))).toEqual([
+      "看图 ",
+      "#1",
+      ` 和 \`${IMG}\` 结束`,
+    ]);
+    expect(typeof parts[1] === "object" ? parts[1].path : null).toBe(
+      "C:/Users/x/AppData/Local/Temp/shot.webp",
+    );
+    expect(splitImagePlaceholders("没有图片")).toEqual(["没有图片"]);
   });
 
   it("turns placeholders into image marks before Markdown parsing", () => {

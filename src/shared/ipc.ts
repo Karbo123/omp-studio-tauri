@@ -2099,6 +2099,8 @@ export interface StudioEventPayloads {
   updateState: UpdateState;
   /** 提示词优化流式预览（主进程已清洗 ANSI、思考块和外层围栏）。 */
   promptEnhanceStream: PromptEnhanceStreamEvent;
+  /** Tauri 自绘窗口三键的标题栏淡出状态。 */
+  titleBarDimmed: { dimmed: boolean; fade: "scrim" | "palette" | "zoom" };
 }
 
 type StudioEventApi = {
@@ -2470,4 +2472,5 @@ export const eventNames = {
   zoomGesture: true,
   frameEscape: true,
   promptEnhanceStream: true,
+  titleBarDimmed: true,
 } satisfies Record<keyof StudioEventPayloads, true>;

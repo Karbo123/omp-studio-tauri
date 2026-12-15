@@ -1,6 +1,6 @@
 [package]
 name = "omp-studio"
-version = "0.13.18"
+version = "0.13.19"
 description = "oh-my-pi (omp) desktop client — Rust + Tauri 2 port of omp-studio"
 authors = ["omp-studio contributors"]
 license = "MIT"
@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+zstd = "0.14.5"
 
 [dependencies]
 arboard = "3"
@@ -35,7 +36,6 @@ png = "0.17"
 rusqlite = { version = "0.32", features = ["bundled"] }
 base64 = "0.22"
 dirs = "6"
-include_dir = "0.7"
 
 regex = "1"
 url = "2"
@@ -88,3 +88,8 @@ libc = "0.2"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

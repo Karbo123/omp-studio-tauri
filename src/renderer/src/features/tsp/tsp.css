@@ -310,6 +310,10 @@
   flex: 1 1 0;
   min-width: 0;
 }
+.tsp-queue-body .md-user-image {
+  flex: none;
+  margin-left: 0;
+}
 .tsp-queue-actions {
   flex: none;
   display: inline-flex;

@@ -58,7 +58,6 @@ pub struct SessionScan {
     /// 按修改时间从新到旧。
     pub sessions: Vec<IndexedSession>,
     /// 读不了或格式不认识的文件数（侧栏不显示，测试 / 日志用）。
-    #[allow(dead_code)]
     pub skipped: usize,
 }
 
@@ -359,6 +358,8 @@ struct CacheEntry {
 }
 
 static CACHE: OnceLock<Mutex<HashMap<PathBuf, CacheEntry>>> = OnceLock::new();
+/// 同一进程里的会话扫描串行化：避免并发扫描把全局缓存表取空 / 互相覆盖。
+static SCAN_LOCK: Mutex<()> = Mutex::new(());
 
 /// 参考版 `session-index.json`：版本 / app 版本不符就当没有；只当缓存，坏了直接忽略。
 const STORE_VERSION: u64 = 1;
@@ -559,8 +560,9 @@ fn load_entry(file: &Path, mtime: i64, size: u64) -> Option<CacheEntry> {
 /// 缓存落 `userData/session-index.json`，下次启动直接复用。参考版 `SCAN_CONCURRENCY = 16`。
 pub fn scan_sessions(sessions_dir: &Path) -> SessionScan {
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    // 扫描期间不持锁：把表取出来，读完再整体放回。并发的扫描会各自读一遍文件，
-    // 但不会互相阻塞（参考版也不在 I/O 期间占着索引锁）。
+    // 并发扫描在进程内串行：把表取出来、读完再整体放回，期间缓存不会被另一个扫描覆盖。
+    // 会话列表和聊天图共用同一份缓存，单飞比互相重复扫描整个会话目录更省。
+    let _scan = SCAN_LOCK.lock();
     let mut entries = std::mem::take(&mut *cache.lock());
     if !STORE_LOADED.swap(true, Ordering::Relaxed) {
         load_store(&mut entries);
@@ -939,6 +941,32 @@ mod tests {
         assert_eq!(scan.sessions[0].id, "good");
         assert_eq!(scan.skipped, 2);
         assert_eq!(scan_sessions(&dir.join("missing")).sessions.len(), 0);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn concurrent_scans_return_complete_results() {
+        let dir = std::env::temp_dir().join(format!("omp-studio-index-{}", uuid::Uuid::new_v4()));
+        let bucket = dir.join("sessions").join("bucket");
+        std::fs::create_dir_all(&bucket).unwrap();
+        std::fs::write(
+            bucket.join("good.jsonl"),
+            header("good", "C:/x", "") + &user_message("\"ok\""),
+        )
+        .unwrap();
+        let base = dir.join("sessions");
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let base = base.clone();
+                std::thread::spawn(move || scan_sessions(&base))
+            })
+            .collect();
+        for handle in handles {
+            let scan = handle.join().unwrap();
+            assert_eq!(scan.sessions.len(), 1);
+            assert_eq!(scan.sessions[0].id, "good");
+            assert_eq!(scan.skipped, 0);
+        }
         std::fs::remove_dir_all(dir).ok();
     }
 

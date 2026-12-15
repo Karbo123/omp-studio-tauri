@@ -18,6 +18,7 @@ mod paths;
 mod pet;
 mod previews;
 mod process;
+mod resource_pack;
 mod service;
 mod settings;
 mod shell_state;

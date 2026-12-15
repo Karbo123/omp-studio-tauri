@@ -139,6 +139,12 @@ fn list_sessions(state: &AppState, project_id: &Value) -> Result<Value, String> 
     pool.prune_missing_sessions();
     let sessions_dir = sessions_dir(state);
     let scan = index::scan_sessions(&sessions_dir);
+    if scan.skipped > 0 {
+        log::debug!(
+            "session index skipped {} unreadable or unrecognized session file(s)",
+            scan.skipped
+        );
+    }
     if sessions_dir.is_dir() {
         let existing: std::collections::HashSet<String> = scan
             .sessions

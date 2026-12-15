@@ -175,6 +175,8 @@
     "renderer/src/markdown/marks.ts": "Owner request: support image marks alongside styled text marks.",
     "renderer/src/markdown/user-images.ts": "Owner request: map omp <IMG> placeholders to renderer image marks before Markdown parsing.",
     "shared/tsp/image-placeholders.ts": "Owner request: recognize omp <IMG> placeholders, skip code, normalize local image hrefs.",
+    "shared/tsp/composer-facts.ts": "Owner bug report: strip private-use icon glyphs from omp.working labels so inline compaction/retry text does not render tofu boxes.",
+    "shared/tsp/working.ts": "Owner bug report: strip private-use icon glyphs from the omp.working.label status line so Soft compacting does not show a tofu box.",
     "renderer/src/features/tsp/FoldRail.tsx": "Owner request: clickable left fold rail on long thinking and tool output; active highlight and group-run rail variant.",
     "renderer/src/features/tsp/tool-run-context.ts": "Owner request: nested parent-child indentation and clickable group fold rail for expanded consecutive tool runs (React context only, no DOM).",
     "renderer/src/features/tsp/labels.ts": "Owner request: collapse label for the left fold rail.",

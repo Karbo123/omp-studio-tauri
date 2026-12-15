@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const referenceRoot = path.resolve(
-  process.env.STUDIO_REFERENCE_ROOT ?? path.join(repoRoot, "../omp-studio"),
+  process.env.STUDIO_REFERENCE_ROOT ?? path.join(repoRoot, "../omp-studio-reference"),
 );
 const outPath = path.join(repoRoot, "test/parity/audit.json");
 const allowlistPath = path.join(repoRoot, "test/parity/allowlist.json");

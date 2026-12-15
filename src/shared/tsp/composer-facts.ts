@@ -171,7 +171,7 @@ function readStatusArea(doc: TspDocument): {
       let stop: DocNode | null = null;
       for (const child of treeNodes(surface, node.id)) {
         const childRole = nodeRole(child);
-        if (childRole === WORKING_LABEL_ROLE) label = plainText(child).trim();
+        if (childRole === WORKING_LABEL_ROLE) label = stripIconGlyphs(plainText(child));
         else if (childRole === WORKING_STOP_ROLE) stop = child;
         else if (child.k === "meter" && child.p["style"] === "ring")
           ring = typeof child.p["value"] === "number" ? child.p["value"] : null;

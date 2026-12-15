@@ -14,9 +14,9 @@
 
 | 范围 | Electron 路径数 | Tauri | 结论 |
 |---|---|---|---|
-| `src/renderer/` | 884 | 886 | 861 个文件逐字节相同；21 个不同 + 2 个仅 Tauri（见下） |
-| `src/shared/` | 230 | 230 | 218 个相同；12 个不同（见下） |
-| `docs/design/` | 48 | 48 | 全部相同 |
+| `src/renderer/` | 884 | 913 | 114 个不同 + 29 个仅 Tauri（2026-12-15 审计，均在 allowlist 批准范围内） |
+| `src/shared/` | 230 | 234 | 35 个不同 + 4 个仅 Tauri（2026-12-15 审计，均在 allowlist 批准范围内） |
+| `docs/design/` | 48 | 48 | 1 个已批准差异；其余相同 |
 | `fixtures/` | 105 | 105 | 全部相同 |
 
 渲染层 13 个差异的处理：
@@ -30,19 +30,19 @@
 | `features/tabs/tabs-store.tsx` | `isBusy` 把在跑的 workflow 计入 | 保留（所有者要求的后台运行状态） |
 | `features/browser/browser-store.ts` | 打开浏览器面板时关掉 Workflow 面板 | 保留；并排/切换按 `docs/design/spec.md` 验收 |
 
-共享层 12 个差异：`ipc.ts`（`runtime` 字段、`setDynamicWorkflowEnabled`、Tauri 地址）、4 组 `i18n/*`（Dynamic Workflow、上下文页签、mcp read-failed、自装文案）、`ui/sidebar-model.ts` 与 `workflows.ts`（后台运行判断）、`mcp-edit.ts`（read-failed）。逐条理由在 `test/parity/allowlist.json`。
+共享层 35 个差异：`ipc.ts`（`runtime` 字段、`setDynamicWorkflowEnabled`、Tauri 地址、侧栏整理 / 队列 / 自动压缩等所有者要求的契约与 `titleBarDimmed` 事件）、4 组 `i18n/*`（Dynamic Workflow、上下文页签、mcp read-failed、自装文案、自然语言命令、侧栏整理、队列与自动压缩）、`ui/sidebar-model.ts`、`workflows.ts`、`mcp-edit.ts`、`tsp/image-placeholders.ts`、`tsp/composer-facts.ts`、`tsp/working.ts` 等。逐条理由在 `test/parity/allowlist.json`。
 
-命令 / 事件：`invokeNames` 232（参考 231 + `setDynamicWorkflowEnabled`）、`eventNames` 24；Rust 分发 234 个名字（另有 bridge 专用的 `adoptClipboardFiles` / `readDroppedImages`）、emit 25 个（另有窗口三键的 `titleBarDimmed`）。参考有而 Tauri 没有的命令 / 事件为 0；多出的 4 个都写进 allowlist。`node test/parity/audit.mjs` 退出码 0。
+命令 / 事件（2026-12-15 复核，参考固定为 `../omp-studio-reference`）：`invokeNames` 248（参考 231 + 17 个 Tauri 自有，含 `setDynamicWorkflowEnabled`、侧栏整理 6 条、队列编辑 / 立即 / 删除 / 重排、会话自动压缩阈值和自然语言命令等）；`eventNames` 26（参考 24 + `browserClosed`、`titleBarDimmed`）；Rust 分发 250 个命令名（另有 bridge 专用的 `adoptClipboardFiles` / `readDroppedImages`）、emit 26 个。参考有而 Tauri 没有的命令 / 事件为 0；多出的名字都写进 allowlist。`node test/parity/audit.mjs` 退出码 0（approved 204 / unapproved 0）。
 
 侧栏三文件（`Sidebar.tsx`、`TaskRow.tsx`、`use-sidebar-menus.tsx`）逐字节一致（比较时统一行尾）；历史会话行的完整菜单就是参考版实现。`test/sidebar-model.test.ts` 已恢复参考仓库的完整 559 行用例（项目标签、等待队列、文件夹/对话分组、归档、分叉收起、显示更多），并保留 Tauri 版"在跑的 workflow 打运行点"的 3 个扩展用例；`npm test` 121 个用例通过。
 
 ## IPC
 
-- `invokeNames` 231 个、`eventNames` 24 个：Tauri 与参考逐项相同。
-- Rust：231 个命令在 `commands/mod.rs` 与各 `features/*::dispatch` 的 `match` 里都有同名臂；24 个事件都能在 `src-tauri/src` 里找到发射点（`taskRemoved` 在 `tasks/pool.rs::emit_task_removed`，`tspBatch` 在 `tasks/feed.rs`）。
+- 2026-12-15 复核：`invokeNames` 248 个（参考 231 + 17 个 Tauri 自有）、`eventNames` 26 个（参考 24 + `browserClosed` / `titleBarDimmed`）；参考有而 Tauri 没有的命令和事件都是 0，多出的名字都登记在 `test/parity/allowlist.json`。
+- Rust：250 个命令在 `commands/mod.rs` 与各 `features/*::dispatch` 的 `match` 里都有同名臂；26 个事件都能在 `src-tauri/src` 里找到发射点（`taskRemoved` 在 `tasks/pool.rs::emit_task_removed`，`tspBatch` 在 `tasks/feed.rs`）。
 - 渲染进程使用点（`.name(` 反查）：除 git 按行/hunk 的 7 个命令（`stageGitHunk` / `stageGitLines` / `unstageGitHunk` / `unstageGitLines` / `discardGitLines`，以及 `openTaskFile` / `revealTaskFile` 由菜单组件间接调用）外都有直接调用点；这些命令由 git 面板的按行组件使用，已由 `review.rs` 的真实临时仓库测试覆盖 stage / unstage / discard 的 hunk 与选中行；界面点击仍待真实 WebView2 操作。`archiveSession` 在参考版渲染层同样没有调用者，属于契约预留。
 - 参数校验以 `commands/arg.rs` + 各 `features::*::dispatch` 为准；2026-12-12 已按 `validate.ts` 对表并修掉无上限 / 空串 / blobId / TSP 白名单等差距（见「语义审计」），剩余 UTF-16 / bytes 极限边界记为 P1。drafts / omp-config / terminal / TaskCommand / goal 的 UTF-16 计数已统一。
-- 2026-12-12 复核：231 个命令名在 `src-tauri/src` 都有分发字面量，bridge 按 `invokeNames` 全量转发；24 个事件都有发送点（8 个跨行 `emit` 调用，`taskRemoved` 直接 `app.emit`）。
+- 2026-12-12 复核：231 个命令名在 `src-tauri/src` 都有分发字面量，bridge 按 `invokeNames` 全量转发；24 个事件都有发送点（8 个跨行 `emit` 调用，`taskRemoved` 直接 `app.emit`）。2026-12-15 的增量计数见上方与 `node test/parity/audit.mjs`。
 
 ## 主进程路径映射
 

@@ -8,6 +8,19 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.19] - 2026-12-15
+
+### Fixed
+
+- The bundled Dynamic Workflow plugin now loads and runs correctly on omp 19.6: the plugin registration is written into `package.json` dependencies, and the workflow helpers no longer depend on the removed `@oh-my-pi/*` subpaths; once a workflow starts, the right panel shows live progress and results even before the first reply is written to the session file.
+- Private-use icon glyphs before status text such as `Soft compacting...` no longer render as crossed-square tofu boxes.
+- Queued pending messages containing images now show Studio image cards (a `#1` thumbnail with hover preview / click-to-enlarge) instead of raw `<IMG>` text.
+
+### Changed
+
+- Background workflow polling and session-index scans no longer block each other or repeatedly re-read other sessions' run records, keeping multiple tasks responsive when they run together.
+- The portable exe is smaller: unused font formats and redundant embedded content are removed without changing the UI or features.
+
 ## [0.13.18] - 2026-12-15
 
 ### Added

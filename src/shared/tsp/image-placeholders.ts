@@ -145,6 +145,31 @@ export function listImagePlaceholders(text: string): ImagePlaceholder[] {
   return found;
 }
 
+/** 普通正文按 omp 图片标签切段（跳过代码），供不走 Markdown 的界面（如排队消息）画图片芯片。 */
+export type ImageTextPart = string | ImagePlaceholder;
+
+export function splitImagePlaceholders(text: string): ImageTextPart[] {
+  if (!/<img/i.test(text)) return [text];
+  const images: ImagePlaceholder[] = [];
+  // NUL 不会出现在用户正文里，作为占位标记把 replace 回调的结果再切开。
+  const marked = replaceImagePlaceholders(text, (placeholder, index) => {
+    images.push(placeholder);
+    return `\u0000${index}\u0000`;
+  });
+  if (images.length === 0) return [text];
+  const parts: ImageTextPart[] = [];
+  const pattern = /\u0000(\d+)\u0000/g;
+  let last = 0;
+  for (const match of marked.matchAll(pattern)) {
+    const at = match.index ?? 0;
+    if (at > last) parts.push(marked.slice(last, at));
+    parts.push(images[Number(match[1])] ?? match[0]);
+    last = at + match[0].length;
+  }
+  if (last < marked.length) parts.push(marked.slice(last));
+  return parts;
+}
+
 /** 本地绝对路径（盘符或 POSIX 根）；UNC / 协议 URL / 相对路径为 false。 */
 export function isAbsoluteLocalPath(path: string): boolean {
   return /^[a-zA-Z]:[\\/]/.test(path) || (path.startsWith("/") && !path.startsWith("//"));

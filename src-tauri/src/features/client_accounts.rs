@@ -3,37 +3,27 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use include_dir::{include_dir, Dir};
+use crate::resource_pack::unpack;
 
-static ASSETS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/resources/studio-accounts");
+static BUNDLED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/studio-accounts.pack.zst"));
 
 const EXTENSION_DIR: &str = "studio-accounts";
 const INDEX_FILE: &str = "index.js";
 const INDEX_SOURCE: &str = "export { default } from \"./studio-accounts.mjs\";\n";
 const MANIFEST_FILE: &str = ".studio-files.json";
 
-fn collect_files<'a>(dir: &'a Dir<'a>, out: &mut Vec<&'a include_dir::File<'a>>) {
-    for file in dir.files() {
-        out.push(file);
-    }
-    for child in dir.dirs() {
-        collect_files(child, out);
-    }
-}
-
 pub fn deploy(agent_dir: &Path) -> Result<PathBuf, String> {
     let dir = agent_dir.join("extensions").join(EXTENSION_DIR);
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let mut wanted = BTreeSet::new();
-    let mut files = Vec::new();
-    collect_files(&ASSETS, &mut files);
+    let files = unpack(BUNDLED, "the bundled studio accounts extension")?;
     for file in files {
-        let relative = file.path().to_string_lossy().replace('\\', "/");
+        let relative = file.path;
         if relative.ends_with(".d.mts") || relative.ends_with(".d.ts") {
             continue;
         }
         let target = dir.join(&relative);
-        let content = String::from_utf8_lossy(file.contents());
+        let content = String::from_utf8_lossy(&file.bytes);
         if std::fs::read_to_string(&target).ok().as_deref() != Some(content.as_ref()) {
             crate::settings::write_text_atomic(&target, &content)
                 .map_err(|error| error.to_string())?;

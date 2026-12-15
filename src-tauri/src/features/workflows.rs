@@ -1,9 +1,11 @@
 // omp-dynamic-workflows 的面板入口、Web 控制台和触发设置。
 // 只读插件的登记文件；设置与插件共用 ~/.omp/workflows/settings.json 和项目覆盖文件。
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
@@ -181,14 +183,34 @@ fn registry_installs(text: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// omp 的插件加载器只在 `<plugins>/package.json` 声明了依赖时才加载锁文件里的
+/// 插件；`package.json` 不存在或解析失败时加载器退回按锁文件加载。
+fn manifest_declares(manifest: Option<&str>) -> bool {
+    let Some(text) = manifest else {
+        return true;
+    };
+    match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(record)) => record
+            .get("dependencies")
+            .and_then(Value::as_object)
+            .is_some_and(|dependencies| dependencies.contains_key(PLUGIN_NAME)),
+        _ => true,
+    }
+}
+
 fn workflows_available(state: &AppState, task: &Value) -> Result<Value, String> {
     if !state.settings.get().dynamic_workflow_enabled {
         return Ok(json!(false));
     }
     let cwd = task_cwd(state, task)?;
     for root in plugin_roots(state, &cwd) {
+        let plugins = root.join("plugins");
+        let manifest = std::fs::read_to_string(plugins.join("package.json")).ok();
+        if !manifest_declares(manifest.as_deref()) {
+            continue;
+        }
         for file in ["omp-plugins.lock.json", "installed_plugins.json"] {
-            let path = root.join("plugins").join(file);
+            let path = plugins.join(file);
             if let Ok(text) = std::fs::read_to_string(&path) {
                 if registry_installs(&text) {
                     return Ok(json!(true));
@@ -824,6 +846,17 @@ mod tests {
     }
 
     #[test]
+    fn manifest_must_declare_plugin_unless_missing_or_unreadable() {
+        assert!(manifest_declares(Some(
+            r#"{"dependencies":{"omp-dynamic-workflows":"0.1.0"}}"#
+        )));
+        assert!(!manifest_declares(Some(r#"{"dependencies":{}}"#)));
+        assert!(!manifest_declares(Some(r#"{"name":"omp-plugins"}"#)));
+        assert!(manifest_declares(None));
+        assert!(manifest_declares(Some("not json")));
+    }
+
+    #[test]
     fn merges_defaults_and_project_overrides() {
         let global = normalize_file(Some(&json!({
             "keywordTriggerEnabled": false,
@@ -880,7 +913,7 @@ struct RunFileCache {
     view: Value,
 }
 
-static RUN_FILES: LazyLock<Mutex<HashMap<String, RunFileCache>>> =
+static RUN_FILES: LazyLock<Mutex<HashMap<String, Arc<RunFileCache>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// 终态 run 文件超过这么久没变，就不再每次 stat（改成每 10 轮看一次）。
@@ -905,6 +938,26 @@ struct SessionRuns {
 
 static SESSIONS: LazyLock<Mutex<HashMap<String, SessionRuns>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// 同一个会话文件的并发轮询串行化；不同的会话文件按哈希槽位并行，不占全局 SESSIONS 锁。
+static SESSION_GATES: [Mutex<()>; 16] = [
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+    Mutex::new(()),
+];
 
 fn now_nanos() -> u128 {
     SystemTime::now()
@@ -978,6 +1031,16 @@ fn workflow_run_session_id(value: &Value) -> Option<&str> {
     value.get("sessionId").and_then(Value::as_str)
 }
 
+/// omp 的会话文件在第一条回复落盘前还不存在（`read_session_header` 返回 None），
+/// 但 runner 已经拿到 `<时间戳>_<会话 id>.jsonl` 路径；文件名尾段就是会话 id，
+/// 用它先把刚开始的后台 workflow run 接上，别等第一次落盘后右栏才出现。
+fn session_id_from_file_name(file: &Path) -> Option<String> {
+    let stem = file.file_stem()?.to_str()?;
+    let (_, id) = stem.rsplit_once('_')?;
+    (id.len() >= 8 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .then(|| id.to_string())
+}
+
 /// 一个任务会话（含 fork 的父会话链）的 workflow run 记录；面板数据源。
 pub fn runs_for(
     cwd: &str,
@@ -989,6 +1052,12 @@ pub fn runs_for(
     let Some(file) = session_file else {
         return Vec::new();
     };
+    let gate_slot = {
+        let mut hasher = DefaultHasher::new();
+        file.hash(&mut hasher);
+        (hasher.finish() as usize) % SESSION_GATES.len()
+    };
+    let _session_gate = SESSION_GATES[gate_slot].lock();
     let mut state = SESSIONS.lock().remove(file).unwrap_or_default();
     let views = runs_for_session(cwd, file, resolve_session_file, home, agent_dir, &mut state);
     state.last = views.clone();
@@ -1041,12 +1110,23 @@ fn runs_for_session(
             }
         }
         Ok(None) => {
-            // 会话文件没了 / 还没有头：清空面板，别把上一段会话的 run 一直挂着。
-            state.session_id = None;
-            state.lineage.clear();
-            state.stale_skips.clear();
-            state.last.clear();
-            return Vec::new();
+            let Some(id) = session_id_from_file_name(Path::new(file)) else {
+                // 会话文件没了 / 还没有头：清空面板，别把上一段会话的 run 一直挂着。
+                state.session_id = None;
+                state.lineage.clear();
+                state.stale_skips.clear();
+                state.last.clear();
+                return Vec::new();
+            };
+            if state.session_id.as_deref() != Some(id.as_str()) {
+                state.session_id = Some(id.clone());
+                state.lineage.clear();
+                state.stale_skips.clear();
+                state.last.clear();
+            }
+            if state.lineage.is_empty() {
+                state.lineage.push(id);
+            }
         }
         Err(error) => {
             log::warn!("reading session header for workflow runs failed: {error}");
@@ -1070,8 +1150,7 @@ fn runs_for_session(
     let now = now_nanos();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut listed: Vec<PathBuf> = Vec::new();
-    let mut runs: HashMap<String, Value> = HashMap::new();
-    let mut cache = RUN_FILES.lock();
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
     for dir in dirs {
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
@@ -1086,149 +1165,174 @@ fn runs_for_session(
             if !seen.insert(path.clone()) {
                 continue;
             }
-            let file_key = path.to_string_lossy().to_string();
-            let cached = cache.get(&file_key).cloned();
-            let owned = cached
-                .as_ref()
-                .is_some_and(|cached| ids.iter().any(|id| id == &cached.owner));
-            let stale_terminal = owned
-                && cached.as_ref().is_some_and(|cached| {
-                    is_terminal_run(&cached.view)
-                        && now.saturating_sub(cached.mtime_nanos) > STALE_TERMINAL.as_nanos()
-                });
-            if stale_terminal {
-                // 终态且长时间没变：连 stat 都省掉，每 10 轮才看一次。
-                let skips = stale.get(&file_key).copied().unwrap_or(0);
-                if skips > 0 {
-                    stale.insert(file_key.clone(), skips - 1);
+            candidates.push((path.to_string_lossy().to_string(), path));
+        }
+    }
+    // 全局 run 缓存只在锁内做瞬时快照和更新；目录遍历、stat、读文件和 JSON 解析全在锁外，
+    // 避免一个慢项目阻塞所有任务的 workflow 轮询。
+    let cached_entries: Vec<Option<Arc<RunFileCache>>> = {
+        let cache = RUN_FILES.lock();
+        candidates
+            .iter()
+            .map(|(file_key, _)| cache.get(file_key).cloned())
+            .collect()
+    };
+    let mut runs: HashMap<String, Value> = HashMap::new();
+    let mut updates: Vec<(String, Option<Arc<RunFileCache>>)> = Vec::new();
+    for ((file_key, path), cached) in candidates.into_iter().zip(cached_entries) {
+        let cached_owned = cached
+            .as_ref()
+            .is_some_and(|cached| ids.iter().any(|id| id == &cached.owner));
+        let stale_terminal = cached_owned
+            && cached.as_ref().is_some_and(|cached| {
+                is_terminal_run(&cached.view)
+                    && now.saturating_sub(cached.mtime_nanos) > STALE_TERMINAL.as_nanos()
+            });
+        if stale_terminal {
+            // 终态且长时间没变：连 stat 都省掉，每 10 轮才看一次。
+            let skips = stale.get(&file_key).copied().unwrap_or(0);
+            if skips > 0 {
+                stale.insert(file_key.clone(), skips - 1);
+                if let Some(cached) = &cached {
+                    runs.insert(cached.run_id.clone(), cached.view.clone());
+                }
+                continue;
+            }
+        }
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                // stat 失败：这一轮跳过，下一次重试；有旧快照就继续显示。
+                if cached_owned {
                     if let Some(cached) = &cached {
                         runs.insert(cached.run_id.clone(), cached.view.clone());
                     }
-                    continue;
                 }
+                continue;
             }
-            let metadata = match entry.metadata() {
-                Ok(metadata) => metadata,
-                Err(_) => {
-                    // stat 失败：这一轮跳过，下一次重试；有旧快照就继续显示。
-                    if owned {
-                        if let Some(cached) = &cached {
-                            runs.insert(cached.run_id.clone(), cached.view.clone());
-                        }
-                    }
-                    continue;
-                }
-            };
-            let mtime = mtime_nanos(&metadata);
-            let size = metadata.len();
-            if let Some(cached) = &cached {
-                if cached.mtime_nanos == mtime && cached.size == size {
-                    if ids.iter().any(|id| id == &cached.owner) {
-                        runs.insert(cached.run_id.clone(), cached.view.clone());
-                        if is_terminal_run(&cached.view)
-                            && now.saturating_sub(mtime) > STALE_TERMINAL.as_nanos()
-                        {
-                            stale.insert(file_key.clone(), STALE_CHECK_EVERY - 1);
-                        } else {
-                            stale.remove(&file_key);
-                        }
+        };
+        let mtime = mtime_nanos(&metadata);
+        let size = metadata.len();
+        if let Some(cached) = &cached {
+            if cached.mtime_nanos == mtime && cached.size == size {
+                if cached_owned {
+                    runs.insert(cached.run_id.clone(), cached.view.clone());
+                    if is_terminal_run(&cached.view)
+                        && now.saturating_sub(mtime) > STALE_TERMINAL.as_nanos()
+                    {
+                        stale.insert(file_key.clone(), STALE_CHECK_EVERY - 1);
                     } else {
-                        cache.remove(&file_key);
                         stale.remove(&file_key);
                     }
-                    continue;
-                }
-            }
-            let text = match std::fs::read_to_string(&path) {
-                Ok(text) => text,
-                Err(_) => {
-                    if owned {
-                        if let Some(cached) = &cached {
-                            runs.insert(cached.run_id.clone(), cached.view.clone());
-                        }
-                    }
-                    continue;
-                }
-            };
-            let value: Value = match serde_json::from_str(&text) {
-                Ok(value) => value,
-                Err(_) => {
-                    // 写到一半：保留上一次的好快照，下一轮（mtime 变了）再试。
-                    if owned {
-                        if let Some(cached) = &cached {
-                            runs.insert(cached.run_id.clone(), cached.view.clone());
-                        }
-                    }
-                    continue;
-                }
-            };
-            let owner = match workflow_run_session_id(&value) {
-                Some(owner) => owner.to_string(),
-                None => {
-                    cache.remove(&file_key);
+                } else {
+                    // 其他会话的 run 继续留在全局缓存里，只清理本会话的 stale 标记。
                     stale.remove(&file_key);
-                    continue;
                 }
-            };
-            if !ids.iter().any(|id| id == &owner) {
-                cache.remove(&file_key);
+                continue;
+            }
+        }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(_) => {
+                if cached_owned {
+                    if let Some(cached) = &cached {
+                        runs.insert(cached.run_id.clone(), cached.view.clone());
+                    }
+                }
+                continue;
+            }
+        };
+        let value: Value = match serde_json::from_str(&text) {
+            Ok(value) => value,
+            Err(_) => {
+                // 写到一半：保留上一次的好快照，下一轮（mtime 变了）再试。
+                if cached_owned {
+                    if let Some(cached) = &cached {
+                        runs.insert(cached.run_id.clone(), cached.view.clone());
+                    }
+                }
+                continue;
+            }
+        };
+        let owner = match workflow_run_session_id(&value) {
+            Some(owner) => owner.to_string(),
+            None => {
+                updates.push((file_key.clone(), None));
                 stale.remove(&file_key);
                 continue;
             }
-            match run_view(&value) {
-                Some(view) => {
-                    let run_id = view
-                        .get("runId")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    cache.insert(
-                        file_key.clone(),
-                        RunFileCache {
-                            mtime_nanos: mtime,
-                            size,
-                            owner,
-                            run_id: run_id.clone(),
-                            view: view.clone(),
-                        },
-                    );
-                    if is_terminal_run(&view)
-                        && now.saturating_sub(mtime) > STALE_TERMINAL.as_nanos()
-                    {
+        };
+        let owned = ids.iter().any(|id| id == &owner);
+        match run_view(&value) {
+            Some(view) => {
+                let run_id = view
+                    .get("runId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let terminal =
+                    is_terminal_run(&view) && now.saturating_sub(mtime) > STALE_TERMINAL.as_nanos();
+                updates.push((
+                    file_key.clone(),
+                    Some(Arc::new(RunFileCache {
+                        mtime_nanos: mtime,
+                        size,
+                        owner,
+                        run_id: run_id.clone(),
+                        view: view.clone(),
+                    })),
+                ));
+                if owned {
+                    if terminal {
                         stale.insert(file_key, STALE_CHECK_EVERY - 1);
                     } else {
                         stale.remove(&file_key);
                     }
                     runs.insert(run_id, view);
+                } else {
+                    stale.remove(&file_key);
                 }
-                None => {
-                    // 合法 JSON 但不是 run 记录（可能是半写形状）：保留旧快照，mtime 不留，下一次重读。
-                    if owned {
-                        if let Some(cached) = &cached {
-                            runs.insert(cached.run_id.clone(), cached.view.clone());
-                        }
+            }
+            None => {
+                // 合法 JSON 但不是 run 记录（可能是半写形状）：保留旧快照，mtime 不留，下一次重读。
+                if cached_owned {
+                    if let Some(cached) = &cached {
+                        runs.insert(cached.run_id.clone(), cached.view.clone());
                     }
                 }
             }
         }
     }
-    // 只清掉成功列出过的目录里已经不存在的文件；目录读失败不能抹掉已知 run。
-    cache.retain(|file, _| {
-        let path = Path::new(file);
-        let Some(parent) = path.parent() else {
-            return true;
-        };
-        !listed.iter().any(|dir| dir.as_path() == parent) || seen.contains(path)
-    });
-    if cache.len() > 4096 {
-        // 只淘汰最旧的，不整体清空：清空会让下一轮把所有 run 文件重读一遍。
-        let mut by_age: Vec<(String, u128)> = cache
-            .iter()
-            .map(|(key, value)| (key.clone(), value.mtime_nanos))
-            .collect();
-        by_age.sort_by_key(|(_, mtime)| *mtime);
-        for (key, _) in by_age.into_iter().take(cache.len() - 4096) {
-            cache.remove(&key);
+    {
+        let mut cache = RUN_FILES.lock();
+        for (file_key, update) in updates {
+            match update {
+                Some(entry) => {
+                    cache.insert(file_key, entry);
+                }
+                None => {
+                    cache.remove(&file_key);
+                }
+            }
+        }
+        // 只清掉成功列出过的目录里已经不存在的文件；目录读失败不能抹掉已知 run。
+        cache.retain(|file, _| {
+            let path = Path::new(file);
+            let Some(parent) = path.parent() else {
+                return true;
+            };
+            !listed.iter().any(|dir| dir.as_path() == parent) || seen.contains(path)
+        });
+        if cache.len() > 4096 {
+            // 只淘汰最旧的，不整体清空：清空会让下一轮把所有 run 文件重读一遍。
+            let mut by_age: Vec<(String, u128)> = cache
+                .iter()
+                .map(|(key, value)| (key.clone(), value.mtime_nanos))
+                .collect();
+            by_age.sort_by_key(|(_, mtime)| *mtime);
+            for (key, _) in by_age.into_iter().take(cache.len() - 4096) {
+                cache.remove(&key);
+            }
         }
     }
     let mut views: Vec<Value> = runs.into_values().collect();
@@ -1622,6 +1726,46 @@ mod run_tests {
     }
 
     #[test]
+    fn run_cache_keeps_other_sessions_entries() {
+        let dir = scratch();
+        let cwd = "C:/work/project";
+        let (home, agent, sessions, runs) = setup(&dir, cwd);
+        let session_a = sessions.join("a.jsonl");
+        let session_b = sessions.join("b.jsonl");
+        std::fs::write(&session_a, session_line("session-a", cwd, None)).unwrap();
+        std::fs::write(&session_b, session_line("session-b", cwd, None)).unwrap();
+        let run_a = runs.join("a.json");
+        let run_b = runs.join("b.json");
+        std::fs::write(&run_a, run_record("run-a", Some("session-a"), "running")).unwrap();
+        std::fs::write(&run_b, run_record("run-b", Some("session-b"), "running")).unwrap();
+        let a = session_a.to_string_lossy().into_owned();
+        let b = session_b.to_string_lossy().into_owned();
+        let b_key = run_b.to_string_lossy().into_owned();
+
+        assert_eq!(
+            run_ids(&runs_for(cwd, Some(a.as_str()), None, &home, &agent)),
+            ["run-a"]
+        );
+        assert_eq!(
+            run_ids(&runs_for(cwd, Some(b.as_str()), None, &home, &agent)),
+            ["run-b"]
+        );
+        assert!(RUN_FILES.lock().contains_key(&b_key));
+        // 再轮询会话 A 不能把会话 B 的缓存删掉，否则每次轮询都要重读/重解析 B 的 run 文件。
+        assert_eq!(
+            run_ids(&runs_for(cwd, Some(a.as_str()), None, &home, &agent)),
+            ["run-a"]
+        );
+        assert!(RUN_FILES.lock().contains_key(&b_key));
+        assert_eq!(
+            run_ids(&runs_for(cwd, Some(b.as_str()), None, &home, &agent)),
+            ["run-b"]
+        );
+        RUN_FILES.lock().remove(&b_key);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn stale_terminal_runs_skip_stat_until_the_next_check() {
         let dir = scratch();
         let cwd = "C:/work/project";
@@ -1721,6 +1865,38 @@ mod run_tests {
         assert_eq!(state.session_id.as_deref(), Some("other"));
         assert_eq!(state.lineage, vec!["other".to_string()]);
         assert!(state.stale_skips.is_empty());
+        drop(sessions);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn missing_session_file_matches_the_filename_session_id() {
+        let dir = scratch();
+        let cwd = "C:/work/project";
+        let (home, agent, sessions, runs) = setup(&dir, cwd);
+        let id = "01a27a24-4ba1-7694-9986-4c936b4c56b7";
+        // 后台 workflow 在第一轮回复落盘前就启动：会话文件还不存在。
+        let pending = sessions.join(format!("2026-12-15T14-38-48-737Z_{id}.jsonl"));
+        assert!(!pending.exists());
+        std::fs::write(
+            runs.join("pending.json"),
+            run_record("pending-run", Some(id), "running"),
+        )
+        .unwrap();
+        let visible = runs_for(
+            cwd,
+            Some(pending.to_string_lossy().as_ref()),
+            None,
+            &home,
+            &agent,
+        );
+        assert_eq!(run_ids(&visible), ["pending-run"]);
+        let sessions = SESSIONS.lock();
+        let state = sessions
+            .get(&pending.to_string_lossy().to_string())
+            .unwrap();
+        assert_eq!(state.session_id.as_deref(), Some(id));
+        assert_eq!(state.lineage, vec![id.to_string()]);
         drop(sessions);
         std::fs::remove_dir_all(&dir).ok();
     }
