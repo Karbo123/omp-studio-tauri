@@ -14,7 +14,10 @@ export interface DirectivePanel {
   body: ReactNode;
 }
 
-/** `:::` 提示块：外观照 Studio 的 Notice（左 2px 语义色条 + 同色淡底）和 Badge（种类标签），不引入对话里没有的颜色。 */
+/**
+ * `:::` 提示块：照 Studio 的设置 / 计划卡片做——`--bg-tool` 圆角底、不描边，28px 图标块复用 `.ui-list-icon` 的度量，
+ * 右边是 Badge 种类标签 + 标题，下面是正文。语义色只落在图标和 Badge 上（warning / error 沿用 Studio 的柔和状态底），不画左边竖条。
+ */
 export function DirectiveCallout({
   name,
   tone,
@@ -32,16 +35,18 @@ export function DirectiveCallout({
 }) {
   return (
     <aside className="md-callout" data-name={name} data-tone={tone}>
-      <div className="md-callout-head">
-        <span className="md-callout-icon" aria-hidden="true">
-          {icon}
-        </span>
-        <span className="md-callout-kind">
-          <Badge tone={tone}>{label}</Badge>
-        </span>
-        {title !== null && <span className="md-callout-title">{title}</span>}
+      <span className="md-callout-icon" aria-hidden="true">
+        {icon}
+      </span>
+      <div className="md-callout-main">
+        <div className="md-callout-head">
+          <span className="md-callout-kind">
+            <Badge tone={tone}>{label}</Badge>
+          </span>
+          {title !== null && <span className="md-callout-title">{title}</span>}
+        </div>
+        {children !== null && <div className="md-callout-body">{children}</div>}
       </div>
-      {children !== null && <div className="md-callout-body">{children}</div>}
     </aside>
   );
 }

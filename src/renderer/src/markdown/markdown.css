@@ -467,33 +467,48 @@
 
 /* ───────── omp 的 `:::name Title` … `:::` rich blocks（system prompt 的结构块） ───────── */
 
+/* 提示块：像 Studio 的计划条 / 设置卡片，不铺描边也不用左边竖条——
+   `--bg-tool` 圆角底 + 28px 图标块（同 .ui-list-icon）+ 右侧 Badge / 标题 / 正文；
+   语义色只落在图标和 Badge 上，warning / error 沿用 Studio 的柔和状态底。 */
 .md-callout {
   --md-tone: var(--accent);
-  --md-soft: var(--accent-soft);
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  column-gap: var(--space-3);
+  align-items: start;
+  min-width: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--bg-tool);
+}
+.md-callout[data-tone="success"] {
+  --md-tone: var(--st-done);
+}
+.md-callout[data-tone="warning"] {
+  --md-tone: var(--st-waiting-text);
+  background: var(--st-waiting-soft);
+}
+.md-callout[data-tone="error"] {
+  --md-tone: var(--st-error);
+  background: var(--st-error-soft);
+}
+.md-callout[data-tone="neutral"] {
+  --md-tone: var(--text-3);
+}
+.md-callout-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--md-tone);
+  background: var(--bg-active);
+  border-radius: var(--radius-md);
+}
+.md-callout-main {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
-  padding: var(--space-2-5) var(--space-3);
-  border-left: 2px solid var(--md-tone);
-  border-radius: var(--radius-md);
-  background: var(--md-soft);
-}
-.md-callout[data-tone="success"] {
-  --md-tone: var(--st-done);
-  --md-soft: color-mix(in srgb, var(--st-done) 12%, transparent);
-}
-.md-callout[data-tone="warning"] {
-  --md-tone: var(--st-waiting);
-  --md-soft: var(--st-waiting-soft);
-}
-.md-callout[data-tone="error"] {
-  --md-tone: var(--st-error);
-  --md-soft: var(--st-error-soft);
-}
-.md-callout[data-tone="neutral"] {
-  --md-tone: var(--border-strong);
-  --md-soft: var(--bg-tool);
 }
 .md-callout-head {
   display: flex;
@@ -501,12 +516,7 @@
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-}
-.md-callout-icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  color: var(--md-tone);
+  min-height: 28px;
 }
 .md-callout-kind {
   display: inline-flex;
