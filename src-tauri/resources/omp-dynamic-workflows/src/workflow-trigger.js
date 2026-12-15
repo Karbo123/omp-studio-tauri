@@ -72,8 +72,10 @@ function clampInteger(value, min, max, fallback) {
 // ---------------------------------------------------------------------------
 // Keyword matching
 // ---------------------------------------------------------------------------
-// A keyword trigger is a configured literal term. All trigger words use token
-// boundaries so slash commands, paths, and identifier-like text stay untouched.
+// A keyword trigger is a configured literal term. Slash commands, paths, and
+// ASCII identifier fragments stay untouched, while CJK neighbors are allowed so
+// continuous Chinese sentences like 「请用工作流分析这个项目」 match without
+// spaces around the configured trigger word.
 // The default `workflow` trigger additionally supports the plural `workflows`.
 function escapeRegExp(text) {
     return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -81,7 +83,8 @@ function escapeRegExp(text) {
 function triggerSource(triggerWord) {
     const escaped = escapeRegExp(triggerWord);
     const plural = triggerWord.toLowerCase() === DEFAULT_KEYWORD_TRIGGER_WORD ? "s?" : "";
-    return `(?<![/\\p{ID_Continue}$-])(?<!\\\\)${escaped}${plural}(?![/\\p{ID_Continue}$-])(?!\\\\)`;
+    const boundary = "[\\/\\\\\\p{Script=Latin}\\p{N}_$\\-]";
+    return `(?<!${boundary})${escaped}${plural}(?!${boundary})`;
 }
 function triggerRegex(triggerWord = DEFAULT_KEYWORD_TRIGGER_WORD, flags = "iu", atEnd = false) {
     const word = normalizeKeywordTriggerWord(triggerWord) ?? DEFAULT_KEYWORD_TRIGGER_WORD;
@@ -233,10 +236,11 @@ const SEMANTIC_SYSTEM_PROMPT = [
     "You classify whether a coding request needs multi-agent workflow orchestration.",
     "Answer with ONE line of JSON only, no prose, no code fences:",
     '{"workflow":true|false,"confidence":0.0-1.0,"reason":"short"}',
-    "Set workflow=true only when the request needs multiple independent steps or agents:",
-    "multi-goal or batch work, parallel work, comparisons, refactors spanning files,",
+    "Set workflow=true only when the request genuinely benefits from multi-agent decomposition:",
+    "multi-goal or batch work, independent parallel work, comparisons, refactors spanning files,",
     "repo-wide audits, deep research, or multi-stage plans. Use false for questions,",
-    "greetings, explanations, single-file edits, and anything a direct answer handles.",
+    "greetings, explanations, simple logic or examples, single-file edits, tasks that need no",
+    "parallel branches, delegation, or isolated contexts, and anything a direct answer handles.",
 ].join(" ");
 const SEMANTIC_MAX_TOKENS = 80;
 const SEMANTIC_PROMPT_MAX_CHARS = 4000;
