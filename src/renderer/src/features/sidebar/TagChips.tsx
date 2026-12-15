@@ -10,16 +10,14 @@ export function tagHueStyle(raw: string): CSSProperties {
   return { "--tag-hue": String(tagHue(raw)) } as CSSProperties;
 }
 
-// 10×20 的左侧尖角轮廓：圆角尖头 + 圆角肩部，右边缘与主体无缝拼接。
+// 10×20 的左侧尖角轮廓：圆角尖头 + 圆角肩部；只画描边，填充由 .sb-tag-fill 一层统一绘制，避免两段拼接出缝。
 const TAG_TIP_LINE =
   "M 10 0.5 H 7.8 C 7.2 0.5 6.8 0.8 6.2 1.5 L 1.3 7 C 0.75 7.8 0.5 8.8 0.5 10 C 0.5 11.2 0.75 12.2 1.3 13 L 6.2 18.5 C 6.8 19.2 7.2 19.5 7.8 19.5 H 10";
-const TAG_TIP_FILL = `${TAG_TIP_LINE} Z`;
 
-/** 标签片的尖角部分；填充和描边都用当前标签的 CSS 变量（light-dark 跟随主题）。 */
+/** 标签片的尖角描边；填充由 TagShape 的统一 .sb-tag-fill 层负责（light-dark 跟随主题）。 */
 export function TagTip() {
   return (
     <svg className="sb-tag-tip" viewBox="0 0 10 20" aria-hidden="true" focusable="false">
-      <path className="sb-tag-tip-fill" d={TAG_TIP_FILL} />
       <path className="sb-tag-tip-line" d={TAG_TIP_LINE} />
     </svg>
   );
@@ -29,6 +27,7 @@ export function TagTip() {
 export function TagShape({ tag }: { tag: string }) {
   return (
     <>
+      <span className="sb-tag-fill" aria-hidden="true" />
       <TagTip />
       <span className="sb-tag-body">
         <span className="sb-tag-chip-text">{normalizeTag(tag)}</span>

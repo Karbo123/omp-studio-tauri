@@ -547,22 +547,24 @@ try {
       chips: chips.map(c => {
         const style = getComputedStyle(c);
         const tip = c.querySelector('.sb-tag-tip');
-        const tipFill = tip?.querySelector('.sb-tag-tip-fill');
         const tipLine = tip?.querySelector('.sb-tag-tip-line');
         const body = c.querySelector('.sb-tag-body');
+        const fill = c.querySelector('.sb-tag-fill');
         const dot = c.querySelector('.sb-tag-dot');
         return {
           text: c.querySelector('.sb-tag-chip-text')?.textContent?.trim() ?? '',
           hue: c.getAttribute('data-hue'),
           cssHue: style.getPropertyValue('--tag-hue').trim(),
           color: style.color,
-          bg: body ? getComputedStyle(body).backgroundColor : '',
+          bg: fill ? getComputedStyle(fill).backgroundColor : '',
+          bodyBg: body ? getComputedStyle(body).backgroundColor : '',
           dot: dot !== null,
           dotBg: dot ? getComputedStyle(dot).backgroundColor : '',
           hasTip: tip !== null,
           tipWidth: tip?.getBoundingClientRect().width ?? 0,
-          tipFill: tipFill ? getComputedStyle(tipFill).fill : '',
+          hasFill: fill !== null,
           tipStroke: tipLine ? getComputedStyle(tipLine).stroke : '',
+          tipPathFill: tipLine ? getComputedStyle(tipLine).fill : '',
           bodyBorderLeft: body ? getComputedStyle(body).borderLeftWidth : '',
           beforeContent: getComputedStyle(c, '::before').content,
         };
@@ -592,14 +594,16 @@ try {
       c =>
         c.hasTip &&
         c.tipWidth >= 9 &&
-        c.tipFill !== "none" &&
-        c.tipFill !== "rgba(0, 0, 0, 0)" &&
+        c.tipPathFill === "none" &&
         c.tipStroke !== "none" &&
         c.tipStroke !== "rgba(0, 0, 0, 0)" &&
+        c.hasFill &&
+        c.bg !== "rgba(0, 0, 0, 0)" &&
+        c.bodyBg === "rgba(0, 0, 0, 0)" &&
         c.bodyBorderLeft === "0px" &&
         c.beforeContent === "none",
     ),
-    "标签片是单一描边的左侧尖角轮廓（没有重叠伪元素折角）",
+    "标签片是单一描边的左侧尖角轮廓，填充只画在统一的一层里（没有拼接竖缝 / 重叠伪元素折角）",
     tagVisual.chips,
   );
   check(tagVisual.rowHeight > 50 && tagVisual.areaHeight > 30, "多标签自动换行（行高与标签区增高）", tagVisual);
@@ -738,8 +742,9 @@ try {
           hue: p.getAttribute('data-hue'),
           cssHue: style.getPropertyValue('--tag-hue').trim(),
           color: style.color,
-          bg: p.querySelector('.sb-tag-body') ? getComputedStyle(p.querySelector('.sb-tag-body')).backgroundColor : '',
+          bg: p.querySelector('.sb-tag-fill') ? getComputedStyle(p.querySelector('.sb-tag-fill')).backgroundColor : '',
           dot: p.querySelector('.sb-tag-dot') !== null,
+          hasFill: p.querySelector('.sb-tag-fill') !== null,
           hasTip: p.querySelector('.sb-tag-tip') !== null,
           tipWidth: p.querySelector('.sb-tag-tip')?.getBoundingClientRect().width ?? 0,
           beforeContent: getComputedStyle(p, '::before').content,
@@ -764,6 +769,7 @@ try {
         p.cssHue === p.hue &&
         p.bg !== "rgba(0, 0, 0, 0)" &&
         p.dot &&
+        p.hasFill &&
         p.hasTip &&
         p.tipWidth >= 9 &&
         p.beforeContent === "none",
