@@ -1055,7 +1055,7 @@
   padding-left: calc(14px + var(--space-2) + var(--icon-md) + var(--space-2));
 }
 /* 标签片：固定的 SVG 左侧尖角（::before 不再用重叠的旋转方块，避免向内的折角/深色三角）+ 右侧圆角矩形主体，
-   同一条描边贯穿轮廓；尖角内有小圆点。色相来自数据里的 --tag-hue（标签内容哈希）。 */
+   同一条描边贯穿轮廓；小圆点绝对定位压在尖角与主体交界处。色相来自数据里的 --tag-hue（标签内容哈希）。 */
 .sb-tag-chip,
 .sb-tag-pill {
   --tag-color: light-dark(hsl(var(--tag-hue) 64% 42%), hsl(var(--tag-hue) 72% 70%));
@@ -1066,6 +1066,7 @@
   --tag-hover-border: light-dark(hsl(var(--tag-hue) 56% 40% / 58%), hsl(var(--tag-hue) 66% 72% / 48%));
   --tag-active-border: light-dark(hsl(var(--tag-hue) 56% 40% / 75%), hsl(var(--tag-hue) 66% 72% / 60%));
   --tag-dot: light-dark(hsl(var(--tag-hue) 72% 44%), hsl(var(--tag-hue) 80% 72%));
+  position: relative;
   display: inline-flex;
   align-items: stretch;
   box-sizing: border-box;
@@ -1108,13 +1109,12 @@
 .sb-tag-body {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
   flex: 0 1 auto;
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;
   height: 20px;
-  padding: 0 3px 0 3.5px;
+  padding: 0 3px 0 4px;
   background: var(--tag-fill);
   border: 1px solid var(--tag-border);
   border-left: 0;
@@ -1124,12 +1124,17 @@
     border-color var(--dur-instant) var(--ease-out);
 }
 .sb-tag-dot {
-  flex: none;
+  position: absolute;
+  left: 6px;
+  top: 50%;
+  z-index: 1;
   width: 5px;
   height: 5px;
   border-radius: 50%;
   background: var(--tag-dot);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--tag-dot) 30%, transparent);
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 .sb-tag-chip-text {
   min-width: 0;

@@ -25,15 +25,15 @@ export function TagTip() {
   );
 }
 
-/** 标签片内容：尖角 + 右侧圆角主体 + 小圆点 + 标签文字。 */
+/** 标签片内容：尖角 + 右侧圆角主体 + 标签文字；小圆点绝对定位压在尖角与主体交界处（不占主体布局）。 */
 export function TagShape({ tag }: { tag: string }) {
   return (
     <>
       <TagTip />
       <span className="sb-tag-body">
-        <span className="sb-tag-dot" aria-hidden="true" />
         <span className="sb-tag-chip-text">{normalizeTag(tag)}</span>
       </span>
+      <span className="sb-tag-dot" aria-hidden="true" />
     </>
   );
 }
