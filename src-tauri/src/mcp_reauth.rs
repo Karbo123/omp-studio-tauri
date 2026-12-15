@@ -142,7 +142,6 @@ fn watch_shutdown(app: &AppHandle, state: &AppState) {
 pub fn cancel(state: &AppState) {
     if let Some(reauth) = state.mcp_reauth.lock().clone() {
         reauth.cancelled.store(true, Ordering::SeqCst);
-        crate::service::kill_tree_handle(&reauth.child);
         reauth.finish(json!({ "kind": "cancelled" }));
     }
 }
@@ -406,8 +405,18 @@ fn run(
 impl McpReauth {
     fn finish(&self, outcome: Value) {
         // 先关进程再给结果：调用方拿到结果时没有残留的 omp。
-        crate::service::kill_tree_handle(&self.child);
-        // 进程树结束后再关 Job 句柄；没被 taskkill 结束的由 KILL_ON_JOB_CLOSE 回收。
+        #[cfg(windows)]
+        let job_terminated = self.job.lock().as_ref().is_some_and(|job| job.terminate());
+        #[cfg(not(windows))]
+        let job_terminated = false;
+        if job_terminated {
+            let mut child = self.child.lock();
+            let _ = child.kill();
+            let _ = child.wait();
+        } else {
+            crate::service::kill_tree_handle(&self.child);
+        }
+        // 进程结束后再关 Job 句柄；没被结束的由 KILL_ON_JOB_CLOSE 回收。
         drop(self.job.lock().take());
         let sender = self.outcome.lock().take();
         if let Some(sender) = sender {

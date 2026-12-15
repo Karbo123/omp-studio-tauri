@@ -19,6 +19,7 @@ How to write it:
 ### Fixed
 
 - Queued pending messages showed a draggable cursor but a real mouse drag did not change their order; dragging now reorders them reliably, with the other rows shifting continuously during the drag and the target order held until omp finishes re-queuing, so the list no longer shrinks and pops items back in.
+- Closing a task, service, or terminal no longer tears down omp's shared background daemon, fixing intermittent `Session persistence failed: Session lease daemon connection was lost` errors in other open conversations.
 
 ## [0.13.15] - 2026-12-15
 

@@ -12,6 +12,7 @@ import path from "node:path";
 import net from "node:net";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { smokeDaemonEnv } from "./daemon-env.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 // 版本从被测应用推导，不能写死：版本一旦追平，"新版本"就不再是升级。
@@ -209,6 +210,7 @@ async function launch(exePath) {
       ...process.env,
       STUDIO_USER_DATA: userData,
       PI_CODING_AGENT_DIR: agentDir,
+      ...smokeDaemonEnv(),
       STUDIO_UPDATE_URL: feedDir,
       STUDIO_UPDATE_FEED_PORT: String(currentFeedPort),
       STUDIO_E2E_NO_AUTO_UPDATE: "1",

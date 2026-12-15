@@ -433,8 +433,7 @@ struct PendingRequest {
 struct ServiceConnection {
     /// `Child` 里的原生句柄不是 Sync，而并发请求要 `Arc<ServiceConnection>`；只在 Drop 里用。
     child: Mutex<Child>,
-    /// studio 被强杀时由系统回收服务进程（正常退出时 Drop 已 taskkill，句柄关闭无影响）。
-    #[allow(dead_code)] // 只为持有句柄，Drop 关闭 Job。
+    /// 正常关闭用 TerminateJobObject 收本服务及其 Job 内子进程；studio 被强杀时句柄关闭由系统回收。
     job: Mutex<Option<Job>>,
     stdin: Arc<Mutex<ChildStdin>>,
     /// 请求 id → 应答通道；读线程按 id 分发，不同请求互不阻塞。
@@ -449,9 +448,22 @@ struct ServiceConnection {
     placeholder_model: bool,
 }
 
+fn kill_connection(child: &mut Child, job: &Mutex<Option<Job>>) {
+    #[cfg(windows)]
+    if job.lock().as_ref().is_some_and(|job| job.terminate()) {
+        // Job 里已包含子进程（如继承的包装进程）；TerminateJobObject 已杀掉它们，这里只回收根 child。
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    }
+    #[cfg(not(windows))]
+    let _ = job;
+    kill_tree(child);
+}
+
 impl Drop for ServiceConnection {
     fn drop(&mut self) {
-        kill_tree(self.child.get_mut());
+        kill_connection(self.child.get_mut(), &self.job);
     }
 }
 
@@ -467,7 +479,7 @@ impl ServiceConnection {
             }
         }
         let mut child = self.child.lock();
-        kill_tree(&mut child);
+        kill_connection(&mut child, &self.job);
     }
 
     fn spawn_at(

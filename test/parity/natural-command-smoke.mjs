@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { smokeDaemonEnv } from "./daemon-env.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const args = process.argv.slice(2);
@@ -154,6 +155,7 @@ async function launchApp() {
       ...process.env,
       STUDIO_USER_DATA: USER_DATA,
       PI_CODING_AGENT_DIR: AGENT_DIR,
+      ...smokeDaemonEnv(),
       PI_CONFIG_DIR: CONFIG_DIR_NAME,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
       STUDIO_E2E_NO_PET: "1",

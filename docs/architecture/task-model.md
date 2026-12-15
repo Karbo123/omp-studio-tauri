@@ -83,6 +83,8 @@ omp 不给的数据从会话文件补（只读，不写 `~/.omp`）：每轮的�
 - 放进 Job：fake-omp 和它的 detached 孙进程都消失；不放进 Job（对照）：fake-omp 随主进程消失（libuv 的全局 Job），孙进程留下。所以 libuv 的 Job 只管直接子进程，我们的无 breakaway 嵌套 Job 把整棵树兜住。`IsProcessInJob` 验证了分配生效。
 - 注意：fake-omp 的孙进程必须 `detached`，否则它进了 fake-omp 自己的 libuv Job，fake-omp 一死孙进程就跟着没了，测试发现不了残留。
 - 没验证：真实 omp（Bun）的 bash 工具运行中强杀主进程；spawn 和 assign 之间的竞争窗口只能靠"ready 之前 omp 不起工具进程"的推测。非 Windows 上 Job 相关调用是空操作。
+- **共享 omp daemon 与脱离 Job（Tauri 实现，2026-12-15）**：`src-tauri/src/tsp/session.rs::assign_to_own_job` 同时设 `KILL_ON_JOB_CLOSE | BREAKAWAY_OK`。omp 19.6+ 的共享 `__omp_worker_daemon` 用 `CREATE_BREAKAWAY_FROM_JOB` 启动；如果我们的 Job 不允许 breakaway，CreateProcess 会 ACCESS_DENIED，omp 退回 daemon 留在 Job 内，关闭任一任务/服务就会杀死其他会话共用的 daemon，导致其他会话报 `Session persistence failed: Session lease daemon connection was lost`（oh-my-pi #22618；POSIX 上 omp 19.6+ 改为双 fork，脱离进程树）。正常关闭 `TspSession`（`close_process`）、服务连接（`service.rs::kill_connection`）、内置终端（`terminal.rs::shutdown`）、MCP reauth（`mcp_reauth.rs::finish`）时优先用 `TerminateJobObject` 结束自己的 Job，而不是 `taskkill /T /F`：taskkill 按 PPID 走树，会连带杀死虽然已脱离 Job、PPID 仍指向会话的共享 daemon；只有 Job 终止失败才退回 `kill_tree`。Job 句柄关闭时的 `KILL_ON_JOB_CLOSE` 仍兜底 Studio 被强杀时回收各自 Job 内的进程。
+- 冒烟与演示脚本通过 `test/parity/daemon-env.mjs` 为每次测试进程设置独立的 `OMP_DAEMON_DIR`（`OMP_DAEMON_IDLE_GRACE_MS=200`），测试里强杀 app 进程树时不会按 PPID 连带结束仓库所有者本机正在用的共享 omp daemon。
 
 ## 对外接口
 

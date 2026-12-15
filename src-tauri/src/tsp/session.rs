@@ -502,7 +502,7 @@ struct SessionInner {
     /// 退出收尾：进程退出后等读线程 EOF（有上限）再交付最后一帧。
     exitDrain: ExitDrain,
     events: std::sync::Arc<std::sync::Mutex<Vec<TspStreamEvent>>>,
-    _job: Option<JobGuard>,
+    job: Option<JobGuard>,
 }
 
 impl SessionInner {
@@ -547,7 +547,7 @@ impl SessionInner {
             exitReported: false,
             exitDrain: ExitDrain::default(),
             events,
-            _job: job,
+            job,
         }
     }
 
@@ -974,7 +974,15 @@ impl SessionInner {
             return;
         }
         self.closing = true;
-        kill_tree(self.session.pid);
+        // Windows: omp 的共享 __omp_worker_daemon 用 CREATE_BREAKAWAY_FROM_JOB 脱离本 Job；
+        // 用 TerminateJobObject 收本会话及其 Job 内子进程，避免 taskkill /T 按 PPID 连带杀掉共享 daemon。
+        #[cfg(windows)]
+        let job_terminated = self.job.as_ref().is_some_and(JobHandle::terminate);
+        #[cfg(not(windows))]
+        let job_terminated = false;
+        if !job_terminated {
+            kill_tree(self.session.pid);
+        }
         let deadline = Instant::now() + Duration::from_millis(CLOSE_TIMEOUT_MS);
         while Instant::now() < deadline && !self.session.has_exited() {
             std::thread::sleep(Duration::from_millis(20));
@@ -1213,14 +1221,17 @@ pub fn assign_to_own_job(pid: u32) -> Option<JobHandle> {
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 
     unsafe {
         let job = CreateJobObjectW(None, None).ok()?;
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // BREAKAWAY_OK: omp 的共享 daemon 用 CREATE_BREAKAWAY_FROM_JOB 脱离本 Job，
+        // 这样关闭一个会话 / 终端不会带走其他会话共用的 daemon。
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         let _ = SetInformationJobObject(
             job,
             JobObjectExtendedLimitInformation,
@@ -1245,6 +1256,15 @@ pub struct JobHandle {
 
 #[cfg(windows)]
 unsafe impl Send for JobHandle {}
+
+#[cfg(windows)]
+impl JobHandle {
+    /// 结束 Job 里的全部进程；已脱离 Job 的子进程（如 omp 共享 daemon）不受影响。
+    pub fn terminate(&self) -> bool {
+        use windows::Win32::System::JobObjects::TerminateJobObject;
+        unsafe { TerminateJobObject(self.job, 1).is_ok() }
+    }
+}
 
 #[cfg(windows)]
 impl Drop for JobHandle {
@@ -1315,6 +1335,31 @@ mod tests {
         assert!(collect_tree_pids(&rows, 1, 999).is_empty());
         assert!(collect_tree_pids(&rows, 100, 100).is_empty());
         assert!(parse_ps_table("bad\n\n  1 2\n").is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn terminating_the_job_kills_the_child() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("cmd")
+            .args(["/d", "/s", "/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .expect("spawn ping");
+        let job = assign_to_own_job(child.id()).expect("assign job");
+        assert!(job.terminate(), "TerminateJobObject should succeed");
+        for _ in 0..100 {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(error) => panic!("waiting for the child failed: {error}"),
+            }
+        }
+        let _ = child.kill();
+        panic!("terminating the job did not kill the child");
     }
 
     #[cfg(windows)]

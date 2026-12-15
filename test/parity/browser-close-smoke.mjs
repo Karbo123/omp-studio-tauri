@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { smokeDaemonEnv } from "./daemon-env.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const args = process.argv.slice(2);
@@ -208,6 +209,7 @@ try {
       ...process.env,
       STUDIO_USER_DATA: USER_DATA,
       PI_CODING_AGENT_DIR: AGENT_DIR,
+      ...smokeDaemonEnv(),
     },
     detached: process.platform !== "win32",
     stdio: ["ignore", "pipe", "pipe"],

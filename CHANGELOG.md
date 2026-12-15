@@ -19,6 +19,7 @@ omp-studio 每个版本的变化，写给用户看。版本号按 [SemVer](https
 ### 修复
 
 - 加入队列里的待发送消息之前虽然显示可拖拽光标，但真实鼠标拖拽不能改变顺序；现在按住拖动可以正常重排，并且拖拽时其他条目连续让位、松手后保持目标顺序直到 omp 完成重新排队，不再出现列表先变少再突然插回的闪动。
+- 关闭任务、服务或终端时不再连带结束 omp 的共享后台 daemon，修复其他打开中的会话偶发报 `Session persistence failed: Session lease daemon connection was lost` 的问题。
 
 ## [0.13.15] - 2026-12-15
 

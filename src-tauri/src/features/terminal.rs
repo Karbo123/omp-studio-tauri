@@ -136,7 +136,15 @@ impl Session {
     /// 结束整棵进程树；不发 terminalExit（调用方就是发起者，已经知道）。返回时进程树已经结束。
     fn shutdown(&self) {
         self.out.batcher.stop();
-        crate::tsp::session::kill_tree(self.pid);
+        // Windows: 终端 shell 里启动的 omp 共享 daemon 会脱离 Job（BREAKAWAY_OK），
+        // 这里只结束本终端 Job 里的进程，避免 taskkill /T 按 PPID 误杀共享 daemon。
+        #[cfg(windows)]
+        let job_terminated = self.job.lock().as_ref().is_some_and(|job| job.terminate());
+        #[cfg(not(windows))]
+        let job_terminated = false;
+        if !job_terminated {
+            crate::tsp::session::kill_tree(self.pid);
+        }
         let deadline = Instant::now() + KILL_GRACE;
         loop {
             let exited = {
