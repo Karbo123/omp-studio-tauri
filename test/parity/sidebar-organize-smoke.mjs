@@ -546,26 +546,28 @@ try {
       hasHashPrefix: row.textContent.includes("#"),
       chips: chips.map(c => {
         const style = getComputedStyle(c);
-        const tip = c.querySelector('.sb-tag-tip');
-        const tipLine = tip?.querySelector('.sb-tag-tip-line');
+        const outline = c.querySelector('.sb-tag-outline');
         const body = c.querySelector('.sb-tag-body');
         const fill = c.querySelector('.sb-tag-fill');
         const dot = c.querySelector('.sb-tag-dot');
+        const or = outline?.getBoundingClientRect();
+        const fr = fill?.getBoundingClientRect();
         return {
           text: c.querySelector('.sb-tag-chip-text')?.textContent?.trim() ?? '',
           hue: c.getAttribute('data-hue'),
           cssHue: style.getPropertyValue('--tag-hue').trim(),
           color: style.color,
+          outlineBg: outline ? getComputedStyle(outline).backgroundColor : '',
           bg: fill ? getComputedStyle(fill).backgroundColor : '',
           bodyBg: body ? getComputedStyle(body).backgroundColor : '',
           dot: dot !== null,
           dotBg: dot ? getComputedStyle(dot).backgroundColor : '',
-          hasTip: tip !== null,
-          tipWidth: tip?.getBoundingClientRect().width ?? 0,
+          hasOutline: outline !== null,
           hasFill: fill !== null,
-          tipStroke: tipLine ? getComputedStyle(tipLine).stroke : '',
-          tipPathFill: tipLine ? getComputedStyle(tipLine).fill : '',
-          bodyBorderLeft: body ? getComputedStyle(body).borderLeftWidth : '',
+          outlineClip: outline ? getComputedStyle(outline).clipPath : '',
+          fillClip: fill ? getComputedStyle(fill).clipPath : '',
+          fillInset: or && fr ? { top: fr.top - or.top, right: or.right - fr.right, bottom: or.bottom - fr.bottom } : null,
+          bodyBorder: body ? getComputedStyle(body).borderTopWidth : '',
           beforeContent: getComputedStyle(c, '::before').content,
         };
       }),
@@ -592,18 +594,22 @@ try {
   check(
     tagVisual.chips.every(
       c =>
-        c.hasTip &&
-        c.tipWidth >= 9 &&
-        c.tipPathFill === "none" &&
-        c.tipStroke !== "none" &&
-        c.tipStroke !== "rgba(0, 0, 0, 0)" &&
+        c.hasOutline &&
         c.hasFill &&
+        c.outlineBg !== "rgba(0, 0, 0, 0)" &&
         c.bg !== "rgba(0, 0, 0, 0)" &&
+        c.outlineBg !== c.bg &&
+        c.outlineClip !== "none" &&
+        c.fillClip !== "none" &&
+        c.fillInset &&
+        Math.abs(c.fillInset.top - 1) < 0.1 &&
+        Math.abs(c.fillInset.right - 1) < 0.1 &&
+        Math.abs(c.fillInset.bottom - 1) < 0.1 &&
         c.bodyBg === "rgba(0, 0, 0, 0)" &&
-        c.bodyBorderLeft === "0px" &&
+        c.bodyBorder === "0px" &&
         c.beforeContent === "none",
     ),
-    "标签片是单一描边的左侧尖角轮廓，填充只画在统一的一层里（没有拼接竖缝 / 重叠伪元素折角）",
+    "标签片是统一的左侧尖角 + 圆角轮廓，描边与填充各一层且描边四周均匀（没有拼接缝 / 粗细不一致）",
     tagVisual.chips,
   );
   check(tagVisual.rowHeight > 50 && tagVisual.areaHeight > 30, "多标签自动换行（行高与标签区增高）", tagVisual);
@@ -743,10 +749,10 @@ try {
           cssHue: style.getPropertyValue('--tag-hue').trim(),
           color: style.color,
           bg: p.querySelector('.sb-tag-fill') ? getComputedStyle(p.querySelector('.sb-tag-fill')).backgroundColor : '',
+          outlineBg: p.querySelector('.sb-tag-outline') ? getComputedStyle(p.querySelector('.sb-tag-outline')).backgroundColor : '',
           dot: p.querySelector('.sb-tag-dot') !== null,
           hasFill: p.querySelector('.sb-tag-fill') !== null,
-          hasTip: p.querySelector('.sb-tag-tip') !== null,
-          tipWidth: p.querySelector('.sb-tag-tip')?.getBoundingClientRect().width ?? 0,
+          hasOutline: p.querySelector('.sb-tag-outline') !== null,
           beforeContent: getComputedStyle(p, '::before').content,
         };
       }),
@@ -768,13 +774,14 @@ try {
         Number(p.hue) < 360 &&
         p.cssHue === p.hue &&
         p.bg !== "rgba(0, 0, 0, 0)" &&
+        p.outlineBg !== "rgba(0, 0, 0, 0)" &&
+        p.outlineBg !== p.bg &&
         p.dot &&
         p.hasFill &&
-        p.hasTip &&
-        p.tipWidth >= 9 &&
+        p.hasOutline &&
         p.beforeContent === "none",
     ),
-    "标签筛选标签片使用相同的哈希色相、小圆点与干净尖角",
+    "标签筛选标签片使用相同的哈希色相、小圆点与连续轮廓",
     tagBar.pills,
   );
   check(
