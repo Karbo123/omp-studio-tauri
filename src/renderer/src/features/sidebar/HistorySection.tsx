@@ -11,7 +11,7 @@ import {
   type SidebarFolder,
   type SidebarItem,
 } from "../../../../shared/ui/sidebar-model.ts";
-import { ChevronDown, Close, Folder, Pin, Tag, Trash } from "../../icons.tsx";
+import { ChevronDown, Close, Folder, Pin, Plus, Tag, Trash } from "../../icons.tsx";
 import { IconButton } from "../../ui/controls.tsx";
 import { Menu, anchorBelowEnd, type MenuEntry } from "../../ui/Menu.tsx";
 import { FolderGroup } from "./FolderGroup.tsx";
@@ -67,6 +67,7 @@ interface SidebarViewHeadProps {
   onViewChange(view: SidebarEffectiveView): void;
   onToggleFlatten(): void;
   onRefresh(): void;
+  onNewFolder(): void;
   onBatchPin(): void;
   onBatchArchive(): void;
   onBatchDelete(): void;
@@ -184,6 +185,16 @@ export function SidebarViewHead(props: SidebarViewHeadProps) {
     <div className="sb-history-head" data-testid="sidebar-history-head">
       <p className="sb-group-title">{t("sidebar.searchHistory")}</p>
       <div className="sb-view-group">
+        {view === "semantic" && (
+          <IconButton
+            className="sb-sem-new-btn"
+            label={t("sidebar.semanticNewFolder")}
+            testId="sidebar-semantic-new"
+            onClick={props.onNewFolder}
+          >
+            <Plus />
+          </IconButton>
+        )}
         <button
           type="button"
           className="sb-view-btn"

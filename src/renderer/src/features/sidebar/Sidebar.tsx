@@ -1393,24 +1393,12 @@ export function Sidebar() {
         onViewChange={onViewChange}
         onToggleFlatten={() => setSidebarFlatten(!flatten)}
         onRefresh={refreshList}
+        onNewFolder={() => setCreateFolderSignal((current) => current + 1)}
         onBatchPin={() => runBatchPin(selectedItems)}
         onBatchArchive={() => runBatchArchive(selectedItems)}
         onBatchDelete={headerDelete}
         onExitSelection={exitSelection}
       />
-      {!selectionMode && effectiveView === "semantic" && (
-        <div className="sb-sem-bar">
-          <Button
-            variant="quiet"
-            size="sm"
-            icon={<PlusIcon />}
-            testId="sidebar-semantic-new"
-            onClick={() => setCreateFolderSignal((current) => current + 1)}
-          >
-            {t("sidebar.semanticNewFolder")}
-          </Button>
-        </div>
-      )}
       {!selectionMode && effectiveView === "tags" && (
         <TagBar tags={tagList} selected={selectedTags} onToggle={onToggleTag} onClear={onClearTags} t={t} />
       )}

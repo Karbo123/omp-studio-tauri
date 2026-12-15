@@ -918,6 +918,10 @@
   align-items: center;
   gap: var(--space-1);
 }
+/* 语义视图的新建文件夹图标按钮在视图下拉按钮左侧；圆角与同组的下拉 / 刷新 / 展平按钮一致。 */
+.sb-sem-new-btn {
+  border-radius: var(--radius-md);
+}
 .sb-view-btn {
   display: inline-flex;
   align-items: center;
@@ -1259,13 +1263,7 @@
   left: calc(2 * var(--space-2) + var(--icon-md) + 14px + var(--space-2));
 }
 
-/* ───── 语义视图：新建栏、文件夹树、内联报错 ───── */
-.sb-sem-bar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  padding: var(--space-0-5) calc(var(--space-2) + var(--space-1)) var(--space-1);
-}
+/* ───── 语义视图：文件夹树、内联报错 ───── */
 .sb-sem-folder {
   position: relative;
 }
