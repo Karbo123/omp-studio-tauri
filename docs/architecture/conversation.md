@@ -6,7 +6,7 @@
 
 - `TspView`：inline surface 的 `main` 在可滚动的对话区；`dock`（运行状态、提问 / 审批、排队）紧跟在对话后面：对话短时就在最后一项下面，长过视口时停在过程区底部、Composer 正上方（所有者定，2026-10-29）。dock 最多占满过程区，再高自己滚动，dock 里的 list 选中项变了时滚进视野（e2e `tsp.e2e.ts`"提问放不下时"）。`layer` 是盖在整块上的浮层容器（选择器、弹窗）；screen surface（如 `/settings`）盖住整个过程区。
 - 用户消息、助手消息（`omp.assistant`，正文是 `md` 节点）、工具卡片、子代理卡片、待办、压缩分隔、用量脚注都是 omp 的节点，折叠 / 展开跟着节点的 `collapsed`（用户翻过之后以本地状态为准，见 `use-fold.ts`）。过程怎么展开 / 折叠由 omp 的节点决定，studio 不另外折叠，也不自己把对话流切成"轮"（所有者定，2026-10-22：没有"过程默认折叠"这条规则）。例外只有下面两条。
-- 过程区控件（所有者定）：工具卡和连续工具组的折叠箭头移到行首最左（`order: -1`，紧挨工具图标 / 描述），不再钉在行尾；可折叠 section 和展开着的可折叠工具（card 与 inline，`read` / `glob` 的文件胶囊除外）的 body 左侧有 `FoldRail`（`features/tsp/FoldRail.tsx`）——细线沿用 1px `--border` 引导线，12px 命中区盖住整条内容高度，悬停 / 聚焦时线变 2px `--text-3`，滚到长内容中段点线直接 toggle 收起，不用滚回块头；collapsed 状态本身仍跟 omp 的 `collapsed` / 本地 `use-fold` 走，没有改变默认展开 / 收起规则。用户消息的悬停按钮行（`omp.user.tools`）放在气泡右下方外侧（`top: 100%`），悬停桥在气泡下方；行按内容定宽（`width: max-content`），短气泡下时间不会被压成两行。`UserToolsRow` 统一重排为「复制 / 回退（omp 旧版）或复制（omp 19.6）→ 编辑 → 分叉 → · 时间」，不再把时间夹在两组按钮中间；omp 19.6 新加的 `edit-turn` 图标（与 studio 的编辑重复）由 `UserToolsRow` 接管为 `editUserCard`（只填输入框、不回溯），整行只保留一个编辑按钮；omp 工具按钮的 `Copy message` / `Rewind…` 标题按当前语言换成 `tsp.copyMessage` / `tsp.rewindMessage`。
+- 过程区控件（所有者定）：工具卡和连续工具组的折叠箭头移到行首最左（`order: -1`，紧挨工具图标 / 描述），不再钉在行尾；可折叠 section 和展开着的可折叠工具（card 与 inline，`read` / `glob` 的文件胶囊除外）的 body 左侧有 `FoldRail`（`features/tsp/FoldRail.tsx`）——细线沿用 1px `--border` 引导线，12px 命中区盖住整条内容高度，悬停 / 聚焦时线变 2px `--text-3`，滚到长内容中段点线直接 toggle 收起，不用滚回块头；collapsed 状态本身仍跟 omp 的 `collapsed` / 本地 `use-fold` 走，没有改变默认展开 / 收起规则。用户消息的按钮行（`omp.user.tools`）常显在气泡右下方外侧（`top: 100%`），不再等悬停或键盘聚焦；含按钮行的用户卡片多留 12px 下边距，配合列原有 16px 间距，不会压到下一块。行按内容定宽（`width: max-content`），短气泡下时间不会被压成两行。`UserToolsRow` 统一重排为「复制 / 回退（omp 旧版）或复制（omp 19.6）→ 编辑 → 分叉 → · 时间」，不再把时间夹在两组按钮中间；omp 19.6 新加的 `edit-turn` 图标（与 studio 的编辑重复）由 `UserToolsRow` 接管为 `editUserCard`（只填输入框、不回溯），整行只保留一个编辑按钮；omp 工具按钮的 `Copy message` / `Rewind…` 标题按当前语言换成 `tsp.copyMessage` / `tsp.rewindMessage`。
 - **例外：eval 输出切成几段时合起来夹紧**（所有者问"输出过长时为什么不自动折叠"后定，2026-10-28）。实测 omp 18.13.1（`fixtures/tsp/eval-split-output.jsonl`）：eval 卡片的一个 cell 是 col `omp.run` = 代码 + 输出 + 底栏；打印较长的对象时（实测约 100 字的 Python tuple；omp 源码里 JS 一侧的门槛是 repr 超过 80 字或跨行，Python 一侧推测相同）omp 把它画成 JSON 视图（`tree`，没有 preview），前后的文字切成几段各自夹紧的 ansi（`omp.tool.eval.output`），没有总上限，折叠的卡片照样上千像素高。studio 在折叠时把代码和底栏之间这几段包进一个尾部夹紧的 `Clamp`，里面各段不再各自夹紧；只有一段（bash、普通 eval）或展开时照常。范围判断在 `shared/tsp/run-output.ts`（`test/tsp-run-output.test.ts`），渲染在 `nodes/layout.tsx` 的 `RunCol`，e2e `tsp.e2e.ts`"eval 输出被 JSON 视图切成几段"。
 - **例外：连续的工具调用合成一组**（所有者批准，2026-11-09，issue #9 照 ompweb）。工具卡（`k:"tool"`）是 `main` 的直接子节点，和助手列交替出现（实录 omp 18.12.3 `task.jsonl`、`--resume` 重放 `resume.jsonl`）。
   - 切组（纯函数 `shared/tsp/tool-runs.ts`，录制测 `test/tsp-tool-runs.test.ts`）：两张及以上连着的工具卡成一组；夹在中间、不画正文的助手列（空的、只有思考块的）不打断，有正文的回答、用户消息之类的节点打断；子代理的等待卡（磁贴默认看得见，所有者定，2026-10-22）和提问卡（问答是对话内容）也打断、自己不进组。
@@ -28,7 +28,7 @@
 - 切任务记各自的 scrollTop 和吸底状态（内存）。
 - 阅读锚点：脱离吸底时每次滚动记录视口顶部下方第一个 `[data-anchor]` 块和偏移（只看最外层的块：缓存列表，对话列直接子元素增删时作废，按底边二分，每次滚动只读 O(log n) 个矩形）；内容尺寸变化（列宽变化、锚点上方的块变高变矮）后让锚点块回到原偏移；点击 `[data-anchor]` 内的按钮（展开/折叠）以该块为锚补偿，补偿后重记阅读锚点。
 - TSP 的对话区关掉浏览器的滚动锚定（`overflow-anchor: none`）：omp 一直在改写视口上方的节点，锚定会把 `scrollTop` 往上推，被误认成用户上滚（[tsp-migration.md](tsp-migration.md) §8）。脱离吸底时由上一条的阅读锚点补偿代替。
-- inline 对话区的顶层块（`.tsp-column > [data-anchor]`，用户消息除外）用 `content-visibility: auto`：离屏块不排版、不绘制；没画过的块按估计高度占位，滚到附近换成实际高度，差值由阅读锚点补偿。块自带 paint 包含：后代画到块外会被裁掉、点击也落不到，节点里不能放超出块边界的弹层（菜单、放大图在 `TspHosts` / `layer` 里）。用户消息不加：气泡下方的悬停按钮行和悬停桥（`top: 100%`）在块外，加了就点不到回退、复制按钮（`overflow-clip-margin` 不管用）。
+- inline 对话区的顶层块（`.tsp-column > [data-anchor]`，用户消息除外）用 `content-visibility: auto`：离屏块不排版、不绘制；没画过的块按估计高度占位，滚到附近换成实际高度，差值由阅读锚点补偿。块自带 paint 包含：后代画到块外会被裁掉、点击也落不到，节点里不能放超出块边界的弹层（菜单、放大图在 `TspHosts` / `layer` 里）。用户消息不加：气泡下方常显的按钮行（`top: 100%`）在块外，加了就点不到回退、复制按钮（`overflow-clip-margin` 不管用）。
 - 覆盖式滚动条 `src/renderer/src/ui/OverlayScrollbar.tsx`：宿主 `position: relative`，滚动容器隐藏原生条，组件作为兄弟节点。hover 宿主或滚动时出现（指针还在宿主上不自动隐藏），拖滑块滚动，点轨道翻约一页，深浅随主题。对话区、侧栏任务列表、命令面板列表共用。
 - 对话线 `features/tsp/ConversationLine.tsx`（spec §4.15）：用户消息从 TSP 文档取（`shared/tsp/user-messages.ts` 的 `userMessages`，main 里 `card role=omp.user`，id 是卡片的节点 id），页面里按 `[data-id]` 找卡片（消息列表变了才重找，元素被换掉时补找）。点刻度直接改 `scrollTop`（不走 `scrollIntoView`，免得连带滚外层），上滚就按"用户主动上滚"脱离吸底；之后短时间内对话列尺寸一变（落点附近的块从估计高度换成实际高度）就把落点放回原处，用户滚轮 / 按下 / 按键即停。当前刻度在滚动和尺寸变化时每帧至多算一次，按卡片顶边二分。omp 压缩后只留压缩点之后的消息（`omp.compaction` 之前的 `omp.user` 不再发），所以对话线也只有这些。
 
@@ -159,7 +159,7 @@
 
 ## 会话树与分叉
 
-语义、实测和任务模型上的取舍见 [session-tree.md](session-tree.md)。界面一侧：面板 `SessionTreePanel.tsx`（`session-tree-store.ts` 管开关）、动作 `fork-actions.ts`（`forkFromMessage` / `branchToNode`，分叉出的任务被选中、那条消息的文字追加进它的输入框）、omp 用户消息卡片上的回退图标被接管成打开面板。用户消息悬停按钮行里 studio 加的"编辑"（`editUserCard`：只把这条消息的原文追加进输入框并聚焦，不回溯）和"分叉"（`forkFromUserCard`）见 session-tree.md「用户消息上的"编辑"」。`/tree`、`/fork` 在 `studio-slash-table.ts`，命令面板 `cmd.sessionTree` 打开面板。
+语义、实测和任务模型上的取舍见 [session-tree.md](session-tree.md)。界面一侧：面板 `SessionTreePanel.tsx`（`session-tree-store.ts` 管开关）、动作 `fork-actions.ts`（`forkFromMessage` / `branchToNode`，分叉出的任务被选中、那条消息的文字追加进它的输入框）、omp 用户消息卡片上的回退图标被接管成打开面板。用户消息按钮行里 studio 加的"编辑"（`editUserCard`：只把这条消息的原文追加进输入框并聚焦，不回溯）和"分叉"（`forkFromUserCard`）见 session-tree.md「用户消息上的"编辑"」。`/tree`、`/fork` 在 `studio-slash-table.ts`，命令面板 `cmd.sessionTree` 打开面板。
 
 ## 模式与状态区（`composer/ModeChip.tsx`、`ComposerNotes.tsx`、`session-toggles/ModeSection.tsx`）
 

@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type FocusEvent,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -22,7 +21,6 @@ import { Badge, Button as UiButton, IconButton } from "../../../ui/controls.tsx"
 import { ERROR_CARD_ROLE } from "../../../../../shared/tsp/error-turn.ts";
 import { RetryButton } from "../../session-info/RetryButton.tsx";
 import { Clamp, USER_BUBBLE_LINES } from "../Clamp.tsx";
-import { keyboardFocused } from "../../../ui/input-modality.ts";
 import { FoldCtx, NO_FOLD, OPEN_FOLD, useFoldState } from "../fold-context.ts";
 import { useToolRunChild } from "../tool-run-context.ts";
 import { FoldRail } from "../FoldRail.tsx";
@@ -1177,33 +1175,11 @@ function chipIcon(status: string): string {
   return status === "done" ? "check" : status === "error" ? "x" : status === "cancelled" ? "stop" : "clock";
 }
 
-/**
- * 用户气泡（omp.user）里有元素被键盘聚焦（ui/input-modality 的 keyboardFocused；鼠标点出来的焦点不算）时给卡片加 data-kbd-focus，
- * tsp.css 据此显示平时只在悬停时出现的工具行。focus / blur 事件里判断，不靠 CSS 的 :has(:focus-visible)。
- */
-function useKeyboardFocus(enabled: boolean): {
-  "data-kbd-focus"?: "" | undefined;
-  onFocus?: (event: FocusEvent<HTMLElement>) => void;
-  onBlur?: (event: FocusEvent<HTMLElement>) => void;
-} {
-  const [focused, setFocused] = useState(false);
-  if (!enabled) return {};
-  return {
-    "data-kbd-focus": focused ? "" : undefined,
-    onFocus: (event) => setFocused(keyboardFocused(event.target)),
-    onBlur: (event) => {
-      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget))
-        setFocused(false);
-    },
-  };
-}
-
 export function Card(props: NodeProps) {
   const { node } = props;
   const p = node.p;
   const collapsible = p.collapsible === true;
   const [collapsed, toggle] = useFold(props, collapsible && p.collapsed === true);
-  const keyFocus = useKeyboardFocus(p.role === "omp.user");
   const fold = useMemo(() => (collapsible ? { collapsed, expand: toggle } : NO_FOLD), [collapsible, collapsed, toggle]);
   const headId = headChildId(node);
   const hasHead =
@@ -1220,7 +1196,7 @@ export function Card(props: NodeProps) {
     !hasHead && "nohead",
   ].filter((c): c is string => typeof c === "string");
   const icon = roleIcon(p.role);
-  // 用户气泡悬停时的按钮行（omp.user.tools）画在气泡下方（top: 100%）：放进 Clamp 会被它的 mask 裁掉，所以放在 Clamp 外面。
+  // 用户气泡常显的按钮行（omp.user.tools）画在气泡下方（top: 100%）：放进 Clamp 会被它的 mask 裁掉，所以放在 Clamp 外面。
   const isUserTools = (id: string) =>
     p.role === "omp.user" && peekTspNode(props.ctx.taskId, props.ctx.sf, id)?.p.role === "omp.user.tools";
   const bodyIds = node.c.filter((id) => id !== headId);
@@ -1241,7 +1217,6 @@ export function Card(props: NodeProps) {
         className: classes.join(" "),
         own: { toggle: collapsible ? toggle : undefined },
       })}
-      {...keyFocus}
     >
       {hasHead && (
         <div

@@ -3262,7 +3262,7 @@ button.tsp-sh-fold:focus-visible {
 
 /* ───────────────────────── omp 的区块（按 role；omp 自己的命名，不在规范里） ───────────────────────── */
 
-/* 用户消息：靠右的气泡，复制 / 回退 / 时间在悬停时从气泡下方出来 */
+/* 用户消息：靠右的气泡，复制 / 回退 / 时间常显在气泡下方 */
 .tsp-card[data-role="omp.user"] {
   align-self: flex-end;
   max-width: 85%;
@@ -3270,6 +3270,10 @@ button.tsp-sh-fold:focus-visible {
   background: var(--bg-tool);
   box-shadow: none;
   border-radius: var(--radius-bubble) var(--radius-bubble) var(--radius-sm) var(--radius-bubble);
+}
+/* 按钮行绝对定位在气泡下方（约 24px 高），卡片下边多留 12px，和列原有 16px 间距合起来不压到下一块。 */
+.tsp-card[data-role="omp.user"]:has(> .tsp-row[data-role="omp.user.tools"]) {
+  margin-bottom: var(--space-3);
 }
 /* 内边距只在 .tsp-user-clamp 上一层；卡片正文（.nohead）自己的内边距去掉，否则两层叠起来四边都多一截（2026-11-10 仓库所有者）。 */
 .tsp-card[data-role="omp.user"] .tsp-card-body {
@@ -3297,7 +3301,7 @@ button.tsp-sh-fold:focus-visible {
 .tsp-row[data-role="omp.user.tools"] {
   position: absolute;
   right: 0;
-  /* 贴着气泡下沿，间隙用 padding 填：行在气泡的 :hover 范围内，鼠标从气泡移到按钮的路上不会中断悬停 */
+  /* 贴着气泡下沿常显，不再等悬停；卡片下边留出的 margin-bottom 保证不和下一块重叠 */
   top: 100%;
   /* 右对齐但按内容定宽：短气泡（如「检查一下界面」）下按钮行不会被气泡宽度压得把时间折成两行。 */
   width: max-content;
@@ -3307,29 +3311,9 @@ button.tsp-sh-fold:focus-visible {
   gap: var(--space-1);
   color: var(--text-3);
   font-size: var(--fs-2xs);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--dur-fast) var(--ease-out);
 }
 .tsp-row[data-role="omp.user.tools"] > * {
   flex: none;
-}
-/* 键盘聚焦（:focus-visible）也显示；鼠标点过按钮留下的焦点不算，否则点完复制鼠标移走按钮还挂着 */
-.tsp-card[data-role="omp.user"]:hover .tsp-row[data-role="omp.user.tools"],
-.tsp-card[data-role="omp.user"][data-kbd-focus] .tsp-row[data-role="omp.user.tools"] {
-  opacity: 1;
-  pointer-events: auto;
-}
-/* 悬停桥：按钮行靠右、比气泡窄，鼠标从气泡中部斜着移向按钮时会经过气泡下方、按钮行左边的空白，
-   那里既不是气泡也不是按钮行，悬停会断。悬停期间在气泡下方铺一条同宽、和按钮行一样高的透明条接住；
-   只在悬停时存在，平时不挡下方内容的点击和选择。 */
-.tsp-card[data-role="omp.user"]:hover::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 100%;
-  height: calc(var(--icon-md) + var(--space-0-5));
 }
 .tsp-icon[data-role="omp.user.tool"] {
   border-radius: var(--radius-sm);

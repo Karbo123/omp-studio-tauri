@@ -81,7 +81,7 @@
 
 ## 用户消息上的"编辑"（2026-11-09，仓库所有者批准）
 
-用户消息悬停按钮行（`omp.user.tools`，`layout.tsx` 的 `UserToolsRow`）里，omp 的复制、回退后面 studio 加了"编辑"（`tsp-user-edit`）和"分叉"（`tsp-user-fork`）。omp 19.6 把 `edit-turn` 编辑图标加进这一行后，`UserToolsRow` 把它接管成 studio 的"编辑"（行为仍是 `editUserCard`，不回溯），所以只有一个编辑按钮；按钮统一排在时间前面（`· 时间` 在行尾），omp 的 `copy-message` / `rewind` 图标标题也按当前语言显示。
+用户消息按钮行（`omp.user.tools`，`layout.tsx` 的 `UserToolsRow`，常显在气泡下方，不再等悬停）里，omp 的复制、回退后面 studio 加了"编辑"（`tsp-user-edit`）和"分叉"（`tsp-user-fork`）。omp 19.6 把 `edit-turn` 编辑图标加进这一行后，`UserToolsRow` 把它接管成 studio 的"编辑"（行为仍是 `editUserCard`，不回溯），所以只有一个编辑按钮；按钮统一排在时间前面（`· 时间` 在行尾），omp 的 `copy-message` / `rewind` 图标标题也按当前语言显示。
 
 - **编辑只填输入框，不回溯**（仓库所有者定，2026-11-09：编辑是省得重打，不该删记录）：`fork-actions.ts` 的 `editUserCard` 按卡片取这条消息的原文（`shared/tsp/user-messages.ts` 的 `userCardText`），追加进输入框，焦点给输入框、光标在末尾（`composer/insert-into-draft.ts` 的 `focusDraftEnd`）。不给 omp 发任何事件，对话和会话文件都不变；要回到这条消息之前用会话树（回退图标）。
 - 任务在跑时也能点。找不到这条消息的正文时 toast（`reportErrorNow`）。
