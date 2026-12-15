@@ -39,6 +39,47 @@ export function pickerRequestFor(args: string): ModelPickerRequest {
   const { term } = parseModelArg(args);
   return term.startsWith("@") ? { query: term.slice(1).trim(), scope: "roles" } : { query: term, scope: "all" };
 }
+const MODEL_FILLER_WORDS = new Set([
+  "model",
+  "models",
+  "id",
+  "the",
+  "a",
+  "an",
+  "with",
+  "suffix",
+  "ending",
+  "end",
+  "ends",
+  "in",
+  "of",
+  "for",
+  "and",
+  "version",
+]);
+
+/**
+ * 把口语化的模型描述拆成必须同时出现的关键词：`1017后缀的DeepSeek模型` → `["1017", "deepseek"]`，
+ * `DeepSeek with suffix 1017` → `["deepseek", "1017"]`。只在整串子串没命中时兜底，不改变 `/model` 的直接匹配。
+ */
+export function modelSearchTokens(term: string): string[] {
+  const spaced = term
+    .toLowerCase()
+    .replace(/(?:带有|带)(?=\s*[a-z0-9])/giu, " ")
+    .replace(/以(?=\s*[a-z0-9])/giu, " ")
+    .replace(/模型|后缀|结尾|末尾|版本|那个|这个|的/gu, " ")
+    .replace(/\b(?:model|models|id|the|a|an|with|suffix|ending|ends?|end|in|of|for|and|version)\b/gi, " ")
+    .replace(/[，,、；;]+/g, " ");
+  return spaced
+    .split(/\s+/)
+    .map((token) => token.replace(/^[^\p{L}\p{N}._:/+-]+|[^\p{L}\p{N}._:/+-]+$/gu, ""))
+    .filter((token) => token.length > 0 && !MODEL_FILLER_WORDS.has(token));
+}
+
+function modelHaystack(model: ModelOption): string {
+  return `${model.name} ${model.key.provider} ${model.key.modelId}`.toLowerCase();
+}
+
 
 /**
  * `/model [词]`：词按模型选择器同一个搜索函数（`groupModels`：名称 / provider / 模型 id 的子串，不分大小写）匹配目录。
@@ -49,7 +90,21 @@ export function resolveModelCommand(args: string, models: readonly ModelOption[]
   const { term, level } = parseModelArg(args);
   if (term === "") return { kind: "picker", request: { query: "", scope: "all" } };
   if (term.startsWith("@")) return { kind: "picker", request: { query: term.slice(1).trim(), scope: "roles" } };
-  const hits = groupModels(models, term, []).flat;
+  let hits = groupModels(models, term, []).flat;
+  let pickerQuery = term;
+  if (hits.length === 0) {
+    const tokens = modelSearchTokens(term);
+    if (tokens.length > 0) {
+      const matched = models.filter((model) => {
+        const haystack = modelHaystack(model);
+        return tokens.every((token) => haystack.includes(token));
+      });
+      if (matched.length > 0) {
+        hits = matched;
+        pickerQuery = tokens.join(" ");
+      }
+    }
+  }
   if (hits.length === 0) return { kind: "omp" };
   const lower = term.toLowerCase();
   const exact = hits.filter(
@@ -57,7 +112,7 @@ export function resolveModelCommand(args: string, models: readonly ModelOption[]
       model.key.modelId.toLowerCase() === lower || `${model.key.provider}/${model.key.modelId}`.toLowerCase() === lower,
   );
   const chosen = hits.length === 1 ? hits[0] : exact.length === 1 ? exact[0] : undefined;
-  if (chosen === undefined) return { kind: "picker", request: { query: term, scope: "all" } };
+  if (chosen === undefined) return { kind: "picker", request: { query: pickerQuery, scope: "all" } };
   return { kind: "switch", key: chosen.key, level };
 }
 

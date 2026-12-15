@@ -382,7 +382,8 @@ try {
   check(questionDoc.includes(MODEL_OUTPUT_COMMAND), "TSP 文档包含模型回复里的命令文本（仅作为文本）");
 
   // 2. 任务里切模型：走 IPC 生效；命令不写进 omp 会话。
-  await submitInComposer("把模型切换为 deepseek-v4.1-flash-1017");
+  const spokenModelCommand = "请你把我们的模型修改为1017后缀的DeepSeek模型";
+  await submitInComposer(spokenModelCommand);
   let switched = null;
   const modelDeadline = Date.now() + 20_000;
   while (Date.now() < modelDeadline) {
@@ -399,7 +400,7 @@ try {
   check(true, "模型切换显示 toast");
   const modelSnapshot = await evaluate(`window.studio.getTspSnapshot(${JSON.stringify(created.taskId)})`);
   check(
-    !JSON.stringify(modelSnapshot?.document ?? "").includes("把模型切换为 deepseek-v4.1-flash-1017"),
+    !JSON.stringify(modelSnapshot?.document ?? "").includes(spokenModelCommand),
     "模型切换命令没有作为用户消息写入 omp 会话",
   );
 

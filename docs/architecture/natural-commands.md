@@ -16,8 +16,8 @@
 
 | 类别 | 例子（中英文均可，整句、无附件） | 行为 |
 |---|---|---|
-| 模型 | `把模型切换为 deepseek-v4.1-flash`、`切换模型到 openai/gpt-5.2:high`、`switch model to gpt-5.2`、`使用模型 deepseek-v4.1-flash` | 任务：`listTaskModels` + 选择器同一套 `groupModels` 解析；唯一匹配直接 `setTaskModel`，`:档位` 同时 `setTaskThinkingLevel`。草稿页：写草稿的模型选择；任务无模型时回退到项目默认。多个匹配 / `@角色` / 只有选择器词时打开模型选择器并提示；无匹配报错。 |
-| 思考强度 | `把思考强度设置为 high`、`思考强度设为最高`、`把思考等级改为中等`、`set thinking effort to max`、`effort high`、`thinking effort = extra high` | 解析别名（`最高`→max、`超高`→xhigh 等），按当前任务 / 草稿的可用档位校验后设置；不支持 / 无档位报错并列出可用档位。短形式只认已知别名，不吞普通句子。 |
+| 模型 | `把模型切换为 deepseek-v4.1-flash`、`请你把我们的模型修改为1017后缀的DeepSeek模型`、`切换模型到 openai/gpt-5.2:high`、`switch model to gpt-5.2`、`使用模型 deepseek-v4.1-flash` | 任务：`listTaskModels` + 选择器同一套 `groupModels` 解析；唯一匹配直接 `setTaskModel`，`:档位` 同时 `setTaskThinkingLevel`。直接 id / 名称子串优先；整串没命中时把口语描述拆词（`1017后缀的DeepSeek` → `1017` + `deepseek`，顺序不限）兜底匹配。草稿页：写草稿的模型选择；任务无模型时回退到项目默认。多个匹配 / `@角色` / 只有选择器词时打开模型选择器并提示；无匹配报错。 |
+| 思考强度 | `把思考强度设置为 high`、`把模型的推理强度改为高`、`思考强度设为最高`、`把我们的思考档位设置为最高`、`set our model's reasoning effort to high`、`effort high`、`thinking effort = extra high` | 解析别名（`最高`/`最高档`→max、`超高`→xhigh 等），按当前任务 / 草稿的可用档位校验后设置；不支持 / 无档位报错并列出可用档位。短形式只认已知别名，不吞普通句子。允许 `我们的` / `当前会话的` / `模型的` 等所有格前缀和 `推理档位` 等说法。 |
 | 模式 | `进入 plan 模式`、`切换到计划模式`、`退出 plan 模式`、`切回 build 模式`、`enter plan mode`、`exit plan mode` | 任务里经 `runTaskCommand({kind:"plan"})` 等已有命令进入 / 退出；退出 active plan 需要两次（先暂停、再退出），带等待推进。Goal 模式下进入 Plan 报错（同 GUI 限制）；草稿页提示先在任务对话里用。 |
 | 审批模式 | `权限切换为 yolo`、`审批模式改为自动写入`、`permission to always-ask`、`审批模式 自动写入` | 读当前 `getApprovalMode(projectId)`；已是目标则提示。经 `setOmpConfig("tools.approvalMode", JSON.stringify(mode))` 写入，刷新配置快照并核对；项目 `.omp/config.yml` 锁定 / 被环境变量覆盖时提示来源；`yolo` 未确认时先弹确认框。 |
 | Dynamic Workflow | `关闭动态工作流`、`打开 Dynamic Workflow 插件`、`enable dynamic workflow`、`turn dynamic workflow off` | 调 `setDynamicWorkflowEnabled`（和设置页同一个命令）；提示重开会话 / 重启 Studio 让插件加载。 |

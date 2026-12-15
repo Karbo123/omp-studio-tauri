@@ -59,10 +59,16 @@ export function groupModels(
   provider: string | null = null,
 ): ModelRows {
   const needle = query.trim().toLowerCase();
+  // 空白分隔的多个词按「都出现」匹配（顺序不限），方便输入 `deepseek 1017`；单个词仍按子串匹配。
+  const tokens = needle.split(/\s+/).filter(Boolean);
+  const matches = (haystack: string) =>
+    needle === "" ||
+    haystack.includes(needle) ||
+    (tokens.length > 1 && tokens.every((token) => haystack.includes(token)));
   const filtered = models.filter(
     (model) =>
       (provider === null || model.key.provider === provider) &&
-      (needle === "" || `${model.name} ${model.key.provider} ${model.key.modelId}`.toLowerCase().includes(needle)),
+      matches(`${model.name} ${model.key.provider} ${model.key.modelId}`.toLowerCase()),
   );
   const pinnedRows =
     needle === "" && provider === null

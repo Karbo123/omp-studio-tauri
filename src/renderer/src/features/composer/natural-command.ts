@@ -27,9 +27,9 @@ function normalize(input: string): string | null {
   text = text.replace(TRAILING_PUNCTUATION, "").trim();
   // 中文问句常不带问号（「…好吗」「…吗」）；这类不是命令。
   if (/(?:吗|嘛|呢|好不好|好吗|行吗|行不行|可以吗|对不对|是吧)$/u.test(text)) return null;
-  // 可选的口头礼貌前缀（「请把…」「请帮我…」「麻烦…」「please …」）。
-  text = text.replace(/^(?:请|麻烦)?(?:帮我|帮忙)?\s*/u, "").trim();
-  text = text.replace(/^please\s+/i, "").trim();
+  // 可选的口头礼貌前缀（「请把…」「请你帮我…」「麻烦您…」「帮我把…」「please …」）。
+  text = text.replace(/^(?:(?:请|麻烦)\s*(?:你|您)?\s*)?(?:帮我|帮忙|给我)?\s*/u, "").trim();
+  text = text.replace(/^(?:please[,\s]+)+/i, "").trim();
   if (text === "" || text.length > MAX_COMMAND_CHARS) return null;
   return text;
 }
@@ -94,10 +94,14 @@ const THINKING_ALIASES: Readonly<Record<string, TaskThinkingLevel>> = {
   中: "medium",
   中等: "medium",
   中档: "medium",
+  中等强度: "medium",
+  中等级: "medium",
   high: "high",
   高: "high",
   较高: "high",
   高档: "high",
+  高强度: "high",
+  高等级: "high",
   xhigh: "xhigh",
   "extra high": "xhigh",
   extrahigh: "xhigh",
@@ -110,6 +114,13 @@ const THINKING_ALIASES: Readonly<Record<string, TaskThinkingLevel>> = {
   最高: "max",
   最大: "max",
   极限: "max",
+  最高档: "max",
+  最高强度: "max",
+  最大档: "max",
+  最大强度: "max",
+  满档: "max",
+  最强: "max",
+  最强档: "max",
 };
 
 /** 思考强度口语 / 英文 / 中文别名 → omp 档位；认不出（含空串）为 null。 */
@@ -162,43 +173,59 @@ export function resolveApprovalAlias(raw: string): ApprovalMode | null {
 
 // ───────── 各命令的整句模式 ─────────
 
+// 「把我们的模型 / 把当前会话的模型 / 把模型的推理档位」里允许的主语 / 所有格。
+const POSSESSIVE_SCOPE = "(?:(?:当前|本|这个|该|我们|咱们|我|你|您)(?:\\s*的)?\\s*)?";
+const SESSION_SCOPE = "(?:会话(?:\\s*的)?\\s*)?";
+const MODEL_SCOPE = `${POSSESSIVE_SCOPE}${SESSION_SCOPE}模型`;
+/** 思考强度 / 审批等设置前可以带「模型(的)」或所有格，例如「把模型的推理档位改为高」。 */
+const SETTING_SCOPE = `${POSSESSIVE_SCOPE}${SESSION_SCOPE}(?:模型(?:\\s*的)?\\s*)?`;
+const MODEL_SET_FORMS =
+  "(?:切换为|切换成|切换到|切换至|修改为|修改成|修改到|调整为|调整到|调整成|调为|调到|调成|更改成|更改为|改为|改成|改到|设置为|设成|设到|设为|换成|换为|换到|变成|变更为|变为)";
+const MODEL_LEAD_VERBS = "(?:切换|更换|换|更改|变更|修改|调整|改|设置|设|选择|选用)";
+
 const MODEL_PATTERNS: readonly RegExp[] = [
-  /^(?:把|将)\s*(?:当前|会话)?\s*模型\s*(?:切换为|切换成|切换到|切换至|改为|改成|设置为|设为|换成|换为|换到|调到|调成|变成|变更为)\s*(.+)$/i,
-  /^(?:切换|更换|换|更改|变更|改|设置|设)\s*(?:当前|会话)?\s*模型\s*(?:为|成|到|至|:|：|=)\s*(.+)$/i,
-  /^(?:切换|更换|换|更改|变更|改|设置|设)\s*(?:当前|会话)?\s*模型\s+(.+)$/i,
-  /^(?:切换|更换|换|更改|变更|改)\s*(?:到|为|成|至)\s*(?:当前|会话)?\s*模型\s*(.+)$/i,
-  /^(?:换|更换)个?\s*模型\s*(?:为|成|到|至|:|：|=)?\s*(.+)$/i,
-  /^(?:使用|用)\s*(?:当前|会话)?\s*模型\s+(.+)$/i,
-  /^模型\s*(?:切换为|切换成|切换到|切换至|改为|改成|设置为|设为|换成|换为|换到|调到|调成|变成|变更为|为|到|成|:|：|=)\s*(.+)$/i,
-  /^(?:switch|change|set)\s+(?:the\s+)?(?:current\s+|session\s+)?model\s+(?:to|as|:|=)\s*(.+)$/i,
-  /^(?:switch|change|move)\s+(?:to|over\s+to)\s+(?:the\s+)?model\s+(.+)$/i,
-  /^use\s+(?:the\s+)?model\s+(.+)$/i,
+  new RegExp(`^(?:把|将)\\s*${MODEL_SCOPE}\\s*${MODEL_SET_FORMS}\\s*(.+)$`, "i"),
+  new RegExp(
+    `^${MODEL_LEAD_VERBS}\\s*${MODEL_SCOPE}\\s*(?:为|成|到|至|:|：|=)\\s*(.+)$`,
+    "i",
+  ),
+  new RegExp(`^${MODEL_LEAD_VERBS}\\s*${MODEL_SCOPE}\\s+(.+)$`, "i"),
+  new RegExp(`^(?:切换|更换|换|更改|变更|修改|调整|改)\\s*(?:到|为|成|至)\\s*${MODEL_SCOPE}\\s*(.+)$`, "i"),
+  new RegExp(`^(?:换|更换)个?\\s*${MODEL_SCOPE}\\s*(?:为|成|到|至|:|：|=)?\\s*(.+)$`, "i"),
+  new RegExp(`^(?:使用|用)\\s*${MODEL_SCOPE}\\s+(.+)$`, "i"),
+  new RegExp(`^模型\\s*(?:${MODEL_SET_FORMS}|为|到|成|:|：|=)\\s*(.+)$`, "i"),
+  /^(?:switch|change|set|modify|update)\s+(?:the\s+)?(?:current\s+|session\s+|our\s+)?model\s+(?:to|as|:|=)\s*(.+)$/i,
+  /^(?:switch|change|move|modify|update)\s+(?:to|over\s+to)\s+(?:the\s+)?(?:current\s+|session\s+|our\s+)?model\s+(.+)$/i,
+  /^use\s+(?:the\s+)?(?:current\s+|session\s+|our\s+)?model\s+(.+)$/i,
   /^model\s+(?:to|as|:|=)\s*(.+)$/i,
 ];
 
 const EFFORT_KEYWORD =
-  "(?:thinking\\s*(?:effort|level)?|reasoning\\s*effort|effort|思考强度|思考级别|思考等级|推理强度|推理级别)";
+  "(?:thinking\\s*(?:effort|level|strength)?|reasoning\\s*(?:effort|level|strength)?|effort|思考(?:强度|级别|等级|档位)?|推理(?:强度|级别|等级|档位)?|思维(?:强度|级别|等级|档位)?)";
 const EFFORT_SET_FORMS =
-  "(?:切换为|切换成|切换到|切换至|调整为|调整到|调为|调到|改为|改成|设置为|设为|变成|:|：|=)";
+  "(?:切换为|切换成|切换到|切换至|调整为|调整到|调整成|调为|调到|调成|修改为|修改成|修改到|更改为|更改成|改为|改成|改到|设置为|设成|设到|设为|变成|变为|:|：|=)";
 const EFFORT_EXPLICIT_PATTERNS: readonly RegExp[] = [
-  new RegExp(`^(?:把|将)\\s*(?:当前|会话)?\\s*${EFFORT_KEYWORD}\\s*${EFFORT_SET_FORMS}\\s*(.+)$`, "i"),
-  new RegExp(`^(?:把|将)\\s*(?:当前|会话)?\\s*${EFFORT_KEYWORD}\\s*为(?!什么|啥|何)\\s*(.+)$`, "i"),
+  new RegExp(`^(?:把|将)\\s*${SETTING_SCOPE}\\s*${EFFORT_KEYWORD}\\s*${EFFORT_SET_FORMS}\\s*(.+)$`, "i"),
+  new RegExp(`^(?:把|将)\\s*${SETTING_SCOPE}\\s*${EFFORT_KEYWORD}\\s*为(?!什么|啥|何)\\s*(.+)$`, "i"),
   new RegExp(
-    `^(?:切换|调整|更改|变更|改|设置|设)\\s*(?:当前|会话)?\\s*${EFFORT_KEYWORD}\\s*${EFFORT_SET_FORMS}\\s*(.+)$`,
+    `^(?:切换|调整|更改|变更|修改|改|设置|设)\\s*${SETTING_SCOPE}\\s*${EFFORT_KEYWORD}\\s*${EFFORT_SET_FORMS}\\s*(.+)$`,
     "i",
   ),
-  new RegExp(`^(?:切换|调整|更改|变更|改|设置|设)\\s*(?:当前|会话)?\\s*${EFFORT_KEYWORD}\\s*为(?!什么|啥|何)\\s*(.+)$`, "i"),
-  new RegExp(`^${EFFORT_KEYWORD}\\s*${EFFORT_SET_FORMS}\\s*(.+)$`, "i"),
+  new RegExp(
+    `^(?:切换|调整|更改|变更|修改|改|设置|设)\\s*${SETTING_SCOPE}\\s*${EFFORT_KEYWORD}\\s*为(?!什么|啥|何)\\s*(.+)$`,
+    "i",
+  ),
+  new RegExp(`^${SETTING_SCOPE}${EFFORT_KEYWORD}\\s*${EFFORT_SET_FORMS}\\s*(.+)$`, "i"),
   // 中文「思考强度为中等」：`为` 后面不能跟疑问词（避免吞掉「思考强度为什么…」）；「到 / 成」要求空白隔开（避免「到底…」）。
-  new RegExp(`^${EFFORT_KEYWORD}\\s*为(?!什么|啥|何)\\s*(.+)$`, "i"),
-  new RegExp(`^${EFFORT_KEYWORD}\\s*(?:到|成)\\s+(.+)$`, "i"),
-  /^(?:set|change|switch|adjust)\s+(?:the\s+)?(?:thinking\s*(?:effort|level)?|reasoning\s*effort|effort)\s+(?:to|as)\s*(.+)$/i,
+  new RegExp(`^${SETTING_SCOPE}${EFFORT_KEYWORD}\\s*为(?!什么|啥|何)\\s*(.+)$`, "i"),
+  new RegExp(`^${SETTING_SCOPE}${EFFORT_KEYWORD}\\s*(?:到|成)\\s+(.+)$`, "i"),
+  /^(?:set|change|switch|adjust|modify|update)\s+(?:the\s+)?(?:current\s+|session\s+|our\s+)?(?:model(?:'s)?\s+)?(?:thinking\s*(?:effort|level|strength)?|reasoning\s*(?:effort|level|strength)?|effort)\s+(?:to|as)\s*(.+)$/i,
 ];
 /** 短形式（`effort high` / `thinking effort low`）：只在后面已经是已知档位时才认，免得吞掉普通句子。 */
 const EFFORT_SHORT_PATTERNS: readonly RegExp[] = [
-  new RegExp(`^${EFFORT_KEYWORD}\\s+(.+)$`, "i"),
-  /^(?:thinking\s*(?:effort|level)?|reasoning\s*effort|effort)\s*(?:to|as|:|=)\s*(.+)$/i,
-  new RegExp(`^${EFFORT_KEYWORD}\\s*[:：=]\\s*(.+)$`, "i"),
+  new RegExp(`^${SETTING_SCOPE}${EFFORT_KEYWORD}\\s+(.+)$`, "i"),
+  /^(?:thinking\s*(?:effort|level|strength)?|reasoning\s*(?:effort|level|strength)?|effort)\s*(?:to|as|:|=)\s*(.+)$/i,
+  new RegExp(`^${SETTING_SCOPE}${EFFORT_KEYWORD}\\s*[:：=]\\s*(.+)$`, "i"),
 ];
 
 const PLAN_ON_PATTERNS: readonly RegExp[] = [

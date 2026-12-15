@@ -32,6 +32,18 @@ describe("自然语言命令解析", () => {
       kind: "model",
       target: "deepseek-v4.1-flash",
     });
+    expect(parseNaturalCommand("请你把我们的模型修改为1017后缀的DeepSeek模型")).toEqual({
+      kind: "model",
+      target: "1017后缀的DeepSeek",
+    });
+    expect(parseNaturalCommand("麻烦你把当前会话的模型修改为 DeepSeek 1017 模型")).toEqual({
+      kind: "model",
+      target: "DeepSeek 1017",
+    });
+    expect(parseNaturalCommand("请将我们的模型调整为 openai/gpt-5.2:max")).toEqual({
+      kind: "model",
+      target: "openai/gpt-5.2:max",
+    });
     expect(parseNaturalCommand("使用模型 deepseek-v4.1-flash")).toEqual({
       kind: "model",
       target: "deepseek-v4.1-flash",
@@ -68,7 +80,19 @@ describe("自然语言命令解析", () => {
       kind: "effort",
       requested: "extra high",
     });
+    expect(parseNaturalCommand("把模型的推理强度改为高")).toEqual({ kind: "effort", requested: "高" });
+    expect(parseNaturalCommand("把我们的思考档位设置为最高")).toEqual({ kind: "effort", requested: "最高" });
+    expect(parseNaturalCommand("将当前会话的思考强度修改为 extra high")).toEqual({
+      kind: "effort",
+      requested: "extra high",
+    });
+    expect(parseNaturalCommand("模型的推理档位调整为 max")).toEqual({ kind: "effort", requested: "max" });
+    expect(parseNaturalCommand("set our model's reasoning effort to high")).toEqual({
+      kind: "effort",
+      requested: "high",
+    });
     expect(resolveThinkingAlias("最高")).toBe("max");
+    expect(resolveThinkingAlias("最高档")).toBe("max");
     expect(resolveThinkingAlias("Extra High")).toBe("xhigh");
     expect(resolveThinkingAlias("关闭")).toBe("off");
     expect(resolveThinkingAlias("自动")).toBe("auto");
@@ -200,12 +224,16 @@ describe("自然语言命令解析", () => {
       "把模型切换为 deepseek-v4.1-flash 怎么样？",
       "把模型切换为 deepseek-v4.1-flash 后帮我写代码",
       "把模型切换为 deepseek-v4.1-flash 然后继续",
+      "把模型修改为1017后缀的DeepSeek模型后帮我写代码",
       "为什么模型切换为 deepseek 会更慢",
+      "为什么把模型修改为1017后缀的DeepSeek模型",
       "切换模型有什么用",
       "思考强度设置得太高会导致什么",
       "思考强度为什么影响速度",
       "思考强度设置为多少",
       "把思考强度设置为什么",
+      "把模型的推理强度为什么改不了",
+      "把模型的推理强度改成什么",
       "权限切换为多少",
       "switch model to what",
       "set thinking effort to how",
