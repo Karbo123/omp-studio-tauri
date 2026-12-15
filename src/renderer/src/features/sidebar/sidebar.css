@@ -1059,13 +1059,16 @@
    两层各自连续，不存在尖角和主体边框拼接导致的粗细 / 接缝问题。小圆点绝对定位压在交界处。色相来自数据里的 --tag-hue。 */
 .sb-tag-chip,
 .sb-tag-pill {
+  /* 内层的「表面底」必须不透明，才能盖住外轮廓层、只留下 1px 描边；对话框里的标签用弹层底色。 */
+  --tag-surface: var(--bg-sidebar);
   --tag-color: light-dark(hsl(var(--tag-hue) 64% 42%), hsl(var(--tag-hue) 72% 70%));
   --tag-fill: light-dark(hsl(var(--tag-hue) 64% 42% / 12%), hsl(var(--tag-hue) 72% 70% / 16%));
   --tag-hover-fill: light-dark(hsl(var(--tag-hue) 64% 42% / 20%), hsl(var(--tag-hue) 72% 70% / 24%));
   --tag-active-fill: light-dark(hsl(var(--tag-hue) 64% 42% / 27%), hsl(var(--tag-hue) 72% 70% / 32%));
-  --tag-border: light-dark(hsl(var(--tag-hue) 56% 40% / 42%), hsl(var(--tag-hue) 66% 72% / 34%));
-  --tag-hover-border: light-dark(hsl(var(--tag-hue) 56% 40% / 58%), hsl(var(--tag-hue) 66% 72% / 48%));
-  --tag-active-border: light-dark(hsl(var(--tag-hue) 56% 40% / 75%), hsl(var(--tag-hue) 66% 72% / 60%));
+  /* 轮廓线要比底色亮（深色）/ 暗（浅色）一档，1px 描边才一眼看得出；悬停 / 选中继续提亮（压暗）。 */
+  --tag-border: light-dark(hsl(var(--tag-hue) 58% 32% / 85%), hsl(var(--tag-hue) 74% 76% / 86%));
+  --tag-hover-border: light-dark(hsl(var(--tag-hue) 60% 28% / 95%), hsl(var(--tag-hue) 78% 80% / 95%));
+  --tag-active-border: light-dark(hsl(var(--tag-hue) 62% 24%), hsl(var(--tag-hue) 82% 84%));
   --tag-dot: light-dark(hsl(var(--tag-hue) 72% 44%), hsl(var(--tag-hue) 80% 72%));
   position: relative;
   display: inline-flex;
@@ -1131,7 +1134,8 @@
 .sb-tag-fill {
   inset: 1px 1px 1px 0;
   z-index: 0;
-  background: var(--tag-fill);
+  background-color: var(--tag-surface);
+  background-image: linear-gradient(var(--tag-fill), var(--tag-fill));
   border-radius: 0 4px 4px 0;
   clip-path: polygon(
     100% 0,
@@ -1439,5 +1443,6 @@
   flex: none;
 }
 .sb-pick-label .sb-tag-chip {
+  --tag-surface: var(--bg-overlay);
   vertical-align: middle;
 }
