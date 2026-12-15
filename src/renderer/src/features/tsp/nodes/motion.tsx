@@ -1,11 +1,12 @@
 // 进度与动效类节点：spinner、shimmer、elapsed、rate、progress、meter、chart、effort（规范 Progress and Motion）。
 // 所有循环动画遵守减少动效：spinner 停在第一帧，shimmer 变成静态文字，meter / progress 的值直接跳过去。
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { TspText } from "../../../../../shared/tsp/tsp.generated.ts";
 import { isRecord } from "../../../../../shared/type-guards.ts";
 import { labels } from "../labels.ts";
 import { clamp01, formatElapsed, formatRate } from "../fmt.ts";
 import { TspIcon } from "../icons.tsx";
+import { OverlayChromeContext } from "../interactive/overlay-chrome.ts";
 import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps } from "../node-props.ts";
 import { asArray, asNumber, asString } from "../props-util.ts";
@@ -93,8 +94,14 @@ export function Elapsed(props: NodeProps) {
   const countdown = age < 0;
   const value = useAge(age, stopped === undefined, format);
   const shown = stopped !== undefined ? stopped : countdown ? Math.max(0, -value) : value;
+  const chrome = useContext(OverlayChromeContext);
+  const dom = nodeDomProps(props, "tsp-elapsed");
+  if (chrome?.role === "jobs" && typeof p.title === "string") {
+    if (p.title === "Running for") dom.title = chrome.t("tspi.jobsAgeRunning");
+    else if (p.title === "Ran for") dom.title = chrome.t("tspi.jobsAgeDone");
+  }
   return (
-    <span {...nodeDomProps(props, "tsp-elapsed")} role="timer">
+    <span {...dom} role="timer">
       {formatElapsed(shown, format)}
     </span>
   );

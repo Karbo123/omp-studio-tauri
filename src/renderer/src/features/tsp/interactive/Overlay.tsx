@@ -1,14 +1,16 @@
 // `overlay`：layer 里的浮层卡片（斜杠菜单、弹出的选择、对话框）。根铺满 layer 但放行指针；
 // 卡片按 anchor 定位：center / top / bottom 用 CSS；{node} 贴着某个节点；{caret} 贴在输入框光标下方（放不下翻到上方）。
 // overlay 不拿键盘：键盘仍归 omp（输入框把 ↑↓ 在 overlay 打开时发给 omp，见 keys.ts）。
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { TspOverlayProps } from "../../../../../shared/tsp/tsp.generated.ts";
+import { useT } from "../../../i18n/use-t.ts";
 import { TspIcon } from "../icons.tsx";
 import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps } from "../node-props.ts";
 import { TspSpans } from "../spans.tsx";
 import { TspChildren } from "../TspChildren.tsx";
 import { caretRect, registerCaretOverlay, useCaretVersion } from "./caret-registry.ts";
+import { OverlayChromeContext } from "./overlay-chrome.ts";
 import { useTspParked } from "../tsp-context.ts";
 import {
   shouldSendOverlayEsc,
@@ -48,7 +50,15 @@ export function Overlay(props: NodeProps) {
   const at = anchorClass(anchor);
   const size =
     p.size === "sm" || p.size === "md" || p.size === "lg" || p.size === "full" ? p.size : defaultSize(anchor);
-  const head = p.head !== undefined && plainText(p.head).trim() !== "" ? p.head : undefined;
+  const roleName =
+    typeof p.role === "string" && p.role.startsWith("omp.overlay.") ? p.role.slice("omp.overlay.".length) : null;
+  const t = useT();
+  const rawHead = p.head !== undefined && plainText(p.head).trim() !== "" ? p.head : undefined;
+  const head =
+    rawHead !== undefined && roleName === "jobs" && plainText(rawHead).trim().toLowerCase() === "background jobs"
+      ? t("tspi.jobsTitle")
+      : rawHead;
+  const chrome = useMemo(() => ({ role: roleName, t }), [roleName, t]);
   const root = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLDivElement>(null);
   const caretId = typeof anchor === "object" && anchor !== null && "caret" in anchor ? anchor.caret : null;
@@ -147,9 +157,6 @@ export function Overlay(props: NodeProps) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [ctx, dismissable, parked]);
 
-  const roleName =
-    typeof p.role === "string" && p.role.startsWith("omp.overlay.") ? p.role.slice("omp.overlay.".length) : null;
-
   return (
     <div
       ref={root}
@@ -168,7 +175,7 @@ export function Overlay(props: NodeProps) {
       >
         {head !== undefined ? (
           <div className="tspi-ov-head">
-            {roleName !== null ? (
+            {roleName !== null && roleName !== "jobs" ? (
               <span className="tspi-ov-ic" aria-hidden="true">
                 <TspIcon name={roleName} size={14} />
               </span>
@@ -179,7 +186,9 @@ export function Overlay(props: NodeProps) {
           </div>
         ) : null}
         <div className="tspi-ov-body">
-          <TspChildren node={node} ctx={ctx} />
+          <OverlayChromeContext.Provider value={chrome}>
+            <TspChildren node={node} ctx={ctx} />
+          </OverlayChromeContext.Provider>
         </div>
       </div>
     </div>

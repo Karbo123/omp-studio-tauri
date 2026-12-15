@@ -1,6 +1,7 @@
 import type { MessageEntry } from "../index.ts";
 
-// TSP 交互节点（picker、prefs、toast 等）自带的少量文案；omp 发来的文字原样显示，不在这里。
+// TSP 交互节点（picker、prefs、toast 等）自带的少量文案；omp 发来的过程内容原样显示，
+// 但 Studio 渲染的弹窗界面文案（如 /jobs 面板的固定标签）跟着 Studio 当前语言。
 export const tspi = {
   nothingToPreview: "没有可预览的内容",
   searchPlaceholder: "搜索{noun}…",
@@ -23,6 +24,25 @@ export const tspi = {
   decrease: "减少",
   increase: "增加",
   dismiss: "关闭通知",
+  // 后台任务弹窗（omp /jobs overlay）：固定界面文案按 Studio 语言；命令、输出、工具名和 id 原样。
+  jobsTitle: "后台任务",
+  jobsCancel: "取消作业",
+  jobsRunning: "{count} 个运行中",
+  jobsRecent: "{count} 个最近",
+  jobsStateRunning: "运行中",
+  jobsStateDone: "已完成",
+  jobsStateFailed: "失败",
+  jobsStateCancelled: "已取消",
+  jobsStateCancelling: "正在取消",
+  jobsOutput: "输出",
+  jobsNoOutput: "暂无输出",
+  jobsDirectory: "目录",
+  jobsCommand: "命令",
+  jobsMoreLines: { other: "还有 {count} 行" },
+  jobsEarlierLines: { other: "前面的 {count} 行" },
+  jobsShowLess: "收起",
+  jobsAgeRunning: "运行时长",
+  jobsAgeDone: "运行时长",
   // Auto-QA 上报征求同意（owner request）：omp 只给一行搞笑话，这里把门讲清楚。
   autoQaTag: "omp 问题上报（Auto-QA）· 征求同意",
   autoQaIntro: "你的 AI 认为某个内置工具出了问题，想向 omp 官方提交一份问题反馈。",

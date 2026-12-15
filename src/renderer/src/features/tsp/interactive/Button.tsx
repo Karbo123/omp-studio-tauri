@@ -5,23 +5,35 @@
 // - 按下不抢焦点，键盘留在原处（提问对话框根节点、输入框）；快捷键是按钮里尾随的淡色小字（Windows 键名），不画键帽框。
 // - 尺寸：role `omp.btn`（门、弹窗底栏）一律 sm（omp 不给 size，规范默认的 md 在门里太大）；其它按 omp 给的 size，默认 md。
 // 门（gate.ts）、旁路提问（btw.ts）、上下文报告（context-report.ts）只看 role 和 actions，两种形状都认得出。
-import type { MouseEvent } from "react";
+import { useContext, type MouseEvent } from "react";
 import { ASK_BUTTON_ROLE } from "../../../../../shared/tsp/ask-gate.ts";
 import { isRecord } from "../../../../../shared/type-guards.ts";
+import { useT } from "../../../i18n/use-t.ts";
 import { Button as UiButton, type ButtonVariant } from "../../../ui/controls.tsx";
 import { runAction } from "../actions.ts";
 import { gateKeyHint } from "../fmt.ts";
 import { TspIcon } from "../icons.tsx";
 import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps } from "../node-props.ts";
-import { useTspNode } from "../tsp-store.ts";
+import { peekTspNode, useTspNode } from "../tsp-store.ts";
 import { TspNode } from "../TspChildren.tsx";
+import { OverlayChromeContext } from "./overlay-chrome.ts";
 
 const VARIANTS: Record<string, ButtonVariant> = { primary: "primary", danger: "danger", quiet: "quiet" };
 const TONE_VARIANTS: Record<string, ButtonVariant> = { accent: "primary", error: "danger" };
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((k): k is string => typeof k === "string") : [];
+}
+
+/** 旧 row 形状把快捷键放在子节点 `kbd` 里；按钮文案被本地化覆盖时仍用它拼悬停提示。 */
+function legacyKeys(node: NodeProps["node"], ctx: NodeProps["ctx"]): string[] {
+  const keys: string[] = [];
+  for (const id of node.c) {
+    const child = peekTspNode(ctx.taskId, ctx.sf, id);
+    if (child?.k === "kbd") keys.push(...stringList(child.p["keys"]));
+  }
+  return keys;
 }
 
 /** 旧 row 形状的一个子节点：kbd 画成尾随的快捷键小字，其余节点（文字、图标）照常画。 */
@@ -38,6 +50,8 @@ export function Button(props: NodeProps) {
   const p = node.p;
   const legacy = node.k === "row";
   const dom = nodeDomProps(props, "tsp-btn", { pointer: false });
+  const t = useT();
+  const chrome = useContext(OverlayChromeContext);
   const actions = isRecord(p.actions) ? p.actions : null;
   const click = typeof actions?.click === "string" ? actions.click : legacy ? null : "click";
   const reason = typeof p.disabled === "string" ? p.disabled : null;
@@ -48,6 +62,13 @@ export function Button(props: NodeProps) {
   const size = p.role === ASK_BUTTON_ROLE || p.size === "sm" ? "sm" : "md";
   const text = typeof p.text === "string" ? p.text : "";
   const keys = stringList(p.keys);
+  const shortcutKeys = legacy ? legacyKeys(node, ctx) : keys;
+  const shortcut = shortcutKeys.length > 0 ? gateKeyHint(shortcutKeys) : "";
+  // 弹窗底栏的 Close 不管中英文界面都用 Studio 的本地化文案；/jobs 的 Cancel job 用危险按钮 + 停止图标。
+  // 快捷键仍然有效（Esc / X 由 omp 处理），但不再把 Esc / X 当作按钮里的字符画出来，只放进悬停提示。
+  const closeButton = click === "close" && (legacy || /^close$/i.test(text.trim()));
+  const cancelJob = click === "cancel" && (chrome?.role === "jobs" || (!legacy && /^cancel job$/i.test(text.trim())));
+  const labelOverride = cancelJob ? t("tspi.jobsCancel") : closeButton ? t("tspi.close") : null;
   const onClick =
     click === null || inert
       ? undefined
@@ -55,6 +76,9 @@ export function Button(props: NodeProps) {
           event.stopPropagation();
           runAction(click, node, ctx, undefined, event);
         };
+  const title =
+    reason ??
+    (labelOverride !== null ? (shortcut === "" ? labelOverride : `${labelOverride} (${shortcut})`) : dom.title);
   return (
     <UiButton
       className={dom.className}
@@ -64,17 +88,23 @@ export function Button(props: NodeProps) {
       data-id={dom["data-id"]}
       data-role={dom["data-role"]}
       data-href={dom["data-href"]}
-      title={reason ?? dom.title}
-      aria-label={dom["aria-label"] ?? (text === "" && typeof p.title === "string" ? p.title : undefined)}
+      title={title}
+      aria-label={dom["aria-label"] ?? (labelOverride ?? (text === "" && typeof p.title === "string" ? p.title : undefined))}
       aria-pressed={legacy || typeof p.on !== "boolean" ? undefined : p.on}
       disabled={p.disabled === true || reason !== null}
       loading={p.busy === true}
-      icon={!legacy && typeof p.icon === "string" ? <TspIcon name={p.icon} size={14} /> : undefined}
-      hint={keys.length > 0 ? gateKeyHint(keys) : undefined}
+      icon={cancelJob ? <TspIcon name="stop" size={14} /> : !legacy && typeof p.icon === "string" ? <TspIcon name={p.icon} size={14} /> : undefined}
+      hint={!legacy && keys.length > 0 && labelOverride === null ? gateKeyHint(keys) : undefined}
       onMouseDown={(event) => event.preventDefault()}
       onClick={onClick}
     >
-      {legacy ? node.c.map((id) => <RowPart key={id} id={id} ctx={ctx} />) : text}
+      {labelOverride !== null ? (
+        labelOverride
+      ) : legacy ? (
+        node.c.map((id) => <RowPart key={id} id={id} ctx={ctx} />)
+      ) : (
+        text
+      )}
     </UiButton>
   );
 }

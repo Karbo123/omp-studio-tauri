@@ -15,6 +15,7 @@ import type {
 } from "../../../../../shared/tsp/tsp.generated.ts";
 import { useT } from "../../../i18n/use-t.ts";
 import { autoQaConsentReport } from "../../../../../shared/tsp/auto-qa-consent.ts";
+import { Close } from "../../../icons.tsx";
 import { Badge, Button, IconButton, type Tone } from "../../../ui/controls.tsx";
 import { gateKeyHint } from "../fmt.ts";
 import { resolveIconName, toolIconName } from "../icon-names.ts";
@@ -256,9 +257,13 @@ export function Picker(props: NodeProps) {
             {listSearch ? null : <span className="tspi-pk-count">{countText}</span>}
             {listSearch && rail ? null : headButtons}
             {listSearch || actions.some(isEscape) ? null : (
-              <Button size="sm" variant="quiet" hint="Esc" onClick={() => send(closeAction)}>
-                {t("tspi.close")}
-              </Button>
+              <IconButton
+                label={t("tspi.close")}
+                tip={`${t("tspi.close")} (Esc)`}
+                onClick={() => send(closeAction)}
+              >
+                <Close size={14} />
+              </IconButton>
             )}
           </div>
         ) : null}

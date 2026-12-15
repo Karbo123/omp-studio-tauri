@@ -188,6 +188,9 @@
 .ui-btn[data-variant="primary"] .ui-hint {
   color: color-mix(in srgb, var(--text-on-primary) 65%, transparent);
 }
+.ui-btn[data-variant="danger"] .ui-hint {
+  color: color-mix(in srgb, currentColor 65%, transparent);
+}
 
 /* ───────── Icon button ───────── */
 .ui-icon-btn {

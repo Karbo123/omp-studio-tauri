@@ -1,5 +1,5 @@
 // 数据类节点：kv、table、tree、badge、kbd、icon、image（规范 Data）。
-import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { markHeight, piWidth } from "../../../../../shared/ui/pixel-pi.ts";
 import type { TspText, TspTableColumn, TspTreeNode } from "../../../../../shared/tsp/tsp.generated.ts";
 import { isRecord } from "../../../../../shared/type-guards.ts";
@@ -13,6 +13,8 @@ import { PiMark } from "../../../ui/PiMark.tsx";
 import { columnChars, columnTrack } from "../../../../../shared/tsp/table-layout.ts";
 import { extentToCss, keycapLabel } from "../fmt.ts";
 import { TspIcon } from "../icons.tsx";
+import { localizeJobKvKey } from "../interactive/jobs-i18n.ts";
+import { OverlayChromeContext } from "../interactive/overlay-chrome.ts";
 import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps } from "../node-props.ts";
 import { labels } from "../labels.ts";
@@ -30,6 +32,8 @@ import { MeterView } from "./motion.tsx";
 export function Kv(props: NodeProps) {
   const items = asArray(props.node.p.items).filter(isRecord);
   const inline = props.node.p.layout === "inline";
+  const chrome = useContext(OverlayChromeContext);
+  const jobs = chrome?.role === "jobs";
   return (
     <div {...nodeDomProps(props, "tsp-kv", { className: inline ? "inline" : undefined })}>
       {items.map((item, index) => (
@@ -40,7 +44,9 @@ export function Kv(props: NodeProps) {
             </span>
           )}
           <div className="tsp-kv-k">
-            <TspSpans text={item.k as TspText | undefined} />
+            <TspSpans
+              text={jobs && chrome !== null ? localizeJobKvKey(item.k as TspText | undefined, chrome.t) : (item.k as TspText | undefined)}
+            />
           </div>
           <div className="tsp-kv-v">
             <TspSpans text={item.v as TspText | undefined} />

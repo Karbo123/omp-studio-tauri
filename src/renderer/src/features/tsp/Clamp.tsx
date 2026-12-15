@@ -1,10 +1,11 @@
 // 行数夹紧（card / tool 的 collapsed + preview，ansi / code 的 preview）：内容超过 N 行时只露出头（lines）或尾（tail），
 // 渐隐收口，下面（lines）或上面（tail）一个"N more lines"按钮（文字是 omp 原样的英文，见 labels.ts）。行高取自 --tsp-lh；超出不到一行的零头不算。
 // 知道逻辑行数的内容（ansi / code）传 lineCount、children 写成函数：夹紧时只画露出的那几行，被跳过的行直接按行数计入"N more"。
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { ChevronDown } from "../../icons.tsx";
 import { Button } from "../../ui/controls.tsx";
+import { OverlayChromeContext } from "./interactive/overlay-chrome.ts";
 import { labels } from "./labels.ts";
 
 interface ClampProps {
@@ -33,6 +34,8 @@ export function Clamp({ lines, tail = false, onExpand, className, lineCount, chi
   const inner = useRef<HTMLDivElement>(null);
   const [measured, setMeasured] = useState(0);
   const [expanded, setExpanded] = useState(false);
+  const chrome = useContext(OverlayChromeContext);
+  const jobs = chrome?.role === "jobs";
   const active = lines !== null && lines > 0 && !(expanded && onExpand === undefined);
 
   useLayoutEffect(() => {
@@ -69,7 +72,11 @@ export function Clamp({ lines, tail = false, onExpand, className, lineCount, chi
         else setExpanded(true);
       }}
     >
-      {tail ? labels.earlierLines(hidden) : labels.moreLines(hidden)}
+      {jobs && chrome !== null
+        ? chrome.t(tail ? "tspi.jobsEarlierLines" : "tspi.jobsMoreLines", { count: hidden })
+        : tail
+          ? labels.earlierLines(hidden)
+          : labels.moreLines(hidden)}
       <ChevronDown size={12} />
     </Button>
   );
@@ -88,7 +95,7 @@ export function Clamp({ lines, tail = false, onExpand, className, lineCount, chi
       {clamped && !tail && label}
       {!active && expanded && onExpand === undefined && lines !== null && hidden > 0 && (
         <Button variant="quiet" size="sm" className="tsp-more" onClick={() => setExpanded(false)}>
-          {labels.showLess}
+          {jobs && chrome !== null ? chrome.t("tspi.jobsShowLess") : labels.showLess}
         </Button>
       )}
     </div>

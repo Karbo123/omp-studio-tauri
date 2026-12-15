@@ -233,6 +233,7 @@ Tern Surface Protocol(TSP,v1)是 Tern 终端和面板里程序之间的协议:�
 - **打开 omp 的作业弹窗**:输出文本只在 `/jobs` 弹窗选中项的详情(`omp.jobs.output`)里,没有别的通道,所以药丸和 `/jobs` 都直接打开它:`openTspJobs(taskId, jobId)` 弹窗开着就只发 `select`;没开就点 hud 胶囊,没有胶囊就 `sendPrompt("/jobs")`,出现后再 `select`。**`select` 的 `id` 是作业列表、`item` 是列表项**(`findJobsOverlayItem`):omp 18.12.6 `native/backend.ts` 按 `id` 找组件,把以 `<id>/` 开头的 `item` 换回列表 key;`id = item = 列表项` 实测选中不变。
 - **hud 作业胶囊的悬停卡片**(`fixtures/tsp/jobs-chart.jsonl`;omp 18.12.6 实测):胶囊的 `hovercard` 属性是一棵不带 id 的节点树,`omp.jobs.hovercard` > `omp.job.tiles` > 每个作业一个 `omp.job.tile`:头一行命令和 id;omp 的作业小部件(`widget` 角色模型,没配时用 `smol`)有进度后是 `.figure`、`meter`、`.stats`、`.stage`,之前是一行 `.lead`(最近的输出)。studio 不画 hud,药丸作业段的悬停卡片照它画(`deriveJobTiles`,进度条复用 `MeterView`)。
 - **`/jobs`** 是 `tsp: "studio"` 命令:不带参数打开 omp 的作业弹窗并选中第一个运行中的 bash 作业(没有就选最近的),`kill` 由主进程拼命令(渲染进程不发自由文本)。
+- **弹窗界面文案与按钮**(owner request):`omp.overlay.jobs` 的固定界面文案(标题、运行状态、目录 / 输出标签、运行 / 最近计数、更多行、关闭 / 取消作业按钮)按 Studio 当前语言显示(`interactive/jobs-i18n.ts` + `tspi.jobs*`;命令、输出、工具名和 id 原样);`Cancel job` 用危险按钮 + 停止图标,底栏关闭与取消按钮不再把 `Esc` / `X` 快捷键字符画进按钮(快捷键仍有效,只放进悬停提示);Picker / Prefs 的关闭改用统一 `IconButton` ×,其他弹窗的 legacy Close 按钮同样走本地化文案。
 
 ### 目标模式(TSP,omp 18.12.5)
 

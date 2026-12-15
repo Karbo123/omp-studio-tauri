@@ -3,6 +3,7 @@ import {
   Fragment,
   memo,
   useCallback,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -32,6 +33,8 @@ import { isExtensionView } from "../../../../../shared/tsp/gate.ts";
 import { TerminalInput } from "../interactive/TerminalInput.tsx";
 import { useFoldState } from "../fold-context.ts";
 import { TspIcon } from "../icons.tsx";
+import { localizeJobText } from "../interactive/jobs-i18n.ts";
+import { OverlayChromeContext } from "../interactive/overlay-chrome.ts";
 import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps } from "../node-props.ts";
 import { plainText, cleanGlyphs, spansHaveLink, TspSpans } from "../spans.tsx";
@@ -57,7 +60,12 @@ function inSourceRow({ node, ctx }: NodeProps): boolean {
 
 export function Text(props: NodeProps) {
   const p = props.node.p;
-  const content = textSpans(p);
+  const chrome = useContext(OverlayChromeContext);
+  const rawContent = textSpans(p);
+  const content =
+    chrome?.role === "jobs" && typeof p.role === "string"
+      ? localizeJobText(p.role, rawContent, chrome.t)
+      : rawContent;
   const lines = typeof p.lines === "number" && p.lines > 0 ? Math.floor(p.lines) : null;
   const truncate = p.truncate === "start" || p.truncate === "middle" || p.truncate === "end" ? p.truncate : null;
   const oneLine = p.wrap === "none" || lines === 1 || (truncate !== null && lines === null && p.wrap === undefined);

@@ -10,8 +10,8 @@ import type {
 } from "../../../../../shared/tsp/tsp.generated.ts";
 import type { TFunction } from "../../../../../shared/i18n/index.ts";
 import { useT } from "../../../i18n/use-t.ts";
-import { Check, ChevronDown } from "../../../icons.tsx";
-import { Badge, Button, Switch } from "../../../ui/controls.tsx";
+import { Check, ChevronDown, Close } from "../../../icons.tsx";
+import { Badge, Button, IconButton, Switch } from "../../../ui/controls.tsx";
 import { TspIcon } from "../icons.tsx";
 import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps, TspContext } from "../node-props.ts";
@@ -206,9 +206,13 @@ export function Prefs(props: NodeProps) {
           </div>
         </div>
         <div className="tspi-pf-top">
-          <Button size="sm" hint="Esc" onClick={() => action("close")}>
-            {t("tspi.close")}
-          </Button>
+          <IconButton
+            label={t("tspi.close")}
+            tip={`${t("tspi.close")} (Esc)`}
+            onClick={() => action("close")}
+          >
+            <Close size={14} />
+          </IconButton>
         </div>
         <div className="tspi-pf-editor on">
           <Slots node={node} ctx={ctx} slot="editor" />
