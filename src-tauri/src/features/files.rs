@@ -36,6 +36,7 @@ pub fn dispatch(
         "listProjectFiles" => list_project_files(state, &args[0], &args[1]),
         "readPreviewFile" => read_preview_file(state, &args[0], &args[1]),
         "readLinkedPreviewFile" => read_linked_preview_file(state, &args[0], &args[1]),
+        "readLinkedImage" => read_linked_image(state, &args[0], &args[1]),
         "readDroppedImages" => read_dropped_images(&arg(args, 0)),
         "adoptClipboardFiles" => adopt_clipboard_files(app, state),
         "resolvePathLinks" => resolve_path_links(state, &args[0], &args[1]),
@@ -867,6 +868,80 @@ fn read_preview_file(state: &AppState, target: &Value, rel_path: &Value) -> Resu
         }
     }
     preview_at(state, Path::new(&cwd), &input)
+}
+
+/// 分叉 / 回溯带回来的 `<IMG>` 占位：按本地路径读成附件用的图片字节；相对路径按任务 cwd 解析。
+/// 只回传渲染进程支持的四种位图 MIME；文件不存在、不是图片、太大或路径不安全都返回 null。
+fn read_linked_image(state: &AppState, task_id: &Value, input: &Value) -> Result<Value, String> {
+    let roots = task_roots(state, task_id)?;
+    let raw = match input.as_str() {
+        Some(text) if !text.contains('\0') && crate::commands::arg::utf16_len(text) <= 2048 => text,
+        _ => return Ok(Value::Null),
+    };
+    let mut requested = raw.trim().to_string();
+    if let Some(rest) = requested.strip_prefix("file://") {
+        requested = percent_encoding::percent_decode_str(rest)
+            .decode_utf8_lossy()
+            .to_string();
+    } else if requested.contains('%') {
+        if let Ok(decoded) = percent_encoding::percent_decode_str(&requested).decode_utf8() {
+            requested = decoded.into_owned();
+        }
+    }
+    if cfg!(windows) && requested.starts_with('/') {
+        let bytes = requested.as_bytes();
+        if bytes.len() >= 3
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+            && (bytes.len() == 3 || bytes[3] == b'/' || bytes[3] == b'\\')
+        {
+            requested = requested[1..].to_string();
+        }
+    }
+    if requested.is_empty()
+        || assert_local_path(&requested).is_err()
+        || has_drive_relative(&requested)
+    {
+        return Ok(Value::Null);
+    }
+    let cwd = Path::new(&roots[0]);
+    let file = if Path::new(&requested).is_absolute() {
+        PathBuf::from(&requested)
+    } else {
+        cwd.join(&requested)
+    };
+    Ok(read_prompt_image_file(&file).unwrap_or(Value::Null))
+}
+
+/// 读一张输入框可附带的本地图片（PNG / JPEG / WebP / GIF，≤20 MB）。
+fn read_prompt_image_file(file: &Path) -> Option<Value> {
+    let ext = file
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return None,
+    };
+    let info = std::fs::metadata(file).ok()?;
+    if !info.is_file() || info.len() > PREVIEW_IMAGE_MAX_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(file).ok()?;
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_string();
+    Some(json!({
+        "name": name,
+        "type": mime,
+        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+    }))
 }
 
 /// 拖进输入框的图片：桥里拿不到路径，用这里把图片读成 base64 交给页面构造 File（转换为图片附件）。
@@ -1871,6 +1946,28 @@ fn windows_file_icon(path: &Path) -> Option<Vec<u8>> {
         writer.write_image_data(&pixels).ok()?;
     }
     Some(png)
+}
+
+#[cfg(test)]
+mod linked_image_tests {
+    use super::*;
+
+    #[test]
+    fn reads_supported_image_bytes() {
+        let dir = std::env::temp_dir().join(format!("omp-linked-image-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("shot.webp");
+        std::fs::write(&file, [1u8, 2, 3, 4]).unwrap();
+        let value = read_prompt_image_file(&file).expect("image");
+        assert_eq!(value["type"], "image/webp");
+        assert_eq!(value["name"], "shot.webp");
+        assert_eq!(value["data"], "AQIDBA==");
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, b"hi").unwrap();
+        assert!(read_prompt_image_file(&text).is_none());
+        assert!(read_prompt_image_file(&dir.join("missing.png")).is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[cfg(all(test, windows))]

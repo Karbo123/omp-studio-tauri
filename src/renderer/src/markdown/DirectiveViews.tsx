@@ -1,8 +1,9 @@
 // `:::` rich block 里需要交互的几个容器：details 折叠、tabs 页签、columns 并排、cards 网格。
 // 外观复用 Studio 的 Disclosure / Reveal / Tabs（ui/controls.tsx）和 markdown.css 的 .md-directive 样式。
 import { useId, useState, type ReactNode } from "react";
-import { Disclosure, Tabs, tabPanelProps } from "../ui/controls.tsx";
+import { Badge, Disclosure, Tabs, tabPanelProps } from "../ui/controls.tsx";
 import { Reveal } from "../ui/Reveal.tsx";
+import type { DirectiveTone } from "./directives.ts";
 
 export interface DirectivePanel {
   key: string;
@@ -11,6 +12,38 @@ export interface DirectivePanel {
   /** 富文本标题（columns / cards / 单面板用）；没有标题为 null。 */
   title: ReactNode | null;
   body: ReactNode;
+}
+
+/** `:::` 提示块：外观照 Studio 的 Notice（左 2px 语义色条 + 同色淡底）和 Badge（种类标签），不引入对话里没有的颜色。 */
+export function DirectiveCallout({
+  name,
+  tone,
+  icon,
+  label,
+  title,
+  children,
+}: {
+  name: string;
+  tone: DirectiveTone;
+  icon: ReactNode;
+  label: string;
+  title: ReactNode | null;
+  children: ReactNode | null;
+}) {
+  return (
+    <aside className="md-callout" data-name={name} data-tone={tone}>
+      <div className="md-callout-head">
+        <span className="md-callout-icon" aria-hidden="true">
+          {icon}
+        </span>
+        <span className="md-callout-kind">
+          <Badge tone={tone}>{label}</Badge>
+        </span>
+        {title !== null && <span className="md-callout-title">{title}</span>}
+      </div>
+      {children !== null && <div className="md-callout-body">{children}</div>}
+    </aside>
+  );
 }
 
 export function DirectiveFold({ summary, children }: { summary: ReactNode; children: ReactNode }) {

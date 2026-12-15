@@ -19,6 +19,7 @@ import { Button, TextField } from "../../ui/controls.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { appendToDraft } from "../composer/draft-store.ts";
+import { restoredDraftFromSessionText } from "../composer/session-draft.ts";
 import { requestMessageFocus } from "../conversation/focus-message.ts";
 import { branchToNodeAt } from "../conversation/fork-actions.ts";
 import { refreshHistorySessions } from "../sidebar/use-history-sessions.ts";
@@ -267,7 +268,9 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
           node.taskId !== null
             ? await window.studio.forkTask(node.taskId, node.entryId, mode)
             : await window.studio.forkSession(node.sessionId, node.entryId, mode);
-        if (result.text !== "") appendToDraft(result.task.id, [{ text: result.text }]);
+        if (result.text !== "") {
+          appendToDraft(result.task.id, [await restoredDraftFromSessionText(result.task.id, result.text)]);
+        }
         refreshHistorySessions();
         await selectTask(result.task.id);
         closeChatGraph();

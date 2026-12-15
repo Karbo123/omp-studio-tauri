@@ -5,6 +5,7 @@ import { createElement as h, Fragment, type CSSProperties, type MouseEvent, type
 import { AlertTriangle, Bulb, Info, Sparkle, Star } from "../icons.tsx";
 import { DIRECTIVE_SPECS, directiveMeta } from "./directives.ts";
 import {
+  DirectiveCallout,
   DirectiveCards,
   DirectiveColumns,
   DirectiveFold,
@@ -348,25 +349,15 @@ function renderDirective(
                 ? AlertTriangle
                 : Info;
       const sameLabel = meta.title.toLowerCase() === spec.label.toLowerCase();
-      return h(
-        "aside",
-        { key, className: "md-callout", "data-name": meta.name, "data-tone": spec.tone },
-        h(
-          "div",
-          { className: "md-callout-head" },
-          h("span", { className: "md-callout-icon" }, h(Icon, { size: 14 })),
-          h("span", { className: "md-callout-kind" }, spec.label),
-          title !== null && !sameLabel
-            ? h(
-                Fragment,
-                null,
-                h("span", { className: "md-callout-sep", "aria-hidden": true }, "·"),
-                h("span", { className: "md-callout-title" }, title),
-              )
-            : null,
-        ),
-        node.children.length > 0 ? h("div", { className: "md-callout-body" }, body()) : null,
-      );
+      return h(DirectiveCallout, {
+        key,
+        name: meta.name,
+        tone: spec.tone,
+        label: spec.label,
+        icon: h(Icon, { size: 14 }),
+        title: title !== null && !sameLabel ? title : null,
+        children: node.children.length > 0 ? h(Fragment, null, body()) : null,
+      });
     }
     case "fold":
       return h(DirectiveFold, { key, summary: title ?? spec.label, children: body() });

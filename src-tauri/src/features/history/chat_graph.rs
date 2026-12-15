@@ -197,13 +197,14 @@ fn activity_node(file: &Path) -> Option<SessionTreeNode> {
             developer = Some((id.to_string(), text));
         }
     }
-    let (entry_id, text, include_full) = match assistant {
+    let (entry_id, raw_text, include_full) = match assistant {
         Some((id, text)) => (id, text, true),
         None => match developer {
             Some((id, text)) => (id, text, false),
             None => return None,
         },
     };
+    let text = super::image_refs::normalize_image_refs(&raw_text);
     Some(SessionTreeNode {
         entry_id: entry_id.clone(),
         kind: "assistant".to_string(),

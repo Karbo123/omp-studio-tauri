@@ -9,11 +9,13 @@ import { useT } from "../i18n/use-t.ts";
 import { reportError } from "../ui/errors.ts";
 import { CodeBlock } from "./CodeBlock.tsx";
 import { LocalImage } from "./LocalImage.tsx";
+import { UserImageChip } from "./UserImageChip.tsx";
 import { onCopyMath } from "./copy-math.ts";
 import { PathLinkSuppressions, PathText } from "./PathText.tsx";
 import { splitMarks, type TextMark } from "./marks.ts";
 import { parseBlocks, parseStreaming, stabilizeStreaming, type BlockParse, type MarkdownBlock } from "./parse.ts";
 import { renderBlock, type RenderContext } from "./render.ts";
+import { prepareUserImages } from "./user-images.ts";
 import "./markdown.css";
 
 // ───────── KaTeX 按需加载 ─────────
@@ -70,15 +72,29 @@ function createContext(
     marks === undefined || marks.length === 0
       ? undefined
       : (text: string) =>
-          splitMarks(text, marks).map((piece, index) =>
-            piece.className === undefined ? (
+          splitMarks(text, marks).map((piece, index) => {
+            if (piece.image !== undefined) {
+              const image = piece.image;
+              return (
+                <UserImageChip
+                  key={index}
+                  href={image.href}
+                  number={image.number}
+                  width={image.width}
+                  height={image.height}
+                  label={t("composer.attachment.image", { n: image.number })}
+                  taskId={pathTaskId}
+                />
+              );
+            }
+            return piece.className === undefined ? (
               piece.text
             ) : (
               <span key={index} className={piece.className}>
                 {piece.text}
               </span>
-            ),
-          );
+            );
+          });
   return {
     openLink: (href) => {
       window.studio.openExternal(href).catch((error: unknown) => reportError(t, error));
@@ -179,16 +195,18 @@ export function Markdown({
   pathTaskId?: TaskId | undefined;
 }) {
   const t = useT();
+  // 会话文件里的 `<IMG>` 占位先换成图片标记（Markdown 解析前），代码块和行内代码里的字面标签不受影响。
+  const prepared = useMemo(() => prepareUserImages(source, marks), [source, marks]);
   // 上一次流式解析的结果，给下一次增量解析复用；不在流式时清掉。
   const stream = useRef<BlockParse | null>(null);
   const blocks = useMemo(() => {
     if (!streaming) {
       stream.current = null;
-      return parseBlocks(source);
+      return parseBlocks(prepared.source);
     }
-    stream.current = parseStreaming(stream.current, stabilizeStreaming(source));
+    stream.current = parseStreaming(stream.current, stabilizeStreaming(prepared.source));
     return stream.current.blocks;
-  }, [source, streaming, stream]);
+  }, [prepared.source, streaming, stream]);
   // 画完就放掉 token（约是原文的 5–10 倍，对话里每条回答都留着）：memo 跳过的块不再用它，少数重画的块按原文重解析（parse.ts 的 blockTokens）。
   // 流式时下一次增量解析只看块的原文和块首位置，不看 token。
   useEffect(() => {
@@ -205,7 +223,7 @@ export function Markdown({
           key={index}
           block={block}
           t={t}
-          marks={marks}
+          marks={prepared.marks}
           katex={katex}
           openFile={openFile}
           loadImage={loadImage}

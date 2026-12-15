@@ -34,8 +34,9 @@ describe("markdown ::: directives", () => {
     const html = render(source);
     expect(html).toContain('class="md-callout"');
     expect(html).toContain('data-name="insight"');
-    expect(html).toContain('data-tone="teal"');
+    expect(html).toContain('data-tone="accent"');
     expect(html).toContain("md-callout-kind");
+    expect(html).toContain('class="ui-badge"');
     expect(html).toContain("Insight");
     expect(html).toContain("切纤维动词消歧");
     expect(html).toContain("<strong>动词</strong>");

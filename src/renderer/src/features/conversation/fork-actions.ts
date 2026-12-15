@@ -5,6 +5,7 @@ import { answerTurnFromEnd, userCardFromEnd } from "../../../../shared/tsp/sessi
 import { selectTask } from "../../store/index.ts";
 import { appendToDraft } from "../composer/draft-store.ts";
 import { focusDraftEnd } from "../composer/insert-into-draft.ts";
+import { restoredDraftFromSessionText } from "../composer/session-draft.ts";
 import { peekTspDocument } from "../tsp/tsp-store.ts";
 import { userCardText } from "../../../../shared/tsp/user-messages.ts";
 import { focusIndexFromEnd } from "./tree-focus.ts";
@@ -15,7 +16,7 @@ import { focusIndexFromEnd } from "./tree-focus.ts";
  */
 export async function forkFromMessage(taskId: TaskId, entryId: string | null): Promise<void> {
   const { task, text } = await window.studio.forkTask(taskId, entryId, "before-user");
-  appendToDraft(task.id, [{ text }]);
+  appendToDraft(task.id, [await restoredDraftFromSessionText(task.id, text)]);
   await selectTask(task.id);
 }
 
@@ -76,7 +77,7 @@ export async function forkFromNode(
   // 把这一轮的 AI 回答带进新会话。需要回答时从 AI Output 节点分叉。
   const mode: ForkMode = kind === "user" ? "before-user" : include ? "at-entry" : "before-entry";
   const { task, text } = await window.studio.forkTask(taskId, entryId, mode);
-  if (text !== "") appendToDraft(task.id, [{ text }]);
+  if (text !== "") appendToDraft(task.id, [await restoredDraftFromSessionText(task.id, text)]);
   await selectTask(task.id);
 }
 
@@ -88,5 +89,5 @@ export async function branchToNodeAt(
   summarize = false,
 ): Promise<void> {
   const { text } = await window.studio.branchTask(taskId, entryId, summarize, include);
-  if (text !== "") appendToDraft(taskId, [{ text }]);
+  if (text !== "") appendToDraft(taskId, [await restoredDraftFromSessionText(taskId, text)]);
 }

@@ -2,6 +2,7 @@
 // 删除 / 打标签 / 分叉 / 回溯都交给任务池（经 omp 的 `/delete`、`/tree`），这里只做参数校验和文件读取。
 // 参数一律是未知值，先校验再用（和 Electron 版 src/main/ipc/history-handlers.ts、session-info-handlers.ts 对齐）。
 mod chat_graph;
+pub(crate) mod image_refs;
 pub(crate) mod index;
 pub(crate) mod mutations;
 mod pins;

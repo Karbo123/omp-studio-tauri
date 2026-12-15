@@ -1,7 +1,8 @@
 // 样式片段的 token 解析（纯函数，不依赖 React / window）：`s` 里的语义 token 和 omp 主题 token → 语义 token / tsp-t-* 类。
 // omp 的主题 token 按规范 Text 那张映射表落到最近的语义 token；调色板（t 消息）不参与着色，原因见 tsp.css 顶部注释。
 
-import type { TextMark } from "../../markdown/marks.ts";
+import type { ImageMark, TextMark } from "../../markdown/marks.ts";
+import { imagePathFromHref } from "../../../../shared/tsp/image-placeholders.ts";
 import { isRecord } from "../../../../shared/type-guards.ts";
 
 const SEMANTIC = new Set([
@@ -122,10 +123,36 @@ export function cleanGlyphs(text: string): string {
  * 标记文字和正文一样去掉图标码位，再去首尾空白：omp 的图片引用标记是"图标 + 空格 + #N"，图标去掉后剩 " #N"，
  * 而消息开头那处空格被 Markdown 段落吃掉，带空格的标记就对不上开头的引用（#1 不着色、#2 着色）。
  */
+function markSize(mark: Record<string, unknown>): { width: number | null; height: number | null } {
+  const hover = isRecord(mark.hovercard) ? mark.hovercard : null;
+  const p = hover !== null && isRecord(hover.p) ? hover.p : null;
+  const spans = p !== null && Array.isArray(p.spans) ? p.spans : [];
+  for (const span of spans) {
+    if (!isRecord(span) || typeof span.t !== "string") continue;
+    const match = /^(\d+)\s*[×x]\s*(\d+)/.exec(span.t.trim());
+    if (match) return { width: Number(match[1]), height: Number(match[2]) };
+  }
+  return { width: null, height: null };
+}
+
+/** 带本地 href 的 `#N` 标记（omp 19.6 的图片引用）转成图片芯片；其它 href（文件提及等）仍按普通 span 画。 */
+function markImage(mark: Record<string, unknown>, text: string): ImageMark | undefined {
+  if (typeof mark.href !== "string" || imagePathFromHref(mark.href) === null) return undefined;
+  const number = /#(\d+)/.exec(text)?.[1];
+  if (number === undefined) return undefined;
+  const { width, height } = markSize(mark);
+  return { href: mark.href, number: Number(number), width, height };
+}
+
 export function mdMarks(value: unknown): TextMark[] | undefined {
   const marks = (Array.isArray(value) ? value : []).filter(isRecord).flatMap((mark): TextMark[] => {
+    if (typeof mark.t !== "string") return [];
+    const text = cleanGlyphs(mark.t).trim();
+    if (text === "") return [];
     const className = spanClass(typeof mark.s === "string" ? mark.s : undefined);
-    return typeof mark.t === "string" && className !== undefined ? [{ t: cleanGlyphs(mark.t).trim(), className }] : [];
+    const image = markImage(mark, text);
+    if (className === undefined && image === undefined) return [];
+    return [{ t: text, ...(className !== undefined ? { className } : {}), ...(image !== undefined ? { image } : {}) }];
   });
   return marks.length === 0 ? undefined : marks;
 }

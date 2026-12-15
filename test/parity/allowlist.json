@@ -152,12 +152,22 @@
     "renderer/src/ui/controls.css": "Owner request: unified menu icons — menu icon column and trailing check styles.",
     "shared/i18n/en/terminal.ts": "Owner request: multi-tab built-in terminal — strings for tabs, new tab and close tab.",
     "shared/i18n/zh-CN/terminal.ts": "Owner request: multi-tab built-in terminal — strings for tabs, new tab and close tab.",
-    "shared/ui/terminal-model.ts": "Owner request: Studio terminal styling — palette derived from Studio CSS tokens instead of pure black."
+    "shared/ui/terminal-model.ts": "Owner request: Studio terminal styling — palette derived from Studio CSS tokens instead of pure black.",
+    "renderer/src/features/chat-graph/ChatGraphDialog.tsx": "Owner request: restore image attachments when forking from the chat graph.",
+    "renderer/src/features/composer/session-draft.ts": "Owner request: turn omp <IMG> placeholders back into composer image attachments after fork / branch.",
+    "renderer/src/features/conversation/fork-actions.ts": "Owner request: restore image attachments in fork / branch drafts.",
+    "renderer/src/features/tsp/span-tokens.ts": "Owner request: render TSP #N image marks with href as Studio image chips.",
+    "renderer/src/markdown/Markdown.tsx": "Owner request: preprocess omp <IMG> placeholders and render image chips through marks.",
+    "renderer/src/markdown/UserImageChip.tsx": "Owner request: Studio-style image chip (thumbnail + #N + size) for user messages.",
+    "renderer/src/markdown/marks.ts": "Owner request: support image marks alongside styled text marks.",
+    "renderer/src/markdown/user-images.ts": "Owner request: map omp <IMG> placeholders to renderer image marks before Markdown parsing.",
+    "shared/tsp/image-placeholders.ts": "Owner request: recognize omp <IMG> placeholders, skip code, normalize local image hrefs."
   },
   "invoke": {
     "setDynamicWorkflowEnabled": "Port feature: Dynamic Workflow toggle; reference has no equivalent command.",
     "adoptClipboardFiles": "Bridge-only command (Tauri path channel); called by src/bridge/studio.ts, not part of the Electron contract.",
     "readDroppedImages": "Bridge-only command (Tauri drag/drop path channel); called by src/bridge/studio.ts, not part of the Electron contract.",
+    "readLinkedImage": "Owner request: read local image bytes to restore fork / branch message attachments.",
     "getSidebarOrganize": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "createSemanticFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "renameSemanticFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",

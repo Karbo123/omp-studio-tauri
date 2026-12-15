@@ -182,6 +182,67 @@
   flex: none;
 }
 
+/* 用户消息里的图片引用（omp `<IMG>` / TSP 图片 mark）：和输入框附件卡片同一套度量（缩略图 32 + #N + 尺寸） */
+.md-user-image {
+  display: inline-flex;
+  gap: var(--space-2);
+  align-items: center;
+  max-width: 100%;
+  margin: 0 var(--space-1) 0 0;
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-1);
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text);
+  text-align: start;
+  vertical-align: middle;
+  cursor: pointer;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.md-user-image:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+.md-user-image:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.md-user-image-thumb {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--space-8);
+  height: var(--space-8);
+  overflow: hidden;
+  color: var(--text-2);
+  background: var(--bg-active);
+  border-radius: var(--radius-sm);
+}
+.md-user-image-thumb > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.md-user-image-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.md-user-image-n {
+  font-weight: var(--fw-medium);
+  color: var(--text);
+}
+.md-user-image-size {
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-2xs);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
 .md-table {
   max-width: 100%;
   overflow-x: auto;
@@ -408,6 +469,7 @@
 
 .md-callout {
   --md-tone: var(--accent);
+  --md-soft: var(--accent-soft);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -415,49 +477,48 @@
   padding: var(--space-2-5) var(--space-3);
   border-left: 2px solid var(--md-tone);
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--md-tone) 9%, transparent);
+  background: var(--md-soft);
 }
 .md-callout[data-tone="success"] {
-  --md-tone: var(--diff-add-fg);
-}
-.md-callout[data-tone="violet"] {
-  --md-tone: var(--chart-5);
+  --md-tone: var(--st-done);
+  --md-soft: color-mix(in srgb, var(--st-done) 12%, transparent);
 }
 .md-callout[data-tone="warning"] {
-  --md-tone: var(--st-waiting-text);
+  --md-tone: var(--st-waiting);
+  --md-soft: var(--st-waiting-soft);
 }
 .md-callout[data-tone="error"] {
   --md-tone: var(--st-error);
-}
-.md-callout[data-tone="teal"] {
-  --md-tone: var(--syn-type);
+  --md-soft: var(--st-error-soft);
 }
 .md-callout[data-tone="neutral"] {
-  --md-tone: var(--text-2);
+  --md-tone: var(--border-strong);
+  --md-soft: var(--bg-tool);
 }
 .md-callout-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1-5);
+  gap: var(--space-2);
   min-width: 0;
-  font-size: var(--fs-sm);
-  line-height: var(--lh-sm);
-  font-weight: var(--fw-strong);
-  color: var(--md-tone);
 }
 .md-callout-icon {
   display: inline-flex;
   flex: none;
-}
-.md-callout-kind,
-.md-callout-title {
-  min-width: 0;
+  align-items: center;
   color: var(--md-tone);
 }
-.md-callout-sep {
-  color: var(--text-3);
-  font-weight: var(--fw-regular);
+.md-callout-kind {
+  display: inline-flex;
+  flex: none;
+}
+.md-callout-title {
+  flex: 1 1 12em;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text);
 }
 .md-callout-body,
 .md-directive-body {
@@ -471,18 +532,33 @@
 }
 
 .md-directive-fold {
-  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
   background: var(--bg-tool);
 }
 .md-directive-fold > .ui-disclosure {
+  display: flex;
+  width: 100%;
+  min-height: var(--control-h-sm);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
   font-weight: var(--fw-medium);
+  color: var(--text-2);
+  text-align: start;
+  border-radius: var(--radius-md);
+}
+.md-directive-fold > .ui-disclosure:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.md-directive-fold > .ui-disclosure[aria-expanded="true"] {
+  color: var(--text);
 }
 .md-directive-fold > .ui-disclosure > :not(svg) {
   min-width: 0;
 }
 .md-directive-fold-body {
-  margin-top: var(--space-2);
+  padding: var(--space-1) var(--space-3) var(--space-3);
 }
 .md-directive-fold .reveal-inner {
   min-width: 0;
@@ -491,12 +567,10 @@
 .md-directive-tabs > .ui-tabs {
   margin-bottom: var(--space-3);
 }
-.md-directive-tabs > .ui-tabs + .md-directive-body {
-  padding: 0 var(--space-1);
-}
 .md-directive-panel-title {
   margin-bottom: var(--space-2);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
   font-weight: var(--fw-strong);
   color: var(--text);
 }
@@ -504,28 +578,36 @@
 .md-directive-columns,
 .md-directive-cards {
   display: grid;
-  gap: var(--space-3);
   align-items: start;
 }
 .md-directive-columns {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 0;
 }
 .md-directive-cards {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  column-gap: var(--space-6);
+  row-gap: 0;
 }
-.md-directive-column,
+.md-directive-column {
+  min-width: 0;
+  padding: 0 var(--space-4) 0 0;
+}
+.md-directive-column + .md-directive-column {
+  padding-left: var(--space-4);
+  border-left: 1px solid var(--border-subtle);
+}
 .md-directive-card {
   min-width: 0;
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--bg-tool);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border-subtle);
 }
 .md-directive-column-title,
 .md-directive-card-title {
-  margin-bottom: var(--space-2);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-sm);
-  font-weight: var(--fw-strong);
+  margin-bottom: var(--space-1-5);
+  font-size: var(--fs-base);
+  line-height: var(--lh-base);
+  font-weight: var(--fw-medium);
   color: var(--text);
 }
 
@@ -541,12 +623,11 @@
 .md-directive-stats > ul {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
-  gap: var(--space-2);
+  gap: 0 var(--space-6);
 }
 .md-directive-stats > ul > li {
-  padding: var(--space-2);
-  border-radius: var(--radius-md);
-  background: var(--bg-tool);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border-subtle);
   font-variant-numeric: tabular-nums;
 }
 .md-directive-stats > ul > li + li {

@@ -584,6 +584,14 @@ export interface PromptImage {
   data: string;
 }
 
+/** 分叉 / 回溯取回用户消息里的图片时，主进程读出的本地图片；type 是 MIME，渲染层只收 PromptImage 支持的类型。 */
+export interface LinkedImageBytes {
+  name: string;
+  type: string;
+  /** base64，不带 data: 前缀。 */
+  data: string;
+}
+
 /** 输入框里的文件附件：路径只留在主进程（composer-files.ts），渲染进程只拿到这个不透明的 id 和显示用的名字 / 大小。 */
 export interface ComposerFile {
   id: string;
@@ -1635,6 +1643,8 @@ export interface StudioInvokeApi {
   readPreviewFile(target: ProjectFilesTarget, relPath: string): Promise<PreviewFile>;
   /** 显式文件链接直接预览本机文件，不弹选择或授权；目录外只读，不改变文件树及自动图片的工作区限制。 */
   readLinkedPreviewFile(taskId: TaskId, path: string): Promise<PreviewFile>;
+  /** 分叉 / 回溯带回来的 `[IMG]` 占位：读本地图片字节让输入框恢复附件；相对路径按任务工作目录解析，读不到或不支持返回 null。 */
+  readLinkedImage(taskId: TaskId, path: string): Promise<LinkedImageBytes | null>;
   /** Resolve prose path candidates against the task cwd/workspace roots without reading file contents. */
   resolvePathLinks(taskId: TaskId, paths: readonly string[]): Promise<ResolvedPathLink[]>;
   /** Open an existing local file or folder with the OS default action (Ctrl+right-click menu row 2). */
@@ -2264,6 +2274,7 @@ export const invokeNames = {
   openTaskFolder: true,
   readPreviewFile: true,
   readLinkedPreviewFile: true,
+  readLinkedImage: true,
   resolvePathLinks: true,
   openPathWithSystem: true,
   getPathIcon: true,

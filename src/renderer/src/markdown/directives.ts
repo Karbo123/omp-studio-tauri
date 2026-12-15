@@ -23,7 +23,7 @@ export type DirectiveName =
   | "card";
 
 export type DirectiveKind = "callout" | "fold" | "tabs" | "tab" | "columns" | "column" | "steps" | "stats" | "tree" | "cards" | "card";
-export type DirectiveTone = "accent" | "success" | "violet" | "warning" | "error" | "teal" | "neutral";
+export type DirectiveTone = "accent" | "success" | "warning" | "error" | "neutral";
 
 export interface DirectiveSpec {
   readonly kind: DirectiveKind;
@@ -34,10 +34,10 @@ export interface DirectiveSpec {
 export const DIRECTIVE_SPECS: Readonly<Record<DirectiveName, DirectiveSpec>> = {
   note: { kind: "callout", label: "Note", tone: "accent" },
   tip: { kind: "callout", label: "Tip", tone: "success" },
-  important: { kind: "callout", label: "Important", tone: "violet" },
+  important: { kind: "callout", label: "Important", tone: "accent" },
   warning: { kind: "callout", label: "Warning", tone: "warning" },
   caution: { kind: "callout", label: "Caution", tone: "error" },
-  insight: { kind: "callout", label: "Insight", tone: "teal" },
+  insight: { kind: "callout", label: "Insight", tone: "accent" },
   details: { kind: "fold", label: "Details", tone: "neutral" },
   tabs: { kind: "tabs", label: "", tone: "neutral" },
   tab: { kind: "tab", label: "", tone: "neutral" },

@@ -146,7 +146,7 @@ pub fn user_entry_full_text(entry: &Map<String, Value>) -> Option<String> {
 
 /// 用户消息的第一行预览；不是用户消息返回 None。
 pub fn user_entry_text(entry: &Map<String, Value>) -> Option<String> {
-    let full = user_entry_full_text(entry)?;
+    let full = super::image_refs::normalize_image_refs(&user_entry_full_text(entry)?);
     let first_line = full
         .split('\n')
         .find(|line| !line.trim().is_empty())
@@ -267,6 +267,8 @@ struct Display {
 /// 条目 → 面板里的节点种类和文字；不直接显示的条目返回 None。
 fn display_of(entry: &Map<String, Value>) -> Option<Display> {
     if let Some(full_text) = user_entry_full_text(entry) {
+        // 纯文字出口（会话树 / 会话图）：`<IMG>` 占位换成 #N，不把原始 HTML 给界面看。
+        let full_text = super::image_refs::normalize_image_refs(&full_text);
         return Some(Display {
             kind: "user",
             text: preview_text(&full_text),
@@ -1270,6 +1272,19 @@ mod tests {
         let nodes = build_tree_from_entries(&entries, None);
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].entry_id, "u2");
+    }
+
+    #[test]
+    fn image_placeholders_stay_raw_for_fork_but_display_as_number() {
+        let img = "<IMG id=\"1\" size=\"10x20\" path=\"C:/tmp/a.webp\"/> 如图";
+        let entries = rows(&[user_row("u1", None, img), reply_row("a1", "u1", "好")]);
+        let nodes = build_tree_from_entries(&entries, None);
+        assert_eq!(nodes[0].text, "#1 如图");
+        assert_eq!(nodes[0].full_text.as_deref(), Some("#1 如图"));
+        // 分叉 / 回溯把原文带回输入框，渲染层再恢复成图片附件。
+        assert_eq!(entry_text(&entries[0]), img);
+        let fork = prepare_fork(&entries, Some("u1"), "before-user", None).unwrap();
+        assert_eq!(fork.text, img);
     }
 
     #[test]

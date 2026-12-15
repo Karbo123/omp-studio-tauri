@@ -81,6 +81,7 @@ pub fn resolve_agent_dir_from(env: impl Fn(&str) -> Option<String>, home: &Path)
 /// 标题和提示文本：只留第一个非空行，去掉控制字符，限长。
 pub fn sanitize_text(value: &str) -> Option<String> {
     for line in value.split('\n') {
+        let line = super::image_refs::normalize_image_refs(line);
         let cleaned: String = line
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
@@ -783,6 +784,14 @@ mod tests {
             Some("Reply with exactly: ALPHA. No tools.")
         );
         assert_eq!(head.parent, None);
+    }
+
+    #[test]
+    fn image_placeholders_in_first_prompt_become_numbered_text() {
+        assert_eq!(
+            sanitize_text("<IMG id=\"2\" size=\"4x5\" path=\"C:/tmp/a.png\"/> 看图"),
+            Some("#2 看图".to_string())
+        );
     }
 
     #[test]
