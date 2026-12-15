@@ -8,6 +8,24 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.17] - 2026-12-15
+
+### Added
+
+- Conversations render omp system-prompt `:::` blocks as Studio UI: `:::insight` / `:::note` / `:::warning` callouts, `details` folds, `tabs`, `columns` / `cards` grids, `steps`, `stats` and `tree` now use Studio cards, tabs and theme colors (with KaTeX math in titles) instead of showing raw `:::` text.
+- Folders themselves can be dragged in both the Path and Semantic sidebar views: Path reorders real folder groups (the default folder stays pinned first); Semantic reorders siblings, drags a whole subtree into any parent/child folder or out to the root, and rejects depth > 5 levels, duplicate sibling names and dropping into itself/descendants.
+- Conversation rows in the Semantic view can be dragged freely across folders: dropping on any folder header or empty area (including nested subfolders, parent folders and an empty “Uncategorized”) moves the conversation there at the top, while dropping on a row in another folder inserts before/after it; every folder header (including empty, nested and “Uncategorized”) always shows its conversation count, with parent folders summing all descendants.
+
+### Fixed
+
+- Tag shapes now use one continuous outline and fill layer across the pointed tip and rounded body, with the color dot sitting on the seam and balanced padding and stroke thickness on all sides.
+- After all subagents finish, their wait card no longer stays in the running state and updates to completed in time.
+- Closing a task, service, or terminal no longer tears down omp's shared background daemon, fixing intermittent `Session persistence failed: Session lease daemon connection was lost` errors in other open conversations.
+
+### Changed
+
+- The single README demo GIF was re-recorded at about 72 seconds, adding the sidebar path / semantic / tags views, multiple real folders, colorful tag filtering and multi-tab switching while keeping the core conversation, Dynamic Workflow and session graph.
+
 ## [0.13.16] - 2026-12-15
 
 ### Added
@@ -15,14 +33,10 @@ How to write it:
 - A refresh button now sits between the sidebar view dropdown and the flatten button: one click re-fetches sessions and projects; opening a session whose file was moved or deleted now reports the error and automatically refreshes the list to drop the stale row.
 - Session rows in the sidebar's path, semantic and tags views can be dragged to reorder siblings in the same group, and the order is kept across restarts.
 - Tags now render as outlined colorful tag shapes (rounded pointed left tip, rounded body and a dot beside the tip), colored deterministically from a hash of the tag text, without a leading `#`, and wrap across lines; the tag filter bar shows about three rows before scrolling.
-- Conversation rows in the Semantic view can be dragged freely across folders: dropping on any folder header or empty area (including nested subfolders, parent folders and an empty “Uncategorized”) moves the conversation there at the top, while dropping on a row in another folder inserts before/after it; the Path view still only reorders within the same folder.
-- Every Semantic folder header (including empty and nested folders) now always shows its conversation count on the right; parent folders include all subfolders, and “Uncategorized” stays visible with a 0 count when empty.
-- Folders themselves can now be dragged in both the Path and Semantic views: Path lets you drag folder headers to reorder them (the default folder stays pinned first); Semantic supports reordering siblings, dragging a folder (with its whole subtree) into any parent/child folder, or moving it out to the root. Drop on a folder header’s top/bottom edge to reorder, or its middle/body to move inside; depth > 5 levels, duplicate sibling names and dragging into itself/descendants are rejected.
 
 ### Fixed
 
 - Queued pending messages showed a draggable cursor but a real mouse drag did not change their order; dragging now reorders them reliably, with the other rows shifting continuously during the drag and the target order held until omp finishes re-queuing, so the list no longer shrinks and pops items back in.
-- Closing a task, service, or terminal no longer tears down omp's shared background daemon, fixing intermittent `Session persistence failed: Session lease daemon connection was lost` errors in other open conversations.
 
 ## [0.13.15] - 2026-12-15
 

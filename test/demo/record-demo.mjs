@@ -2,12 +2,12 @@
 // 演示视频录制（owner request，2026-12-14）：README 里内嵌的 GIF 从这里生成。
 //
 // 四段，可分开跑：
-//   node test/demo/record-demo.mjs seed     — 在隔离 profile 里准备演示数据：小项目、两个会话（含一个分叉）、
-//                                             打开 Dynamic Workflow 并写好 keyword 触发。
+//   node test/demo/record-demo.mjs seed     — 在隔离 profile 里准备演示数据：小项目、带分叉的主会话、额外的真实文件夹 /
+//                                             合成会话、语义文件夹和彩色标签、多个打开的任务标签，打开 Dynamic Workflow 并写好触发。
 //   node test/demo/record-demo.mjs record   — 启动 release，按分镜驱动界面（真 omp、真模型），逐帧截图到 frames/，
 //                                             时间轴（帧号 + 毫秒 + 分镜标记）写 timeline.json。
 //   node test/demo/record-demo.mjs encode   — 用 ffmpeg ≥ 4.3（FFMPEG 环境变量，或 PATH 上的 ffmpeg）把分镜按
-//                                             核心对话 / Dynamic Workflow / 会话图 加转场合成一条
+//                                             侧栏整理与多标签 / 核心对话 / Dynamic Workflow / 会话图 加转场合成一条
 //                                             docs/demo/demo.gif（两遍调色板），并打印尺寸、帧数、时长、大小。
 //   node test/demo/record-demo.mjs probe    — 调试：打开会话图点一个刻度，打印曲线/刻度/卡片状态并截图。
 //   node test/demo/record-demo.mjs all      — 顺序跑 seed / record / encode。
@@ -35,6 +35,7 @@ const USER_DATA = path.join(DEMO_ROOT, "user-data");
 const AGENT_DIR = path.join(DEMO_ROOT, "agent");
 const FRAMES = path.join(DEMO_ROOT, "frames");
 const TIMELINE = path.join(DEMO_ROOT, "timeline.json");
+const META = path.join(DEMO_ROOT, "meta.json");
 const OUT_DIR = path.join(repoRoot, "docs/demo");
 const CONFIG_DIR = "omp-studio-demo";
 const PORT = 9411;
@@ -267,6 +268,13 @@ async function hoverPoint(point) {
   await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none" });
 }
 
+/** 点完或悬停后把真实指针挪到对话区中间：避免浏览器原生 title 提示在等待时盖住侧栏内容。 */
+async function parkPointer() {
+  const point = await evaluate("({ x: innerWidth * 0.62, y: innerHeight * 0.5 })");
+  await moveCursor(point.x, point.y);
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none" });
+}
+
 /** 元素中心的视口坐标；找不到返回 null。 */
 async function centerOf(selector) {
   return evaluate(`(() => {
@@ -293,6 +301,62 @@ async function clickSelector(selector, button = "left", timeoutMs = 20_000) {
   if (!point) throw new Error(`element not found: ${selector}`);
   await clickPoint(point, button);
   return point;
+}
+
+/** 按文字找元素中心（任务行 / 标签 / 标签页字号不同，录制脚本不想绑死精确宽度）。 */
+async function pointOfText(selector, text) {
+  return evaluate(`(() => {
+    const needle = ${JSON.stringify(text)};
+    const nodes = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
+    const node = nodes.find((candidate) => {
+      const haystack = (candidate.getAttribute("title") ?? "") + "\\n" + (candidate.textContent ?? "");
+      return haystack.includes(needle);
+    });
+    if (!node) return null;
+    const box = node.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return null;
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  })()`);
+}
+
+async function waitForText(selector, text, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const point = await pointOfText(selector, text);
+    if (point) return point;
+    await sleep(200);
+  }
+  return null;
+}
+
+async function clickByText(selector, text, timeoutMs = 20_000) {
+  const point = await waitForText(selector, text, timeoutMs);
+  if (!point) throw new Error(`element not found by text: ${selector} / ${text}`);
+  await clickPoint(point);
+  return point;
+}
+
+/** seed 阶段用：在侧栏点开某个任务行（恢复任务并按真实交互登记一个打开的标签）。 */
+async function clickSidebarRowByTitle(title, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const clicked = await evaluate(`(() => {
+      const rows = Array.from(document.querySelectorAll('[data-testid="task-row"], [data-testid="sidebar-session"]'));
+      const row = rows.find((candidate) => (candidate.textContent ?? "").includes(${JSON.stringify(title)}));
+      const button = row?.querySelector(".sb-row-main");
+      if (!(button instanceof HTMLElement)) return false;
+      button.click();
+      return true;
+    })()`);
+    if (clicked) return;
+    await sleep(250);
+  }
+  throw new Error(`sidebar row not found: ${title}`);
+}
+
+/** 在顶栏点一个打开的任务标签（按标题文字）。 */
+async function clickTaskTabByTitle(title, timeoutMs = 20_000) {
+  return clickByText('[data-testid="task-tab"] .task-tab-main', title, timeoutMs);
 }
 
 async function typePrompt(text) {
@@ -556,45 +620,64 @@ async function clickGraphTick(index) {
   await sleep(700);
 }
 
-/** 删掉当前选中之外的那个任务行（会话图录完之后调用——删任务会经 omp `/delete` 删掉会话文件）。 */
-async function deleteOtherTask() {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await pressEscape();
-    await sleep(300);
-    const row = await evaluate(`(() => {
-      const rows = Array.from(document.querySelectorAll('[data-testid="task-row"]'));
-      const other = rows.find((node) => node.getAttribute("data-selected") !== "true");
-      if (!other) return null;
-      const box = other.getBoundingClientRect();
-      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    })()`);
-    if (!row) {
-      console.log("[demo] only one task row; nothing to delete");
-      return false;
-    }
-    await clickPoint(row, "right");
-    const entry = await waitFor('[data-testid="task-menu-delete"]', 8_000);
-    if (!entry) continue;
-    await clickPoint(entry);
-    const confirm = await waitFor('[data-testid="delete-session-dialog-confirm"]', 8_000);
-    if (!confirm) continue;
-    await clickPoint(confirm);
-    const deadline = Date.now() + 20_000;
-    while (Date.now() < deadline) {
-      const count = await evaluate(`document.querySelectorAll('[data-testid="task-row"]').length`);
-      if (count <= 1) {
-        console.log(`[demo] second task deleted (rows=${count})`);
-        return true;
-      }
-      await sleep(400);
-    }
+/** 删掉指定任务（会话图录完之后删掉分叉任务；删任务会经 omp `/delete` 删掉会话文件）。 */
+async function deleteTaskById(taskId) {
+  if (!taskId) return false;
+  const result = await evaluate(`window.studio.deleteTask(${JSON.stringify(taskId)}).then(
+    () => ({ ok: true }),
+    (error) => ({ ok: false, message: String(error?.message ?? error) }),
+  )`);
+  if (!result?.ok) {
+    console.log(`[demo] WARN: fork delete failed: ${JSON.stringify(result)}`);
+    return false;
   }
-  console.log("[demo] WARN: could not delete the second task");
-  await pressEscape();
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const present = await evaluate(`Boolean(document.querySelector('[data-testid="task-row"][data-flip-key="${taskId}"]'))`);
+    if (!present) {
+      console.log(`[demo] fork task ${taskId} deleted`);
+      return true;
+    }
+    await sleep(250);
+  }
+  console.log(`[demo] WARN: fork row ${taskId} still visible after delete`);
   return false;
 }
 
 // ---------------------------------------------------------------- seed phase
+
+/** 合成演示会话（和 sidebar-organize-smoke 同形）：给侧栏多文件夹、语义文件夹、标签和打开标签提供素材。 */
+function syntheticSessionFile({ id, title, cwd, at, question, answer }) {
+  const lines = [
+    JSON.stringify({ type: "title", v: 1, title }),
+    JSON.stringify({
+      type: "session",
+      version: 3,
+      id,
+      timestamp: new Date(at).toISOString(),
+      cwd,
+    }),
+    JSON.stringify({
+      type: "message",
+      id: `${id}-u`,
+      parentId: null,
+      timestamp: new Date(at).toISOString(),
+      message: { role: "user", content: [{ type: "text", text: question }] },
+    }),
+    JSON.stringify({
+      type: "message",
+      id: `${id}-a`,
+      parentId: `${id}-u`,
+      timestamp: new Date(at + 1000).toISOString(),
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: answer }],
+        stopReason: "stop",
+      },
+    }),
+  ];
+  return `${lines.join("\n")}\n`;
+}
 
 const PROJECT_FILES = {
   "package.json": `{
@@ -864,6 +947,7 @@ async function phaseSeed() {
       if (hasFork) userTick = index;
     }
     let forked = false;
+    let forkTaskId = null;
     if (userTick >= 0) {
       await clickGraphTick(userTick);
       await sleep(400);
@@ -878,6 +962,11 @@ async function phaseSeed() {
     }
     console.log(`[demo] fork clicked: ${forked} (tick ${userTick})`);
     await sleep(8000);
+    if (forked) {
+      const afterFork = await evaluate("window.studio.listTasks()");
+      forkTaskId = afterFork.find((task) => task.id !== taskId)?.id ?? null;
+      console.log(`[demo] fork task id: ${forkTaskId}`);
+    }
     await pressEscape();
     await sleep(800);
 
@@ -900,6 +989,185 @@ async function phaseSeed() {
     })`);
     console.log(`[demo] workflow settings: ${JSON.stringify(settings)}`);
     await sleep(1500);
+
+    // 额外演示数据：三个真实文件夹，各有自己的合成会话；用来展示路径视图多文件夹、语义文件夹树、彩色标签和多标签页。
+    const now = Date.now();
+    const designDir = path.join(DEMO_ROOT, "projects", "design-notes");
+    const docsDir = path.join(DEMO_ROOT, "projects", "docs-site");
+    const releaseDir = path.join(DEMO_ROOT, "projects", "release-tools");
+    fs.mkdirSync(designDir, { recursive: true });
+    fs.mkdirSync(docsDir, { recursive: true });
+    fs.mkdirSync(releaseDir, { recursive: true });
+    fs.writeFileSync(path.join(designDir, "README.md"), "# design-notes\n\n看板交互稿与评审记录。\n");
+    fs.writeFileSync(path.join(docsDir, "README.md"), "# docs-site\n\nAPI reference and release notes.\n");
+    fs.writeFileSync(path.join(releaseDir, "package.json"), '{\n  "name": "release-tools"\n}\n');
+    const demoExtras = [
+      {
+        key: "design",
+        id: "demo-design-notes",
+        title: "看板交互稿",
+        cwd: designDir,
+        at: now - 4 * 60_000,
+        question: "帮我把看板交互稿的要点列一下",
+        answer: "交互稿已整理：顶部是三列状态栏，任务卡片拖动时显示落点，右侧保留筛选和搜索入口。",
+      },
+      {
+        key: "api",
+        id: "demo-api-docs",
+        title: "接口文档校对",
+        cwd: docsDir,
+        at: now - 3 * 60_000,
+        question: "核对一下接口文档里任务创建和移动的字段",
+        answer: "已校对 3 处接口说明，建议统一 `POST /tasks` 的请求字段命名，并补上状态迁移示例。",
+      },
+      {
+        key: "release",
+        id: "demo-release-notes",
+        title: "发布说明整理",
+        cwd: docsDir,
+        at: now - 2 * 60_000,
+        question: "把这一版的发布说明整理成三条",
+        answer: "发布说明整理完成：新增侧栏多视图整理，优化彩色标签片显示，补充队列消息排序说明。",
+      },
+      {
+        key: "tests",
+        id: "demo-release-tests",
+        title: "回归测试清单",
+        cwd: releaseDir,
+        at: now - 1 * 60_000,
+        question: "列一份发布前的回归测试清单",
+        answer: "回归清单：多选批量操作、路径视图排序、语义文件夹跨层拖拽、标签筛选与多标签页切换。",
+      },
+    ];
+    const bucket = path.join(AGENT_DIR, "sessions", new Date(now).toISOString().slice(0, 7));
+    fs.mkdirSync(bucket, { recursive: true });
+    for (const item of demoExtras) {
+      const file = path.join(bucket, `${item.id}.jsonl`);
+      fs.writeFileSync(file, syntheticSessionFile(item));
+      fs.utimesSync(file, new Date(item.at), new Date(item.at));
+    }
+    const extra = {};
+    for (const item of demoExtras) {
+      const task = await evaluate(`window.studio.resumeSession(${JSON.stringify(item.id)})`);
+      extra[item.key] = { ...item, taskId: task.id };
+      console.log(`[demo] extra task ${item.title}: ${task.id}`);
+      await sleep(1000);
+    }
+    const mainTitle = "看板重构 · 主会话";
+    await evaluate(`window.studio.renameTask(${JSON.stringify(taskId)}, ${JSON.stringify(mainTitle)})`);
+    await sleep(500);
+    // 刷新侧栏（新项目 / 新任务 / 文件夹）（渲染进程要看到这些额外数据）。
+    await evaluate(`document.querySelector('[data-testid="sidebar-refresh"]')?.click()`);
+    await sleep(1500);
+
+    const refOf = async (id) => {
+      const ref = await evaluate(`window.studio.getTaskSessionRef(${JSON.stringify(id)})`);
+      if (!ref?.sessionId) throw new Error(`missing session ref for task ${id}`);
+      return ref.sessionId;
+    };
+    const sessionIds = {
+      main: await refOf(taskId),
+      design: await refOf(extra.design.taskId),
+      api: await refOf(extra.api.taskId),
+      release: await refOf(extra.release.taskId),
+      tests: await refOf(extra.tests.taskId),
+    };
+    const folderIds = await evaluate(`(async () => {
+      const make = async (name, parentId) => {
+        const org = await window.studio.createSemanticFolder(name, parentId);
+        const folder = org.folders.find((candidate) => candidate.name === name && candidate.parentId === parentId);
+        if (!folder) throw new Error("create folder failed: " + name);
+        return folder.id;
+      };
+      const product = await make("产品", null);
+      const core = await make("核心会话", product);
+      const design = await make("交互设计", product);
+      const docs = await make("文档与发布", null);
+      const api = await make("API 文档", docs);
+      const release = await make("发布说明", docs);
+      const quality = await make("质量保障", null);
+      const tests = await make("回归测试", quality);
+      return { product, core, design, docs, api, release, quality, tests };
+    })()`);
+    await evaluate(`(async () => {
+      const tags = ${JSON.stringify({
+        main: ["核心", "重构", "工作流", "长会话", "待评审"],
+        design: ["设计", "前端", "待评审"],
+        api: ["文档", "API", "进行中"],
+        release: ["文档", "发布"],
+        tests: ["测试", "前端", "质量"],
+      })};
+      await window.studio.setSessionTags(${JSON.stringify(sessionIds.main)}, tags.main);
+      await window.studio.setSessionTags(${JSON.stringify(sessionIds.design)}, tags.design);
+      await window.studio.setSessionTags(${JSON.stringify(sessionIds.api)}, tags.api);
+      await window.studio.setSessionTags(${JSON.stringify(sessionIds.release)}, tags.release);
+      await window.studio.setSessionTags(${JSON.stringify(sessionIds.tests)}, tags.tests);
+      const folders = ${JSON.stringify(folderIds)};
+      await window.studio.assignSessionFolder(${JSON.stringify(sessionIds.main)}, folders.core);
+      await window.studio.assignSessionFolder(${JSON.stringify(sessionIds.design)}, folders.design);
+      await window.studio.assignSessionFolder(${JSON.stringify(sessionIds.api)}, folders.api);
+      await window.studio.assignSessionFolder(${JSON.stringify(sessionIds.release)}, folders.release);
+      await window.studio.assignSessionFolder(${JSON.stringify(sessionIds.tests)}, folders.tests);
+    })()`);
+    await sleep(800);
+
+    // 先切到「最近」视图，所有任务平铺在一列里，不受路径视图刷新 / 文件夹折叠影响；
+    // 顶栏打开四个标签：主会话 + 看板交互稿 + 接口文档校对 + 回归测试清单；最后回到主会话。
+    await clickSelector('[data-testid="sidebar-view-toggle"]');
+    await sleep(500);
+    await clickSelector('[data-testid="sidebar-view-recent"]');
+    await sleep(1000);
+    await clickSidebarRowByTitle(mainTitle);
+    await sleep(500);
+    await clickSidebarRowByTitle("看板交互稿");
+    await sleep(900);
+    await clickSidebarRowByTitle("接口文档校对");
+    await sleep(900);
+    await clickSidebarRowByTitle("回归测试清单");
+    await sleep(900);
+    await clickSidebarRowByTitle(mainTitle);
+    await sleep(1000);
+    const openTabs = [taskId, extra.design.taskId, extra.api.taskId, extra.tests.taskId];
+    const folderKey = (dir) => dir.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    await evaluate(`window.studio.setShellState(${JSON.stringify({
+      sidebarWidth: 320,
+      sidebarView: "path",
+      sidebarFlatten: false,
+      sidebarFilesOpen: false,
+      folderOrder: [folderKey(designDir), folderKey(docsDir), folderKey(releaseDir)],
+      openTabs,
+      activeTab: taskId,
+      taskColors: {
+        [taskId]: 1,
+        [extra.design.taskId]: 3,
+        [extra.api.taskId]: 5,
+        [extra.tests.taskId]: 2,
+      },
+    })})`);
+    await sleep(1500);
+    const tabCount = await evaluate(`document.querySelectorAll('[data-testid="task-tab"]').length`);
+    console.log(`[demo] open tabs visible: ${tabCount}`);
+    const meta = {
+      mainTaskId: taskId,
+      forkTaskId,
+      titles: {
+        main: mainTitle,
+        design: "看板交互稿",
+        api: "接口文档校对",
+        release: "发布说明整理",
+        tests: "回归测试清单",
+      },
+      taskIds: {
+        main: taskId,
+        design: extra.design.taskId,
+        api: extra.api.taskId,
+        release: extra.release.taskId,
+        tests: extra.tests.taskId,
+      },
+      sessionIds,
+      folderIds,
+    };
+    fs.writeFileSync(META, JSON.stringify(meta, null, 2));
     const tasks = await evaluate("window.studio.listTasks()");
     console.log(`[demo] tasks after seed: ${tasks.map((task) => task.id).join(", ")}`);
   } finally {
@@ -967,6 +1235,8 @@ async function waitForRun(timeoutMs) {
 
 async function phaseRecord() {
   if (!fs.existsSync(exe)) throw new Error(`missing binary: ${exe}`);
+  if (!fs.existsSync(META)) throw new Error(`missing demo metadata: ${META} (run seed first)`);
+  const meta = JSON.parse(fs.readFileSync(META, "utf8"));
   fs.rmSync(FRAMES, { recursive: true, force: true });
   fs.mkdirSync(FRAMES, { recursive: true });
   await launch();
@@ -1035,13 +1305,86 @@ async function phaseRecord() {
       }
       await sleep(1000);
       mark("gif:graph:end");
-      await pressEscape();
-      await sleep(600);
-      // 2) 图录完了：删掉分叉出来的父任务（删任务会删会话文件，所以放到图之后），侧栏只留一个任务。
-      await deleteOtherTask();
+      await evaluate(`document.querySelector('[data-testid="chat-graph-dialog-close"]')?.click()`);
+      await sleep(500);
+      // 2) 图录完了：删掉分叉任务（删任务会删会话文件，所以放到图之后）；其余合成任务和真实文件夹保留。
+      await deleteTaskById(meta.forkTaskId);
       await sleep(1200);
+      // 路径视图默认只展开当前选中任务所在的文件夹：先点开其余真实文件夹，让多文件夹分组和行内标签都露出来。
+      await evaluate(`(() => {
+        for (const button of document.querySelectorAll('[data-testid="sidebar-folder"] .sb-group-toggle[data-collapsed="true"]')) {
+          button.click();
+        }
+        return true;
+      })()`);
+      await sleep(800);
 
-      // 3) 核心对话：标题卡 → 滚到顶再滑回底，展示已有的两轮 + 工具卡片。
+      // 3) 侧栏整理与多标签：路径多文件夹 → 视图菜单 → 语义嵌套文件夹 / 数量 → 标签筛选 → 顶栏切标签。
+      mark("gif:sidebar:start");
+      await showTitle("侧栏整理与多标签", "路径 / 语义 / 标签视图 · 彩色标签片 · 多任务标签页");
+      await sleep(2000);
+      await hideTitle();
+      await sleep(400);
+      // 路径视图：真实文件夹分组（默认文件夹 + design-notes / docs-site / release-tools）。
+      // 不用 hoverPoint：真实鼠标悬停 1 秒会弹出原生路径提示，改只移假光标看布局。
+      const pathHead = await centerOf('[data-testid="sidebar-folder"][data-default] .sb-group-toggle');
+      if (pathHead) await moveCursor(pathHead.x, pathHead.y);
+      await sleep(800);
+      const designHead = await pointOfText('[data-testid="sidebar-folder"] .sb-group-toggle', "design-notes");
+      if (designHead) await moveCursor(designHead.x, designHead.y);
+      await sleep(500);
+      // 打开视图菜单：四个分类视图都带图标和说明。
+      await clickSelector('[data-testid="sidebar-view-toggle"]');
+      await parkPointer();
+      await sleep(1200);
+      // 语义视图：自建嵌套文件夹树、每个文件夹右侧数量、行内多行彩色标签。
+      await clickSelector('[data-testid="sidebar-view-semantic"]');
+      await parkPointer();
+      await sleep(1100);
+      const nested = await pointOfText('[data-testid="sidebar-semantic-folder"] .sb-group-toggle', "核心会话");
+      if (nested) await moveCursor(nested.x, nested.y);
+      await sleep(700);
+      const semanticRow = await pointOfText('[data-testid="task-row"] .sb-row-main', meta.titles.main);
+      if (semanticRow) await moveCursor(semanticRow.x, semanticRow.y);
+      await sleep(1000);
+      // 标签视图：彩色标签筛选条 + 所有会话的标签片；点「前端」只看相关会话。
+      await clickSelector('[data-testid="sidebar-view-toggle"]');
+      await parkPointer();
+      await sleep(400);
+      await clickSelector('[data-testid="sidebar-view-tags"]');
+      await parkPointer();
+      await sleep(1000);
+      const tagBarPoint = await pointOfText('[data-testid="sidebar-tag-bar"] .sb-tag-pill', "前端");
+      if (tagBarPoint) {
+        await moveCursor(tagBarPoint.x, tagBarPoint.y);
+        await sleep(450);
+      }
+      await clickSelector('[data-testid="sidebar-tag-前端"]');
+      await parkPointer();
+      await sleep(1400);
+      // 清掉筛选，回到路径视图，再演示顶栏多个打开的任务标签切换。
+      const clearPoint = await waitFor('[data-testid="sidebar-tags-clear"]', 6_000);
+      if (clearPoint) {
+        await clickPoint(clearPoint);
+        await parkPointer();
+        await sleep(700);
+      }
+      await clickSelector('[data-testid="sidebar-view-toggle"]');
+      await parkPointer();
+      await sleep(400);
+      await clickSelector('[data-testid="sidebar-view-path"]');
+      await parkPointer();
+      await sleep(800);
+      await clickTaskTabByTitle(meta.titles.api);
+      await parkPointer();
+      await sleep(1400);
+      await clickTaskTabByTitle(meta.titles.main);
+      await parkPointer();
+      await sleep(1400);
+      mark("gif:sidebar:end");
+      await sleep(300);
+
+      // 4) 核心对话：标题卡 → 滚到顶再滑回底，展示已有的两轮 + 工具卡片。
       mark("gif:hero:start");
       await showTitle("核心对话", "一条指令：工具调用、流式回答都在一个窗口里");
       await sleep(2600);
@@ -1052,7 +1395,7 @@ async function phaseRecord() {
       await scrollTranscript("bottom");
       await sleep(2200);
 
-      // 4) 真发一条（不用工具、答得快）：把刚才的改动总结成提交信息（流式回答）。
+      // 5) 真发一条（不用工具、答得快）：把刚才的改动总结成提交信息（流式回答）。
       const heroTask = await currentTaskId();
       const heroPrevious = await lastEndedAt(heroTask);
       await typePrompt("把刚才加的 CONTRIBUTING.md 总结成一条 git 提交信息，只根据对话里的内容回答，不要运行任何命令");
@@ -1063,7 +1406,7 @@ async function phaseRecord() {
       mark("gif:hero:resume");
       await sleep(1600);
 
-      // 5) 模型选择器：点胶囊、悬停一行、Esc 收起。
+      // 6) 模型选择器：点胶囊、悬停一行、Esc 收起。
       await clickSelector('[data-testid="model-chip"]');
       await sleep(1500);
       const option = await waitFor('[data-testid="model-option"]', 10_000);
@@ -1072,19 +1415,6 @@ async function phaseRecord() {
       await pressEscape();
       await sleep(900);
 
-      // 6) 侧栏 + 标签清单：悬停任务行，点开"打开的标签"，悬停一行再收起。
-      const row = await waitFor('[data-testid="task-row"]');
-      await hoverPoint(row);
-      await sleep(900);
-      await clickSelector('[data-testid="topbar-tabs-menu"]');
-      const menuRow = await waitFor('[data-testid="tabs-menu-row"]', 6_000);
-      if (menuRow) {
-        await hoverPoint(menuRow);
-        await sleep(1400);
-      }
-      await sleep(1600);
-      await pressEscape();
-      await sleep(900);
       mark("gif:hero:end");
 
       // 7) Workflow：打开面板。先走关键词触发——arming 的指令是隐藏消息，对话里只留用户那句自然的话；
@@ -1280,10 +1610,10 @@ function gifInfo(file) {
   return { width, height, frames, duration: delayCs / 100, bytes: bytes.length };
 }
 
-/** 演示里的等待段压快一点（hero / workflow 各带一个 1.2-1.4 倍速）。 */
-const SCENE_SPEED = { hero: 1.3, workflow: 1.25, graph: 1 };
+/** 演示里的等待段压快一点（hero / workflow 各带一个 1.2-1.4 倍速；侧栏 / 会话图保持原速看清文字）。 */
+const SCENE_SPEED = { sidebar: 1, hero: 1.3, workflow: 1.25, graph: 1 };
 /** README 里只内嵌一条演示 GIF：按这个顺序把分镜串起来。 */
-const SCENE_ORDER = ["hero", "workflow", "graph"];
+const SCENE_ORDER = ["sidebar", "hero", "workflow", "graph"];
 const GIF_SIZE = "960:641";
 const GIF_FPS = 12;
 /** 分镜之间在深色底上淡出再淡入（0.6s），首尾各淡入淡出，循环时不跳帧。 */
