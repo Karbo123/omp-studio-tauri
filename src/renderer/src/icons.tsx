@@ -281,6 +281,14 @@ export const Info = (props: IconProps) => (
     <circle cx="8" cy="5" r=".4" />
   </Icon>
 );
+/** 警告 / 注意：三角感叹号（Markdown callout 的 warning / caution） */
+export const AlertTriangle = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M8 2.5 14 13H2L8 2.5Z" />
+    <path d="M8 6.2v3.4" />
+    <circle cx="8" cy="11.2" r=".4" />
+  </Icon>
+);
 /** 恢复默认：逆时针 ↺（"刷新"用 Restart ↻） */
 export const Reset = (props: IconProps) => (
   <Icon {...props}>

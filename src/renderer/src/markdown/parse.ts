@@ -1,5 +1,6 @@
 // Markdown 解析：markdown-it（html:false，原始 HTML 当文本）→ 顶层块列表。
 // 纯 TS，不碰 DOM：渲染进程和 vitest（test/markdown.test.ts）共用。
+import { directivesPlugin } from "./directives.ts";
 import { htmlImagePlugin } from "./html-image.ts";
 import { mathPlugin } from "./math.ts";
 import MarkdownIt, { type Env } from "markdown-it";
@@ -25,6 +26,7 @@ md.linkify
   .add("mailto:", null);
 md.use(mathPlugin);
 md.use(htmlImagePlugin);
+md.use(directivesPlugin);
 // file: 链接也放行（模型常给 `[报告](file:///C:/…)`，默认规则把它当原文）；local:// 是 omp 的会话内部挂载，
 // 渲染进程按当前任务会话解析；只有调用方给了 openFile 时 render.ts 才画成链接。
 // javascript: / vbscript: / 非图片的 data: 仍由默认规则挡掉。
@@ -52,18 +54,19 @@ export interface MarkdownBlock {
 /** 一块里的所有路径候选：普通文字按 token 拆，行内代码整段按一个路径。 */
 function pathCandidatesOfTokens(tokens: readonly Token[]): PathCandidate[] {
   const found: PathCandidate[] = [];
-  for (const token of tokens) {
-    if (token.type === "inline") {
-      for (const child of token.children ?? []) {
-        if (child.type === "text") found.push(...findPathCandidates(child.content));
-        else if (child.type === "code_inline") {
-          const candidate = findWholePathCandidate(child.content);
-          if (candidate !== null) found.push(candidate);
-        }
+  const scanInline = (children: readonly Token[]): void => {
+    for (const child of children) {
+      if (child.type === "text") found.push(...findPathCandidates(child.content));
+      else if (child.type === "code_inline") {
+        const candidate = findWholePathCandidate(child.content);
+        if (candidate !== null) found.push(candidate);
       }
-    } else if (token.type === "text") {
-      found.push(...findPathCandidates(token.content));
     }
+  };
+  for (const token of tokens) {
+    if (token.type === "inline") scanInline(token.children ?? []);
+    else if (token.type === "directive_open" && token.children) scanInline(token.children);
+    else if (token.type === "text") found.push(...findPathCandidates(token.content));
   }
   return found;
 }
@@ -98,6 +101,7 @@ function hasMath(tokens: readonly Token[]): boolean {
   return tokens.some(
     (token) =>
       token.type === "math_block" ||
+      (token.children ?? []).some((child) => child.type === "math_inline") ||
       (token.type === "inline" && (token.children ?? []).some((child) => child.type === "math_inline")),
   );
 }
@@ -225,7 +229,7 @@ export function parseStreaming(prev: BlockParse | null, source: string): BlockPa
 
 const tableDelimiter = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
 // `<` 开头：可能是单独一行的 `<img …>`（html-image.ts），写完之前先不显示，免得先出一行标签原文再变成图。
-const ambiguousStart = /^\s{0,3}([|#>*+<-]|\d+[.)]|`{1,3}|~{1,3})/;
+const ambiguousStart = /^\s{0,3}([|#>*+<:-]|\d+[.)]|`{1,3}|~{1,3})/;
 const fenceLine = /^ {0,3}(`{3,}|~{3,})/;
 
 /**

@@ -403,3 +403,167 @@
   color: inherit;
   text-decoration-color: var(--link);
 }
+
+/* ───────── omp 的 `:::name Title` … `:::` rich blocks（system prompt 的结构块） ───────── */
+
+.md-callout {
+  --md-tone: var(--accent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2-5) var(--space-3);
+  border-left: 2px solid var(--md-tone);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--md-tone) 9%, transparent);
+}
+.md-callout[data-tone="success"] {
+  --md-tone: var(--diff-add-fg);
+}
+.md-callout[data-tone="violet"] {
+  --md-tone: var(--chart-5);
+}
+.md-callout[data-tone="warning"] {
+  --md-tone: var(--st-waiting-text);
+}
+.md-callout[data-tone="error"] {
+  --md-tone: var(--st-error);
+}
+.md-callout[data-tone="teal"] {
+  --md-tone: var(--syn-type);
+}
+.md-callout[data-tone="neutral"] {
+  --md-tone: var(--text-2);
+}
+.md-callout-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: var(--fw-strong);
+  color: var(--md-tone);
+}
+.md-callout-icon {
+  display: inline-flex;
+  flex: none;
+}
+.md-callout-kind,
+.md-callout-title {
+  min-width: 0;
+  color: var(--md-tone);
+}
+.md-callout-sep {
+  color: var(--text-3);
+  font-weight: var(--fw-regular);
+}
+.md-callout-body,
+.md-directive-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.md-callout-body {
+  color: var(--text);
+}
+
+.md-directive-fold {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-tool);
+}
+.md-directive-fold > .ui-disclosure {
+  font-weight: var(--fw-medium);
+}
+.md-directive-fold > .ui-disclosure > :not(svg) {
+  min-width: 0;
+}
+.md-directive-fold-body {
+  margin-top: var(--space-2);
+}
+.md-directive-fold .reveal-inner {
+  min-width: 0;
+}
+
+.md-directive-tabs > .ui-tabs {
+  margin-bottom: var(--space-3);
+}
+.md-directive-tabs > .ui-tabs + .md-directive-body {
+  padding: 0 var(--space-1);
+}
+.md-directive-panel-title {
+  margin-bottom: var(--space-2);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-strong);
+  color: var(--text);
+}
+
+.md-directive-columns,
+.md-directive-cards {
+  display: grid;
+  gap: var(--space-3);
+  align-items: start;
+}
+.md-directive-columns {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+.md-directive-cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+}
+.md-directive-column,
+.md-directive-card {
+  min-width: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-tool);
+}
+.md-directive-column-title,
+.md-directive-card-title {
+  margin-bottom: var(--space-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: var(--fw-strong);
+  color: var(--text);
+}
+
+.md-directive-steps > ul,
+.md-directive-stats > ul,
+.md-directive-tree > ul {
+  padding-left: 0;
+  list-style: none;
+}
+.md-directive-steps > ul > li + li {
+  margin-top: var(--space-2);
+}
+.md-directive-stats > ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: var(--space-2);
+}
+.md-directive-stats > ul > li {
+  padding: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-tool);
+  font-variant-numeric: tabular-nums;
+}
+.md-directive-stats > ul > li + li {
+  margin-top: 0;
+}
+.md-directive-tree {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-code);
+}
+.md-directive-tree ul {
+  padding-left: var(--space-4);
+  list-style: none;
+}
+.md-directive-tree > ul {
+  padding-left: 0;
+}
+.md-directive-tree li::marker {
+  color: var(--text-3);
+}

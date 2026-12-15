@@ -2,6 +2,15 @@
 // 链接只放行 http/https（调用方给了 openFile 时再加本地文件链接），图片只放行 markdown-it 已校验的 data:image 和交给调用方读的本地路径。无 JSX，方便在 Node 里测试。
 import type Katex from "katex";
 import { createElement as h, Fragment, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { AlertTriangle, Bulb, Info, Sparkle, Star } from "../icons.tsx";
+import { DIRECTIVE_SPECS, directiveMeta } from "./directives.ts";
+import {
+  DirectiveCards,
+  DirectiveColumns,
+  DirectiveFold,
+  DirectiveTabs,
+  type DirectivePanel,
+} from "./DirectiveViews.tsx";
 import { blockTokens, type MarkdownBlock, type Token } from "./parse.ts";
 
 export interface RenderContext {
@@ -238,6 +247,189 @@ function renderMath(token: Token, key: number, display: boolean, ctx: RenderCont
   }
 }
 
+function plainInlineContent(tokens: readonly Token[] | null): string {
+  let text = "";
+  for (const token of tokens ?? []) {
+    switch (token.type) {
+      case "text":
+      case "code_inline":
+      case "math_inline":
+      case "image":
+        text += token.content;
+        break;
+      case "softbreak":
+      case "hardbreak":
+        text += " ";
+        break;
+      default:
+        if (token.children) text += plainInlineContent(token.children);
+    }
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function directiveTitle(token: Token, ctx: RenderContext): ReactNode | null {
+  const meta = directiveMeta(token);
+  if (!meta || meta.title === "") return null;
+  if (token.children && token.children.length > 0) {
+    return h(Fragment, null, renderInlineToken(token, ctx));
+  }
+  return meta.title;
+}
+
+function directiveLabel(token: Token): string {
+  const meta = directiveMeta(token);
+  if (!meta) return "";
+  if (token.children && token.children.length > 0) {
+    return plainInlineContent(token.children) || meta.title;
+  }
+  return meta.title;
+}
+
+function renderDirectiveChildren(
+  nodes: readonly TreeNode[],
+  ctx: RenderContext,
+  closedFence: boolean,
+): ReactNode[] {
+  return nodes.map((node, index) => renderBlockNode(node, index, ctx, closedFence));
+}
+
+/** `tabs` / `columns` / `cards` 的成员（tab / column / card）拆成面板；成员前的块并入第一个，成员后的块并入最后一个。 */
+function directivePanels(
+  nodes: readonly TreeNode[],
+  member: "tab" | "column" | "card",
+  ctx: RenderContext,
+  closedFence: boolean,
+): DirectivePanel[] | null {
+  const panels: { token: Token; body: TreeNode[] }[] = [];
+  const leading: TreeNode[] = [];
+  for (const child of nodes) {
+    const meta = child.token.type === "directive_open" ? directiveMeta(child.token) : null;
+    if (meta?.name === member) {
+      panels.push({ token: child.token, body: [...child.children] });
+    } else if (panels.length > 0) {
+      panels[panels.length - 1]!.body.push(child);
+    } else {
+      leading.push(child);
+    }
+  }
+  if (panels.length === 0) return null;
+  if (leading.length > 0) panels[0]!.body.unshift(...leading);
+  return panels.map((panel, index) => ({
+    key: `panel-${index}-${panel.token.map?.[0] ?? index}`,
+    label: directiveLabel(panel.token),
+    title: directiveTitle(panel.token, ctx),
+    body: renderDirectiveChildren(panel.body, ctx, closedFence),
+  }));
+}
+
+function renderDirective(
+  node: TreeNode,
+  key: number,
+  ctx: RenderContext,
+  closedFence: boolean,
+): ReactNode {
+  const meta = directiveMeta(node.token);
+  if (!meta) return null;
+  const spec = DIRECTIVE_SPECS[meta.name];
+  const body = (nodes: readonly TreeNode[] = node.children): ReactNode[] =>
+    renderDirectiveChildren(nodes, ctx, closedFence);
+  const title = directiveTitle(node.token, ctx);
+  switch (spec.kind) {
+    case "callout": {
+      const Icon =
+        meta.name === "tip"
+          ? Bulb
+          : meta.name === "insight"
+            ? Sparkle
+            : meta.name === "important"
+              ? Star
+              : meta.name === "warning" || meta.name === "caution"
+                ? AlertTriangle
+                : Info;
+      const sameLabel = meta.title.toLowerCase() === spec.label.toLowerCase();
+      return h(
+        "aside",
+        { key, className: "md-callout", "data-name": meta.name, "data-tone": spec.tone },
+        h(
+          "div",
+          { className: "md-callout-head" },
+          h("span", { className: "md-callout-icon" }, h(Icon, { size: 14 })),
+          h("span", { className: "md-callout-kind" }, spec.label),
+          title !== null && !sameLabel
+            ? h(
+                Fragment,
+                null,
+                h("span", { className: "md-callout-sep", "aria-hidden": true }, "·"),
+                h("span", { className: "md-callout-title" }, title),
+              )
+            : null,
+        ),
+        node.children.length > 0 ? h("div", { className: "md-callout-body" }, body()) : null,
+      );
+    }
+    case "fold":
+      return h(DirectiveFold, { key, summary: title ?? spec.label, children: body() });
+    case "tabs": {
+      const panels = directivePanels(node.children, "tab", ctx, closedFence);
+      if (!panels) {
+        return h(
+          "div",
+          { key, className: "md-directive md-directive-tabs md-directive-body" },
+          body(),
+        );
+      }
+      return h(DirectiveTabs, { key, panels, label: meta.title || "Tabs" });
+    }
+    case "tab":
+      return h(DirectiveTabs, {
+        key,
+        panels: [{ key: "panel-0", label: directiveLabel(node.token), title, body: body() }],
+        label: meta.title || "Tab",
+      });
+    case "columns": {
+      const panels = directivePanels(node.children, "column", ctx, closedFence);
+      if (!panels) {
+        return h(
+          "div",
+          { key, className: "md-directive md-directive-columns md-directive-body" },
+          body(),
+        );
+      }
+      return h(DirectiveColumns, { key, panels });
+    }
+    case "column":
+      return h(DirectiveColumns, {
+        key,
+        panels: [{ key: "panel-0", label: directiveLabel(node.token), title, body: body() }],
+      });
+    case "cards": {
+      const panels = directivePanels(node.children, "card", ctx, closedFence);
+      if (!panels) {
+        return h(
+          "div",
+          { key, className: "md-directive md-directive-cards md-directive-body" },
+          body(),
+        );
+      }
+      return h(DirectiveCards, { key, panels });
+    }
+    case "card":
+      return h(DirectiveCards, {
+        key,
+        panels: [{ key: "panel-0", label: directiveLabel(node.token), title, body: body() }],
+      });
+    case "steps":
+    case "stats":
+    case "tree":
+      return h(
+        "div",
+        { key, className: `md-directive md-directive-${spec.kind}`, "data-name": meta.name },
+        body(),
+      );
+  }
+}
+
 function renderBlockNode(
   node: TreeNode,
   key: number,
@@ -260,6 +452,8 @@ function renderBlockNode(
       ),
     );
   switch (token.type) {
+    case "directive_open":
+      return renderDirective(node, key, ctx, closedFence);
     case "inline":
       return renderInlineToken(token, ctx);
     case "paragraph_open":
