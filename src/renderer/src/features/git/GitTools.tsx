@@ -1,4 +1,4 @@
-// 输入框下方状态行左端的位置胶囊（spec §4.14）：文件夹 + 分支一个按钮（照终端版 omp 的状态栏标 `*改动 ?未跟踪`，worktree 任务另标领先提交数），
+// 输入框下方状态行左端的位置胶囊（spec §4.14）：文件夹 + 分支一个按钮（改动 / 未跟踪用可读文字标出数量，worktree 任务另标领先提交数），
 // 点开是 Git 菜单（第一项是打开评审，Ctrl Shift D）；PR 号徽标跟在后面。基分支、改动数、领先提交数的完整说法在胶囊的悬停提示里。
 // 任务目录不是 git 仓库（或没有 git）时只有文件夹标签，不能点。
 import { useEffect, useState } from "react";
@@ -140,18 +140,30 @@ export function TaskPlace({ taskId, path }: { taskId: TaskId; path: string }) {
           {label}
         </span>
         {changed > 0 && (
-          <span className="place-chip-count" data-testid="git-changed">
-            *{changed}
+          <span
+            className="place-chip-count"
+            data-testid="git-changed"
+            title={t("git.bar.changed", { count: changed })}
+          >
+            {t("git.bar.changedShort", { count: changed })}
           </span>
         )}
         {untracked > 0 && (
-          <span className="place-chip-count" data-testid="git-untracked">
-            ?{untracked}
+          <span
+            className="place-chip-count"
+            data-testid="git-untracked"
+            title={t("git.bar.untracked", { count: untracked })}
+          >
+            {t("git.bar.untrackedShort", { count: untracked })}
           </span>
         )}
         {ahead > 0 && (
-          <span className="place-chip-ahead" data-testid="git-ahead">
-            ↑{ahead}
+          <span
+            className="place-chip-ahead"
+            data-testid="git-ahead"
+            title={t("git.bar.ahead", { count: ahead })}
+          >
+            {t("git.bar.aheadShort", { count: ahead })}
           </span>
         )}
         <ChevronDown size={12} />

@@ -57,14 +57,16 @@
 .place-chip-ahead,
 .place-chip-count {
   flex: none;
+  margin-left: var(--space-1);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .place-chip-ahead {
   color: var(--accent);
 }
-/* 改动数（omp 的 `*N ?N`）：比分支名弱一档，不抢领先数的强调色 */
+/* 改动 / 未跟踪数用可读文字标出（不再用 `*N ?N`）：比分支名弱一档，不抢领先数的强调色 */
 .place-chip-count {
-  color: var(--text-3);
+  color: var(--text-2);
 }
 /* 胶囊旁的 PR 号徽标（omp 标题后缀 ` · #12`）：同胶囊的样子，点击在系统浏览器打开 PR */
 .place-pr {

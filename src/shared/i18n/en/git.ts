@@ -25,6 +25,9 @@ export const git = {
   "bar.changed": { one: "{count} changed file", other: "{count} changed files" },
   "bar.untracked": { one: "{count} untracked file", other: "{count} untracked files" },
   "bar.ahead": { one: "{count} commit ahead", other: "{count} commits ahead" },
+  "bar.changedShort": "{count} changed",
+  "bar.untrackedShort": "{count} untracked",
+  "bar.aheadShort": "{count} ahead",
   "row.worktree": "Worktree branch {branch}",
 
   "menu.commit": "Commit",

@@ -26,6 +26,9 @@ export const git = {
   "bar.changed": { one: "{count} 个文件有改动", other: "{count} 个文件有改动" },
   "bar.untracked": { one: "{count} 个未跟踪文件", other: "{count} 个未跟踪文件" },
   "bar.ahead": { one: "领先 {count} 个提交", other: "领先 {count} 个提交" },
+  "bar.changedShort": "改动 {count}",
+  "bar.untrackedShort": "未跟踪 {count}",
+  "bar.aheadShort": "领先 {count}",
   "row.worktree": "Worktree 分支 {branch}",
 
   // 菜单
