@@ -23,6 +23,7 @@ import { forgetBirths, markKnown, recordBirths, type BirthCounter } from "./entr
 import { dependsOnRoles, hasNoVisibleChild, RECAP_ROLE, type DrawEnv } from "./node-blank.ts";
 import { buildRoleIndex, ROLE_INDEX_NODES, USER_ROLE, type RoleIndex } from "./role-index.ts";
 import { planTspBatch } from "./tsp-sync.ts";
+import { reconcileWaitTiles } from "./wait-tile-live.ts";
 
 interface Mirror {
   seq: number;
@@ -160,6 +161,13 @@ function applyMessages(taskId: TaskId, mirror: Mirror, messages: readonly TspFee
     }
   }
   mirror.seq += messages.length;
+  // 已结束 wait 卡片里残留的 running 磁贴：子代理结束/后续 wait 快照到了，就在渲染镜像上改好显示（见 wait-tile-live.ts）。
+  for (const [sf, ids] of reconcileWaitTiles(mirror.doc)) {
+    let set = changed.get(sf);
+    if (!set) changed.set(sf, (set = new Set()));
+    for (const id of ids) set.add(id);
+    touchedSurfaces.add(sf);
+  }
   // o / x 换掉或删掉整份节点表，changed 里只有根：同样重扫。
   const reset = structural || moved;
   for (const sf of mirror.roles.update(mirror.doc, changed, reset)) {
@@ -201,6 +209,7 @@ function fetchSnapshot(taskId: TaskId): void {
       const old = mirrors.get(taskId);
       // 换进来的文档里内容没变的节点沿用旧记录：按记录身份订阅的组件不重画，窗口还原、丢帧重拉时只有变了的节点重画。
       if (old) reuseUnchangedNodes(doc, old.doc);
+      reconcileWaitTiles(doc);
       // blob 按内容寻址：旧镜像里已取到的图片直接沿用（丢帧重拉不重新取），其余等有组件要时再取；新快照里没有的放掉。
       const previous = old?.images;
       const images = new Map<string, TspImage>();

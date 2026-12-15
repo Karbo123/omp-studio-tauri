@@ -136,6 +136,10 @@ omp 19.4 给声明了 `tray` 的宿主一张 Tape（每个子代理一条时间�
 - **没有的**：omp Tape 里的"等审批"段、后台 bash 作业的行。子代理记录里看不出在等审批；后台作业不在子代理记录里。
 - **测试**：`test/tsp-agent-timeline.test.ts`（按实测行格式构造：并行调用的结束、小轨、运行中 / 没跑完、出错、行排序、刻度）；e2e `test/e2e/tsp.e2e.ts` "子代理完成度"（时间线页的行、段的状态和先后、点行跳转、900 宽中英文不越界）。
 
+### wait 卡片里的残留 running 磁贴（所有者反馈，2026-12-15）
+
+omp 的 wait 卡片在 wait 工具返回时把磁贴冻结成当时的快照：如果 wait 返回时一个 job 还在跑（标题仍是 `waiting on ...`）、它之后才结束，旧卡片上的磁贴会停在 running / 进度环 / 旧用时（`fixtures/tsp/task.jsonl` 的 11 号 wait 卡片和后面 13 号 wait 卡片就是这种情况）。渲染进程镜像由 `renderer/src/features/tsp/wait-tile-live.ts` 在应用批次和快照之后修正：先看同一 surface 后续 wait 卡片里同名磁贴的快照，再看当前 `agent` 节点状态；把已结束卡片里残留的 running 磁贴改成完成 / 失败 / 取消，去掉进度环、写入最终用时，并把仍是 `waiting on ...` 的标题改成实际计数。只改渲染镜像上的显示，不改主进程文档、omp 会话文件，也不改运行中的 wait 卡片。测试：`test/tsp-wait-tile-live.test.ts`（重放 `task.jsonl` 和无后续快照的 agent 兜底）。
+
 ### 风险和限制
 
 - Hub 的 role / action / `dot` 取值都是 omp 自己的、不在 TSP 规范里：`agents.open`、`kill`、`revive`、`tab`、`omp.composer.focus`、`omp.composer.exit`、`focus:Main`、`dot: error / success`。判断都集中在 `shared/tsp/agent-hub.ts`，omp 改名时操作超时失败、走恢复；列表和记录不受影响。
