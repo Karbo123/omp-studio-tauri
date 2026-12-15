@@ -17,6 +17,7 @@ How to write it:
 - Tags now render as outlined colorful tag shapes (rounded pointed left tip, rounded body and a dot beside the tip), colored deterministically from a hash of the tag text, without a leading `#`, and wrap across lines; the tag filter bar shows about three rows before scrolling.
 - Conversation rows in the Semantic view can be dragged freely across folders: dropping on any folder header or empty area (including nested subfolders, parent folders and an empty “Uncategorized”) moves the conversation there at the top, while dropping on a row in another folder inserts before/after it; the Path view still only reorders within the same folder.
 - Every Semantic folder header (including empty and nested folders) now always shows its conversation count on the right; parent folders include all subfolders, and “Uncategorized” stays visible with a 0 count when empty.
+- Folders themselves can now be dragged in both the Path and Semantic views: Path lets you drag folder headers to reorder them (the default folder stays pinned first); Semantic supports reordering siblings, dragging a folder (with its whole subtree) into any parent/child folder, or moving it out to the root. Drop on a folder header’s top/bottom edge to reorder, or its middle/body to move inside; depth > 5 levels, duplicate sibling names and dragging into itself/descendants are rejected.
 
 ### Fixed
 

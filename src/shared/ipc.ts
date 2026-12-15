@@ -1540,6 +1540,8 @@ export interface StudioInvokeApi {
   /** 新建语义文件夹；parentId 为 null 是顶层。 */
   createSemanticFolder(name: string, parentId: string | null): Promise<SidebarOrganize>;
   renameSemanticFolder(folderId: string, name: string): Promise<SidebarOrganize>;
+  /** 拖拽语义文件夹：改父文件夹（null = 根）并插到目标同级的 beforeId 前（null = 同级最后）；整棵子树跟着移动。 */
+  moveSemanticFolder(folderId: string, parentId: string | null, beforeId: string | null): Promise<SidebarOrganize>;
   /** 递归删除文件夹分支；里面会话的归属清掉（会话本身不动）。 */
   deleteSemanticFolder(folderId: string): Promise<SidebarOrganize>;
   /** 会话归属语义文件夹；folderId 为 null 清回未分类。 */
@@ -2225,6 +2227,7 @@ export const invokeNames = {
   getSidebarOrganize: true,
   createSemanticFolder: true,
   renameSemanticFolder: true,
+  moveSemanticFolder: true,
   deleteSemanticFolder: true,
   assignSessionFolder: true,
   moveSemanticSession: true,

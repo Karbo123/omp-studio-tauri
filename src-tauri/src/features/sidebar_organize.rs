@@ -151,6 +151,73 @@ impl SidebarOrganizeStore {
         self.commit(next)
     }
 
+    /// 拖拽语义文件夹：改父文件夹并在目标同级里插到 before_id 前面（None = 移到同级最后）；
+    /// 不允许移进自己 / 自己的后代、超过 5 层或和目标同级重名；整棵子树跟着移动。
+    pub fn move_folder(
+        &mut self,
+        folder_id: &str,
+        parent_id: Option<&str>,
+        before_id: Option<&str>,
+    ) -> Result<SidebarOrganize, String> {
+        validate_id(folder_id, "folderId")?;
+        let index = self
+            .value
+            .folders
+            .iter()
+            .position(|folder| folder.id == folder_id)
+            .ok_or_else(|| "文件夹不存在".to_string())?;
+        if let Some(parent) = parent_id {
+            validate_id(parent, "parentId")?;
+            if !self.value.folders.iter().any(|folder| folder.id == parent) {
+                return Err("父文件夹不存在".into());
+            }
+            if parent == folder_id || is_descendant(&self.value.folders, parent, folder_id) {
+                return Err("不能把文件夹移到自己或子文件夹里面".into());
+            }
+        }
+        if let Some(before) = before_id {
+            validate_id(before, "beforeId")?;
+            if before == folder_id {
+                return Err("不能移动到自身前后".into());
+            }
+            let target = self
+                .value
+                .folders
+                .iter()
+                .find(|folder| folder.id == before)
+                .ok_or_else(|| "目标文件夹不存在".to_string())?;
+            if target.parent_id.as_deref() != parent_id {
+                return Err("目标文件夹不在目标层级".into());
+            }
+        }
+        let name = self.value.folders[index].name.clone();
+        ensure_unique_sibling(&self.value.folders, &name, parent_id, Some(folder_id))?;
+        let new_depth = match parent_id {
+            Some(parent) => folder_depth(&self.value.folders, parent)
+                .map(|depth| depth + 1)
+                .ok_or_else(|| "父文件夹层级无效".to_string())?,
+            None => 0,
+        };
+        let subtree_height = max_relative_depth(&self.value.folders, folder_id)
+            .ok_or_else(|| "文件夹层级无效".to_string())?;
+        if new_depth + subtree_height > MAX_FOLDER_DEPTH {
+            return Err(format!("语义文件夹最多嵌套 {} 层", MAX_FOLDER_DEPTH + 1));
+        }
+        let mut next = self.value.clone();
+        let mut moved = next.folders.remove(index);
+        moved.parent_id = parent_id.map(str::to_owned);
+        let insert_at = match before_id {
+            Some(before) => next
+                .folders
+                .iter()
+                .position(|folder| folder.id == before)
+                .ok_or_else(|| "目标文件夹不存在".to_string())?,
+            None => next.folders.len(),
+        };
+        next.folders.insert(insert_at, moved);
+        self.commit(next)
+    }
+
     /// 递归删除文件夹分支；里面会话的归属清掉，会话本身和标签不动。
     pub fn delete_folder(&mut self, folder_id: &str) -> Result<SidebarOrganize, String> {
         validate_id(folder_id, "folderId")?;
@@ -504,6 +571,42 @@ fn ensure_unique_sibling(
     Ok(())
 }
 
+/// candidate 是不是 ancestor 的后代（沿 parent 链往上找，带环保护）。
+fn is_descendant(folders: &[SemanticFolder], candidate: &str, ancestor: &str) -> bool {
+    let mut current = Some(candidate);
+    let mut seen = HashSet::new();
+    while let Some(id) = current {
+        if id == ancestor {
+            return true;
+        }
+        if !seen.insert(id) {
+            return false;
+        }
+        current = folders
+            .iter()
+            .find(|folder| folder.id == id)
+            .and_then(|folder| folder.parent_id.as_deref());
+    }
+    false
+}
+
+/// 以 root 为根的子树里，最深的相对层数（root 自己 = 0）。
+fn max_relative_depth(folders: &[SemanticFolder], root: &str) -> Option<usize> {
+    let root_depth = folder_depth(folders, root)?;
+    let mut max = 0;
+    for folder in folders {
+        if !is_descendant(folders, &folder.id, root) {
+            continue;
+        }
+        let depth = folder_depth(folders, &folder.id)?;
+        if depth < root_depth {
+            return None;
+        }
+        max = max.max(depth - root_depth);
+    }
+    Some(max)
+}
+
 fn folder_depth(folders: &[SemanticFolder], id: &str) -> Option<usize> {
     let mut current = Some(id);
     let mut depth = 0;
@@ -827,6 +930,23 @@ fn get_organize(state: &AppState) -> Result<Value, String> {
     snapshot(state.organize.lock().get())
 }
 
+fn move_semantic_folder(
+    state: &AppState,
+    folder_id: &Value,
+    parent_id: &Value,
+    before_id: &Value,
+) -> Result<Value, String> {
+    let folder_id = parse_id(folder_id, "folderId")?;
+    let parent_id = parse_optional_id(parent_id, "parentId")?;
+    let before_id = parse_optional_id(before_id, "beforeId")?;
+    let next = state.organize.lock().move_folder(
+        &folder_id,
+        parent_id.as_deref(),
+        before_id.as_deref(),
+    )?;
+    snapshot(next)
+}
+
 fn create_folder(state: &AppState, name: &Value, parent_id: &Value) -> Result<Value, String> {
     let name = arg::string(name, "name")?;
     let parent_id = parse_optional_id(parent_id, "parentId")?;
@@ -919,6 +1039,9 @@ pub fn dispatch(
         "getSidebarOrganize" => get_organize(state),
         "createSemanticFolder" => create_folder(state, &at(args, 0), &at(args, 1)),
         "renameSemanticFolder" => rename_folder(state, &at(args, 0), &at(args, 1)),
+        "moveSemanticFolder" => {
+            move_semantic_folder(state, &at(args, 0), &at(args, 1), &at(args, 2))
+        }
         "deleteSemanticFolder" => delete_folder(state, &at(args, 0)),
         "assignSessionFolder" => assign_session_folder(state, &at(args, 0), &at(args, 1)),
         "moveSemanticSession" => {
@@ -1177,6 +1300,98 @@ mod tests {
         }
         assert!(store.create_folder("overflow", None).is_err());
         assert_eq!(store.get().folders.len(), MAX_FOLDERS);
+    }
+
+    #[test]
+    fn move_folder_reorders_reparents_and_rejects_invalid_moves() {
+        let temp = TempFile::new("move-folder");
+        let mut store = open_store(&temp);
+        let mut make = |name: &str, parent: Option<&str>, store: &mut SidebarOrganizeStore| {
+            store
+                .create_folder(name, parent)
+                .unwrap()
+                .folders
+                .iter()
+                .rev()
+                .find(|folder| folder.name == name)
+                .unwrap()
+                .id
+                .clone()
+        };
+        let a = make("A", None, &mut store);
+        let b = make("B", None, &mut store);
+        let a1 = make("A1", Some(&a), &mut store);
+        let a1x = make("A1X", Some(&a1), &mut store);
+        let b1 = make("B1", Some(&b), &mut store);
+        let siblings = |folders: &[SemanticFolder], parent: Option<&str>| -> Vec<String> {
+            folders
+                .iter()
+                .filter(|folder| folder.parent_id.as_deref() == parent)
+                .map(|folder| folder.name.clone())
+                .collect()
+        };
+
+        // 根级排序：B 拖到 A 前面。
+        let snapshot = store.move_folder(&b, None, Some(&a)).unwrap();
+        assert_eq!(siblings(&snapshot.folders, None), ["B", "A"]);
+        // A 还在 A1（A1X 的父级）上面时，不能把自己移进自己或后代。
+        assert!(store.move_folder(&a, Some(&a), None).is_err());
+        assert!(store.move_folder(&a, Some(&a1), None).is_err());
+
+        // 嵌套子树（A1 -> A1X）整体移到 B 里，插到 B1 前。
+        let snapshot = store.move_folder(&a1, Some(&b), Some(&b1)).unwrap();
+        assert_eq!(
+            snapshot
+                .folders
+                .iter()
+                .find(|f| f.id == a1)
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some(b.as_str())
+        );
+        assert_eq!(
+            snapshot
+                .folders
+                .iter()
+                .find(|f| f.id == a1x)
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some(a1.as_str())
+        );
+        assert_eq!(siblings(&snapshot.folders, Some(&b)), ["A1", "B1"]);
+
+        // 同级内改顺序：A1 移到 B1 后面。
+        let snapshot = store.move_folder(&a1, Some(&b), None).unwrap();
+        assert_eq!(siblings(&snapshot.folders, Some(&b)), ["B1", "A1"]);
+
+        // 移到根级最后：B1 从 B 里拖出来。
+        let snapshot = store.move_folder(&b1, None, None).unwrap();
+        assert_eq!(siblings(&snapshot.folders, None), ["B", "A", "B1"]);
+        assert_eq!(siblings(&snapshot.folders, Some(&b)), ["A1"]);
+
+        // 不能移进自己 / 后代；不能超深；目标同级重名 / 目标层级不对 / 自身前后都拒绝。
+        assert!(store.move_folder(&a1, Some(&a1), None).is_err());
+        assert!(store.move_folder(&a1, Some(&a1x), None).is_err());
+        let c = make("C", None, &mut store);
+        let c1 = make("C1", Some(&c), &mut store);
+        let c2 = make("C2", Some(&c1), &mut store);
+        let c3 = make("C3", Some(&c2), &mut store);
+        // A1 子树高度 1，挂在深度 3 的 C3 下会到第 6 层（深度 5 > 4）。
+        assert!(store.move_folder(&a1, Some(&c3), None).is_err());
+        let dup = make("A1", None, &mut store);
+        assert!(store.move_folder(&a1, None, Some(&dup)).is_err());
+        assert!(store.move_folder(&a1, Some(&b), Some(&a)).is_err());
+        assert!(store.move_folder(&a1, Some(&b), Some(&a1)).is_err());
+        assert!(store.move_folder("missing", None, None).is_err());
+
+        // 改坏文件后重载一致；文件夹初始 A/B 仍存在，子树完整。
+        assert_eq!(open_store(&temp).get(), store.get());
+        let snapshot = store.get();
+        assert!(snapshot.folders.iter().any(|f| f.id == a));
+        assert!(snapshot.folders.iter().any(|f| f.id == b));
+        assert!(snapshot.folders.iter().any(|f| f.id == a1x));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 侧栏整理 / 多选真实界面验收（隔离 userData / agent 目录，合成 omp 会话文件，不发模型请求）。
-// 覆盖：路径视图（默认文件夹固定第一、其它文件夹可拖序、分叉嵌套 / 展平）、语义文件夹树（新建 / 子文件夹 / 重命名 / 删除 / 归属 / 计数 / 跨文件夹拖拽）、
+// 覆盖：路径视图（默认文件夹固定第一、文件夹整体拖拽排序、分叉嵌套 / 展平）、语义文件夹树（新建 / 子文件夹 / 重命名 / 删除 / 归属 / 计数 / 跨文件夹拖拽 / 文件夹整体拖拽排序与改父级）、
 // 标签编辑 / 标签视图筛选 / 删最后一个标签清字典、最近视图、多选（Ctrl 切换 / Shift 范围 / 圆圈 / 批量菜单 / 确认框 / 归档撤销）、
 // 归档视图、重启后外壳状态与整理元数据持久化。
 //
@@ -29,9 +29,11 @@ const USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "omp-studio-sidebar-smok
 const AGENT_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "omp-studio-sidebar-smoke-agent-"));
 const CHATS_DIR = path.join(USER_DATA, "chats");
 const OTHER_DIR = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "omp-studio-sidebar-smoke-proj-")), "other-project");
+const PATH_DRAG_DIR = path.join(path.dirname(OTHER_DIR), "path-drag-folder");
 const SCREEN_DIR = path.join(USER_DATA, "screens");
 fs.mkdirSync(CHATS_DIR, { recursive: true });
 fs.mkdirSync(OTHER_DIR, { recursive: true });
+fs.mkdirSync(PATH_DRAG_DIR, { recursive: true });
 fs.mkdirSync(SCREEN_DIR, { recursive: true });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -377,8 +379,8 @@ try {
     const other = folders.find(f => !f.hasAttribute('data-default'));
     return {
       firstIsDefault: first?.getAttribute('data-default') === 'true',
-      defaultDraggable: def?.getAttribute('draggable') === 'true',
-      otherDraggable: other?.querySelector('.sb-group-head')?.getAttribute('draggable') === 'true',
+      defaultDraggable: def ? getComputedStyle(def).cursor === 'grab' : false,
+      otherDraggable: other?.hasAttribute('data-folder-key') ?? false,
       defaultLabelEmpty: !first?.querySelector('.sb-group-empty'),
       rows: document.querySelectorAll(${JSON.stringify(rowSelector)}).length,
       alphaDepth: ${rowMatches("Beta child session")}[0]?.getAttribute('data-depth') ?? null,
@@ -387,7 +389,7 @@ try {
   `);
   check(pathInitial.firstIsDefault, "路径视图默认文件夹排第一并标记 data-default", pathInitial);
   check(pathInitial.defaultDraggable === false, "默认文件夹不可拖动", pathInitial);
-  check(pathInitial.otherDraggable === true, "其它文件夹可拖动", pathInitial);
+  check(pathInitial.otherDraggable === true, "其它文件夹带 pointer 拖拽标识", pathInitial);
   check(pathInitial.alphaDepth === "1", "默认分叉子会话缩进一层", pathInitial.alphaDepth);
   check(pathInitial.forkToggle, "原会话行有收起 / 展开分叉箭头");
   const shell0 = await evaluate("window.studio.getShellState()");
@@ -457,6 +459,87 @@ try {
     other?.querySelector('.sb-group-toggle')?.click();
   `);
   await waitFor(`${rowMatches("Gamma other folder")}.length === 1`, "Gamma visible after expanding other folder");
+
+  // 路径视图文件夹自身拖拽排序：动态加一个其它目录的会话 → 刷新 → 把 other-project 拖到 path-drag-folder 前面。
+  const pathDragSessionPath = path.join(bucket, "sess-path-drag.jsonl");
+  fs.writeFileSync(
+    pathDragSessionPath,
+    sessionFile({
+      id: "sess-path-drag",
+      title: "Path drag folder session",
+      cwd: PATH_DRAG_DIR,
+      parent: null,
+      at: NOW - 700,
+    }),
+  );
+  fs.utimesSync(pathDragSessionPath, new Date(NOW - 700), new Date(NOW - 700));
+  await click('[data-testid="sidebar-refresh"]');
+  await waitFor(
+    `[...document.querySelectorAll('[data-testid="sidebar-folder"]')].some(f => f.textContent.includes("path-drag-folder"))`,
+    "dynamic path folder appears after refresh",
+  );
+  await waitFor(`document.querySelector('[data-testid="sidebar-refresh"]')?.disabled === false`, "refresh idle");
+  await click('[data-testid="sidebar-files-toggle"]');
+  await waitFor(
+    `document.querySelector('[data-testid="sidebar-files-toggle"]')?.getAttribute('aria-expanded') === 'false'`,
+    "files collapsed for path folder drag",
+  );
+  const pathFolderDrag = await evaluate(`(() => {
+    const folders = [...document.querySelectorAll('[data-testid="sidebar-folder"]')].filter(f => !f.hasAttribute('data-default'));
+    const label = (section) => section.querySelector('.sb-group-name')?.textContent ?? '';
+    const source = folders.find(f => label(f).includes('other-project'));
+    const target = folders.find(f => label(f).includes('path-drag-folder'));
+    if (!source || !target) return { ok: false, labels: folders.map(label) };
+    const sb = source.querySelector('.sb-group-head')?.getBoundingClientRect();
+    const tb = target.querySelector('.sb-group-head')?.getBoundingClientRect();
+    if (!sb || !tb) return { ok: false };
+    return {
+      ok: true,
+      from: { x: sb.left + 45, y: sb.top + sb.height / 2 },
+      to: { x: tb.left + 60, y: tb.top + 3 },
+    };
+  })()`);
+  check(pathFolderDrag.ok, "路径文件夹拖拽源 / 目标可见", pathFolderDrag);
+  if (pathFolderDrag.ok) {
+    const middle = await mouseDrag(pathFolderDrag.from, pathFolderDrag.to, () =>
+      evaluate(`(() => {
+        const folders = [...document.querySelectorAll('[data-testid="sidebar-folder"]')].filter(f => !f.hasAttribute('data-default'));
+        const label = (section) => section.querySelector('.sb-group-name')?.textContent ?? '';
+        const source = folders.find(f => label(f).includes('other-project'));
+        const target = folders.find(f => label(f).includes('path-drag-folder'));
+        return {
+          dragging: source?.getAttribute('data-dragging') ?? null,
+          drop: target?.getAttribute('data-drop') ?? null,
+        };
+      })()`),
+    );
+    check(middle.dragging === "true" && middle.drop === "before", "真实鼠标拖拽路径文件夹显示插入线", middle);
+  }
+  await waitFor(
+    `(() => {
+      const labels = [...document.querySelectorAll('[data-testid="sidebar-folder"]')]
+        .filter(f => !f.hasAttribute('data-default'))
+        .map(f => f.querySelector('.sb-group-name')?.textContent ?? '');
+      const other = labels.findIndex(t => t.includes('other-project'));
+      const dragged = labels.findIndex(t => t.includes('path-drag-folder'));
+      return other !== -1 && dragged !== -1 && other < dragged;
+    })()`,
+    "path folder drag order applied",
+  );
+  await waitFor(`document.querySelector('[data-testid="sidebar-refresh"]')?.disabled === false`, "refresh idle");
+  check(true, "路径视图文件夹整体拖拽排序");
+  fs.rmSync(pathDragSessionPath);
+  await click('[data-testid="sidebar-refresh"]');
+  await waitFor(
+    `[...document.querySelectorAll('[data-testid="sidebar-folder"]')].every(f => !f.textContent.includes("path-drag-folder"))`,
+    "dynamic path folder removed after cleanup",
+  );
+  await waitFor(`document.querySelector('[data-testid="sidebar-refresh"]')?.disabled === false`, "refresh idle");
+  await click('[data-testid="sidebar-files-toggle"]');
+  await waitFor(
+    `document.querySelector('[data-testid="sidebar-files-toggle"]')?.getAttribute('aria-expanded') === 'true'`,
+    "files reopened after path folder drag",
+  );
   await screenshot("01-path-view");
 
   // 展平开关：子会话回顶层，状态写进外壳；再关回来。
@@ -997,6 +1080,140 @@ try {
     "拖回未分类后父与未分类计数更新",
   );
 
+  // 语义视图文件夹整体拖拽：新建 Zone 作为第二个根文件夹，验证根级排序、移入 Work、子文件夹间排序、嵌套移到根。
+  await click('[data-testid="sidebar-semantic-new"]');
+  await waitFor(`document.querySelector('.sb-sem-input') !== null`, "Zone input");
+  await setInput(".sb-sem-input", "Zone");
+  await pressKey(".sb-sem-input", "Enter");
+  await waitFor(
+    `window.studio.getSidebarOrganize().then(o => o.folders.some(f => f.name === "Zone" && f.parentId === null))`,
+    "Zone created",
+  );
+  org = await organize();
+  const zone = org.folders.find((f) => f.name === "Zone");
+  check(Boolean(zone) && zone.parentId === null, "新建根语义文件夹 Zone", org.folders);
+  const rootNames = async () =>
+    evaluate(`window.studio.getSidebarOrganize().then(o => o.folders.filter(f => f.parentId === null).map(f => f.name))`);
+  const childNames = async (parentId) =>
+    evaluate(`window.studio.getSidebarOrganize().then(o => o.folders.filter(f => f.parentId === ${JSON.stringify(parentId)}).map(f => f.name))`);
+
+  // Zone 根文件夹头拖到 Work Updated 头顶上边：根级排序 [Zone, Work Updated]。
+  const zoneToWorkBefore = await evaluate(`(() => {
+    const zone = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${zone.id}"] > .sb-sem-head');
+    const work = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"] > .sb-sem-head');
+    if (!zone || !work) return { ok: false };
+    const sb = zone.getBoundingClientRect();
+    const tb = work.getBoundingClientRect();
+    return {
+      ok: true,
+      from: { x: sb.left + 30, y: sb.top + sb.height / 2 },
+      to: { x: tb.left + 60, y: tb.top + 3 },
+    };
+  })()`);
+  check(zoneToWorkBefore.ok, "语义文件夹拖拽源 / 目标可见（根级排序）", zoneToWorkBefore);
+  if (zoneToWorkBefore.ok) {
+    const middle = await mouseDrag(zoneToWorkBefore.from, zoneToWorkBefore.to, () =>
+      evaluate(`(() => {
+        const zone = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${zone.id}"]');
+        const work = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]');
+        return { dragging: zone?.getAttribute('data-folder-dragging') ?? null, drop: work?.getAttribute('data-folder-drop') ?? null };
+      })()`),
+    );
+    check(middle.dragging === "true" && middle.drop === "before", "拖到根文件夹上边缘显示根级插入线", middle);
+  }
+  await waitFor(
+    `window.studio.getSidebarOrganize().then(o => {
+      const roots = o.folders.filter(f => f.parentId === null).map(f => f.name);
+      return roots.indexOf("Zone") === 0 && roots.indexOf("Work Updated") === 1;
+    })`,
+    "root folder order applied",
+  );
+  check(true, "语义视图根文件夹拖拽排序", await rootNames());
+
+  // Zone 拖进 Work Updated 头部中间：成为 Work 的子文件夹（追加到 Docs 后）。
+  const zoneIntoWork = await evaluate(`(() => {
+    const zone = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${zone.id}"] > .sb-sem-head');
+    const work = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"] > .sb-sem-head');
+    if (!zone || !work) return { ok: false };
+    const sb = zone.getBoundingClientRect();
+    const tb = work.getBoundingClientRect();
+    return {
+      ok: true,
+      from: { x: sb.left + 30, y: sb.top + sb.height / 2 },
+      to: { x: tb.left + 60, y: tb.top + tb.height / 2 },
+    };
+  })()`);
+  check(zoneIntoWork.ok, "语义文件夹拖入目标头部可见", zoneIntoWork);
+  if (zoneIntoWork.ok) {
+    const middle = await mouseDrag(zoneIntoWork.from, zoneIntoWork.to, () =>
+      evaluate(`document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]')?.getAttribute('data-sem-folder-drop') ?? null`),
+    );
+    check(middle === "into", "拖到文件夹头部中间显示移入高亮", middle);
+  }
+  await waitFor(
+    `window.studio.getSidebarOrganize().then(o => o.folders.find(f => f.id === ${JSON.stringify(zone.id)})?.parentId === ${JSON.stringify(work.id)})`,
+    "zone reparented into work",
+  );
+  const childrenAfterInto = await childNames(work.id);
+  check(childrenAfterInto.includes("Docs") && childrenAfterInto.includes("Zone") && childrenAfterInto.indexOf("Docs") < childrenAfterInto.indexOf("Zone"), "Zone 整体移入 Work 并追加在子文件夹末尾", childrenAfterInto);
+
+  // Work 的子文件夹之间排序：Zone 拖到 Docs 头顶上边 → 子文件夹顺序 [Zone, Docs]。
+  const zoneBeforeDocs = await evaluate(`(() => {
+    const zone = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${zone.id}"] > .sb-sem-head');
+    const docs = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${docs.id}"] > .sb-sem-head');
+    if (!zone || !docs) return { ok: false };
+    const sb = zone.getBoundingClientRect();
+    const tb = docs.getBoundingClientRect();
+    return {
+      ok: true,
+      from: { x: sb.left + 30, y: sb.top + sb.height / 2 },
+      to: { x: tb.left + 60, y: tb.top + 3 },
+    };
+  })()`);
+  if (zoneBeforeDocs.ok) {
+    const middle = await mouseDrag(zoneBeforeDocs.from, zoneBeforeDocs.to, () =>
+      evaluate(`document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${docs.id}"]')?.getAttribute('data-folder-drop') ?? null`),
+    );
+    check(middle === "before", "子文件夹拖拽显示同级插入线", middle);
+  }
+  await waitFor(
+    `window.studio.getSidebarOrganize().then(o => {
+      const names = o.folders.filter(f => f.parentId === ${JSON.stringify(work.id)}).map(f => f.name);
+      return names.indexOf("Zone") === 0 && names.indexOf("Docs") === 1;
+    })`,
+    "nested sibling folder order applied",
+  );
+  check(true, "语义视图嵌套子文件夹拖拽排序", await childNames(work.id));
+
+  // Docs 拖到 Work Updated 头部下边缘（Work 是根文件夹）：Docs 成为根级下一项。
+  const docsOutOfWork = await evaluate(`(() => {
+    const docs = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${docs.id}"] > .sb-sem-head');
+    const work = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"] > .sb-sem-head');
+    if (!docs || !work) return { ok: false };
+    const sb = docs.getBoundingClientRect();
+    const tb = work.getBoundingClientRect();
+    return {
+      ok: true,
+      from: { x: sb.left + 30, y: sb.top + sb.height / 2 },
+      to: { x: tb.left + 60, y: tb.bottom - 3 },
+    };
+  })()`);
+  if (docsOutOfWork.ok) {
+    const middle = await mouseDrag(docsOutOfWork.from, docsOutOfWork.to, () =>
+      evaluate(`document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]')?.getAttribute('data-folder-drop') ?? null`),
+    );
+    check(middle === "after", "嵌套文件夹拖到根文件夹下边缘显示根级插入线", middle);
+  }
+  await waitFor(
+    `window.studio.getSidebarOrganize().then(o => {
+      const docs = o.folders.find(f => f.id === ${JSON.stringify(docs.id)});
+      const roots = o.folders.filter(f => f.parentId === null).map(f => f.name);
+      return docs?.parentId === null && roots.indexOf("Work Updated") < roots.indexOf("Docs");
+    })`,
+    "nested docs folder moved out to root",
+  );
+  check(true, "语义视图嵌套文件夹整体拖到根级", await rootNames());
+
   // 标签视图：胶囊筛选交集 + 清除
   await openView("tags");
   await waitFor(`document.querySelector('[data-testid="sidebar-tag-bar"]') !== null`, "tag bar");
@@ -1248,10 +1465,13 @@ try {
     return { names, org: null };
   `);
   const orgAfter = await organize();
+  const rootNamesAfter = orgAfter.folders.filter((f) => f.parentId === null).map((f) => f.name);
   check(
-    orgAfter.folders.some((f) => f.name === "Work Updated") &&
-      orgAfter.folders.some((f) => f.name === "Docs" && f.parentId === work.id),
-    "重启后语义文件夹与嵌套关系保留",
+    orgAfter.folders.some((f) => f.name === "Work Updated" && f.parentId === null) &&
+      orgAfter.folders.some((f) => f.id === zone.id && f.parentId === work.id) &&
+      orgAfter.folders.some((f) => f.name === "Docs" && f.parentId === null) &&
+      rootNamesAfter.indexOf("Work Updated") < rootNamesAfter.indexOf("Docs"),
+    "重启后语义文件夹拖拽后的嵌套关系保留",
     orgAfter.folders,
   );
   check(

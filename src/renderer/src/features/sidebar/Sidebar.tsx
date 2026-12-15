@@ -97,6 +97,7 @@ import "./sidebar.css";
 
 const noneCollapsed: ReadonlySet<string> = new Set();
 const noKeys: ReadonlySet<string> = new Set();
+const MAX_SEMANTIC_FOLDER_DEPTH = 4;
 
 export function Sidebar() {
   const t = useT();
@@ -474,6 +475,65 @@ export function Sidebar() {
     map.set(semanticUnclassifiedOrderGroup, null);
     return map;
   }, [effectiveView, semanticTree]);
+  // 语义文件夹拖拽校验用：父级 / 深度 / 子树高度 / 同级顺序；只在拖拽时读，普通渲染不额外计算子节点数组。
+  const semanticFolderInfo = useMemo(() => {
+    const byId = new Map<string, { name: string; parentId: string | null }>();
+    for (const folder of organizeData.folders) {
+      byId.set(folder.id, { name: folder.name, parentId: folder.parentId });
+    }
+    const children = new Map<string | null, string[]>();
+    for (const folder of organizeData.folders) {
+      const list = children.get(folder.parentId);
+      if (list === undefined) children.set(folder.parentId, [folder.id]);
+      else list.push(folder.id);
+    }
+    const depthOf = (id: string): number => {
+      let depth = 0;
+      let current = byId.get(id)?.parentId ?? null;
+      let guard = 0;
+      while (current !== null && guard < 256) {
+        depth += 1;
+        current = byId.get(current)?.parentId ?? null;
+        guard += 1;
+      }
+      return depth;
+    };
+    const subtreeOf = (id: string): Set<string> => {
+      const subtree = new Set<string>();
+      const stack = [id];
+      while (stack.length > 0) {
+        const current = stack.pop();
+        if (current === undefined || subtree.has(current)) continue;
+        subtree.add(current);
+        for (const child of children.get(current) ?? []) stack.push(child);
+      }
+      return subtree;
+    };
+    const heightOf = (id: string, seen: Set<string>): number => {
+      if (seen.has(id)) return 0;
+      const nextSeen = new Set(seen);
+      nextSeen.add(id);
+      let height = 0;
+      for (const child of children.get(id) ?? []) {
+        height = Math.max(height, 1 + heightOf(child, nextSeen));
+      }
+      return height;
+    };
+    const info = new Map<
+      string,
+      { name: string; parentId: string | null; depth: number; height: number; subtree: Set<string> }
+    >();
+    for (const [id, folder] of byId) {
+      info.set(id, {
+        name: folder.name,
+        parentId: folder.parentId,
+        depth: depthOf(id),
+        height: heightOf(id, new Set()),
+        subtree: subtreeOf(id),
+      });
+    }
+    return { info, children };
+  }, [organizeData.folders]);
   // 折叠文件夹 / 收起分叉 / 显示更多让选中的行看不见时，从选择集合里裁掉（锚点同理）。
   useEffect(() => {
     setSelectedKeys((current) => {
@@ -712,11 +772,299 @@ export function Sidebar() {
     rowDragRef.current = null;
     clearRowDrop();
   };
+  const releaseRowCapture = (element: Element, pointerId: number) => {
+    try {
+      if ((element as HTMLElement).hasPointerCapture?.(pointerId))
+        (element as HTMLElement).releasePointerCapture(pointerId);
+    } catch {
+      // 指针已释放
+    }
+  };
+  // ───── 文件夹整体拖拽（路径视图排序；语义视图排序 / 改父级 / 移入子文件夹） ─────
+  // 同样用 pointer 事件：Windows WebView2 上 Tauri 会拦截页面 HTML5 DnD，HTML5 draggable 拖不起来。
+  type FolderDrag = {
+    kind: "path" | "semantic";
+    folderKey: string;
+    element: Element;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    dragging: boolean;
+  };
+  const folderDragRef = useRef<FolderDrag | null>(null);
+  type FolderDrop =
+    | { kind: "path"; targetKey: string; edge: "before" | "after"; element: Element }
+    | {
+        kind: "semantic";
+        mode: "reorder";
+        targetId: string;
+        parentId: string | null;
+        edge: "before" | "after";
+        element: Element;
+      }
+    | { kind: "semantic"; mode: "into"; targetId: string; element: Element };
+  const folderDropRef = useRef<FolderDrop | null>(null);
+  const clearFolderDrop = () => {
+    const current = folderDropRef.current;
+    if (current === null) return;
+    if (current.kind === "path") current.element.removeAttribute("data-drop");
+    else if (current.mode === "reorder") current.element.removeAttribute("data-folder-drop");
+    else current.element.removeAttribute("data-sem-folder-drop");
+    folderDropRef.current = null;
+  };
+  const clearFolderDragVisuals = () => {
+    const active = folderDragRef.current;
+    if (active !== null) {
+      active.element.removeAttribute(active.kind === "path" ? "data-dragging" : "data-folder-dragging");
+    }
+    folderDragRef.current = null;
+    clearFolderDrop();
+  };
+  const clearAllDragVisuals = () => {
+    clearRowDragVisuals();
+    clearFolderDragVisuals();
+  };
+  const semanticFolderTargetAllowed = (sourceId: string, parentId: string | null): boolean => {
+    const source = semanticFolderInfo.info.get(sourceId);
+    if (source === undefined) return false;
+    let targetDepth = 0;
+    if (parentId !== null) {
+      const parent = semanticFolderInfo.info.get(parentId);
+      if (parent === undefined) return false;
+      if (source.subtree.has(parentId)) return false;
+      targetDepth = parent.depth + 1;
+    }
+    if (targetDepth + source.height > MAX_SEMANTIC_FOLDER_DEPTH) return false;
+    const key = source.name.trim().toLowerCase();
+    for (const siblingId of semanticFolderInfo.children.get(parentId) ?? []) {
+      if (siblingId === sourceId) continue;
+      const sibling = semanticFolderInfo.info.get(siblingId);
+      if (sibling !== undefined && sibling.name.trim().toLowerCase() === key) return false;
+    }
+    return true;
+  };
+  const semanticFolderBeforeId = (
+    parentId: string | null,
+    targetId: string,
+    sourceId: string,
+  ): string | null => {
+    const siblings = semanticFolderInfo.children.get(parentId) ?? [];
+    const at = siblings.indexOf(targetId);
+    if (at === -1) return null;
+    for (let index = at + 1; index < siblings.length; index += 1) {
+      const candidate = siblings[index];
+      if (candidate !== undefined && candidate !== sourceId) return candidate;
+    }
+    return null;
+  };
+  const beginFolderDrag = (target: Element, event: React.PointerEvent<HTMLDivElement>): boolean => {
+    const head = target.closest<HTMLElement>(".sb-group-head");
+    if (head === null) return false;
+    const section = head.closest<HTMLElement>(".sb-folder[data-folder-key], .sb-sem-folder[data-folder-id]");
+    if (section === null) return false;
+    let kind: FolderDrag["kind"];
+    let folderKey: string;
+    if (section.classList.contains("sb-folder")) {
+      if (section.hasAttribute("data-default")) return false;
+      const key = section.getAttribute("data-folder-key") ?? "";
+      if (key === "" || !folders.some((folder) => folder.key === key && !folder.isDefault)) return false;
+      kind = "path";
+      folderKey = key;
+    } else {
+      if (effectiveView !== "semantic") return false;
+      if (head.querySelector("input") !== null) return false;
+      const id = section.getAttribute("data-folder-id") ?? "";
+      if (id === "" || !semanticFolderInfo.info.has(id)) return false;
+      kind = "semantic";
+      folderKey = id;
+    }
+    rowDragClickSuppressUntil.current = 0;
+    folderDragRef.current = {
+      kind,
+      folderKey,
+      element: section,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      dragging: false,
+    };
+    return true;
+  };
+  const moveFolderDrag = (event: React.PointerEvent<HTMLDivElement>, active: FolderDrag) => {
+    if (!active.dragging) {
+      if (Math.hypot(event.clientX - active.startX, event.clientY - active.startY) < 5) return;
+      active.dragging = true;
+      try {
+        event.currentTarget.setPointerCapture(active.pointerId);
+      } catch {
+        // 指针已离开窗口等情况：仍可由 pointerup / pointercancel 收尾
+      }
+      rowDragClickSuppressUntil.current = performance.now() + 180;
+      active.element.setAttribute(active.kind === "path" ? "data-dragging" : "data-folder-dragging", "true");
+    }
+    event.preventDefault();
+    const under = document.elementFromPoint(event.clientX, event.clientY);
+    if (active.kind === "path") {
+      const section = under?.closest<HTMLElement>(".sb-folder[data-folder-key]") ?? null;
+      if (
+        section === null ||
+        section === active.element ||
+        section.hasAttribute("data-default")
+      ) {
+        clearFolderDrop();
+        return;
+      }
+      const targetKey = section.getAttribute("data-folder-key") ?? "";
+      if (targetKey === "" || targetKey === active.folderKey) {
+        clearFolderDrop();
+        return;
+      }
+      const head = section.querySelector<HTMLElement>(".sb-group-head") ?? section;
+      const box = head.getBoundingClientRect();
+      const edge: "before" | "after" = event.clientY < box.top + box.height / 2 ? "before" : "after";
+      const current = folderDropRef.current;
+      if (
+        current?.kind === "path" &&
+        current.element === section &&
+        current.targetKey === targetKey &&
+        current.edge === edge
+      ) {
+        return;
+      }
+      clearFolderDrop();
+      section.setAttribute("data-drop", edge);
+      folderDropRef.current = { kind: "path", targetKey, edge, element: section };
+      return;
+    }
+    const section = under?.closest<HTMLElement>(".sb-sem-folder[data-folder-id]") ?? null;
+    if (section === null) {
+      clearFolderDrop();
+      return;
+    }
+    const targetId = section.getAttribute("data-folder-id") ?? "";
+    if (targetId === "" || targetId === active.folderKey) {
+      clearFolderDrop();
+      return;
+    }
+    const header = under?.closest<HTMLElement>(".sb-sem-head") ?? null;
+    const onHeader =
+      header !== null &&
+      header.closest<HTMLElement>(".sb-sem-folder[data-folder-id]") === section;
+    let mode: "reorder" | "into" = "into";
+    let edge: "before" | "after" = "before";
+    let parentId: string | null = targetId;
+    if (onHeader && header !== null) {
+      const box = header.getBoundingClientRect();
+      const rel = (event.clientY - box.top) / Math.max(1, box.height);
+      if (rel <= 0.3) {
+        mode = "reorder";
+        edge = "before";
+        parentId = semanticFolderInfo.info.get(targetId)?.parentId ?? null;
+      } else if (rel >= 0.7) {
+        mode = "reorder";
+        edge = "after";
+        parentId = semanticFolderInfo.info.get(targetId)?.parentId ?? null;
+      }
+    }
+    if (!semanticFolderTargetAllowed(active.folderKey, parentId)) {
+      clearFolderDrop();
+      return;
+    }
+    if (mode === "reorder") {
+      const current = folderDropRef.current;
+      if (
+        current?.kind === "semantic" &&
+        current.mode === "reorder" &&
+        current.element === section &&
+        current.targetId === targetId &&
+        current.parentId === parentId &&
+        current.edge === edge
+      ) {
+        return;
+      }
+      clearFolderDrop();
+      section.setAttribute("data-folder-drop", edge);
+      folderDropRef.current = {
+        kind: "semantic",
+        mode: "reorder",
+        targetId,
+        parentId,
+        edge,
+        element: section,
+      };
+      return;
+    }
+    const current = folderDropRef.current;
+    if (current?.kind === "semantic" && current.mode === "into" && current.element === section) {
+      return;
+    }
+    clearFolderDrop();
+    section.setAttribute("data-sem-folder-drop", "into");
+    folderDropRef.current = { kind: "semantic", mode: "into", targetId, element: section };
+  };
+  const finishFolderDrag = (event: React.PointerEvent<HTMLDivElement>, active: FolderDrag) => {
+    releaseRowCapture(event.currentTarget, event.pointerId);
+    if (!active.dragging) {
+      folderDragRef.current = null;
+      clearFolderDrop();
+      return;
+    }
+    event.preventDefault();
+    rowDragClickSuppressUntil.current = performance.now() + 180;
+    const drop = folderDropRef.current;
+    const { kind, folderKey } = active;
+    clearFolderDragVisuals();
+    if (drop === null) return;
+    if (kind === "path") {
+      if (drop.kind !== "path") return;
+      const moving = folders.find((folder) => folder.key === folderKey);
+      if (moving === undefined || moving.isDefault) return;
+      const movable = folders.filter((folder) => !folder.isDefault).map((folder) => folder.key);
+      const rest = movable.filter((key) => key !== folderKey);
+      const at = rest.indexOf(drop.targetKey);
+      if (at === -1) return;
+      const to = at + (drop.edge === "after" ? 1 : 0);
+      setFolderOrder(moveFolder(folderOrder, folders, folderKey, to));
+      return;
+    }
+    if (drop.kind !== "semantic") return;
+    if (drop.mode === "into") {
+      if (!semanticFolderTargetAllowed(folderKey, drop.targetId)) return;
+      const targetId = drop.targetId;
+      window.studio.moveSemanticFolder(folderKey, targetId, null).then(
+        (snapshot) => {
+          applySidebarOrganize(snapshot);
+          setSemanticCollapsed((current) => {
+            if (!current.has(targetId)) return current;
+            const updated = new Set(current);
+            updated.delete(targetId);
+            return updated;
+          });
+        },
+        (error: unknown) => reportError(t, error),
+      );
+      return;
+    }
+    if (!semanticFolderTargetAllowed(folderKey, drop.parentId)) return;
+    const beforeId =
+      drop.edge === "before"
+        ? drop.targetId
+        : semanticFolderBeforeId(drop.parentId, drop.targetId, folderKey);
+    window.studio
+      .moveSemanticFolder(folderKey, drop.parentId, beforeId)
+      .then(applySidebarOrganize, (error: unknown) => reportError(t, error));
+  };
   const onRowPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (selectionMode || searching || event.button !== 0 || !event.isPrimary) return;
-    if (rowDragRef.current !== null) return;
+    if (rowDragRef.current !== null || folderDragRef.current !== null) return;
     const target = event.target as Element | null;
-    if (target?.closest(".sb-row-more, .sb-fork-toggle, input, textarea, select, [role='button']")) return;
+    if (
+      target?.closest(
+        ".sb-row-more, .sb-fork-toggle, .sb-group-action, .sb-group-new, .sb-group-more, .sb-group-graph, input, textarea, select, [role='button']",
+      )
+    )
+      return;
+    if (target !== null && beginFolderDrag(target, event)) return;
     const row = target?.closest<HTMLElement>(".sb-row[data-reorder-group]");
     if (!row) return;
     const groupKey = row.getAttribute("data-reorder-group") ?? "";
@@ -738,7 +1086,13 @@ export function Sidebar() {
   };
   const onRowPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const active = rowDragRef.current;
-    if (active === null || active.pointerId !== event.pointerId) return;
+    if (active === null || active.pointerId !== event.pointerId) {
+      const folderActive = folderDragRef.current;
+      if (folderActive !== null && folderActive.pointerId === event.pointerId) {
+        moveFolderDrag(event, folderActive);
+      }
+      return;
+    }
     if (!active.dragging) {
       if (Math.hypot(event.clientX - active.startX, event.clientY - active.startY) < 5) return;
       active.dragging = true;
@@ -809,17 +1163,15 @@ export function Sidebar() {
     }
     clearRowDrop();
   };
-  const releaseRowCapture = (element: Element, pointerId: number) => {
-    try {
-      if ((element as HTMLElement).hasPointerCapture?.(pointerId))
-        (element as HTMLElement).releasePointerCapture(pointerId);
-    } catch {
-      // 指针已释放
-    }
-  };
   const onRowPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     const active = rowDragRef.current;
-    if (active === null || active.pointerId !== event.pointerId) return;
+    if (active === null || active.pointerId !== event.pointerId) {
+      const folderActive = folderDragRef.current;
+      if (folderActive !== null && folderActive.pointerId === event.pointerId) {
+        finishFolderDrag(event, folderActive);
+      }
+      return;
+    }
     releaseRowCapture(event.currentTarget, event.pointerId);
     if (!active.dragging) {
       rowDragRef.current = null;
@@ -1074,7 +1426,7 @@ export function Sidebar() {
           onPointerDown={onRowPointerDown}
           onPointerMove={onRowPointerMove}
           onPointerUp={onRowPointerUp}
-          onPointerCancel={clearRowDragVisuals}
+          onPointerCancel={clearAllDragVisuals}
           onClickCapture={(event) => {
             if (performance.now() < rowDragClickSuppressUntil.current) {
               event.preventDefault();

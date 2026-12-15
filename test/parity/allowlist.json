@@ -157,6 +157,7 @@
     "getSidebarOrganize": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "createSemanticFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "renameSemanticFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",
+    "moveSemanticFolder": "Owner request: drag semantic folders as whole subtrees — reorder siblings and reparent freely.",
     "deleteSemanticFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "assignSessionFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "moveSemanticSession": "Owner request: drag conversations freely across semantic folders (assign and target order atomically).",

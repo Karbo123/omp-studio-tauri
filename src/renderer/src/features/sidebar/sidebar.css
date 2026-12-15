@@ -1290,9 +1290,43 @@
   margin-top: var(--space-1);
 }
 /* 语义视图跨文件夹拖拽：指针落在文件夹头或文件夹空白处时，该文件夹头显示移入高亮。 */
-.sb-sem-folder[data-sem-drop] > .sb-sem-head .sb-group-toggle {
+.sb-sem-folder[data-sem-drop] > .sb-sem-head .sb-group-toggle,
+.sb-sem-folder[data-sem-folder-drop="into"] > .sb-sem-head .sb-group-toggle {
   background: var(--bg-hover);
   box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* 文件夹整体拖拽：普通路径文件夹头也可以抓；语义文件夹头上下边显示插入线、整块半透明表示正在拖。 */
+.sb-folder[data-folder-key]:not([data-default]) > .sb-group-head,
+.sb-folder[data-folder-key]:not([data-default]) > .sb-group-head .sb-group-toggle,
+.sb-sem-folder[data-folder-id] > .sb-sem-head,
+.sb-sem-folder[data-folder-id] > .sb-sem-head .sb-group-toggle {
+  cursor: grab;
+}
+.sb-folder[data-dragging] > .sb-group-head,
+.sb-folder[data-dragging] > .sb-group-head .sb-group-toggle,
+.sb-sem-folder[data-folder-dragging] > .sb-sem-head,
+.sb-sem-folder[data-folder-dragging] > .sb-sem-head .sb-group-toggle {
+  cursor: grabbing;
+}
+.sb-sem-folder[data-folder-dragging] {
+  opacity: 0.5;
+}
+.sb-sem-folder[data-folder-drop] > .sb-sem-head::after {
+  content: "";
+  position: absolute;
+  right: var(--space-2);
+  left: var(--space-2);
+  height: 2px;
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+  pointer-events: none;
+  z-index: 2;
+}
+.sb-sem-folder[data-folder-drop="before"] > .sb-sem-head::after {
+  top: -1px;
+}
+.sb-sem-folder[data-folder-drop="after"] > .sb-sem-head::after {
+  bottom: -1px;
 }
 
 /* ───── 标签视图：筛选标签片（最多约 3 行，超出滚动） ───── */

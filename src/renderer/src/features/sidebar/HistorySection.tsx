@@ -14,7 +14,7 @@ import {
 import { ChevronDown, Close, Folder, Pin, Tag, Trash } from "../../icons.tsx";
 import { IconButton } from "../../ui/controls.tsx";
 import { Menu, anchorBelowEnd, type MenuEntry } from "../../ui/Menu.tsx";
-import { FolderGroup, type DropEdge } from "./FolderGroup.tsx";
+import { FolderGroup } from "./FolderGroup.tsx";
 import { ItemRow } from "./ItemRow.tsx";
 import { ArchiveIcon, FolderTreeIcon, ListFlatIcon, RefreshIcon, SessionIcon } from "./icons.tsx";
 import { flatLimitKey, initialFlat, initialPerFolder, moreNavId, showMoreStep } from "./list-view.ts";
@@ -322,19 +322,7 @@ interface FolderListProps {
 export function FolderList(props: FolderListProps) {
   const { rows, searching } = props;
   const { t } = rows;
-  const [dragging, setDragging] = useState<string | null>(null);
-  const [drop, setDrop] = useState<{ key: string; edge: DropEdge } | null>(null);
   const movable = props.folders.filter((folder) => !folder.isDefault);
-  const dropIndex = (moving: string, target: string, edge: DropEdge): number => {
-    if (moving === target) return movable.findIndex((folder) => folder.key === moving);
-    const rest = movable.map((folder) => folder.key).filter((key) => key !== moving);
-    const at = rest.indexOf(target);
-    return at === -1 ? 0 : at + (edge === "after" ? 1 : 0);
-  };
-  const endDrag = () => {
-    setDragging(null);
-    setDrop(null);
-  };
 
   return (
     <>
@@ -357,26 +345,6 @@ export function FolderList(props: FolderListProps) {
           onShowMore={(target) => props.onShowMore(target.key)}
           onNewTask={props.onNewTask}
           onOpenProjectMenu={props.onOpenProjectMenu}
-          dragging={dragging === folder.key}
-          dropEdge={dragging !== null && drop?.key === folder.key ? drop.edge : undefined}
-          onDragStart={() => setDragging(folder.key)}
-          onDragOver={(edge) => {
-            if (dragging === null || folder.isDefault) return false;
-            // 拖到自己头上：不画插入线、不接放，避免松手后重排成"移到自身"的无效操作。
-            if (dragging === folder.key) {
-              if (drop !== null) setDrop(null);
-              return false;
-            }
-            if (drop?.key !== folder.key || drop.edge !== edge) setDrop({ key: folder.key, edge });
-            return true;
-          }}
-          onDrop={() => {
-            const moving = movable.find((candidate) => candidate.key === dragging);
-            if (moving !== undefined && drop !== null && moving.key !== drop.key)
-              props.onMoveFolder(moving, dropIndex(moving.key, drop.key, drop.edge));
-            endDrag();
-          }}
-          onDragEnd={endDrag}
           onMoveBy={(delta) => {
             const at = movable.indexOf(folder);
             if (at !== -1) props.onMoveFolder(folder, at + delta);

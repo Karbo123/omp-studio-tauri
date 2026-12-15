@@ -1,7 +1,7 @@
 // 文件夹分组（spec §4.3）：头部 [名称][箭头] + 任务和历史会话混排的行。头部右侧常驻 +（在这个文件夹新建任务，纯历史文件夹会先把它加成项目）；
 // + 左边同一个位置：折叠时是行数（组内有等待任务再加一个琥珀菱形；没有等待、但有跑完还没看的任务时加一个 accent 小圆点），
 // 展开时换成 ⋯ 项目菜单（只有 studio 项目才有），两者交叉淡入淡出。
-// 文件夹的顺序由用户定（spec §4.5）：拖头部换位置（插入线画在落点那个文件夹的上边或下边），焦点在头部时 Alt+↑ / Alt+↓ 上下移一格。
+// 文件夹的顺序由用户定（spec §4.5）：拖头部换位置（pointer 事件，插入线画在落点那个文件夹的上边或下边），焦点在头部时 Alt+↑ / Alt+↓ 上下移一格。
 import { useRef } from "react";
 import type { Project, TaskId } from "../../../../shared/ipc.ts";
 import {
@@ -42,26 +42,8 @@ interface FolderGroupProps {
   onShowMore(folder: SidebarFolder): void;
   onNewTask(folder: SidebarFolder): void;
   onOpenProjectMenu(project: Project, anchor: MenuAnchor): void;
-  /** 正在被拖的就是它。 */
-  dragging: boolean;
-  /** 插入线画在它的上边 / 下边。 */
-  dropEdge: DropEdge | undefined;
-  onDragStart(): void;
-  /** 拖着别的文件夹经过它；返回 false = 不是在拖文件夹（拖文件进来之类），不接。 */
-  onDragOver(edge: DropEdge): boolean;
-  onDrop(): void;
-  onDragEnd(): void;
   /** 键盘：上移（-1）/ 下移（+1）一格。 */
   onMoveBy(delta: -1 | 1): void;
-}
-
-export type DropEdge = "before" | "after";
-
-/** 拖着经过这个文件夹：指针在头部中线以上算"上边"，以下（含展开的行）算"下边"。 */
-function edgeAt(section: HTMLElement, clientY: number): DropEdge {
-  const head = section.querySelector<HTMLElement>(".sb-group-head") ?? section;
-  const box = head.getBoundingClientRect();
-  return clientY < box.top + box.height / 2 ? "before" : "after";
 }
 
 export function FolderGroup(props: FolderGroupProps) {
@@ -89,33 +71,10 @@ export function FolderGroup(props: FolderGroupProps) {
       aria-label={label}
       data-testid="sidebar-folder"
       data-default={folder.isDefault || undefined}
-      data-dragging={props.dragging || undefined}
-      data-drop={props.dropEdge}
-      onDragOver={(event) => {
-        if (folder.isDefault) return;
-        if (!props.onDragOver(edgeAt(event.currentTarget, event.clientY))) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = "move";
-      }}
-      onDrop={(event) => {
-        if (folder.isDefault) return;
-        event.preventDefault();
-        props.onDrop();
-      }}
+      data-folder-key={folder.key}
     >
       <div
         className="sb-group-head"
-        draggable={!folder.isDefault}
-        onDragStart={(event) => {
-          if (folder.isDefault) {
-            event.preventDefault();
-            return;
-          }
-          event.dataTransfer.effectAllowed = "move";
-          event.dataTransfer.setData("text/plain", folder.cwd);
-          props.onDragStart();
-        }}
-        onDragEnd={folder.isDefault ? undefined : props.onDragEnd}
         onContextMenu={(event) => {
           if (project === null) return;
           event.preventDefault();

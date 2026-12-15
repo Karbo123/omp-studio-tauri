@@ -5,8 +5,8 @@
 ## 现在是什么
 
 - **视图**：列表头部由旧的分段（项目 / 对话）换成「视图」按钮下拉（`SidebarViewHead` + `ui/Menu.tsx`）：
-  - 路径（`path`，默认）：真实文件夹分组。默认文件夹（`chatsDir`）固定排第一、标记 `data-default`、不可拖动 / 键盘移动、不写进 `folderOrder`；其余文件夹按用户拖动顺序（新文件夹记在最前），同名文件夹用父目录名区分。只按最内层目录名显示，不嵌套文件夹。
-  - 语义（`semantic`）：自建的嵌套文件夹树（`userData/sidebar-organize.json`），最多 200 个文件夹、5 层（根深度 0，最深 4）；同级不可重名（大小写不敏感）、名称 1–40 字符。新建 / 重命名就地输入，删除走确认框并级联删除子文件夹；会话归属一个文件夹或「未分类」。每个文件夹头右侧始终显示内部会话数（含 0，父文件夹递归计入全部子文件夹；悬停露出 ＋ 和 ⋯ 时计数让位）。「未分类」平时始终显示（包括 0，空时显示「空文件夹」），搜索时只在有匹配行时显示。每个文件夹内按展平开关决定是否合并分叉缩进。
+  - 路径（`path`，默认）：真实文件夹分组。默认文件夹（`chatsDir`）固定排第一、标记 `data-default`、不可拖动 / 键盘移动、不写进 `folderOrder`；其余文件夹按用户拖动顺序（新文件夹记在最前），同名文件夹用父目录名区分。文件夹本身用 pointer 事件拖头部重排（WebView2 拦截 HTML5 DnD，不再用 `draggable`），默认文件夹拒接拖动 / 落点。只按最内层目录名显示，不嵌套文件夹。
+  - 语义（`semantic`）：自建的嵌套文件夹树（`userData/sidebar-organize.json`），最多 200 个文件夹、5 层（根深度 0，最深 4）；同级不可重名（大小写不敏感）、名称 1–40 字符。新建 / 重命名就地输入，删除走确认框并级联删除子文件夹；会话归属一个文件夹或「未分类」。文件夹本身也可整体拖拽（pointer 事件）：拖到其他文件夹头的上 / 下边缘 = 插到该文件夹同级的前 / 后（移到根级文件夹头的边缘即跨到 root 层级）；拖到文件夹头中间或该文件夹的空白 / 行区 = 移入该文件夹成为子文件夹（追加到子文件夹末尾，收起的落点成功后展开）；整棵子树跟着移动。校验不允许移进自己 / 后代、超过 5 层或目标同级重名（前端提前不显示落点，主进程 `moveSemanticFolder` 再兜底校验并一次写盘）；文件夹拖拽在搜索 / 多选 / 重命名输入时不启用。每个文件夹头右侧始终显示内部会话数（含 0，父文件夹递归计入全部子文件夹；悬停露出 ＋ 和 ⋯ 时计数让位）。「未分类」平时始终显示（包括 0，空时显示「空文件夹」），搜索时只在有匹配行时显示。每个文件夹内按展平开关决定是否合并分叉缩进。
   - 标签（`tags`）：标签筛选条 + 列表。标签字典全局最多 200 个、显示名最多 32 字符；单会话最多 20 个标签。点标签按交集筛选（未选 = 全部），可清除筛选；删掉最后一个引用后标签从字典、标签片和筛选里消失。筛选标签片和行内标签都显示成带描边的彩色标签片：左侧是 10×20 的尖角（圆角尖头 + 圆角肩部），右侧是圆角矩形主体；轮廓由一层 `.sb-tag-outline`（外形状填 `--tag-border`）和一层内缩 1px 的 `.sb-tag-fill`（填 `--tag-fill`；左侧用内轮廓多边形裁剪、右侧用 4px 圆角）组成，两层各自连续，尖角与主体之间没有边框 / 填充的接缝，描边四周均匀 1px；小圆点（`.sb-tag-dot`）绝对定位压在尖角与主体交界处（`left: 6px`，不占主体布局，可跨过交界线）。不再使用重叠的旋转方块或分段的 SVG 描边 + 主体边框；不显示 `#`。色相由规范化标签名的 FNV-1a 哈希稳定映射到 `--tag-hue`（0–359），同一标签在任何视图 / 重启里颜色一致；任务 / 历史会话行带标签时在标题行下面自动换行画全部标签片（单条太长时省略），标签筛选条最多显示约 3 行、超出滚动，没有标签的行保持单行。
   - 最近（`recent`）：全部任务 / 历史会话按置顶优先、最近活动从新到旧平铺，无缩进；展平开关禁用。
   - 归档（`archived`，不持久化）：只在 `listSessions` 里有归档会话时出现在视图菜单里；重开应用回到平常列表；切走即离开。
@@ -29,7 +29,7 @@
 
 ## 代码位置
 
-- 契约：`src/shared/ipc.ts`（`SidebarOrganize`、`SemanticFolder`、`SidebarView`、8 个侧栏整理命令、`ShellState.sidebarView/sidebarFlatten`）。
+- 契约：`src/shared/ipc.ts`（`SidebarOrganize`、`SemanticFolder`、`SidebarView`、9 个侧栏整理命令、`ShellState.sidebarView/sidebarFlatten`）。
 - 纯逻辑：`src/shared/ui/sidebar-model.ts`（`buildPathFolders`、`buildSemanticFolders`、`buildTagsItems`、`buildRecentItems`、`buildArchived`、`normalizeTag`、`tagKey`、`orderKeyOfItem`、`moveKeyInOrder`、`rangeKeys`、`toggleKey`、`pinTarget`、`canPinItems` 等）。
 - Rust：`src-tauri/src/features/sidebar_organize.rs`、`shell_state.rs`、`commands/app.rs` 校验、`tasks/pool.rs` / `tasks/runner.rs` 标签继承、`features/history.rs` prune。
 - 界面：`src/renderer/src/features/sidebar/`（`Sidebar.tsx`、`HistorySection.tsx`、`SemanticFolders.tsx`、`TagBar.tsx`、`TagChips.tsx`、`TaskRow.tsx`、`ItemRow.tsx`、`organize-dialogs.tsx`、`batch-actions.ts`、`archive-store.ts`、`delete-session.tsx`、`sidebar.css`）。
@@ -38,10 +38,10 @@
 
 - Rust：`cd src-tauri && cargo test sidebar_organize`、`cargo test shell_state`、`pool` / `runner` / `history` 相关单测（标签继承、回溯换文件、prune）。
 - 前端：`npm test`（`test/sidebar-organize-model.test.ts` 等模型纯函数、组件 / store 测试）。
-- 真实界面：`test/parity/sidebar-organize-smoke.mjs`（隔离 userData / agent 目录的合成会话，经 CDP 驱动真实 Tauri 界面：视图切换 / 文件夹拖序与默认固定 / 语义文件夹 CRUD 与归属 / 语义文件夹计数（含 0 与嵌套递归）/ 语义文件夹行真实鼠标 pointer 拖拽排序（含跨文件夹：行上插入、文件夹头移入、嵌套与父文件夹、空的未分类）/ 标签编辑筛选与多行彩色哈希标签片 / 展平 / 多选 Ctrl+Shift / 批量菜单 / 归档撤销 / 归档视图 / 重启持久化）。
-- 对照审计：`node test/parity/audit.mjs`（新增文件和 8 个命令已登记在 `test/parity/allowlist.json`）。
+- 真实界面：`test/parity/sidebar-organize-smoke.mjs`（隔离 userData / agent 目录的合成会话，经 CDP 驱动真实 Tauri 界面：视图切换 / 路径文件夹整体 pointer 拖拽排序与默认固定 / 语义文件夹 CRUD 与归属 / 语义文件夹整体 pointer 拖拽（根级排序、移入子文件夹、嵌套兄弟排序、嵌套拖到根级）/ 语义文件夹计数（含 0 与嵌套递归）/ 语义文件夹行真实鼠标 pointer 拖拽排序（含跨文件夹：行上插入、文件夹头移入、嵌套与父文件夹、空的未分类）/ 标签编辑筛选与多行彩色哈希标签片 / 展平 / 多选 Ctrl+Shift / 批量菜单 / 归档撤销 / 归档视图 / 重启持久化）。
+- 对照审计：`node test/parity/audit.mjs`（新增文件和 9 个命令已登记在 `test/parity/allowlist.json`）。
 
 ## 未验证 / 限制
 
-- 语义文件夹本身没有拖拽移动父子关系（只能新建子文件夹 / 重命名 / 删除）；标签没有全局重命名。行拖拽排序在搜索、多选模式和重命名输入时不启用，同一文件夹内跨分叉父行不互换（跨文件夹拖拽不受原父行限制）；尚未会话化的任务行不能跨文件夹改归属。
+- 标签没有全局重命名。文件夹拖拽与行拖拽排序在搜索、多选模式和重命名输入时不启用；同一文件夹内跨分叉父行不互换（跨文件夹拖拽不受原父行限制）；尚未会话化的任务行不能跨文件夹改归属。
 - 真实 omp 分叉 / 回溯换会话文件路径由 Rust 单测覆盖；真实 omp 冒烟只验证发 prompt 事件流与标签继承挂点，不跑完整对话树交互。
