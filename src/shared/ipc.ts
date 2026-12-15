@@ -1544,6 +1544,8 @@ export interface StudioInvokeApi {
   deleteSemanticFolder(folderId: string): Promise<SidebarOrganize>;
   /** 会话归属语义文件夹；folderId 为 null 清回未分类。 */
   assignSessionFolder(sessionId: string, folderId: string | null): Promise<SidebarOrganize>;
+  /** 跨语义文件夹拖拽：改归属并同时写入目标分组的手动顺序（folderId 为 null = 未分类）；旧分组里的该会话 key 一起清掉。 */
+  moveSemanticSession(sessionId: string, folderId: string | null, order: string[]): Promise<SidebarOrganize>;
   /** 设置会话标签（去重、规范化、忽略大小写复用已有名字）；未使用的标签自动移除。 */
   setSessionTags(sessionId: string, tags: string[]): Promise<SidebarOrganize>;
   /** 记住某个分组（路径 / 语义 / 标签）里的手动行顺序；为空表示恢复默认排序。 */
@@ -2225,6 +2227,7 @@ export const invokeNames = {
   renameSemanticFolder: true,
   deleteSemanticFolder: true,
   assignSessionFolder: true,
+  moveSemanticSession: true,
   setSessionTags: true,
   setSidebarItemOrder: true,
   revealProject: true,

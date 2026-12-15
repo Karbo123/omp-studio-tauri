@@ -1289,6 +1289,11 @@
 .sb-sem-unclassified {
   margin-top: var(--space-1);
 }
+/* 语义视图跨文件夹拖拽：指针落在文件夹头或文件夹空白处时，该文件夹头显示移入高亮。 */
+.sb-sem-folder[data-sem-drop] > .sb-sem-head .sb-group-toggle {
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
 
 /* ───── 标签视图：筛选标签片（最多约 3 行，超出滚动） ───── */
 .sb-tag-bar {

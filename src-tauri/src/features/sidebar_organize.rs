@@ -42,6 +42,21 @@ pub struct SidebarOrganize {
     pub item_order: BTreeMap<String, Vec<String>>,
 }
 
+fn sanitize_order(order: &[String]) -> Result<Vec<String>, String> {
+    if order.len() > MAX_ORDER_KEYS {
+        return Err(format!("顺序最多 {MAX_ORDER_KEYS} 项"));
+    }
+    let mut seen = HashSet::new();
+    let mut clean = Vec::with_capacity(order.len());
+    for key in order {
+        validate_id(key, "order")?;
+        if seen.insert(key.clone()) {
+            clean.push(key.clone());
+        }
+    }
+    Ok(clean)
+}
+
 pub struct SidebarOrganizeStore {
     value: SidebarOrganize,
     file: PathBuf,
@@ -185,17 +200,7 @@ impl SidebarOrganizeStore {
         order: &[String],
     ) -> Result<SidebarOrganize, String> {
         validate_id(group_key, "groupKey")?;
-        if order.len() > MAX_ORDER_KEYS {
-            return Err(format!("顺序最多 {MAX_ORDER_KEYS} 项"));
-        }
-        let mut seen = HashSet::new();
-        let mut clean = Vec::with_capacity(order.len());
-        for key in order {
-            validate_id(key, "order")?;
-            if seen.insert(key.clone()) {
-                clean.push(key.clone());
-            }
-        }
+        let clean = sanitize_order(order)?;
         let mut next = self.value.clone();
         if clean.is_empty() {
             next.item_order.remove(group_key);
@@ -205,6 +210,68 @@ impl SidebarOrganizeStore {
                 return Err(format!("手动排序分组最多 {MAX_ORDER_GROUPS} 个"));
             }
             next.item_order.insert(group_key.to_string(), clean);
+        }
+        self.commit(next)
+    }
+
+    /// 跨语义文件夹拖拽：把会话归属改到目标文件夹（None = 未分类）并同时写入目标分组的手动顺序。
+    /// 旧分组里这条会话的 key 一并清掉（以及其它分组里的同 key 残留），一次写盘，不留半成品。
+    pub fn move_session_with_order(
+        &mut self,
+        session_id: &str,
+        folder_id: Option<&str>,
+        order: &[String],
+    ) -> Result<SidebarOrganize, String> {
+        validate_id(session_id, "sessionId")?;
+        let target_group = match folder_id {
+            None => "semantic:__uncategorized".to_string(),
+            Some(folder_id) => {
+                validate_id(folder_id, "folderId")?;
+                if !self
+                    .value
+                    .folders
+                    .iter()
+                    .any(|folder| folder.id == folder_id)
+                {
+                    return Err("文件夹不存在".into());
+                }
+                if !self.value.session_folders.contains_key(session_id)
+                    && self.value.session_folders.len() >= MAX_SESSION_KEYS
+                {
+                    return Err(format!(
+                        "会话归属数量已达上限（最多 {MAX_SESSION_KEYS} 个）"
+                    ));
+                }
+                format!("semantic:{folder_id}")
+            }
+        };
+        let clean = sanitize_order(order)?;
+        let source_key = format!("sid:{session_id}");
+        let mut next = self.value.clone();
+        for (group_key, keys) in next.item_order.iter_mut() {
+            if group_key.starts_with("semantic:") && group_key != &target_group {
+                keys.retain(|key| key != &source_key);
+            }
+        }
+        next.item_order.retain(|_, keys| !keys.is_empty());
+        match folder_id {
+            None => {
+                next.session_folders.remove(session_id);
+            }
+            Some(folder_id) => {
+                next.session_folders
+                    .insert(session_id.to_string(), folder_id.to_string());
+            }
+        }
+        if clean.is_empty() {
+            next.item_order.remove(&target_group);
+        } else {
+            if !next.item_order.contains_key(&target_group)
+                && next.item_order.len() >= MAX_ORDER_GROUPS
+            {
+                return Err(format!("手动排序分组最多 {MAX_ORDER_GROUPS} 个"));
+            }
+            next.item_order.insert(target_group, clean);
         }
         self.commit(next)
     }
@@ -804,16 +871,40 @@ fn set_session_tags(state: &AppState, session_id: &Value, tags: &Value) -> Resul
     snapshot(next)
 }
 
-fn set_item_order(state: &AppState, group_key: &Value, order: &Value) -> Result<Value, String> {
-    let group_key = parse_id(group_key, "groupKey")?;
-    let list = order
+fn parse_order(value: &Value) -> Result<Vec<String>, String> {
+    let list = value
         .as_array()
         .ok_or_else(|| "order 必须是字符串数组".to_string())?;
     let mut keys = Vec::with_capacity(list.len());
     for (index, item) in list.iter().enumerate() {
         keys.push(arg::string(item, &format!("order[{index}]"))?);
     }
-    let next = state.organize.lock().set_item_order(&group_key, &keys)?;
+    Ok(keys)
+}
+
+fn move_semantic_session(
+    state: &AppState,
+    session_id: &Value,
+    folder_id: &Value,
+    order: &Value,
+) -> Result<Value, String> {
+    let session_id = parse_id(session_id, "sessionId")?;
+    let folder_id = parse_optional_id(folder_id, "folderId")?;
+    let order = parse_order(order)?;
+    let next =
+        state
+            .organize
+            .lock()
+            .move_session_with_order(&session_id, folder_id.as_deref(), &order)?;
+    snapshot(next)
+}
+
+fn set_item_order(state: &AppState, group_key: &Value, order: &Value) -> Result<Value, String> {
+    let group_key = parse_id(group_key, "groupKey")?;
+    let next = state
+        .organize
+        .lock()
+        .set_item_order(&group_key, &parse_order(order)?)?;
     snapshot(next)
 }
 
@@ -830,6 +921,9 @@ pub fn dispatch(
         "renameSemanticFolder" => rename_folder(state, &at(args, 0), &at(args, 1)),
         "deleteSemanticFolder" => delete_folder(state, &at(args, 0)),
         "assignSessionFolder" => assign_session_folder(state, &at(args, 0), &at(args, 1)),
+        "moveSemanticSession" => {
+            move_semantic_session(state, &at(args, 0), &at(args, 1), &at(args, 2))
+        }
         "setSessionTags" => set_session_tags(state, &at(args, 0), &at(args, 1)),
         "setSidebarItemOrder" => set_item_order(state, &at(args, 0), &at(args, 1)),
         _ => return None,
@@ -1105,6 +1199,100 @@ mod tests {
         assert!(store
             .assign_session_folder(&"x".repeat(201), Some(&folder_id))
             .is_err());
+    }
+
+    #[test]
+    fn move_session_with_order_cleans_old_group_and_persists() {
+        let temp = TempFile::new("move-session");
+        let mut store = open_store(&temp);
+        let work = store.create_folder("工作", None).unwrap().folders[0]
+            .id
+            .clone();
+        let docs = store.create_folder("文档", None).unwrap().folders[1]
+            .id
+            .clone();
+        store.assign_session_folder("s1", Some(&work)).unwrap();
+        store.assign_session_folder("s2", Some(&work)).unwrap();
+        store
+            .set_item_order(
+                &format!("semantic:{work}"),
+                &["sid:s1".into(), "sid:s2".into()],
+            )
+            .unwrap();
+        store.assign_session_folder("s3", Some(&docs)).unwrap();
+        store
+            .set_item_order(&format!("semantic:{docs}"), &["sid:s3".into()])
+            .unwrap();
+
+        // 跨文件夹：归属改了，目标顺序去重写入，旧分组清掉 s1 并保留 s2。
+        let snapshot = store
+            .move_session_with_order(
+                "s1",
+                Some(&docs),
+                &["sid:s1".into(), "sid:s3".into(), "sid:s1".into()],
+            )
+            .unwrap();
+        assert_eq!(
+            snapshot.session_folders.get("s1").map(String::as_str),
+            Some(docs.as_str())
+        );
+        assert_eq!(
+            snapshot
+                .item_order
+                .get(&format!("semantic:{docs}"))
+                .unwrap(),
+            &vec!["sid:s1".to_string(), "sid:s3".to_string()]
+        );
+        assert_eq!(
+            snapshot
+                .item_order
+                .get(&format!("semantic:{work}"))
+                .unwrap(),
+            &vec!["sid:s2".to_string()]
+        );
+
+        // 移回未分类：旧文件夹分组移除空组，未分类组写顺序。
+        let snapshot = store
+            .move_session_with_order("s1", None, &["sid:s1".into()])
+            .unwrap();
+        assert!(!snapshot.session_folders.contains_key("s1"));
+        assert_eq!(
+            snapshot.item_order.get("semantic:__uncategorized").unwrap(),
+            &vec!["sid:s1".to_string()]
+        );
+        assert_eq!(
+            snapshot
+                .item_order
+                .get(&format!("semantic:{docs}"))
+                .unwrap(),
+            &vec!["sid:s3".to_string()]
+        );
+
+        // 再从空未分类组移回文件夹：未分类空组删掉。
+        let snapshot = store
+            .move_session_with_order("s1", Some(&work), &["sid:s1".into()])
+            .unwrap();
+        assert_eq!(
+            snapshot.session_folders.get("s1").map(String::as_str),
+            Some(work.as_str())
+        );
+        assert!(!snapshot.item_order.contains_key("semantic:__uncategorized"));
+        assert_eq!(
+            snapshot
+                .item_order
+                .get(&format!("semantic:{work}"))
+                .unwrap(),
+            &vec!["sid:s1".to_string()]
+        );
+
+        assert!(store
+            .move_session_with_order("s1", Some("missing"), &["sid:s1".into()])
+            .is_err());
+        assert!(store.move_session_with_order("", Some(&work), &[]).is_err());
+        assert!(store
+            .move_session_with_order("s1", Some(&work), &["".into()])
+            .is_err());
+        assert_eq!(open_store(&temp).get(), store.get());
     }
 
     #[test]

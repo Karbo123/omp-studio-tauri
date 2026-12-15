@@ -1,4 +1,4 @@
-// 语义视图：自建嵌套文件夹树 + 底部「未分类」组（仅在有未分类会话时显示）。
+// 语义视图：自建嵌套文件夹树 + 底部「未分类」组（平时始终显示，包含 0 计数；搜索时只在有匹配时显示）。
 // 文件夹按创建顺序；默认全部展开，收起状态由调用方保存在内存里；搜索时全部展开、模型已剪掉无匹配的分支。
 // 新建 / 重命名都是就地输入（Enter / blur 提交，Esc 取消）；校验在同级文件夹里做（空名 / 重名 / >40 字符），不调 IPC。
 // 文件夹菜单用标准 Menu（右键与 ⋯ 都可打开）；删除走 ConfirmDialog，成功后用返回的完整快照更新共享 store。
@@ -323,11 +323,9 @@ export function SemanticFolders(props: SemanticFoldersProps) {
         <span className="sb-chevron">
           <ChevronIcon />
         </span>
-        {!open && (
-          <span className="sb-group-count" data-shown>
-            {count}
-          </span>
-        )}
+        <span className="sb-group-count" data-shown data-testid="semantic-folder-count">
+          {count}
+        </span>
       </button>
     );
 
@@ -339,6 +337,7 @@ export function SemanticFolders(props: SemanticFoldersProps) {
         data-depth={view.depth > 0 || undefined}
         data-testid="sidebar-semantic-folder"
         data-folder-id={view.id}
+        data-sem-drop-group={semanticOrderGroup(view.id)}
       >
         {renaming !== null ? (
           <div className="sb-sem-rename-row">
@@ -425,10 +424,11 @@ export function SemanticFolders(props: SemanticFoldersProps) {
     <>
       {rootDraft !== null && renderDraftRow(rootDraft, "sb-sem-draft-row sb-sem-draft-root")}
       {tree.folders.map((view) => renderFolder(view))}
-      {tree.unclassified.length > 0 && (
+      {(!props.searching || tree.unclassified.length > 0) && (
         <section
           className="sb-sem-folder sb-sem-unclassified"
           data-testid="sidebar-semantic-unclassified"
+          data-sem-drop-group={semanticUnclassifiedOrderGroup}
           aria-label={t("sidebar.semanticUncategorized")}
         >
           <div className="sb-group-head sb-sem-head" data-no-new="">
@@ -459,15 +459,16 @@ export function SemanticFolders(props: SemanticFoldersProps) {
               <span className="sb-chevron">
                 <ChevronIcon />
               </span>
-              {!unclassifiedOpen && (
-                <span className="sb-group-count" data-shown>
-                  {tree.unclassified.length}
-                </span>
-              )}
+              <span className="sb-group-count" data-shown data-testid="semantic-folder-count">
+                {tree.unclassified.length}
+              </span>
             </button>
           </div>
           <Reveal open={unclassifiedOpen}>
             <div className="sb-group-body">
+              {tree.unclassified.length === 0 && (
+                <p className="sb-group-empty">{t("sidebar.semanticEmpty")}</p>
+              )}
               {renderItems(tree.unclassified, semanticUnclassifiedKey, semanticUnclassifiedOrderGroup)}
             </div>
           </Reveal>

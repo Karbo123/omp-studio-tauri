@@ -15,6 +15,8 @@ How to write it:
 - A refresh button now sits between the sidebar view dropdown and the flatten button: one click re-fetches sessions and projects; opening a session whose file was moved or deleted now reports the error and automatically refreshes the list to drop the stale row.
 - Session rows in the sidebar's path, semantic and tags views can be dragged to reorder siblings in the same group, and the order is kept across restarts.
 - Tags now render as outlined colorful tag shapes (rounded pointed left tip, rounded body and a dot beside the tip), colored deterministically from a hash of the tag text, without a leading `#`, and wrap across lines; the tag filter bar shows about three rows before scrolling.
+- Conversation rows in the Semantic view can be dragged freely across folders: dropping on any folder header or empty area (including nested subfolders, parent folders and an empty “Uncategorized”) moves the conversation there at the top, while dropping on a row in another folder inserts before/after it; the Path view still only reorders within the same folder.
+- Every Semantic folder header (including empty and nested folders) now always shows its conversation count on the right; parent folders include all subfolders, and “Uncategorized” stays visible with a 0 count when empty.
 
 ### Fixed
 

@@ -462,6 +462,18 @@ export function Sidebar() {
     }
     return map;
   }, [effectiveView, folders, semanticTree, allTagItems]);
+  // 语义视图拖拽落点：分组键 → 目标文件夹 id（null = 未分类）。只有当前渲染出的语义分组能接跨文件夹拖拽。
+  const semanticDropFolders = useMemo(() => {
+    const map = new Map<string, string | null>();
+    if (effectiveView !== "semantic") return map;
+    const walk = (node: SemanticFolderView) => {
+      map.set(semanticOrderGroup(node.id), node.id);
+      for (const child of node.folders) walk(child);
+    };
+    for (const folder of semanticTree.folders) walk(folder);
+    map.set(semanticUnclassifiedOrderGroup, null);
+    return map;
+  }, [effectiveView, semanticTree]);
   // 折叠文件夹 / 收起分叉 / 显示更多让选中的行看不见时，从选择集合里裁掉（锚点同理）。
   useEffect(() => {
     setSelectedKeys((current) => {
@@ -661,23 +673,39 @@ export function Sidebar() {
   const headerDelete = () => runBatchDelete(selectedItems);
 
   // ───── 行拖拽排序（路径 / 语义 / 标签视图；同一分组、同一父行下的兄弟互换） ─────
+  // 语义视图额外允许跨文件夹自由拖拽：落到另一个文件夹的行上 = 移入并插到该行前 / 后；
+  // 落到文件夹头或该文件夹的空白处 = 移入并放到最前（未分类也可以作为落点）。
   // Windows WebView2 上 Tauri 的 drag-drop 处理器会拦截页面 HTML5 DnD（页面收不到 drag 事件），
   // 因此这里用 pointer 事件实现：按下行主体 -> 移动超过阈值进入拖拽 -> 松手提交。
   const rowDragRef = useRef<{
     groupKey: string;
     sourceKey: string;
     parentKey: string;
+    sessionId: string | null;
     element: Element;
     pointerId: number;
     startX: number;
     startY: number;
     dragging: boolean;
   } | null>(null);
-  const rowDropRef = useRef<{ targetKey: string; edge: "before" | "after"; element: Element } | null>(null);
+  type RowDrop =
+    | {
+        kind: "row";
+        targetKey: string;
+        edge: "before" | "after";
+        groupKey: string;
+        parentKey: string;
+        element: Element;
+      }
+    | { kind: "folder"; groupKey: string; folderId: string | null; element: Element };
+  const rowDropRef = useRef<RowDrop | null>(null);
   const rowDragClickSuppressUntil = useRef(0);
   const clearRowDrop = () => {
-    rowDropRef.current?.element.removeAttribute("data-drop");
-    rowDropRef.current = null;
+    const current = rowDropRef.current;
+    if (current !== null) {
+      current.element.removeAttribute(current.kind === "row" ? "data-drop" : "data-sem-drop");
+      rowDropRef.current = null;
+    }
   };
   const clearRowDragVisuals = () => {
     rowDragRef.current?.element.removeAttribute("data-dragging");
@@ -694,11 +722,13 @@ export function Sidebar() {
     const groupKey = row.getAttribute("data-reorder-group") ?? "";
     const sourceKey = row.getAttribute("data-reorder-key") ?? "";
     if (sourceKey === "" || !reorderGroups.has(groupKey)) return;
+    const sourceItem = itemLookup.get(sourceKey);
     rowDragClickSuppressUntil.current = 0;
     rowDragRef.current = {
       groupKey,
       sourceKey,
       parentKey: row.getAttribute("data-reorder-parent") ?? "",
+      sessionId: sourceItem === undefined ? null : sessionIdOfItem(sourceItem, taskSessions),
       element: row,
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -721,32 +751,63 @@ export function Sidebar() {
       active.element.setAttribute("data-dragging", "true");
     }
     event.preventDefault();
-    const row = document
-      .elementFromPoint(event.clientX, event.clientY)
-      ?.closest<HTMLElement>(".sb-row[data-reorder-group]");
-    if (!row || row === active.element) {
+    const under = document.elementFromPoint(event.clientX, event.clientY);
+    const row = under?.closest<HTMLElement>(".sb-row[data-reorder-group]") ?? null;
+    if (row !== null) {
+      if (row === active.element) {
+        clearRowDrop();
+        return;
+      }
+      const groupKey = row.getAttribute("data-reorder-group") ?? "";
+      const targetKey = row.getAttribute("data-reorder-key") ?? "";
+      const parentKey = row.getAttribute("data-reorder-parent") ?? "";
+      const sibling = groupKey === active.groupKey && parentKey === active.parentKey;
+      const crossSemantic =
+        effectiveView === "semantic" &&
+        groupKey !== active.groupKey &&
+        active.sessionId !== null &&
+        semanticDropFolders.has(groupKey);
+      if (
+        targetKey === "" ||
+        targetKey === active.sourceKey ||
+        (!sibling && !crossSemantic)
+      ) {
+        clearRowDrop();
+        return;
+      }
+      const box = row.getBoundingClientRect();
+      const edge: "before" | "after" = event.clientY < box.top + box.height / 2 ? "before" : "after";
+      const current = rowDropRef.current;
+      if (
+        current?.kind === "row" &&
+        current.element === row &&
+        current.edge === edge &&
+        current.groupKey === groupKey &&
+        current.parentKey === parentKey
+      ) {
+        return;
+      }
       clearRowDrop();
-      return;
-    }
-    const groupKey = row.getAttribute("data-reorder-group") ?? "";
-    const targetKey = row.getAttribute("data-reorder-key") ?? "";
-    const parentKey = row.getAttribute("data-reorder-parent") ?? "";
-    if (
-      groupKey !== active.groupKey ||
-      targetKey === "" ||
-      targetKey === active.sourceKey ||
-      parentKey !== active.parentKey
-    ) {
-      clearRowDrop();
-      return;
-    }
-    const box = row.getBoundingClientRect();
-    const edge: "before" | "after" = event.clientY < box.top + box.height / 2 ? "before" : "after";
-    if (rowDropRef.current?.element !== row || rowDropRef.current.edge !== edge) {
-      if (rowDropRef.current !== null && rowDropRef.current.element !== row) clearRowDrop();
       row.setAttribute("data-drop", edge);
-      rowDropRef.current = { targetKey, edge, element: row };
+      rowDropRef.current = { kind: "row", targetKey, edge, groupKey, parentKey, element: row };
+      return;
     }
+    if (effectiveView === "semantic" && active.sessionId !== null) {
+      const section = under?.closest<HTMLElement>(".sb-sem-folder[data-sem-drop-group]") ?? null;
+      const groupKey = section?.getAttribute("data-sem-drop-group") ?? "";
+      if (section !== null && semanticDropFolders.has(groupKey)) {
+        const current = rowDropRef.current;
+        if (current?.kind === "folder" && current.element === section && current.groupKey === groupKey) {
+          return;
+        }
+        clearRowDrop();
+        const folderId = semanticDropFolders.get(groupKey) ?? null;
+        section.setAttribute("data-sem-drop", "into");
+        rowDropRef.current = { kind: "folder", groupKey, folderId, element: section };
+        return;
+      }
+    }
+    clearRowDrop();
   };
   const releaseRowCapture = (element: Element, pointerId: number) => {
     try {
@@ -768,10 +829,40 @@ export function Sidebar() {
     event.preventDefault();
     rowDragClickSuppressUntil.current = performance.now() + 180;
     const drop = rowDropRef.current;
-    const { groupKey, sourceKey } = active;
+    const { groupKey: sourceGroupKey, sourceKey, sessionId } = active;
     clearRowDragVisuals();
     if (drop === null) return;
-    const { targetKey, edge } = drop;
+    if (drop.kind === "folder") {
+      if (effectiveView !== "semantic" || sessionId === null) return;
+      const source = itemLookup.get(sourceKey);
+      if (source === undefined) return;
+      const sourceOrderKey = orderKeyOfItem(source, taskSessions);
+      const targetItems = reorderGroups.get(drop.groupKey) ?? [];
+      const seen = new Set<string>();
+      const keys: string[] = [];
+      for (const item of targetItems) {
+        const key = orderKeyOfItem(item, taskSessions);
+        if (seen.has(key) || key === sourceOrderKey) continue;
+        seen.add(key);
+        keys.push(key);
+      }
+      const next = [sourceOrderKey, ...keys];
+      const collapseKey = drop.folderId ?? semanticUnclassifiedKey;
+      window.studio.moveSemanticSession(sessionId, drop.folderId, next).then(
+        (snapshot) => {
+          applySidebarOrganize(snapshot);
+          setSemanticCollapsed((current) => {
+            if (!current.has(collapseKey)) return current;
+            const updated = new Set(current);
+            updated.delete(collapseKey);
+            return updated;
+          });
+        },
+        (error: unknown) => reportError(t, error),
+      );
+      return;
+    }
+    const { targetKey, edge, groupKey, parentKey } = drop;
     const groupItems = reorderGroups.get(groupKey);
     const source = itemLookup.get(sourceKey);
     const target = itemLookup.get(targetKey);
@@ -788,7 +879,16 @@ export function Sidebar() {
     }
     if (!seen.has(sourceOrderKey)) current.push(sourceOrderKey);
     const next = moveKeyInOrder(current, sourceOrderKey, targetOrderKey, edge);
-    window.studio.setSidebarItemOrder(groupKey, next).then(applySidebarOrganize, (error: unknown) =>
+    if (groupKey === sourceGroupKey && parentKey === active.parentKey) {
+      window.studio.setSidebarItemOrder(groupKey, next).then(applySidebarOrganize, (error: unknown) =>
+        reportError(t, error),
+      );
+      return;
+    }
+    if (effectiveView !== "semantic" || sessionId === null) return;
+    const folderId = semanticDropFolders.get(groupKey);
+    if (folderId === undefined) return;
+    window.studio.moveSemanticSession(sessionId, folderId, next).then(applySidebarOrganize, (error: unknown) =>
       reportError(t, error),
     );
   };

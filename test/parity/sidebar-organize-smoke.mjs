@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 侧栏整理 / 多选真实界面验收（隔离 userData / agent 目录，合成 omp 会话文件，不发模型请求）。
-// 覆盖：路径视图（默认文件夹固定第一、其它文件夹可拖序、分叉嵌套 / 展平）、语义文件夹树（新建 / 子文件夹 / 重命名 / 删除 / 归属）、
+// 覆盖：路径视图（默认文件夹固定第一、其它文件夹可拖序、分叉嵌套 / 展平）、语义文件夹树（新建 / 子文件夹 / 重命名 / 删除 / 归属 / 计数 / 跨文件夹拖拽）、
 // 标签编辑 / 标签视图筛选 / 删最后一个标签清字典、最近视图、多选（Ctrl 切换 / Shift 范围 / 圆圈 / 批量菜单 / 确认框 / 归档撤销）、
 // 归档视图、重启后外壳状态与整理元数据持久化。
 //
@@ -315,6 +315,40 @@ async function pressKey(selector, key) {
   `);
 }
 
+async function mouseDrag(from, to, inspect, steps = 6) {
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: from.x, y: from.y });
+  await send("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x: from.x,
+    y: from.y,
+    button: "left",
+    buttons: 1,
+    clickCount: 1,
+  });
+  for (let step = 1; step <= steps; step += 1) {
+    const ratio = step / steps;
+    await send("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: from.x + (to.x - from.x) * ratio,
+      y: from.y + (to.y - from.y) * ratio,
+      button: "left",
+      buttons: 1,
+    });
+    await sleep(35);
+  }
+  const middle = inspect === undefined ? undefined : await inspect();
+  await send("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x: to.x,
+    y: to.y,
+    button: "left",
+    buttons: 0,
+    clickCount: 1,
+  });
+  await sleep(80);
+  return middle;
+}
+
 async function openView(view) {
   await click('[data-testid="sidebar-view-toggle"]');
   await waitFor(`document.querySelector('[data-testid="sidebar-view-menu"]') !== null`, "view menu");
@@ -509,6 +543,35 @@ try {
   await waitFor(`window.studio.getSidebarOrganize().then(o => !o.folders.some(f => f.id === ${JSON.stringify(temp.id)}))`, "Temp deleted");
   check(true, "语义文件夹删除确认并移除");
   await screenshot("02-semantic-view");
+
+  // 语义文件夹计数：展开状态也显示，0 也要显示；嵌套文件夹显示自己的直接 + 子树总数。
+  const semanticCounts = await evaluate(`(() => {
+    const countOf = (section) => {
+      const node = section?.querySelector(':scope > .sb-group-head .sb-group-count');
+      if (!node) return null;
+      return {
+        text: node.textContent?.trim() ?? '',
+        shown: node.hasAttribute('data-shown'),
+        visibility: getComputedStyle(node).visibility,
+      };
+    };
+    const work = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]');
+    const docs = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${docs.id}"]');
+    const unclassified = document.querySelector('[data-testid="sidebar-semantic-unclassified"]');
+    return { work: countOf(work), docs: countOf(docs), unclassified: countOf(unclassified) };
+  })()`);
+  check(
+    semanticCounts.work?.text === "0" &&
+      semanticCounts.docs?.text === "0" &&
+      semanticCounts.unclassified?.text === "4" &&
+      semanticCounts.work?.shown === true &&
+      semanticCounts.docs?.shown === true &&
+      semanticCounts.unclassified?.shown === true &&
+      semanticCounts.work?.visibility === "visible" &&
+      semanticCounts.docs?.visibility === "visible",
+    "语义文件夹展开时也显示计数（含 0 与嵌套文件夹）",
+    semanticCounts,
+  );
 
   // ───── 3. 标签 + 语义归属（从会话行菜单恢复成任务后使用完整任务菜单） ─────
   // Delta 在「未分类」里：右键恢复成任务，菜单打开后点标签编辑。
@@ -737,6 +800,202 @@ try {
     "semantic drag order rendered",
   );
   check(true, "语义文件夹内拖拽互换会话顺序并持久化");
+
+  // 收起文件区，给语义文件夹树足够高度，确保跨文件夹拖拽的源和目标同时在可见列表里。
+  await click('[data-testid="sidebar-files-toggle"]');
+  await waitFor(
+    `document.querySelector('[data-testid="sidebar-files-toggle"]')?.getAttribute('aria-expanded') === 'false'`,
+    "files collapsed for semantic drag",
+  );
+
+  // 跨语义文件夹自由拖拽：未分类 -> 嵌套子文件夹（落到文件夹头），计数递归更新。
+  const gammaToDocs = await evaluate(`(() => {
+    const source = ${rowMatches("Gamma other folder")}[0];
+    const header = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${docs.id}"] > .sb-group-head');
+    if (!source || !header) return { ok: false };
+    const sb = source.querySelector('.sb-row-main')?.getBoundingClientRect() ?? source.getBoundingClientRect();
+    const tb = header.getBoundingClientRect();
+    return {
+      ok: true,
+      from: { x: sb.left + Math.min(sb.width / 2, 90), y: sb.top + sb.height / 2 },
+      to: { x: tb.left + Math.min(tb.width / 2, 120), y: tb.top + tb.height / 2 },
+    };
+  })()`);
+  check(gammaToDocs.ok, "跨文件夹拖拽：未分类 Gamma 与 Docs 文件夹头可见", gammaToDocs);
+  if (gammaToDocs.ok) {
+    const middle = await mouseDrag(gammaToDocs.from, gammaToDocs.to, () =>
+      evaluate(`(() => {
+        const docs = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${docs.id}"]');
+        const src = ${rowMatches("Gamma other folder")}[0];
+        return { dragging: src?.getAttribute('data-dragging') ?? null, drop: docs?.getAttribute('data-sem-drop') ?? null };
+      })()`),
+    );
+    check(middle.dragging === "true" && middle.drop === "into", "拖到嵌套文件夹头显示移入高亮", middle);
+  }
+  await waitFor(
+    `window.studio.getSidebarOrganize().then(o => o.sessionFolders["sess-gamma"] === ${JSON.stringify(docs.id)})`,
+    "gamma moved into nested docs folder",
+  );
+  await waitFor(
+    `(() => {
+      const row = ${rowMatches("Gamma other folder")}[0];
+      return row?.closest('[data-testid="sidebar-semantic-folder"]')?.getAttribute('data-folder-id') === ${JSON.stringify(docs.id)};
+    })()`,
+    "gamma rendered inside docs folder",
+  );
+  const countsAfterGammaToDocs = await evaluate(`(() => {
+    const countOf = (selector) => document.querySelector(selector)?.querySelector(':scope > .sb-group-head .sb-group-count')?.textContent?.trim() ?? null;
+    return {
+      work: countOf('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]'),
+      docs: countOf('[data-testid="sidebar-semantic-folder"][data-folder-id="${docs.id}"]'),
+      unclassified: countOf('[data-testid="sidebar-semantic-unclassified"]'),
+    };
+  })()`);
+  check(
+    countsAfterGammaToDocs.docs === "1" &&
+      countsAfterGammaToDocs.work === "3" &&
+      countsAfterGammaToDocs.unclassified === "1",
+    "移到嵌套文件夹后父文件夹计数递归包含子文件夹，未分类计数减少",
+    countsAfterGammaToDocs,
+  );
+
+  // 嵌套子文件夹里的会话拖到父文件夹头：归属回到父文件夹，子文件夹计数归 0。
+  const gammaToWork = await evaluate(`(() => {
+    const source = ${rowMatches("Gamma other folder")}[0];
+    const header = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"] > .sb-group-head');
+    if (!source || !header) return { ok: false };
+    const sb = source.querySelector('.sb-row-main')?.getBoundingClientRect() ?? source.getBoundingClientRect();
+    const tb = header.getBoundingClientRect();
+    return {
+      ok: true,
+      from: { x: sb.left + Math.min(sb.width / 2, 90), y: sb.top + sb.height / 2 },
+      to: { x: tb.left + Math.min(tb.width / 2, 120), y: tb.top + tb.height / 2 },
+    };
+  })()`);
+  if (gammaToWork.ok) {
+    const middle = await mouseDrag(gammaToWork.from, gammaToWork.to, () =>
+      evaluate(`document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]')?.getAttribute('data-sem-drop') ?? null`),
+    );
+    check(middle === "into", "嵌套会话拖到父文件夹头显示移入高亮", middle);
+  }
+  await waitFor(
+    `window.studio.getSidebarOrganize().then(o => o.sessionFolders["sess-gamma"] === ${JSON.stringify(work.id)})`,
+    "gamma moved from nested docs to parent work",
+  );
+  await waitFor(
+    `(() => {
+      const row = ${rowMatches("Gamma other folder")}[0];
+      return row?.closest('[data-testid="sidebar-semantic-folder"]')?.getAttribute('data-folder-id') === ${JSON.stringify(work.id)};
+    })()`,
+    "gamma rendered in parent work folder",
+  );
+  const countsAfterGammaToWork = await evaluate(`(() => {
+    const countOf = (selector) => document.querySelector(selector)?.querySelector(':scope > .sb-group-head .sb-group-count')?.textContent?.trim() ?? null;
+    return {
+      work: countOf('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]'),
+      docs: countOf('[data-testid="sidebar-semantic-folder"][data-folder-id="${docs.id}"]'),
+      unclassified: countOf('[data-testid="sidebar-semantic-unclassified"]'),
+    };
+  })()`);
+  check(
+    countsAfterGammaToWork.work === "3" &&
+      countsAfterGammaToWork.docs === "0" &&
+      countsAfterGammaToWork.unclassified === "1",
+    "嵌套会话移到父文件夹后子文件夹计数归 0",
+    countsAfterGammaToWork,
+  );
+
+  // 未分类会话拖到另一个文件夹的行上：插到目标行前（Beta 放到 Delta 前），旧分组清理。
+  const betaToDelta = await evaluate(`(() => {
+    const source = ${rowMatches("Beta child session")}[0];
+    const work = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]');
+    const target = [...(work?.querySelectorAll('.sb-row[data-reorder-group]') ?? [])].find(r => r.textContent.includes('Delta newest'));
+    if (!source || !target) return { ok: false };
+    const sb = source.querySelector('.sb-row-main')?.getBoundingClientRect() ?? source.getBoundingClientRect();
+    const tb = target.getBoundingClientRect();
+    return {
+      ok: true,
+      from: { x: sb.left + Math.min(sb.width / 2, 90), y: sb.top + sb.height / 2 },
+      to: { x: tb.left + 70, y: tb.top + 4 },
+    };
+  })()`);
+  check(betaToDelta.ok, "跨文件夹拖拽：未分类 Beta 与 Work 的 Delta 行可见", betaToDelta);
+  if (betaToDelta.ok) {
+    const middle = await mouseDrag(betaToDelta.from, betaToDelta.to, () =>
+      evaluate(`(() => {
+        const work = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]');
+        const target = [...(work?.querySelectorAll('.sb-row[data-reorder-group]') ?? [])].find(r => r.textContent.includes('Delta newest'));
+        const src = ${rowMatches("Beta child session")}[0];
+        return { dragging: src?.getAttribute('data-dragging') ?? null, drop: target?.getAttribute('data-drop') ?? null };
+      })()`),
+    );
+    check(middle.dragging === "true" && middle.drop === "before", "跨文件夹拖到目标行显示插入线", middle);
+  }
+  await waitFor(
+    `window.studio.getSidebarOrganize().then(o => o.sessionFolders["sess-beta"] === ${JSON.stringify(work.id)})`,
+    "beta assigned to work by cross-folder row drop",
+  );
+  await waitFor(
+    `(() => {
+      const work = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]');
+      const rows = [...(work?.querySelectorAll('.sb-row[data-reorder-group]') ?? [])].map(r => r.textContent);
+      const beta = rows.findIndex(t => t.includes("Beta child session"));
+      const delta = rows.findIndex(t => t.includes("Delta newest"));
+      return beta !== -1 && delta !== -1 && beta < delta;
+    })()`,
+    "beta inserted before delta in work folder",
+  );
+  const countsAfterBeta = await evaluate(`(() => {
+    const countOf = (selector) => document.querySelector(selector)?.querySelector(':scope > .sb-group-head .sb-group-count')?.textContent?.trim() ?? null;
+    return {
+      work: countOf('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]'),
+      unclassified: countOf('[data-testid="sidebar-semantic-unclassified"]'),
+    };
+  })()`);
+  check(
+    countsAfterBeta.work === "4" && countsAfterBeta.unclassified === "0",
+    "跨文件夹移到目标行后计数更新且空未分类组仍显示 0",
+    countsAfterBeta,
+  );
+
+  // 移回空的未分类文件夹头（0 计数也要能作为落点）。
+  const betaToUnclassified = await evaluate(`(() => {
+    const source = ${rowMatches("Beta child session")}[0];
+    const header = document.querySelector('[data-testid="sidebar-semantic-unclassified"] > .sb-group-head');
+    if (!source || !header) return { ok: false };
+    const sb = source.querySelector('.sb-row-main')?.getBoundingClientRect() ?? source.getBoundingClientRect();
+    const tb = header.getBoundingClientRect();
+    return {
+      ok: true,
+      from: { x: sb.left + Math.min(sb.width / 2, 90), y: sb.top + sb.height / 2 },
+      to: { x: tb.left + Math.min(tb.width / 2, 120), y: tb.top + tb.height / 2 },
+    };
+  })()`);
+  if (betaToUnclassified.ok) {
+    const middle = await mouseDrag(betaToUnclassified.from, betaToUnclassified.to, () =>
+      evaluate(`document.querySelector('[data-testid="sidebar-semantic-unclassified"]')?.getAttribute('data-sem-drop') ?? null`),
+    );
+    check(middle === "into", "空的未分类文件夹头可作为拖拽落点", middle);
+  }
+  await waitFor(
+    `window.studio.getSidebarOrganize().then(o => o.sessionFolders["sess-beta"] === undefined)`,
+    "beta moved back to unclassified by header drop",
+  );
+  await waitFor(
+    `(() => {
+      const row = ${rowMatches("Beta child session")}[0];
+      return row?.closest('[data-testid="sidebar-semantic-unclassified"]') !== null;
+    })()`,
+    "beta rendered back in unclassified",
+  );
+  check(
+    await evaluate(`(() => {
+      const work = document.querySelector('[data-testid="sidebar-semantic-folder"][data-folder-id="${work.id}"]')?.querySelector(':scope > .sb-group-head .sb-group-count')?.textContent?.trim();
+      const unclassified = document.querySelector('[data-testid="sidebar-semantic-unclassified"]')?.querySelector(':scope > .sb-group-head .sb-group-count')?.textContent?.trim();
+      return work === "3" && unclassified === "1";
+    })()`),
+    "拖回未分类后父与未分类计数更新",
+  );
 
   // 标签视图：胶囊筛选交集 + 清除
   await openView("tags");

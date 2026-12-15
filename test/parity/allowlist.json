@@ -159,6 +159,7 @@
     "renameSemanticFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "deleteSemanticFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "assignSessionFolder": "Owner-requested sidebar organize metadata (semantic folders / tags).",
+    "moveSemanticSession": "Owner request: drag conversations freely across semantic folders (assign and target order atomically).",
     "setSessionTags": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "setSidebarItemOrder": "Owner-requested manual drag ordering of sidebar rows within path / semantic / tag groups.",
     "getTaskPlan": "Owner request: show the approved plan path inside the build session and resolve it from the session's local:// mount.",
