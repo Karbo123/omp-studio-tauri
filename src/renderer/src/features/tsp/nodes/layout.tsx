@@ -24,6 +24,7 @@ import { RetryButton } from "../../session-info/RetryButton.tsx";
 import { Clamp, USER_BUBBLE_LINES } from "../Clamp.tsx";
 import { keyboardFocused } from "../../../ui/input-modality.ts";
 import { FoldCtx, NO_FOLD, OPEN_FOLD, useFoldState } from "../fold-context.ts";
+import { FoldRail } from "../FoldRail.tsx";
 import { resolveIconName, toolIconName } from "../icon-names.ts";
 import { useEntrance } from "../entrance.ts";
 import { TspIcon } from "../icons.tsx";
@@ -982,7 +983,7 @@ function AnswerActions({ ctx, anchorId }: { ctx: TspContext; anchorId: string })
 }
 
 /**
- * 用户消息上方的悬停按钮行（omp 的复制、回退）：studio 在后面加两个按钮。
+ * 用户消息下方的悬停按钮行（omp 的复制、回退）：studio 在后面加两个按钮。
  * "编辑"：把这条消息的文字放进输入框，改完自己发（editUserCard；不回溯、不删对话，任务在跑时也能点）。
  * "分叉"：从这条消息之前分出新任务（同会话树面板的分叉），和面板一样只在任务空闲时能点（一轮没结束时主进程拒绝分叉）。
  */
@@ -1139,7 +1140,7 @@ export function Card(props: NodeProps) {
     !hasHead && "nohead",
   ].filter((c): c is string => typeof c === "string");
   const icon = roleIcon(p.role);
-  // 用户气泡悬停时的按钮行（omp.user.tools）画在气泡上方（bottom: 100%）：放进 Clamp 会被它的 mask 裁掉，所以放在 Clamp 外面。
+  // 用户气泡悬停时的按钮行（omp.user.tools）画在气泡下方（top: 100%）：放进 Clamp 会被它的 mask 裁掉，所以放在 Clamp 外面。
   const isUserTools = (id: string) =>
     p.role === "omp.user" && peekTspNode(props.ctx.taskId, props.ctx.sf, id)?.p.role === "omp.user.tools";
   const bodyIds = node.c.filter((id) => id !== headId);
@@ -1211,6 +1212,7 @@ export function Section(props: NodeProps) {
   const collapsible = p.collapsible === true;
   const [collapsed, toggle] = useFold(props, collapsible && p.collapsed === true);
   const headId = headChildId(node);
+  const nodeBodyIds = node.c.filter((id) => id !== headId);
   const classes = [collapsible && "collapsible", collapsed && "collapsed"].filter(
     (c): c is string => typeof c === "string",
   );
@@ -1239,11 +1241,12 @@ export function Section(props: NodeProps) {
       {!collapsed && (
         <FoldCtx.Provider value={collapsible ? OPEN_FOLD : NO_FOLD}>
           <div className="tsp-section-body">
-            {node.c
-              .filter((id) => id !== headId)
-              .map((id) => (
-                <TspNode key={id} id={id} ctx={props.ctx} />
-              ))}
+            {collapsible && nodeBodyIds.length > 0 && (
+              <FoldRail label={labels.collapse} onCollapse={toggle} />
+            )}
+            {nodeBodyIds.map((id) => (
+              <TspNode key={id} id={id} ctx={props.ctx} />
+            ))}
           </div>
         </FoldCtx.Provider>
       )}

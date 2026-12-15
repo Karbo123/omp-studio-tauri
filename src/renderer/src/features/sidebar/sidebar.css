@@ -1055,8 +1055,9 @@
   padding-left: calc(14px + var(--space-2) + var(--icon-md) + var(--space-2));
 }
 /* 标签片：左侧尖角 + 右侧圆角矩形，整个轮廓由两层 CSS 形状绘制：
-   .sb-tag-outline 是外轮廓（填描边色），.sb-tag-fill 是内缩 1px 的填充层（填填充色）；
-   两层各自连续，不存在尖角和主体边框拼接导致的粗细 / 接缝问题。小圆点绝对定位压在交界处。色相来自数据里的 --tag-hue。 */
+   .sb-tag-outline 是外轮廓（填描边色），.sb-tag-fill 是内缩 1px 的填充层（填填充色）。
+   所有转角（尖角、上下两个三角/矩形交界、右侧两角）统一 4px 圆角；内层是同一组圆心、半径小 1px 的 3px 圆角，
+   斜边也按法线内缩 1px，所以整个轮廓的描边宽度一致；小圆点绝对定位压在交界处。色相来自数据里的 --tag-hue。 */
 .sb-tag-chip,
 .sb-tag-pill {
   /* 内层的「表面底」必须不透明，才能盖住外轮廓层、只留下 1px 描边；对话框里的标签用弹层底色。 */
@@ -1101,68 +1102,92 @@
   inset: 0;
   z-index: 0;
   background: var(--tag-border);
-  border-radius: 0 5px 5px 0;
+  border-radius: 0 4px 4px 0;
   clip-path: polygon(
-    100% 0,
-    10px 0,
-    7.8px 0,
-    7.24px 0.08px,
-    6.73px 0.32px,
-    6.27px 0.69px,
-    5.82px 1.17px,
-    3.38px 3.92px,
-    0.93px 6.67px,
-    0.49px 7.43px,
-    0.21px 8.22px,
-    0.05px 9.08px,
-    0px 10px,
-    0.05px 10.92px,
-    0.21px 11.78px,
-    0.49px 12.57px,
-    0.89px 13.28px,
-    3.38px 16.08px,
-    5.83px 18.83px,
-    6.27px 19.31px,
-    6.73px 19.68px,
-    7.24px 19.92px,
-    7.8px 20px,
-    10px 20px,
-    100% 20px
+    11.66px 0px,
+    100% 0px,
+    100% 20px,
+    11.66px 20px,
+    11.26px 19.98px,
+    10.88px 19.92px,
+    10.5px 19.83px,
+    10.13px 19.7px,
+    9.77px 19.53px,
+    9.43px 19.33px,
+    9.12px 19.09px,
+    8.83px 18.83px,
+    2.83px 12.83px,
+    2.56px 12.54px,
+    2.33px 12.22px,
+    2.13px 11.89px,
+    1.96px 11.53px,
+    1.83px 11.16px,
+    1.73px 10.78px,
+    1.68px 10.39px,
+    1.66px 10px,
+    1.68px 9.61px,
+    1.73px 9.22px,
+    1.83px 8.84px,
+    1.96px 8.47px,
+    2.13px 8.11px,
+    2.33px 7.78px,
+    2.56px 7.46px,
+    2.83px 7.17px,
+    8.83px 1.17px,
+    9.12px 0.91px,
+    9.43px 0.67px,
+    9.77px 0.47px,
+    10.13px 0.3px,
+    10.5px 0.17px,
+    10.88px 0.08px,
+    11.26px 0.02px
   );
 }
-/* 内层填充：四边内缩 1px（左侧由内轮廓多边形处理），与外轮廓之间留出均匀的 1px 描边。 */
+/* 内层填充：四边内缩 1px（左侧由同圆心、半径 3px 的内轮廓多边形处理），与外轮廓之间留出均匀的 1px 描边。 */
 .sb-tag-fill {
   inset: 1px 1px 1px 0;
   z-index: 0;
   background-color: var(--tag-surface);
   background-image: linear-gradient(var(--tag-fill), var(--tag-fill));
-  border-radius: 0 4px 4px 0;
+  border-radius: 0 3px 3px 0;
   clip-path: polygon(
-    100% 0,
-    10px 0,
-    7.8px 0,
-    7.52px 0.04px,
-    7.27px 0.16px,
-    6.97px 0.41px,
-    6.58px 0.83px,
-    4.12px 3.58px,
-    1.67px 6.33px,
-    1.4px 6.84px,
-    1.18px 7.48px,
-    1.04px 8.2px,
-    1px 9px,
-    1.04px 9.8px,
-    1.18px 10.52px,
-    1.4px 11.16px,
-    1.71px 11.72px,
-    4.12px 14.42px,
-    6.57px 17.17px,
-    6.97px 17.59px,
-    7.27px 17.84px,
-    7.52px 17.96px,
-    7.8px 18px,
-    10px 18px,
-    100% 18px
+    11.66px 0px,
+    100% 0px,
+    100% 18px,
+    11.66px 18px,
+    11.36px 17.99px,
+    11.07px 17.94px,
+    10.79px 17.87px,
+    10.51px 17.77px,
+    10.24px 17.65px,
+    9.99px 17.49px,
+    9.75px 17.32px,
+    9.54px 17.12px,
+    3.54px 11.12px,
+    3.34px 10.9px,
+    3.16px 10.67px,
+    3.01px 10.41px,
+    2.89px 10.15px,
+    2.79px 9.87px,
+    2.71px 9.59px,
+    2.67px 9.29px,
+    2.66px 9px,
+    2.67px 8.71px,
+    2.71px 8.41px,
+    2.79px 8.13px,
+    2.89px 7.85px,
+    3.01px 7.59px,
+    3.16px 7.33px,
+    3.34px 7.1px,
+    3.54px 6.88px,
+    9.54px 0.88px,
+    9.75px 0.68px,
+    9.99px 0.51px,
+    10.24px 0.35px,
+    10.51px 0.23px,
+    10.79px 0.13px,
+    11.07px 0.06px,
+    11.36px 0.01px
   );
 }
 .sb-tag-body {

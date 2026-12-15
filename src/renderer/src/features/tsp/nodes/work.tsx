@@ -24,6 +24,7 @@ import { CHECK_GLYPH, TSP_SLASH_CIRCLE_GLYPH, TSP_X_CIRCLE_GLYPH } from "../../.
 import { RunGlyph, useRanHere } from "../../../ui/RunGlyph.tsx";
 import { Clamp } from "../Clamp.tsx";
 import { FoldCtx, NO_FOLD, OPEN_FOLD, type FoldState } from "../fold-context.ts";
+import { FoldRail } from "../FoldRail.tsx";
 import { formatCount } from "../../composer/usage-format.ts";
 import { clamp01, formatCost, formatElapsed } from "../fmt.ts";
 import { toolIconName } from "../icon-names.ts";
@@ -289,7 +290,17 @@ export function Tool(props: NodeProps) {
       <TspNode id={id} ctx={ctx} />
     </Fragment>
   ));
-  const body = <div className="tsp-tool-body">{bodyNodes}</div>;
+  // 展开着的可折叠工具在内容左边画折叠轨：滚到长输出中段也能点细线收起整张卡。
+  // inline 的 read / glob 文件胶囊 body 没有左侧留白（见 tsp.css），不在这里叠一条会压住内容的轨。
+  const railName = asString(p.name);
+  const showRail =
+    collapsible && !collapsed && childIds.length > 0 && (!inline || (railName !== "read" && railName !== "glob"));
+  const body = (
+    <div className="tsp-tool-body">
+      {showRail && <FoldRail label={labels.collapse} onCollapse={toggle} />}
+      {bodyNodes}
+    </div>
+  );
   let content: ReactNode = null;
   let fold = collapsible ? OPEN_FOLD : NO_FOLD;
   const hasBody = childIds.length > 0;

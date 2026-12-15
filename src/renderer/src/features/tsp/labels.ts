@@ -41,6 +41,8 @@ export const labels = {
   effortAria: (level: string) => `Thinking effort: ${level}`,
   chartEmpty: "No data",
   recapTitle: "Recap while you were away",
+  /** 长内容左侧折叠轨的提示 / 无障碍名称（过程区沿用英文）。 */
+  collapse: "Collapse",
   /** 恢复会话时 studio 补的用量行里的复制按钮：和 omp 实时画的那个同一个提示。 */
   copyAnswer: "Copy answer",
 };

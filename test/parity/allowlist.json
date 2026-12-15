@@ -161,7 +161,10 @@
     "renderer/src/markdown/UserImageChip.tsx": "Owner request: Studio-style image chip (thumbnail + #N + size) for user messages.",
     "renderer/src/markdown/marks.ts": "Owner request: support image marks alongside styled text marks.",
     "renderer/src/markdown/user-images.ts": "Owner request: map omp <IMG> placeholders to renderer image marks before Markdown parsing.",
-    "shared/tsp/image-placeholders.ts": "Owner request: recognize omp <IMG> placeholders, skip code, normalize local image hrefs."
+    "shared/tsp/image-placeholders.ts": "Owner request: recognize omp <IMG> placeholders, skip code, normalize local image hrefs.",
+    "renderer/src/features/tsp/FoldRail.tsx": "Owner request: clickable left fold rail on long thinking and tool output.",
+    "renderer/src/features/tsp/labels.ts": "Owner request: collapse label for the left fold rail.",
+    "renderer/src/features/tsp/nodes/work.tsx": "Owner request: render fold rails in expanded tool output (card and inline) and keep the tool header collapse chevron on the left."
   },
   "invoke": {
     "setDynamicWorkflowEnabled": "Port feature: Dynamic Workflow toggle; reference has no equivalent command.",

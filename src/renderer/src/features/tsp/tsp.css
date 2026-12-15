@@ -166,8 +166,8 @@
  * 没画过的块按估计高度占位，画过一次后记住实际尺寸（auto）；估计值和实际的差由 useStickToBottom 按阅读锚点补偿、
  * 对话线跳转后按落点补偿（浏览器的滚动锚定关着，见上面 .tsp-scroller）。只给 inline 对话区：screen 页面短，不值得。
  * 注意 content-visibility: auto 自带 contain: layout paint style：块的后代画到块外会被裁掉，点击也落不到（块自己的描边、阴影不受影响），
- * fixed 定位以块为参照，所以弹层（菜单、放大图）都放在 TspHosts / layer 里，不要放进节点。用户消息不加：气泡上方的悬停按钮行
- * 和悬停桥（omp.user.tools、::before，bottom: 100%）在块外；加 overflow-clip-margin 后 e2e 里照样点不到（2026-10-27 实测）。 */
+ * fixed 定位以块为参照，所以弹层（菜单、放大图）都放在 TspHosts / layer 里，不要放进节点。用户消息不加：气泡下方的悬停按钮行
+ * 和悬停桥（omp.user.tools、::before，top: 100%）在块外；加 overflow-clip-margin 后 e2e 里照样点不到（2026-10-27 实测）。 */
 .tsp-surface[data-mode="inline"] .tsp-column > [data-anchor]:not([data-role="omp.user"]) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 160px;
@@ -868,12 +868,53 @@
   background: var(--bg-hover);
 }
 .tsp-section-body {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   margin: var(--space-1) 0 0 calc(var(--space-1-5) + 1px);
   padding-left: var(--space-4);
+}
+/* 不可折叠的 section 保留原来的静态引导线；可折叠的由 FoldRail 画线并接受点击。 */
+.tsp-section:not(.collapsible) > .tsp-section-body {
   box-shadow: inset 1px 0 0 var(--border);
+}
+/* 展开着的过程内容左边的折叠轨：细线沿用 Studio 的 1px --border 引导线，命中区 12px 盖住整条内容高度；
+   默认安静，悬停 / 聚焦时线变 2px 提亮，提示可点。滚到长内容中段也能收起，不用回到块头。 */
+.tsp-fold-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -6px;
+  z-index: 2;
+  width: 12px;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.tsp-fold-rail-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: var(--border);
+  border-radius: var(--radius-pill);
+  transform: translateX(-50%);
+  transition:
+    width var(--dur-instant) var(--ease-out),
+    background-color var(--dur-instant) var(--ease-out);
+}
+.tsp-fold-rail:hover .tsp-fold-rail-line,
+.tsp-fold-rail:focus-visible .tsp-fold-rail-line {
+  width: 2px;
+  background: var(--text-3);
+}
+.tsp-fold-rail:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
 }
 /* 压缩 / 交接 / 分支摘要（omp.compaction / omp.handoff / omp.branch）：omp 终端里是整行分隔 `──── 📷 snap-compacted · 48K→6.1K ────`，
    前后各空一行；TSP 里它们是折叠的 section，头文字（"Snap-compacted · 48K → 6.1K tokens"）画在两段连贯横线中间，点文字展开摘要。
@@ -2334,6 +2375,11 @@ button.tsp-sh-fold:focus-visible {
   border-radius: var(--radius-lg);
   color: var(--text);
 }
+/* 折叠箭头放到最左，紧挨工具图标 / 描述，不再钉在整行最右；右侧留给时间、状态和动作。 */
+.tsp-tool-head > .tsp-chev,
+.tsp-run-head > .tsp-chev {
+  order: -1;
+}
 .tsp-tool.inline > .tsp-tool-head {
   padding: 0;
   min-height: var(--lh-sm);
@@ -2349,7 +2395,7 @@ button.tsp-sh-fold:focus-visible {
   outline-offset: -3px;
 }
 /* 连续工具调用的组头（ToolRun.tsx，issue #9）：和过程卡片一样不铺底色，一行；
-   左边每种工具一个小图标 + 它做了什么（目标摘要，太长省略），` · ` 整组用时，有失败时红字，右边状态和箭头。展开时下面照常是每张卡。 */
+   最左是折叠箭头，后面每种工具一个小图标 + 它做了什么（目标摘要，太长省略），` · ` 整组用时，有失败时红字，右边状态。展开时下面照常是每张卡。 */
 .tsp-run-head {
   display: flex;
   align-items: center;
@@ -2566,9 +2612,15 @@ button.tsp-sh-fold:focus-visible {
 }
 
 .tsp-tool-body {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+/* 卡片式工具 body 的坐标系从卡片左缘（内容列左边 -12px）开始：命中区占卡片左侧 12px，细线落在内容列左边 6px 处，
+   不挤内容、不改变正文对齐；inline 工具 body 自带左侧缩进，沿用默认的 left: -6px（以细线自身为轴居中）。 */
+.tsp-tool.card > .tsp-tool-body > .tsp-fold-rail {
+  left: 0;
 }
 .tsp-tool-body > .tsp-code,
 .tsp-tool-body > .tsp-shell,
@@ -2687,6 +2739,9 @@ button.tsp-sh-fold:focus-visible {
 .tsp-tool.inline .tsp-tool-body {
   margin: var(--space-1) 0 0 calc(var(--space-1-5) + 1px);
   padding-left: var(--space-3);
+}
+/* 不可折叠的 inline 工具保留原来的静态引导线；可折叠的由 FoldRail 画线并接受点击（与 thinking 的线同一条轴）。 */
+.tsp-tool.inline:not(.collapsible) .tsp-tool-body {
   box-shadow: inset 1px 0 0 var(--border);
 }
 .tsp-tool.inline .tsp-tool-body > .tsp-ansi,
@@ -3164,7 +3219,7 @@ button.tsp-sh-fold:focus-visible {
 
 /* ───────────────────────── omp 的区块（按 role；omp 自己的命名，不在规范里） ───────────────────────── */
 
-/* 用户消息：靠右的气泡，复制 / 回退 / 时间在悬停时从气泡上方出来 */
+/* 用户消息：靠右的气泡，复制 / 回退 / 时间在悬停时从气泡下方出来 */
 .tsp-card[data-role="omp.user"] {
   align-self: flex-end;
   max-width: 85%;
@@ -3199,9 +3254,9 @@ button.tsp-sh-fold:focus-visible {
 .tsp-row[data-role="omp.user.tools"] {
   position: absolute;
   right: 0;
-  /* 贴着气泡上沿，间隙用 padding 填：行在气泡的 :hover 范围内，鼠标从气泡移到按钮的路上不会中断悬停 */
-  bottom: 100%;
-  padding-bottom: var(--space-0-5);
+  /* 贴着气泡下沿，间隙用 padding 填：行在气泡的 :hover 范围内，鼠标从气泡移到按钮的路上不会中断悬停 */
+  top: 100%;
+  padding-top: var(--space-0-5);
   gap: var(--space-1);
   color: var(--text-3);
   font-size: var(--fs-2xs);
@@ -3215,15 +3270,15 @@ button.tsp-sh-fold:focus-visible {
   opacity: 1;
   pointer-events: auto;
 }
-/* 悬停桥：按钮行靠右、比气泡窄，鼠标从气泡中部斜着移向按钮时会经过气泡上方、按钮行左边的空白，
-   那里既不是气泡也不是按钮行，悬停会断。悬停期间在气泡上方铺一条同宽、和按钮行一样高的透明条接住；
-   只在悬停时存在，平时不挡上方内容的点击和选择。 */
+/* 悬停桥：按钮行靠右、比气泡窄，鼠标从气泡中部斜着移向按钮时会经过气泡下方、按钮行左边的空白，
+   那里既不是气泡也不是按钮行，悬停会断。悬停期间在气泡下方铺一条同宽、和按钮行一样高的透明条接住；
+   只在悬停时存在，平时不挡下方内容的点击和选择。 */
 .tsp-card[data-role="omp.user"]:hover::before {
   content: "";
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 100%;
+  top: 100%;
   height: calc(var(--icon-md) + var(--space-0-5));
 }
 .tsp-icon[data-role="omp.user.tool"] {

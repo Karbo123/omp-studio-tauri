@@ -1,6 +1,6 @@
 // 标签的彩色标签片（Tab）：无 #；色相由标签内容 FNV-1a 哈希稳定得到（--tag-hue -> light-dark HSL）。
-// 形状是左侧尖角的价格标签轮廓：固定的 SVG 尖角 + 右侧圆角矩形主体共用同一条描边和填充，避免重叠图形出现折角。
-// 行内标签自动换行；标签筛选条和标签编辑对话框复用同一套变色 / 形状。
+// 形状是左侧尖角 + 右侧圆角矩形的价格标签轮廓：五处转角统一 4px 圆角（内层同圆心 3px 圆角），斜边按法线内缩 1px，
+// 描边四周等宽；行内标签自动换行，筛选条和编辑对话框复用同一套变色 / 形状。
 import type { CSSProperties } from "react";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import { normalizeTag, tagHue, tagKey } from "../../../../shared/ui/sidebar-model.ts";
@@ -11,8 +11,8 @@ export function tagHueStyle(raw: string): CSSProperties {
 }
 
 /**
- * 标签片内容：外轮廓（.sb-tag-outline）+ 内层填充（.sb-tag-fill）+ 标签文字；
- * 轮廓和填充各自都是完整的一层（左侧尖角 + 右侧圆角由同一个裁剪形状定义），不再拼接尖角和主体两段边框 / 填充。
+ * 标签片内容：外轮廓（.sb-tag-outline）+ 不透明表面底上的淡染填充（.sb-tag-fill）+ 标签文字；
+ * 两层各自连续，内层是与外轮廓同圆心、半径小 1px 的形状，斜边也按法线内缩 1px，所以描边各处等宽。
  * 小圆点绝对定位压在尖角与主体交界处（不占主体布局）。
  */
 export function TagShape({ tag }: { tag: string }) {
