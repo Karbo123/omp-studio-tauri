@@ -57,6 +57,7 @@ import { formatTurnFooter, matchesTurnTitle, withTurnDetails } from "../turn-foo
 import { copyAnswerPlainText, runAction, showAnswerCopyMenu, TURN_COPY_ROLE } from "../actions.ts";
 import { imagePathFromHref, splitImagePlaceholders } from "../../../../../shared/tsp/image-placeholders.ts";
 import { UserImageChip } from "../../../markdown/UserImageChip.tsx";
+import { canReorderQueueKind } from "../queue-drag-model.ts";
 import {
   editQueuedMessage,
   removeQueuedMessage,
@@ -280,6 +281,8 @@ interface QueueContextValue {
   drop: { id: string; edge: QueueDropEdge } | null;
   indexOf(id: string): number;
   transformOf(id: string): CSSProperties | undefined;
+  /** 同类型（插话 / 稍后）至少两条才允许拖拽重排；只有一条时整行不可拖。 */
+  canReorder(followUp: boolean): boolean;
   sendNow(id: string): void;
   edit(id: string): void;
   remove(id: string): void;
@@ -673,6 +676,7 @@ function QueueRowView({
   const queue = useContext(QueueContext);
   const busy = queue?.busy ?? false;
   const inert = busy || pending === true;
+  const reorderable = handlers !== undefined;
   const dom = nodeDomProps({ node, ctx }, "tsp-row", { className: "tsp-queue-item", noTitle: true });
   const sendNowLabel = t("tsp.queueSendNowTitle");
   const label = t("tsp.queueEditTitle");
@@ -683,6 +687,7 @@ function QueueRowView({
       style={{ ...dom.style, ...style }}
       data-id={itemId}
       data-queue-kind={followUp ? "follow-up" : "steering"}
+      data-reorderable={reorderable ? true : undefined}
       data-dragging={dragging ? true : undefined}
       data-drop={drop}
       data-pending={pending ? true : undefined}
@@ -702,7 +707,11 @@ function QueueRowView({
       <span
         className="tsp-queue-index"
         data-testid="tsp-queue-index"
-        title={`${t("tsp.queueIndexTitle", { index })} · ${t("tsp.queueReorderHint")}`}
+        title={
+          reorderable
+            ? `${t("tsp.queueIndexTitle", { index })} · ${t("tsp.queueReorderHint")}`
+            : t("tsp.queueIndexTitle", { index })
+        }
       >
         #{index}
       </span>
@@ -790,8 +799,11 @@ function QueueSnapshotRow({
   );
 }
 
+/** 排队区默认最多铺三行，更多条目收进“还有 N 条待发送”，避免挤占对话和输入区。 */
+const QUEUE_COLLAPSED_ROWS = 3;
+
 /**
- * 排队区（omp.queue）：编号 `#N` 表示发送顺序；每条有编辑和移除按钮；同类型（插话 / 稍后）之间可以拖拽重排。
+ * 排队区（omp.queue）：编号 `#N` 表示发送顺序；每条有编辑和移除按钮；同类型（插话 / 稍后）有至少两条时可以拖拽重排。
  * 移除 / 重排 / 编辑都走主进程按条目操作（omp 原生 `queue.edit` 永远只取回最后一条），这里只管交互状态。
  */
 function QueueCol(props: NodeProps) {
@@ -804,6 +816,11 @@ function QueueCol(props: NodeProps) {
     return [queueEntrySnapshot(taskId, sf, child)];
   });
   const ids = entries.map((entry) => entry.id);
+  const [expanded, setExpanded] = useState(false);
+  const visibleCount = expanded ? entries.length : Math.min(entries.length, QUEUE_COLLAPSED_ROWS);
+  const visibleEntries = entries.slice(0, visibleCount);
+  const visibleEntriesRef = useRef(visibleEntries);
+  visibleEntriesRef.current = visibleEntries;
   const [drag, setDrag] = useState<{
     id: string;
     followUp: boolean;
@@ -912,6 +929,7 @@ function QueueCol(props: NodeProps) {
       return index < 0 ? 0 : index + 1;
     },
     transformOf: (id) => transformById.get(id),
+    canReorder: (followUp) => canReorderQueueKind(visibleEntries, followUp),
     sendNow: (id) => run(() => submitQueuedMessageNow(taskId, id, t)),
     edit: (id) => run(() => editQueuedMessage(taskId, id, t)),
     remove: (id) => run(() => removeQueuedMessage(taskId, id, t)),
@@ -921,6 +939,7 @@ function QueueCol(props: NodeProps) {
     pointerDown: (id, followUp, event) => {
       if (busyRef.current || event.button !== 0 || !event.isPrimary) return;
       if (pointerRef.current !== null) return;
+      if (!canReorderQueueKind(visibleEntriesRef.current, followUp)) return;
       const target = event.target as Element | null;
       if (target?.closest("button, a, input, textarea, select, [role='button']")) return;
       suppressClickUntil.current = 0;
@@ -1036,15 +1055,33 @@ function QueueCol(props: NodeProps) {
       data-busy={busy || undefined}
       data-reordering={drag !== null || undefined}
       data-pending={pending !== null || undefined}
+      data-expanded={expanded || undefined}
       data-testid="tsp-queue"
     >
       <QueueContext.Provider value={context}>
         {pending !== null ? (
-          pending.items.map((item, index) => (
+          pending.items.slice(0, visibleCount).map((item, index) => (
             <QueueSnapshotRow key={item.targetId} item={item} index={index + 1} ctx={props.ctx} />
           ))
         ) : (
-          <TspChildren {...props} />
+          visibleEntries.map((entry) => <TspNode key={entry.id} id={entry.id} ctx={props.ctx} />)
+        )}
+        {entries.length > QUEUE_COLLAPSED_ROWS && (
+          <button
+            type="button"
+            className="tsp-queue-toggle"
+            data-testid="tsp-queue-toggle"
+            aria-expanded={expanded}
+            disabled={busy || pending !== null}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <span>
+              {expanded
+                ? t("tsp.queueCollapse")
+                : t("tsp.queueMore", { count: entries.length - QUEUE_COLLAPSED_ROWS })}
+            </span>
+            <ChevronDown size={12} aria-hidden="true" />
+          </button>
         )}
       </QueueContext.Provider>
     </div>
@@ -1054,7 +1091,7 @@ function QueueCol(props: NodeProps) {
 /**
  * 排队区里的一条消息（omp.queue.item）。omp 把它画成普通行 + 原生键帽 `⌥ ↑ Edit`；
  * studio 统一成 Studio 风格的小卡片：序号 `#N` + 类型标签（插话 / 稍后）+ 截断的消息文字 + 编辑 / 移除按钮。
- * 行本身可拖拽（按钮区域除外），只在同类型组内调整顺序。
+ * 同类型组有至少两条时整行可拖拽（按钮区域除外），只在同类型组内调整顺序；只有一条时不可拖（也不显示抓手）。
  */
 function QueueItemRow(props: NodeProps) {
   const queue = useContext(QueueContext);
@@ -1073,8 +1110,9 @@ function QueueItemRow(props: NodeProps) {
     return role !== "omp.queue.edit" && role !== "omp.queue.count";
   });
   const index = queue?.indexOf(node.id) ?? 0;
+  const reorderable = queue?.canReorder(followUp) ?? false;
   const handlers: QueueRowPointerHandlers | undefined =
-    queue === null || queue === undefined
+    queue === null || queue === undefined || !reorderable
       ? undefined
       : {
           onPointerDown: (event) => queue.pointerDown(node.id, followUp, event),

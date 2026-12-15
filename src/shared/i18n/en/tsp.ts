@@ -20,6 +20,8 @@ export const tsp = {
   queueFollowUp: "Later",
   queueIndexTitle: "Queued message #{index}",
   queueReorderHint: "Drag to reorder messages of the same type",
+  queueMore: "{count} more queued",
+  queueCollapse: "Collapse",
   docComment: "Comment",
   docEditNote: "Edit comment",
   docDeleteNote: "Delete comment",

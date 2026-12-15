@@ -22,6 +22,8 @@ export const tsp = {
   queueFollowUp: "稍后",
   queueIndexTitle: "第 {index} 条待发送消息",
   queueReorderHint: "拖动调整同类型排队消息的顺序",
+  queueMore: "还有 {count} 条待发送",
+  queueCollapse: "收起",
   /** doc 节点（计划评审正文）：选中文字后的批注按钮、批注输入框的名称和提交按钮。 */
   docComment: "批注",
   docEditNote: "修改批注",

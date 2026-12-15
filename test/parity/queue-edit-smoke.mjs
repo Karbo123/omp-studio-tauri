@@ -253,6 +253,9 @@ const queueRows = () =>
       kind: row.getAttribute("data-queue-kind"),
       badge: row.querySelector('[data-testid="tsp-queue-kind"]')?.textContent?.trim() ?? null,
       text: row.querySelector(".tsp-queue-body")?.textContent?.trim() ?? null,
+      reorderable: row.getAttribute("data-reorderable"),
+      cursor: getComputedStyle(row).cursor,
+      indexTitle: row.querySelector('[data-testid="tsp-queue-index"]')?.getAttribute("title") ?? null,
       dragging: row.getAttribute("data-dragging"),
       drop: row.getAttribute("data-drop"),
     }));
@@ -345,6 +348,9 @@ try {
         editVariant: edit?.getAttribute("data-variant") ?? null,
         removeClass: remove?.className ?? null,
         removeLabel: remove?.getAttribute("aria-label") ?? null,
+        reorderable: item.getAttribute("data-reorderable"),
+        cursor: getComputedStyle(item).cursor,
+        indexTitle: index?.getAttribute("title") ?? null,
         hasCountBadge: item.querySelector(".tsp-badge:not([data-testid])") !== null,
       };
     }`,
@@ -371,6 +377,16 @@ try {
     { className: queued?.removeClass, label: queued?.removeLabel },
   );
   check(queued?.hasCountBadge === false, "不再显示 omp 的 N queued 原生徽标", queued?.hasCountBadge);
+  check(
+    queued?.reorderable === null && queued?.cursor === "default",
+    "只有一条待发送消息时不显示抓手、不可拖拽",
+    { reorderable: queued?.reorderable, cursor: queued?.cursor },
+  );
+  check(
+    typeof queued?.indexTitle === "string" && !queued.indexTitle.includes("拖动"),
+    "只有一条时不显示拖拽排序说明",
+    queued?.indexTitle,
+  );
 
   const shot = await send("Page.captureScreenshot", { format: "png" });
   const shotFile = path.join(SCREEN_DIR, "01-queue-row.png");
@@ -406,6 +422,13 @@ try {
     multiple.map((row) => row.text).join("|") === [STEER_TEXT, FOLLOW_UP_TEXT, SECOND_TEXT].join("|"),
     "三条消息文字与发送顺序一致",
     multiple.map((row) => row.text),
+  );
+  check(
+    multiple.find((row) => row.text === STEER_TEXT)?.reorderable === null &&
+      multiple.find((row) => row.text === FOLLOW_UP_TEXT)?.reorderable === "true" &&
+      multiple.find((row) => row.text === SECOND_TEXT)?.reorderable === "true",
+    "只有同类型达到两条的组（稍后）可拖拽，单条插话不可拖拽",
+    multiple.map((row) => ({ text: row.text, kind: row.kind, reorderable: row.reorderable })),
   );
 
   await run(`

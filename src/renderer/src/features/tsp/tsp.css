@@ -215,28 +215,42 @@
 .tsp-dock[data-blank] {
   display: none;
 }
+/* 有排队消息时过程区撑满剩余高度：排队卡片始终贴在输入区上方，不会因对话短而悬在中途、和输入框之间留出一大段空白。
+   同时把 dock 的下边距收一档，让排队条与下方运行状态 / 输入框形成一个紧凑的整体。 */
+.tsp-surface[data-mode="inline"]:has(> .tsp-dock .tsp-col.tsp-queue:not([data-blank])) > .tsp-scroller {
+  flex: 1 1 auto;
+}
+.tsp-dock:has(.tsp-col.tsp-queue:not([data-blank])) {
+  padding-bottom: var(--space-2);
+}
 /* 排队区（omp.queue）：studio 输入框上方的小卡片列表。每条 = 序号 #N + 类型标签（插话 / 稍后）+ 单行消息 + 编辑 / 移除按钮；
-   同类型组内可以拖拽重排（omp 原生只提供取回最后一条，具体操作见 queue-actions.ts / runner.rs）。 */
+   同类型组内可以拖拽重排（omp 原生只提供取回最后一条，具体操作见 queue-actions.ts / runner.rs）。
+   紧凑布局：一行 32px（按钮 28 + 上下 2px 留白），图片芯片也压成 24px 高，默认最多显示三行，更多条目由底部的展开条收起。 */
 .tsp-col.tsp-queue {
-  gap: 2px;
-  padding: 5px;
+  gap: 1px;
+  padding: var(--space-1);
   border: 1px solid var(--border-subtle);
   border-radius: calc(var(--radius-control) + 2px);
   background: var(--bg-sunken);
 }
 .tsp-row.tsp-queue-item {
   position: relative;
-  gap: var(--space-2);
+  gap: var(--space-1-5);
   min-width: 0;
-  padding: 4px 5px 4px 7px;
+  min-height: 32px;
+  padding: 2px var(--space-1) 2px var(--space-1-5);
   border-radius: calc(var(--radius-control) - 2px);
+  cursor: default;
+  transition: background-color var(--dur-instant) var(--ease-out);
+}
+/* 同类型（插话 / 稍后）至少两条时整行才能拖拽；只有一条时不显示抓手，也不拦截文本选择。 */
+.tsp-row.tsp-queue-item[data-reorderable] {
   cursor: grab;
   touch-action: none;
   user-select: none;
-  transition: background-color var(--dur-instant) var(--ease-out);
 }
-.tsp-col.tsp-queue[data-reordering] .tsp-row.tsp-queue-item,
-.tsp-col.tsp-queue[data-reordering] .tsp-row.tsp-queue-item * {
+.tsp-col.tsp-queue[data-reordering] .tsp-row.tsp-queue-item[data-reorderable],
+.tsp-col.tsp-queue[data-reordering] .tsp-row.tsp-queue-item[data-reorderable] * {
   cursor: grabbing;
 }
 .tsp-col.tsp-queue[data-reordering] .tsp-row.tsp-queue-item,
@@ -246,7 +260,7 @@
 .tsp-row.tsp-queue-item:hover {
   background: var(--bg-hover);
 }
-.tsp-row.tsp-queue-item:active {
+.tsp-row.tsp-queue-item[data-reorderable]:active {
   cursor: grabbing;
 }
 /* 拖拽中的浮动行：不再用半透明（看起来像一条消失），改为抬起阴影，其它行由 QueueCol 的实时 transform 让位。 */
@@ -310,15 +324,91 @@
   flex: 1 1 0;
   min-width: 0;
 }
+/* 排队消息里的图片保持一行高度：缩略图 18px、只留 #N，隐藏像素尺寸（正文里悬停/点击仍有完整预览）。 */
 .tsp-queue-body .md-user-image {
   flex: none;
-  margin-left: 0;
+  height: 24px;
+  margin: 0 var(--space-1) 0 0;
+  padding: 2px var(--space-1-5) 2px 2px;
+  gap: var(--space-1);
+  background: var(--bg-active);
+  border-radius: var(--radius-sm);
+}
+.tsp-queue-body .md-user-image:hover {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+.tsp-queue-body .md-user-image-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-xs);
+}
+.tsp-queue-body .md-user-image-meta {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-1);
+}
+.tsp-queue-body .md-user-image-n {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+}
+.tsp-queue-body .md-user-image-size {
+  display: none;
 }
 .tsp-queue-actions {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 2px;
+}
+.tsp-queue-actions .ui-btn[data-size="sm"] {
+  gap: var(--space-1);
+  padding: 0 var(--space-2);
+  font-size: var(--fs-xs);
+}
+.tsp-queue-actions .ui-btn[data-size="sm"] svg {
+  width: 13px;
+  height: 13px;
+}
+/* 超过三行时的收起 / 展开条：和排队行同宽、24px 高，quiet 文字按钮，右边是旋转的 chevron。 */
+.tsp-queue-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  width: 100%;
+  height: 24px;
+  margin-top: 1px;
+  padding: 0 var(--space-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: 1;
+  color: var(--text-3);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: calc(var(--radius-control) - 2px);
+  transition:
+    background-color var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out);
+}
+.tsp-queue-toggle:hover:not(:disabled) {
+  color: var(--text-2);
+  background: var(--bg-hover);
+}
+.tsp-queue-toggle:disabled {
+  color: var(--text-disabled);
+  cursor: default;
+}
+.tsp-queue-toggle:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.tsp-queue-toggle svg {
+  transition: transform var(--dur-base) var(--ease-out);
+}
+.tsp-queue-toggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
 }
 
 /* layer：浮层容器（picker / overlay / toast 由 interactive/ 画）。铺满整个 surface，自己不接指针 */
