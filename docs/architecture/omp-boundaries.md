@@ -11,7 +11,7 @@ omp-studio 和终端版 omp、别人装的 omp 共用一台机器和一份 `~/.o
 
 ## `~/.omp`
 
-- **和终端版共用**，只读可以；修改只经 omp 的命令（RPC、`omp config set`），不自己写配置或会话文件，否则两边互相写坏。改设置不另存副本、不用 `--config` 覆盖。
+- **和终端版共用**，只读可以；修改只经 omp 的命令（RPC、`omp config set`），不自己写配置或会话文件，否则两边互相写坏。改全局设置不另存副本、不用 `--config` 覆盖。**进程级临时覆盖不改 `~/.omp`**：浏览器 CDP 和会话级自动压缩阈值写在 Studio 自己的 `userData/*-overlays/` 文件，用 `--config` 只作用于对应任务进程，不属于配置修改；见 [browser.md](browser.md)、[compaction-threshold.md](compaction-threshold.md)。
 - **会话和终端版共用，同一时刻只该有一个 omp 写它**：omp 按会话 id 持有租约，别的进程占着时后写的那个第一次写盘就悄悄分叉到新的兄弟文件（`omp://session.md`「Persistence Guarantees and Failure Model」）。studio 起 `--resume` 前和删除会话前都先问 `omp session lease`（只观察、不占用），被占着就不动；终端要接着用 studio 开着的会话时，用户先在 studio 关掉这个任务的标签页（结束它的 omp）。见 [task-model.md](task-model.md)「恢复前看租约」「进程的生命周期」（issue #11）。
 - **自动写入只有两处**，都是未设置时经 `omp config set` 写一次、用户设过就不碰：
   - `goal.continuationModes` 加上 `rpc`（`omp-config/goal-default.ts`）；

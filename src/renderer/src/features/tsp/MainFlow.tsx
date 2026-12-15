@@ -5,7 +5,7 @@
 // 多出的收进和工具输出一样的"N more lines"。
 // 连续的工具调用合成一组（设置 groupToolCalls，默认开；shared/tsp/tool-runs.ts、ToolRun.tsx）：组的第一张卡前插组头，
 // 收起时组员不画（组头和卡片都是 main 下的兄弟：不另包一层 DOM，卡片不换父元素、不重挂载）；挂在组员后面的状态行照常画。
-import { memo, useState, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import type { StatusNote } from "../../../../shared/tsp/status-notes.ts";
 import {
@@ -23,6 +23,8 @@ import { ToolRunHead, useToolRunStates } from "./ToolRun.tsx";
 import { ToolRunChildContext, type ToolRunChildInfo } from "./tool-run-context.ts";
 import { TspNode } from "./TspChildren.tsx";
 import { useTspDerived, useTspNode, useTspStatusNotes } from "./tsp-store.ts";
+import { useReducedMotion } from "./use-clock.ts";
+import { unfoldElement } from "./use-unfold.ts";
 
 const STATUS_NOTE_LINES = 2;
 const NO_RUNS: readonly ToolRun[] = [];
@@ -63,6 +65,28 @@ export const MainFlow = memo(function MainFlow({ taskId, sf, ctx }: { taskId: Ta
   const bySurface = useTspDerived(taskId, toolRunsBySurface, sameToolRunsBySurface, TOOL_RUN_NODES);
   const runs = grouping ? (bySurface?.get(sf) ?? NO_RUNS) : NO_RUNS;
   const states = useToolRunStates(taskId, sf, runs);
+  const reducedMotion = useReducedMotion();
+  const openByHead = new Map<string, boolean>();
+  for (const run of runs) {
+    const headId = run.members[0];
+    if (headId !== undefined) openByHead.set(headId, states.get(headId)?.open ?? false);
+  }
+  const previousOpen = useRef<ReadonlyMap<string, boolean>>(new Map());
+  useLayoutEffect(() => {
+    const previous = previousOpen.current;
+    previousOpen.current = openByHead;
+    if (reducedMotion) return;
+    for (const run of runs) {
+      const headId = run.members[0];
+      if (headId === undefined || openByHead.get(headId) !== true || previous.get(headId) !== false) continue;
+      const scope: ParentNode =
+        document.querySelector<HTMLElement>(`.tsp-surface[data-sf="${CSS.escape(sf)}"]`) ?? document;
+      for (const memberId of run.members) {
+        const element = scope.querySelector<HTMLElement>(`[data-id="${CSS.escape(memberId)}"]`);
+        if (element !== null) unfoldElement(element);
+      }
+    }
+  }, [runs, states, openByHead, sf, reducedMotion]);
   if (main === null) return null;
 
   // 锚点节点没了的状态行不画：下面只按 main.c 里的 id 取。
@@ -90,8 +114,9 @@ export const MainFlow = memo(function MainFlow({ taskId, sf, ctx }: { taskId: Ta
     const state = states.get(run.members[0]!);
     if (state === undefined || !state.open) continue;
     const last = run.members.length - 1;
+    const group = run.members[0] ?? "";
     run.members.forEach((id, index) => {
-      runChildren.set(id, { first: index === 0, last: index === last });
+      runChildren.set(id, { first: index === 0, last: index === last, group, collapse: state.toggle });
     });
   }
   const out: ReactNode[] = atStart.map((note, i) => <StatusLine key={`s-start-${i}`} note={note} ctx={ctx} />);

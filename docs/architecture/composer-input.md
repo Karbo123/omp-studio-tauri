@@ -35,6 +35,8 @@
 - 文字像编号清单（`1. a` / `2. b`）时 omp 拆成多条；空 `/queue` 报 usage 错误。
 - `/queue` 带图片排队、随后点编辑撤回：omp 19.4.8 只回文字会丢图，主进程按发送时记下的原稿补回图片（见 [composer-attachments.md](composer-attachments.md) 的 follow-up 例外）。`@"路径"` 提及放在 `/queue` 文字里是否展开**没有实测**。
 
+立即发送指定条目：排队卡片在「编辑」左边有「立即」（向上发送箭头图标，和主输入框发送键同一套 arrow-up 造型）按钮，走 `submitQueuedMessageNow`（`TspRunner::submit_queued_message_now`）。omp 的空提交会消费整队，所以队列只有一条时直接空提交；多条时先用同一套 Alt+Up 机制把队列全部取回，只把目标条目放回队列再空提交中断当前轮并交付目标，其余条目在目标交付后按原顺序重新入队（保持插话 / 稍后类型和图片原稿）。审批、提问、全屏面板、聚焦子代理、输入框有草稿时与空提交同样报 `composer_unavailable`，不取回队列。
+
 ### 立即处理现有队列
 
 运行中有队列、studio 和 omp 的输入框都是空的时候，Enter 经 `submitQueuedMessages` 向 omp 主输入框发 `action submit`，等同终端版空输入框再按一次 Enter：omp 中断当前轮，把队列交给下一次请求。空 `send` 会被 omp 忽略，所以用 `submit`；队列文字始终由 omp 持有，studio 不取回、不重发。主进程按任务合并连按，提交期间的 `sendPrompt` 等它结束；队列显示撤掉算确认，超时只报错、不重试。提问、审批、全屏面板、聚焦子代理、omp 输入框有字或图片时不提交（`shared/tsp/queue-submit.ts`）。omp 文档没写这个行为，依据是 omp 源码和实测：**18.22.0**（2026-11-16）+ 本地持有 SSE 的假模型，原请求被断开，排队消息在下一次主请求里只出现一次（`test/e2e/queue-submit.e2e.ts`）。

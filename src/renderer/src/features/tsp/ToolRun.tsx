@@ -4,10 +4,9 @@
 // 用户点过组头以本地为准，直到默认值变了才作废。记录按组里每张卡的 omp 调用 id 存：待办卡会被 omp 删了再加到后面，组的第一张卡会变。
 import { useEffect, type KeyboardEvent } from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
-import { LIVE_TOOL_STATUSES, runOpen, type RunFold, type ToolRun } from "../../../../shared/tsp/tool-runs.ts";
+import { LIVE_TOOL_STATUSES, runOpen, toolRuns, type RunFold, type ToolRun } from "../../../../shared/tsp/tool-runs.ts";
 import { createStore, useStoreValue } from "../../store/create-store.ts";
 import { useTaskValue } from "../../store/index.ts";
-import { ChevronDown } from "../../icons.tsx";
 import { CHECK_GLYPH } from "../../ui/morph-glyphs.ts";
 import { RunGlyph, useRanHere } from "../../ui/RunGlyph.tsx";
 import { toolIconName } from "./icon-names.ts";
@@ -15,7 +14,7 @@ import { TspIcon } from "./icons.tsx";
 import { labels } from "./labels.ts";
 import { toolRunHead } from "./tool-run-head.ts";
 import { useTspEnded } from "./tsp-context.ts";
-import { onTspDocumentDropped, useTspToolsExpanded } from "./tsp-store.ts";
+import { onTspDocumentDropped, peekTspDocument, useTspToolsExpanded } from "./tsp-store.ts";
 
 const folds = createStore<Readonly<Record<string, RunFold>>>({});
 
@@ -27,6 +26,23 @@ onTspDocumentDropped((taskId) => {
   const kept = Object.entries(current).filter(([key]) => !key.startsWith(prefix));
   if (kept.length !== Object.keys(current).length) folds.set(Object.fromEntries(kept));
 });
+
+/** 展开包含某张工具卡的连续工具组：后台任务收据点「查看输出」时，对应输出卡片可能在收起的分组里，先打开才能看到。 */
+export function openToolRunContaining(taskId: TaskId, sf: string, memberId: string): void {
+  const surface = peekTspDocument(taskId)?.surfaces.get(sf);
+  if (surface === undefined) return;
+  const run = toolRuns(surface).find((candidate) => candidate.members.includes(memberId));
+  if (run === undefined) return;
+  const current = folds.get();
+  let next: Record<string, RunFold> | null = null;
+  for (const tool of run.tools) {
+    const key = foldKey(taskId, sf, tool.key);
+    if (current[key]?.basis === false && current[key]?.open === true) continue;
+    next ??= { ...current };
+    next[key] = { basis: false, open: true };
+  }
+  if (next !== null) folds.set(next);
+}
 
 const BUSY_TASK: ReadonlySet<string> = new Set(["running", "needs_you"]);
 /** 组头里超过这么多字的目标（命令说明这类）宽度不够时缩成省略号；短的（`4/4`、`README.md`）保持原宽，不被截成 `4/`。 */
@@ -89,6 +105,7 @@ export function ToolRunHead({ run, open, onToggle }: { run: ToolRun; open: boole
       data-anchor=""
       data-testid="tsp-tool-run"
       data-count={run.tools.length}
+      data-open={open || undefined}
       role="button"
       tabIndex={0}
       aria-expanded={open}
@@ -105,7 +122,9 @@ export function ToolRunHead({ run, open, onToggle }: { run: ToolRun; open: boole
             data-tool={kind.name}
             data-long={kind.label.length > LONG_LABEL ? "" : undefined}
           >
-            <TspIcon name={toolIconName(kind.name)} />
+            <span className="tsp-run-kind-ic" aria-hidden="true">
+              <TspIcon name={toolIconName(kind.name)} />
+            </span>
             {kind.label !== "" && <span className="tsp-run-label">{kind.label}</span>}
           </span>
         ))}
@@ -122,9 +141,6 @@ export function ToolRunHead({ run, open, onToggle }: { run: ToolRun; open: boole
             <TspIcon name="check" />
           </span>
         ) : null}
-      </span>
-      <span className="tsp-chev" data-collapsed={!open || undefined}>
-        <ChevronDown size={12} />
       </span>
     </div>
   );

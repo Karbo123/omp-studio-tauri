@@ -3,6 +3,14 @@ import type { board as zhCN } from "../zh-CN/board.ts";
 
 export const board = {
   ctxAutoAt: "Auto-compacts at {p}%",
+  ctxAutoTitle: "Auto-compact",
+  ctxAutoGlobal: "Global",
+  ctxAutoFollowGlobal: "Follow global",
+  ctxAutoSession: "Session",
+  ctxAutoOff: "Off",
+  ctxAutoSlider: "Auto-compact threshold for this session (5%–100%)",
+  ctxAutoResetTip: "Clear this session's threshold and follow the global setting",
+  ctxAutoOffSwitch: "Disable auto-compaction for this session",
   ctxSummary: "Compaction summary: {state}",
   ctxSummaryRunning: "generating",
   ctxSummaryReady: "ready",

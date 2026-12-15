@@ -162,6 +162,7 @@ pub fn compaction_settings(listed: &Value, global: Option<&Value>) -> Value {
         }
     }
     let keys = [
+        "compaction.enabled",
         "compaction.thresholdTokens",
         "compaction.thresholdPercent",
         "compaction.reserveTokens",
@@ -177,6 +178,7 @@ pub fn compaction_settings(listed: &Value, global: Option<&Value>) -> Value {
     };
     let reserve = finite_number(value_of(listed, "compaction.reserveTokens"));
     json!({
+        "enabled": value_of(listed, "compaction.enabled") != Some(&Value::Bool(false)),
         "thresholdTokens": finite_number(value_of(listed, "compaction.thresholdTokens")).unwrap_or(-1.0),
         "thresholdPercent": finite_number(value_of(listed, "compaction.thresholdPercent")).unwrap_or(-1.0),
         "reserveTokens": match reserve { Some(value) if value > 0.0 => Value::from(value), _ => Value::Null },
@@ -302,6 +304,7 @@ mod tests {
     #[test]
     fn shapes_compaction_settings() {
         let listed = json!({
+            "compaction.enabled": {"value": false},
             "compaction.thresholdTokens": {"value": -1},
             "compaction.thresholdPercent": {"value": 80},
             "compaction.reserveTokens": {"value": 0},
@@ -309,6 +312,7 @@ mod tests {
             "compaction.modelThresholdsEnabled": {"value": false}
         });
         let settings = compaction_settings(&listed, None);
+        assert_eq!(settings["enabled"], json!(false));
         assert_eq!(settings["thresholdTokens"], json!(-1.0));
         assert_eq!(settings["thresholdPercent"], json!(80.0));
         assert_eq!(settings["reserveTokens"], Value::Null);

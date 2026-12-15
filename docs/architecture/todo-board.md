@@ -25,7 +25,7 @@
 
 - 成功：dock loader `Generating handoff… (esc to cancel)`；main 新增 `omp.compaction` 分隔（头 `Handed-off · 13K → 9.8K tokens`）、toast `Session compacted 1 time`、文字 `Context handed off and compacted in place`。判定与 `/compact` 相同（`compaction.ts`）。
 - 失败：`Error: Handoff failed: Nothing to hand off (already compacted)`——会话没超过 `compaction.keepRecentTokens`（默认 20000）就是这个；实测把它调到 300 才交接成功。之后 `/compact` → `Error: Compaction failed: Already compacted`。
-- 自动压缩阈值：输入框卡片上 `omp.composer.context` 的 `marks`（`context.compaction` 的 `at`、预生成 `context.speculation` 的 `at`），是 omp 算好的生效值（含项目配置、按模型阈值）。键名 `compaction.thresholdPercent/thresholdTokens/modelThresholds/reserveTokens/enabled`；任务里不自己再算，草稿页仍用 `compaction-trigger.ts`。
+- 自动压缩阈值：输入框卡片上 `omp.composer.context` 的 `marks`（`context.compaction` 的 `at`、预生成 `context.speculation` 的 `at`），是 omp 算好的生效值（含项目配置、按模型阈值）。键名 `compaction.thresholdPercent/thresholdTokens/modelThresholds/reserveTokens/enabled`；任务里不自己再算，草稿页仍用 `compaction-trigger.ts`。会话级覆盖（滑块 5%–100%、不压缩、跟随全局）见 [compaction-threshold.md](compaction-threshold.md)。
 - 摘要状态：标题多一行 `Compaction summary in progress` / `ready`（读源码，**未在真机触发**）；没有就不显示。
 
 ## 作业

@@ -252,6 +252,21 @@ impl RunnerHost for PoolHost {
                 args.push("--allow-home".into());
             }
         }
+        if self.temporary.is_none() {
+            if let Some(state) = self.app.try_state::<AppState>() {
+                crate::tasks::auto_compact::write_overlay(
+                    &state.paths.user_data,
+                    &record.id,
+                    record.auto_compact_threshold,
+                )?;
+                args.push("--config".into());
+                args.push(
+                    crate::tasks::auto_compact::overlay_path(&state.paths.user_data, &record.id)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
         let mut env: HashMap<String, String> = std::env::vars().collect();
         #[cfg(windows)]
         if self.temporary.is_none() {
@@ -1003,6 +1018,7 @@ impl TaskPool {
         let _ = remove_staged_images(id);
         crate::features::browser::close_task(id);
         self.cleanup_browser_overlay(id);
+        self.cleanup_compaction_overlay(id);
         emit_task_removed(&self.app, id);
         Ok(())
     }
@@ -1092,6 +1108,12 @@ impl TaskPool {
         }
     }
 
+    fn cleanup_compaction_overlay(&self, id: &str) {
+        if let Some(state) = self.app.try_state::<AppState>() {
+            crate::tasks::auto_compact::remove_overlay(&state.paths.user_data, id);
+        }
+    }
+
     pub fn close_task(&self, id: &str) -> Result<(), String> {
         let runner = self.runner(id)?;
         if !runner.has_process_or_starting() {
@@ -1100,6 +1122,7 @@ impl TaskPool {
         runner.close();
         self.trim_snapshots();
         self.cleanup_browser_overlay(id);
+        self.cleanup_compaction_overlay(id);
         Ok(())
     }
 
@@ -1124,6 +1147,7 @@ impl TaskPool {
         self.cleanup_staged_images(id);
         crate::features::browser::close_task(id);
         self.cleanup_browser_overlay(id);
+        self.cleanup_compaction_overlay(id);
         emit_task_removed(&self.app, id);
         Ok(())
     }
@@ -1253,6 +1277,7 @@ impl TaskPool {
                 archived: false,
                 model: None,
                 thinking_level: None,
+                auto_compact_threshold: None,
                 worktree_path: None,
                 worktree_branch: None,
                 worktree_base: None,
@@ -1332,12 +1357,49 @@ impl TaskPool {
         self.runner(id)?.set_slow_mode(enabled)
     }
 
+    /// 设置本会话的自动压缩阈值覆盖：写该任务的 `compaction-overlays/<id>.yml`（运行中的 omp 设置监视器会
+    /// 自动重读），同时写回 tasks.json 与 TaskState；删记录失败时恢复旧覆盖层。
+    pub fn set_task_auto_compact_threshold(
+        &self,
+        id: &str,
+        threshold: Option<i64>,
+    ) -> Result<(), String> {
+        if let Some(value) = threshold {
+            crate::tasks::auto_compact::validate(value)?;
+        }
+        let runner = self.runner(id)?;
+        let state = self
+            .app
+            .try_state::<AppState>()
+            .ok_or_else(|| "app state is not available".to_string())?;
+        let previous = runner.record().auto_compact_threshold;
+        crate::tasks::auto_compact::write_overlay(&state.paths.user_data, id, threshold)?;
+        let updated = match self
+            .registry
+            .lock()
+            .update_task(id, json!({ "autoCompactThreshold": threshold }))
+        {
+            Ok(record) => record,
+            Err(error) => {
+                let _ =
+                    crate::tasks::auto_compact::write_overlay(&state.paths.user_data, id, previous);
+                return Err(error);
+            }
+        };
+        runner.apply_record(updated);
+        Ok(())
+    }
+
     pub fn compact_task(&self, id: &str) -> Result<(), String> {
         self.runner(id)?.compact()
     }
 
     pub fn submit_queued_messages(&self, id: &str) -> Result<(), String> {
         self.runner(id)?.submit_queued_messages()
+    }
+
+    pub fn submit_queued_message_now(&self, id: &str, item_id: &str) -> Result<(), String> {
+        self.runner(id)?.submit_queued_message_now(item_id)
     }
 
     pub fn edit_queued_message(&self, id: &str, item_id: &str) -> Result<Value, String> {
@@ -1949,6 +2011,7 @@ mod tests {
                 model_id: "deepseek-v4-flash".into(),
             }),
             thinking_level: Some("high".into()),
+            auto_compact_threshold: None,
             worktree_path: Some("C:/worktree".into()),
             worktree_branch: Some("omp/fork".into()),
             worktree_base: Some("main".into()),

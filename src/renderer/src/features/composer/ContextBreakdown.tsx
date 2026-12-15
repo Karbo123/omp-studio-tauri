@@ -4,10 +4,9 @@
 // 构成下面是压缩一栏（ContextCompact：omp 的自动压缩触发点、摘要状态、立即压缩 / 交接）。
 // 新任务草稿（DraftContextBreakdown）：还没有 omp 进程，已用 0，窗口取所选模型的，只有剩余空间和自动压缩预留
 // （窗口 - omp 的压缩触发点，compaction.* 设置，读不到就不画这一段）。
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { compactionTrigger } from "../../../../shared/compaction-trigger.ts";
 import type {
-  CompactionSettings,
   ContextReport,
   ContextReportRow,
   ModelKey,
@@ -19,54 +18,12 @@ import { useT } from "../../i18n/use-t.ts";
 import { reportErrorNow } from "../../ui/errors.ts";
 import { beginTspDrive, endTspDrive, isTspDriving, type TspDrive } from "../tsp/tsp-store.ts";
 import { ContextCompact } from "./ContextCompact.tsx";
+import { useCompaction } from "./compaction-settings.ts";
 import { draftContextRows } from "./context-rows.ts";
 import { groupContextRows } from "./context-groups.ts";
 import { formatCount, formatPercent } from "./usage-format.ts";
 
 type ContextUsage = NonNullable<TaskState["contextUsage"]>;
-
-/** 压缩设置（和模型无关，按项目读，`omp config list` 要零点几秒到一秒）：按项目记住，草稿的圆环一出现就预读，打开构成时直接有，再在后台重读。读不到就不画预留段。 */
-const compactionCache = new Map<string, CompactionSettings | null>();
-const compactionInflight = new Map<string, Promise<CompactionSettings | null>>();
-
-function loadCompaction(projectId: ProjectId | null): Promise<CompactionSettings | null> {
-  const key = projectId ?? "";
-  const pending = compactionInflight.get(key);
-  if (pending !== undefined) return pending;
-  const job = window.studio
-    .getModelInsights(projectId, [])
-    .then(
-      (insights) => insights.compaction,
-      () => compactionCache.get(key) ?? null,
-    )
-    .then((settings) => {
-      compactionCache.set(key, settings);
-      return settings;
-    })
-    .finally(() => compactionInflight.delete(key));
-  compactionInflight.set(key, job);
-  return job;
-}
-
-/** 草稿的圆环挂上时调：还没读过这个项目的压缩设置就先读。 */
-export function prefetchCompaction(projectId: ProjectId | null): void {
-  if (!compactionCache.has(projectId ?? "")) void loadCompaction(projectId);
-}
-
-function useCompaction(projectId: ProjectId | null): CompactionSettings | null {
-  const [settings, setSettings] = useState<CompactionSettings | null>(
-    () => compactionCache.get(projectId ?? "") ?? null,
-  );
-  useEffect(() => {
-    let current = true;
-    setSettings(compactionCache.get(projectId ?? "") ?? null);
-    void loadCompaction(projectId).then((next) => current && setSettings(next));
-    return () => {
-      current = false;
-    };
-  }, [projectId]);
-  return settings;
-}
 
 /** omp 的类别 id（18.12 和 18.13 两套，加上剩余空间、预留）：有自己的名称和颜色；别的（omp 新加的类别）显示 omp 的英文名。 */
 const KNOWN_PARTS = [
@@ -181,34 +138,52 @@ export function TaskContextBreakdown({
   const t = useT();
   const [report, setReport] = useState(() => reports.get(taskId) ?? null);
   const [reading, setReading] = useState(true);
+  const firstRead = useRef(true);
   useEffect(() => {
-    // 主进程正在驱动 omp（子代理面板的插话 / 结束 / 恢复）：不排在它后面等，显示上次的。
-    if (isTspDriving(taskId)) {
-      setReading(false);
-      return undefined;
-    }
     let alive = true;
-    const drive: TspDrive = { kind: "context" };
-    beginTspDrive(taskId, drive);
-    window.studio
-      .readTspContext(taskId)
-      .then(
-        (next) => {
-          if (next === null) return;
-          reports.set(taskId, next);
-          if (alive) setReport(next);
-        },
-        (error: unknown) => reportErrorNow(error),
-      )
-      .finally(async () => {
-        await endTspDrive(taskId, drive);
-        if (alive) setReading(false);
-      });
+    let retry: number | null = null;
+    let refresh: number | null = null;
+    const read = () => {
+      retry = null;
+      if (!alive) return;
+      // 主进程正在驱动 omp（子代理面板的插话 / 结束 / 恢复 / 上一次上下文读取）：先显示上次的，等它空出来再读；
+      // 阈值快速拖动时多次提交会互相接替，不能因为前一次还占着 drive 就把最后一次刷新丢掉。
+      if (isTspDriving(taskId)) {
+        setReading(false);
+        retry = window.setTimeout(read, 200);
+        return;
+      }
+      const drive: TspDrive = { kind: "context" };
+      beginTspDrive(taskId, drive);
+      window.studio
+        .readTspContext(taskId)
+        .then(
+          (next) => {
+            if (next === null || !alive) return;
+            reports.set(taskId, next);
+            setReport(next);
+          },
+          (error: unknown) => reportErrorNow(error),
+        )
+        .finally(async () => {
+          await endTspDrive(taskId, drive);
+          if (alive) setReading(false);
+        });
+    };
+    if (firstRead.current) {
+      firstRead.current = false;
+      read();
+    } else {
+      // 覆盖层写完后 omp 的 settings-file-watcher 还要一轮轮询 + 防抖（最长约 700ms）才重读；等它读完再请 /context。
+      refresh = window.setTimeout(read, 900);
+    }
     return () => {
       alive = false;
+      if (retry !== null) window.clearTimeout(retry);
+      if (refresh !== null) window.clearTimeout(refresh);
     };
-    // 只跟着任务走：浮层开着时换界面语言（t 变了）不再请 omp 重算一次。
-  }, [taskId]);
+    // 阈值覆盖变化后 omp 的自动压缩预留（buffer / free 行）会变，重读一次；换界面语言（t 变了）不重算。
+  }, [taskId, task.autoCompactThreshold]);
   const footer = <ContextCompact task={task} />;
   if (report === null)
     return (

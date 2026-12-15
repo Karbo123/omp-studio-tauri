@@ -4,6 +4,14 @@ import type { MessageEntry } from "../index.ts";
 // 作业类型（bash / eval / task）是 omp 自己的叫法，原样显示，不在这里。
 export const board = {
   ctxAutoAt: "在 {p}% 自动压缩",
+  ctxAutoTitle: "自动压缩",
+  ctxAutoGlobal: "跟随全局",
+  ctxAutoFollowGlobal: "跟随全局",
+  ctxAutoSession: "本会话",
+  ctxAutoOff: "不压缩",
+  ctxAutoSlider: "本会话自动压缩阈值（5%–100%）",
+  ctxAutoResetTip: "清除本会话的阈值，跟随全局设置",
+  ctxAutoOffSwitch: "在本会话禁用自动压缩",
   ctxSummary: "压缩摘要：{state}",
   ctxSummaryRunning: "生成中",
   ctxSummaryReady: "已备好",

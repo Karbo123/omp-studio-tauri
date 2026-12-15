@@ -932,13 +932,160 @@ button.usage-context:hover,
   line-height: var(--lh-xs);
   color: var(--text-3);
 }
-/* 构成下面的压缩一栏（ContextCompact）：触发点小字和两个按钮在同一行（按钮靠右，放不下时换到下一行仍靠右），摘要状态在下面一行 */
+/* 构成下面的压缩一栏（ContextCompact）：上面是本会话自动压缩阈值（标题 / 状态 / 恢复按钮、滑块、不压缩开关），
+   下面是立即压缩 / 交接按钮和摘要状态；沿用 Studio 的小控件与边框，不引入新的卡片样式。 */
 .ctx-compact {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   padding-top: var(--space-2);
   border-top: 1px solid var(--border-subtle);
+}
+.ctx-auto {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.ctx-auto-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5) var(--space-2);
+  min-height: 28px;
+}
+.ctx-auto-title {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-strong);
+  color: var(--text);
+}
+.ctx-auto-state {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.ctx-auto-state[data-custom] {
+  color: var(--text);
+}
+.ctx-auto-state[data-off] {
+  color: var(--text-3);
+}
+.ctx-auto-reset {
+  margin-left: auto;
+  color: var(--text-2);
+}
+.ctx-auto-reset:hover {
+  color: var(--text);
+}
+.ctx-auto-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.ctx-auto-slider-wrap {
+  --ctx-auto-color: var(--text-3);
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ctx-auto-slider-wrap[data-mode="custom"] {
+  --ctx-auto-color: var(--accent);
+}
+.ctx-auto-slider-wrap[data-mode="off"] {
+  --ctx-auto-color: var(--border-strong);
+  opacity: 0.55;
+}
+.ctx-auto-slider {
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+  background: transparent;
+  appearance: none;
+}
+.ctx-auto-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(
+    to right,
+    var(--ctx-auto-color) 0 var(--fill, 50%),
+    var(--bg-active) var(--fill, 50%) 100%
+  );
+}
+.ctx-auto-slider::-webkit-slider-thumb {
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  appearance: none;
+  background: var(--ctx-auto-color);
+  border: 2px solid var(--bg-raised);
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px var(--border-subtle),
+    var(--shadow-1);
+  transition:
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+.ctx-auto-slider:hover:not(:disabled)::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 0 0 4px var(--accent-soft),
+    var(--shadow-1);
+}
+.ctx-auto-slider:active:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(0.94);
+}
+.ctx-auto-slider:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-pill);
+}
+.ctx-auto-slider:disabled {
+  cursor: default;
+}
+.ctx-auto-slider::-moz-range-track {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-active);
+}
+.ctx-auto-slider::-moz-range-progress {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--ctx-auto-color);
+}
+.ctx-auto-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  background: var(--ctx-auto-color);
+  border: 2px solid var(--bg-raised);
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px var(--border-subtle),
+    var(--shadow-1);
+}
+.ctx-auto-ticks {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 1px;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.ctx-auto-off {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-2);
+  white-space: nowrap;
 }
 .ctx-compact-row {
   display: flex;

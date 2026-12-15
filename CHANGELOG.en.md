@@ -8,6 +8,30 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.18] - 2026-12-15
+
+### Added
+
+- Each session can override its auto-compact threshold in the context panel: a 5%–100% slider in 5% steps, an Off switch and a reset to follow the global setting; it affects only that session, leaves the global omp configuration untouched, takes effect live and survives restarts.
+- Queued messages now have a Now button left of Edit: it interrupts the current turn and sends that message immediately while the rest stay queued in their original order.
+- omp image placeholders and `#N` image references in user messages now render as Studio image cards with a thumbnail, number and dimensions (click to enlarge); plain-text surfaces such as the session tree, session graph and sidebar titles show `#N`, and fork / rewind drafts restore them as image attachments.
+- Background task / subagent completion receipts now use a Studio quiet status strip showing the task state, name and elapsed time with localized “Show output” and “Run again” actions; showing output expands and scrolls to the matching tool card.
+- Process content can be collapsed by clicking the rail on the left of long thinking / tool output or a whole consecutive tool run, with a top-down unfold animation; run members are indented with a continuous guide line, and card tools, inline tools and thinking sections align their rails on their own icon axis.
+- Wait cards start expanded to show the background job tiles / details; clicking the card head or the left fold rail collapses the whole body, and clicking again expands it.
+- Active thinking is shown by a gentle breathing / rotating sparkle icon on the left instead of a tiny red dot beside it.
+
+### Fixed
+
+- Copy / rewind / edit / fork buttons under user messages are now always visible instead of appearing on hover; actions sit before the timestamp, omp 19.6's duplicate edit button is removed, and copy / rewind tooltips use the current language.
+- `:::` callouts now use Studio Notice cards with unified dividers and spacing for columns / cards / stats, without the AI-style left stripe.
+- Tag shapes have stronger outline contrast, a uniform 4px corner radius in all five corners, and balanced dot position and padding in both dark and light themes.
+- The Git status capsule uses readable labels for changed / untracked / ahead counts (for example “2 changed”, “1 untracked”, “1 ahead”) instead of `*N ?N ↑N` symbols.
+- Session auto-compact readouts and context panel refreshes no longer drop the latest state while adjusting or compacting quickly.
+
+### Changed
+
+- The single README demo GIF was re-recorded at about 75 seconds to match the current UI: tool / thinking folding, wait cards, user message actions and the per-session auto-compact slider in the context panel, while keeping the sidebar / tabs, Dynamic Workflow and session graph scenes.
+
 ## [0.13.17] - 2026-12-15
 
 ### Added

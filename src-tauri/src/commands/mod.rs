@@ -667,6 +667,12 @@ pub fn dispatch(
             pool(state)?.set_task_slow_mode(&task_id, enabled)?;
             Ok(Value::Null)
         }
+        "setTaskAutoCompactThreshold" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let threshold = crate::tasks::auto_compact::parse_threshold(&at(args, 1))?;
+            pool(state)?.set_task_auto_compact_threshold(&task_id, threshold)?;
+            Ok(Value::Null)
+        }
         "compactTask" => {
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.compact_task(&task_id)?;
@@ -675,6 +681,12 @@ pub fn dispatch(
         "submitQueuedMessages" => {
             let task_id = arg::task_id(&at(args, 0))?;
             pool(state)?.submit_queued_messages(&task_id)?;
+            Ok(Value::Null)
+        }
+        "submitQueuedMessageNow" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let item_id = queued_item_id(&at(args, 1))?;
+            pool(state)?.submit_queued_message_now(&task_id, &item_id)?;
             Ok(Value::Null)
         }
         "editQueuedMessage" => {

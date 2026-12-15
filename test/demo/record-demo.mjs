@@ -1395,6 +1395,26 @@ async function phaseRecord() {
       await scrollTranscript("bottom");
       await sleep(2200);
 
+      // 上下文面板：为当前会话单独调自动压缩阈值（滑杆每档 5%，可随时恢复跟随全局）。
+      const meter = await waitFor('[data-testid="context-meter"]', 8_000);
+      if (meter) {
+        await clickPoint(meter);
+        await sleep(1300);
+        const knob = await evaluate(`(() => {
+          const node = document.querySelector('[data-testid="context-auto-slider"]');
+          if (!node) return null;
+          const box = node.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) return null;
+          return { x: box.x + box.width * 0.8, y: box.y + box.height / 2 };
+        })()`);
+        if (knob) {
+          await clickPoint(knob);
+          await sleep(1200);
+        }
+        await pressEscape();
+        await sleep(800);
+      }
+
       // 5) 真发一条（不用工具、答得快）：把刚才的改动总结成提交信息（流式回答）。
       const heroTask = await currentTaskId();
       const heroPrevious = await lastEndedAt(heroTask);

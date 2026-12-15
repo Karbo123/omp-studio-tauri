@@ -501,6 +501,11 @@ export interface TaskState {
   loaderText: string | null;
   /** omp 标题后缀 ` · #12` 里的 PR 号（当前分支有 PR）；没有为 null。顶栏分支胶囊旁的 PR 徽标据此显示。 */
   prNumber: number | null;
+  /**
+   * 本会话的自动压缩阈值覆盖（Studio 自己的设置，存在 tasks.json）：null = 跟随全局；
+   * 0 = 本会话不压缩；5–100（5 的倍数）= 本会话百分比阈值。通过任务的 `--config` 覆盖层生效，不改 ~/.omp。
+   */
+  autoCompactThreshold: number | null;
   /** 输入框卡片上上下文 meter 里 omp 给的自动压缩信息（shared/tsp/context-compaction.ts）；自动压缩关着或 omp 还没给出为 null。 */
   contextCompaction: ContextCompaction | null;
   /**
@@ -1248,6 +1253,8 @@ export interface ModelDefaults {
 
 /** omp 的压缩触发设置（`omp config list` 里 compaction.* 的生效值），界面按它算每个模型的"压缩于"。 */
 export interface CompactionSettings {
+  /** 全局/项目配置里自动压缩是否开着（omp 的 compaction.enabled，默认 true）。 */
+  enabled: boolean;
   /** > 0 时是固定的触发 token 数。 */
   thresholdTokens: number;
   /** > 0 时是窗口的百分比（omp 夹到 1–99）。 */
@@ -1482,6 +1489,8 @@ export interface StudioInvokeApi {
   sendPrompt(taskId: TaskId, input: PromptInput): Promise<void>;
   /** 中断当前轮并处理 omp 已有队列；不取回、不重新发送消息。 */
   submitQueuedMessages(taskId: TaskId): Promise<void>;
+  /** 立即发送 omp 队列里指定的一条消息：中断当前轮，只把这一条交给下一个请求，其余按原顺序继续排队。 */
+  submitQueuedMessageNow(taskId: TaskId, itemId: string): Promise<void>;
   /** 编辑 omp 队列里指定的一条消息：取出放进 Studio 草稿，其余按原顺序留在队列里。返回的草稿不含 omp 的 `=>` 内部标记。 */
   editQueuedMessage(taskId: TaskId, itemId: string): Promise<RestoredDraft>;
   /** 移除 omp 队列里指定的一条消息：不放进草稿，其余按原顺序留在队列里。 */
@@ -1502,6 +1511,11 @@ export interface StudioInvokeApi {
   setTaskFastMode(taskId: TaskId, enabled: boolean): Promise<void>;
   /** `/slow`：模型不支持时 reject（omp 的 toast 原文）。 */
   setTaskSlowMode(taskId: TaskId, enabled: boolean): Promise<void>;
+  /**
+   * 本会话的自动压缩阈值：null = 跟随全局；0 = 不压缩；5–100 的 5 的倍数 = 本会话百分比阈值。
+   * 写任务的 `--config` 覆盖层（运行中的 omp 自动重读）并写回 tasks.json，不改 ~/.omp 配置。
+   */
+  setTaskAutoCompactThreshold(taskId: TaskId, threshold: number | null): Promise<void>;
 
   // 内置终端（阶段 6）：一个任务 / 草稿可以开多个终端标签，每个标签用 TerminalSlotKey 区分；cwd 仍由主进程按基础键定（worktree 根或项目目录），渲染进程不传路径。
   /** 打开某个终端标签：已有活着的就复用（返回 backlog），否则在目录里新起 shell（任务的有效目录；草稿的项目目录，无项目时是 chats 目录）。目录已不存在时 reject。 */
@@ -2217,6 +2231,7 @@ export const invokeNames = {
   resizeTsp: true,
   sendPrompt: true,
   submitQueuedMessages: true,
+  submitQueuedMessageNow: true,
   editQueuedMessage: true,
   removeQueuedMessage: true,
   reorderQueuedMessages: true,
@@ -2229,6 +2244,7 @@ export const invokeNames = {
   setTaskThinkingLevel: true,
   setTaskFastMode: true,
   setTaskSlowMode: true,
+  setTaskAutoCompactThreshold: true,
   listSessions: true,
   resumeSession: true,
   ensureSessionProject: true,

@@ -34,6 +34,8 @@
     "renderer/src/features/tabs/tabs.css": "Styles for the owner-requested tabs menu and its button placement.",
     "renderer/src/features/tsp/interactive/interactive.css": "Styles for the Auto-QA consent panel.",
     "renderer/src/features/tsp/MainFlow.tsx": "Owner request: queued-message numbering/remove/reorder — hide omp's internal 'Restored last queued message to editor' status line.",
+    "renderer/src/features/tsp/FleetReceipt.tsx": "Owner request: background task/subagent receipt rendered as a Studio quiet status strip with localized labels and actions.",
+    "renderer/src/features/tsp/ToolRun.tsx": "Owner request: Show on a background-task receipt opens the collapsed continuous tool run that contains the expanded output card.",
     "renderer/src/features/tsp/PlanNotice.tsx": "Owner request: build session top plan file strip reusing Studio FileTypeIcon / PathText / Badge / quiet Button.",
     "renderer/src/features/tsp/plan-notice.css": "Owner request: native Studio-style styles for the build session plan strip.",
     "renderer/src/features/tsp/TspView.tsx": "Owner request: mount the approved plan notice at the top of a build session conversation.",
@@ -108,7 +110,14 @@
     "shared/i18n/zh-CN/tabs.ts": "Owner request: keys for the open-tabs menu.",
     "shared/i18n/zh-CN/tree.ts": "Owner request: chat graph wording — rewind vs view kept apart.",
     "shared/i18n/zh-CN/tspi.ts": "Extra keys for the Auto-QA consent panel.",
-    "shared/ipc.ts": "Contract additions: Tauri runtime info shape, setDynamicWorkflowEnabled, browserClosed event, askBtw model choice, SidebarOrganize types + 6 commands + sidebarView/sidebarFlatten shell fields, and queued-message edit/remove/reorder commands (owner requests). Electron-only fields removed.",
+    "shared/ipc.ts": "Contract additions: Tauri runtime info shape, setDynamicWorkflowEnabled, browserClosed event, askBtw model choice, SidebarOrganize types + 6 commands + sidebarView/sidebarFlatten shell fields, queued-message edit/remove/reorder commands, CompactionSettings.enabled and per-session auto-compact threshold override (owner requests). Electron-only fields removed.",
+    "renderer/src/features/composer/ContextCompact.tsx": "Owner request: per-session auto-compact threshold slider (5%-100%, step 5), off switch, and follow-global reset in the context panel.",
+    "renderer/src/features/composer/ContextBreakdown.tsx": "Owner request: context breakdown refreshes when the per-session auto-compact threshold changes; uses the shared compaction settings hook.",
+    "renderer/src/features/composer/compaction-settings.ts": "Owner request: shared cached global/project compaction settings hook for the per-session auto-compact control.",
+    "renderer/src/features/composer/inherited-compaction.ts": "Owner request: inherited auto-compact threshold calculation for the context meter and context panel.",
+    "renderer/src/features/composer/UsageMeter.tsx": "Owner request: context meter mark reflects the per-session auto-compact threshold override and computed inherited threshold.",
+    "shared/i18n/en/board.ts": "Owner request: strings for the per-session auto-compact threshold control.",
+    "shared/i18n/zh-CN/board.ts": "Owner request: strings for the per-session auto-compact threshold control.",
     "shared/mcp-edit.ts": "Adds the read-failed outcome code for Tauri file read errors.",
     "shared/ui/errors.ts": "Owner request: missing session / missing project directory errors map to the localized not-found message; sidebar refresh also reconciles stale rows.",
     "shared/tsp/auto-qa-consent.ts": "Owner request: recognize omp's report_issue consent picker and extract the report it will send.",
@@ -166,10 +175,12 @@
     "renderer/src/markdown/marks.ts": "Owner request: support image marks alongside styled text marks.",
     "renderer/src/markdown/user-images.ts": "Owner request: map omp <IMG> placeholders to renderer image marks before Markdown parsing.",
     "shared/tsp/image-placeholders.ts": "Owner request: recognize omp <IMG> placeholders, skip code, normalize local image hrefs.",
-    "renderer/src/features/tsp/FoldRail.tsx": "Owner request: clickable left fold rail on long thinking and tool output.",
-    "renderer/src/features/tsp/tool-run-context.ts": "Owner request: nested parent-child indentation and guide line for expanded consecutive tool runs (React context only, no DOM).",
+    "renderer/src/features/tsp/FoldRail.tsx": "Owner request: clickable left fold rail on long thinking and tool output; active highlight and group-run rail variant.",
+    "renderer/src/features/tsp/tool-run-context.ts": "Owner request: nested parent-child indentation and clickable group fold rail for expanded consecutive tool runs (React context only, no DOM).",
     "renderer/src/features/tsp/labels.ts": "Owner request: collapse label for the left fold rail.",
-    "renderer/src/features/tsp/nodes/work.tsx": "Owner request: render fold rails in expanded tool output (card and inline) and keep the tool header collapse chevron on the left."
+    "renderer/src/features/tsp/use-unfold.ts": "Owner request: top-down unfold animation for expanded tools / thinking sections / tool groups via Web Animations API.",
+    "renderer/src/features/tsp/nodes/work.tsx": "Owner request: wait card defaults expanded and collapses body on header/rail click; remove redundant tool collapse chevron; fold state shown by icon and clickable rail; group rail on run children.",
+    "spec/4.11-process-area.md": "Owner request: wait card collapses its body on click while defaulting expanded."
   },
   "invoke": {
     "setDynamicWorkflowEnabled": "Port feature: Dynamic Workflow toggle; reference has no equivalent command.",
@@ -186,9 +197,11 @@
     "setSessionTags": "Owner-requested sidebar organize metadata (semantic folders / tags).",
     "setSidebarItemOrder": "Owner-requested manual drag ordering of sidebar rows within path / semantic / tag groups.",
     "getTaskPlan": "Owner request: show the approved plan path inside the build session and resolve it from the session's local:// mount.",
+    "submitQueuedMessageNow": "Owner request: send a specific queued message immediately after interrupting the current turn, keeping the rest queued.",
     "editQueuedMessage": "Owner request: edit a specific queued message (omp TUI's queue.edit always dequeues the last one).",
     "removeQueuedMessage": "Owner request: remove a specific queued message from omp's queue.",
-    "reorderQueuedMessages": "Owner request: drag-reorder queued messages within their Steering / After-yield group."
+    "reorderQueuedMessages": "Owner request: drag-reorder queued messages within their Steering / After-yield group.",
+    "setTaskAutoCompactThreshold": "Owner request: per-session auto-compact threshold override (follow global / off / 5-100% step 5)."
   },
   "events": {
     "titleBarDimmed": "Tauri-only event for the self-drawn window controls (reference uses native titleBarOverlay).",

@@ -830,7 +830,7 @@ fn is_ambient_toast(text: &str) -> bool {
 
 /// 和 shared/tsp/queue-submit.ts 的 queuedSubmitTarget 一致：主会话输入框空着、没有排队图片、
 /// 没有聚焦子代理，消息目标是没有审批的输入框（提问 / 面板 / 审批都不提交）。
-fn queued_submit_target(doc: &TspDocument) -> Option<(String, String)> {
+pub(crate) fn queued_submit_target(doc: &TspDocument) -> Option<(String, String)> {
     if !has_queued_messages(doc)
         || crate::tsp::agent_hub::find_focus(doc).is_some()
         || pending_image_count(doc) > 0

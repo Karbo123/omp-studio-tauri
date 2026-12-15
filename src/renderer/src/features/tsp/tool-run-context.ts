@@ -5,6 +5,10 @@ import { createContext, useContext } from "react";
 export interface ToolRunChildInfo {
   readonly first: boolean;
   readonly last: boolean;
+  /** 这一组连续工具共用的 id：悬停组引导线任意一段时整条竖线一起加粗。 */
+  readonly group: string;
+  /** 点这行左侧的组引导线收起整个连续工具组。 */
+  readonly collapse: () => void;
 }
 
 export const ToolRunChildContext = createContext<ToolRunChildInfo | null>(null);

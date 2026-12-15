@@ -851,6 +851,12 @@ impl TspRunner {
         self.record.lock().clone()
     }
 
+    /// 用主进程刚持久化的任务记录替换内存副本并发布状态（任务池改任务级设置时用）。
+    pub fn apply_record(&self, record: TaskRecord) {
+        *self.record.lock() = record;
+        self.publish();
+    }
+
     pub fn pr_number(&self) -> Option<i64> {
         *self.pr_number.lock()
     }
@@ -1076,6 +1082,7 @@ impl TspRunner {
             "restartable": self.restartable(),
             "loaderText": nodes.loader,
             "prNumber": self.pr_number.lock().map(Value::from).unwrap_or(Value::Null),
+            "autoCompactThreshold": record.auto_compact_threshold,
             "contextCompaction": facts.compaction.clone(),
             "composerMode": facts
                 .mode
@@ -2960,6 +2967,199 @@ impl TspRunner {
             .map(|_| ())
     }
 
+    /// 立即发送指定的一条排队消息：中断当前轮，只把这一条交给下一个请求；其余条目按原顺序继续排队。
+    /// omp 的提交动作会吃掉整个队列，所以多条时先把队列全部取回，只把目标放回队列再触发空提交，
+    /// 目标被消费后再把其余条目按原顺序重新排队。
+    pub fn submit_queued_message_now(self: &Arc<Self>, item_id: &str) -> Result<(), String> {
+        if !self.machine.lock().working {
+            return Err("queued messages can only be changed while omp is working".into());
+        }
+        let session = self
+            .session
+            .lock()
+            .clone()
+            .ok_or_else(|| "the omp process exited".to_string())?;
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        let _submit = self.submit_gate.lock();
+        // 审批 / 提问 / 面板 / 聚焦子代理 / 输入框有草稿时不能空提交，先按同一守卫拒绝，避免白取回整队。
+        let target = session
+            .probe(crate::tsp::commands::queued_submit_target)?
+            .ok_or_else(|| TSP_COMPOSER_UNAVAILABLE.to_string())?;
+        let current = session.probe(queue_items)?;
+        if current.is_empty() {
+            return Err("there are no queued messages".into());
+        }
+        if !current.iter().any(|item| item.id == item_id) {
+            return Err("the queued message is no longer there".into());
+        }
+        if current.len() == 1 {
+            return self.commands().submit_queued_messages();
+        }
+        let dequeue_key = self.queue_dequeue_key()?;
+        let initial = current;
+        let captured = self.withdraw_all_queued(&session, &target, &dequeue_key, &initial)?;
+        let Some(target_item) = captured.get(item_id).cloned() else {
+            self.restore_withdrawn(&session, &target, &captured);
+            return Err("the queued message is no longer there".into());
+        };
+        if let Err(error) = self.enqueue_withdrawn(&session, &target, &target_item) {
+            self.restore_withdrawn(&session, &target, &captured);
+            return Err(error);
+        }
+        if let Err(error) = session.wait_for(
+            |doc| (queue_items(doc).len() == 1).then_some(()),
+            Duration::from_millis(QUEUE_DEQUEUE_MS),
+            "omp did not queue the message for immediate delivery",
+        ) {
+            let live_len = session
+                .probe(queue_items)
+                .map(|items| items.len())
+                .unwrap_or(0);
+            let restore: HashMap<String, WithdrawnQueueItem> = if live_len == 0 {
+                captured.clone()
+            } else {
+                captured
+                    .iter()
+                    .filter(|(id, _)| *id != item_id)
+                    .map(|(id, item)| (id.clone(), item.clone()))
+                    .collect()
+            };
+            self.restore_withdrawn(&session, &target, &restore);
+            return Err(error);
+        }
+        let submit = self.commands().submit_queued_messages();
+        let mut remaining: Vec<WithdrawnQueueItem> = captured
+            .into_values()
+            .filter(|item| item.id != item_id)
+            .collect();
+        remaining.sort_by_key(|item| item.index);
+        if let Err(error) = submit {
+            let restore: HashMap<String, WithdrawnQueueItem> = remaining
+                .into_iter()
+                .map(|item| (item.id.clone(), item))
+                .collect();
+            self.restore_withdrawn(&session, &target, &restore);
+            return Err(error);
+        }
+        // 目标已交付并开始下一轮；其余条目按原顺序回到队列。输入框节点跨轮一般不变，但重新等一次更稳。
+        let next_target = self
+            .await_composer(&session, true)
+            .unwrap_or_else(|_| target.clone());
+        let mut first_error: Option<String> = None;
+        for item in &remaining {
+            if let Err(error) = self.enqueue_withdrawn(&session, &next_target, item) {
+                log::error!(
+                    "task {} re-queueing message {} after immediate send failed: {error}",
+                    self.id,
+                    item.id
+                );
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn queue_dequeue_key(&self) -> Result<String, String> {
+        self.host
+            .queue_dequeue_keys()
+            .into_iter()
+            .next()
+            .ok_or_else(|| "omp's dequeue queued message shortcut is disabled".to_string())
+    }
+
+    /// 把 omp 队列全部取回到主进程：期间按住输入框，按 omp 的 Alt+Up 取回顺序逐条取回并清空 omp 输入框。
+    /// 出错时把已经取回的条目按原位置放回（调用方直接返回错误）。
+    fn withdraw_all_queued(
+        &self,
+        session: &Arc<TspSession>,
+        target: &(String, String),
+        dequeue_key: &str,
+        initial: &[QueuedItem],
+    ) -> Result<HashMap<String, WithdrawnQueueItem>, String> {
+        let mut captured: HashMap<String, WithdrawnQueueItem> = HashMap::new();
+        let mut remaining = initial.to_vec();
+        for expected in pop_order(initial) {
+            let index = initial
+                .iter()
+                .position(|item| item.id == expected.id)
+                .unwrap_or_default();
+            let live = match session.probe(queue_items) {
+                Ok(live) => live,
+                Err(error) => {
+                    self.restore_withdrawn(session, target, &captured);
+                    return Err(error);
+                }
+            };
+            if live != remaining {
+                self.restore_withdrawn(session, target, &captured);
+                return Err("the queued message list changed; try again".into());
+            }
+            *self.queue_edit_pending.lock() = Some(Instant::now());
+            session.send_keys(dequeue_key.to_string());
+            let want_len = remaining.len() - 1;
+            let waited = session.wait_for(
+                move |doc| {
+                    (queue_items(doc).len() == want_len && foreign_editor_text(doc).is_some())
+                        .then_some(())
+                },
+                Duration::from_millis(QUEUE_DEQUEUE_MS),
+                "omp did not restore the queued message to its input box",
+            );
+            if let Err(error) = waited {
+                self.queue_edit_pending.lock().take();
+                let _ = self.take_editor_text(session, false);
+                self.restore_withdrawn(session, target, &captured);
+                return Err(error);
+            }
+            let allow_follow_up_claim = expected.kind == QueuedKind::FollowUp;
+            let draft = self.take_editor_text(session, allow_follow_up_claim);
+            self.queue_edit_pending.lock().take();
+            let draft = match draft {
+                Ok(Some(draft)) => draft,
+                Ok(None) => {
+                    self.restore_withdrawn(session, target, &captured);
+                    return Err("omp did not return the queued message to its input box".into());
+                }
+                Err(error) => {
+                    self.restore_withdrawn(session, target, &captured);
+                    return Err(error);
+                }
+            };
+            let mut next_remaining = remaining.clone();
+            next_remaining.retain(|item| item.id != expected.id);
+            let after = session.probe(queue_items);
+            let withdrawn = WithdrawnQueueItem {
+                id: expected.id.clone(),
+                kind: expected.kind,
+                index,
+                draft,
+            };
+            match after {
+                Ok(live) if live == next_remaining => {
+                    captured.insert(withdrawn.id.clone(), withdrawn);
+                    remaining = next_remaining;
+                }
+                Ok(_) => {
+                    captured.insert(withdrawn.id.clone(), withdrawn);
+                    self.restore_withdrawn(session, target, &captured);
+                    return Err("the queued message list changed; try again".into());
+                }
+                Err(error) => {
+                    captured.insert(withdrawn.id.clone(), withdrawn);
+                    self.restore_withdrawn(session, target, &captured);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(captured)
+    }
+
     /// omp 的 TUI 只暴露“取回最后一条排队消息”（Alt+Up 的 `popLastQueuedMessage`）：先所有 Steering 从后往前，
     /// 再所有 Follow-Up 从后往前；没有按条目移除 / 重排的协议。所以这里把队列全部取回主进程（期间 `ui_lock` +
     /// `claim_editor` 挡住其它输入框操作和通用回填），按目标顺序重新发送（Steering 直接 `send`，Follow-Up 发 `/queue`）。
@@ -2986,12 +3186,7 @@ impl TspRunner {
             }
             QueueChange::Reorder { ordered_ids } => validate_reorder(&current, ordered_ids)?,
         };
-        let dequeue_key = self
-            .host
-            .queue_dequeue_keys()
-            .into_iter()
-            .next()
-            .ok_or_else(|| "omp's dequeue queued message shortcut is disabled".to_string())?;
+        let dequeue_key = self.queue_dequeue_key()?;
 
         let hold_reorder = matches!(change, QueueChange::Reorder { .. });
         if hold_reorder {
@@ -3007,81 +3202,7 @@ impl TspRunner {
         });
 
         let initial = current;
-        let mut captured: HashMap<String, WithdrawnQueueItem> = HashMap::new();
-        let mut remaining = initial.clone();
-        for expected in pop_order(&initial) {
-            let index = initial
-                .iter()
-                .position(|item| item.id == expected.id)
-                .unwrap_or_default();
-            let live = match session.probe(queue_items) {
-                Ok(live) => live,
-                Err(error) => {
-                    self.restore_withdrawn(&session, &target, &captured);
-                    return Err(error);
-                }
-            };
-            if live != remaining {
-                self.restore_withdrawn(&session, &target, &captured);
-                return Err("the queued message list changed; try again".into());
-            }
-            *self.queue_edit_pending.lock() = Some(Instant::now());
-            session.send_keys(dequeue_key.clone());
-            let want_len = remaining.len() - 1;
-            let waited = session.wait_for(
-                move |doc| {
-                    (queue_items(doc).len() == want_len && foreign_editor_text(doc).is_some())
-                        .then_some(())
-                },
-                Duration::from_millis(QUEUE_DEQUEUE_MS),
-                "omp did not restore the queued message to its input box",
-            );
-            if let Err(error) = waited {
-                self.queue_edit_pending.lock().take();
-                let _ = self.take_editor_text(&session, false);
-                self.restore_withdrawn(&session, &target, &captured);
-                return Err(error);
-            }
-            let allow_follow_up_claim = expected.kind == QueuedKind::FollowUp;
-            let draft = self.take_editor_text(&session, allow_follow_up_claim);
-            self.queue_edit_pending.lock().take();
-            let draft = match draft {
-                Ok(Some(draft)) => draft,
-                Ok(None) => {
-                    self.restore_withdrawn(&session, &target, &captured);
-                    return Err("omp did not return the queued message to its input box".into());
-                }
-                Err(error) => {
-                    self.restore_withdrawn(&session, &target, &captured);
-                    return Err(error);
-                }
-            };
-            let mut next_remaining = remaining.clone();
-            next_remaining.retain(|item| item.id != expected.id);
-            let after = session.probe(queue_items);
-            let withdrawn = WithdrawnQueueItem {
-                id: expected.id.clone(),
-                kind: expected.kind,
-                index,
-                draft,
-            };
-            match after {
-                Ok(live) if live == next_remaining => {
-                    captured.insert(withdrawn.id.clone(), withdrawn);
-                    remaining = next_remaining;
-                }
-                Ok(_) => {
-                    captured.insert(withdrawn.id.clone(), withdrawn);
-                    self.restore_withdrawn(&session, &target, &captured);
-                    return Err("the queued message list changed; try again".into());
-                }
-                Err(error) => {
-                    captured.insert(withdrawn.id.clone(), withdrawn);
-                    self.restore_withdrawn(&session, &target, &captured);
-                    return Err(error);
-                }
-            }
-        }
+        let mut captured = self.withdraw_all_queued(&session, &target, &dequeue_key, &initial)?;
 
         let mut enqueued: HashSet<String> = HashSet::new();
         for item in &desired {
@@ -4674,6 +4795,7 @@ mod real_omp_tests {
                 model_id: "deepseek-v4.1-flash".into(),
             }),
             thinking_level: None,
+            auto_compact_threshold: None,
             worktree_path: None,
             worktree_branch: None,
             worktree_base: None,
@@ -5366,6 +5488,7 @@ mod runtime_tests {
                 model_id: "deepseek-v4-flash".into(),
             }),
             thinking_level: None,
+            auto_compact_threshold: None,
             worktree_path: None,
             worktree_branch: None,
             worktree_base: None,

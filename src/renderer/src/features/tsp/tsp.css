@@ -173,47 +173,21 @@
   contain-intrinsic-block-size: auto 160px;
   contain-intrinsic-inline-size: auto none;
 }
-/* 连续工具组展开后的组员：缩进挂在组头下面，左侧画一条父级引导线（对齐组头箭头的中心），
-   不再和组头平级。组员不套 content-visibility：引导线要跨过块间距画出连续的一条。 */
+/* 连续工具组展开后的组员：缩进挂在组头下面，左侧引导线由组员自己的 FoldRail 画（点它收起整组）。
+   组员不套 content-visibility：引导线要跨过块间距画出连续的一条。 */
 .tsp-tool.card.tsp-run-child {
   margin-inline-start: var(--space-2);
+  --tsp-run-rail-x: calc(-1 * var(--space-0-5));
 }
 .tsp-tool.inline.tsp-run-child {
   margin-inline-start: var(--space-5);
+  --tsp-run-rail-x: calc(-1 * (var(--space-3) + var(--space-0-5)));
 }
-.tsp-tool.tsp-run-child::before {
-  content: "";
-  position: absolute;
-  top: calc(-1 * var(--space-2));
-  bottom: calc(-1 * var(--space-2));
-  width: 1px;
-  background: var(--border);
-  pointer-events: none;
-}
-.tsp-tool.card.tsp-run-child::before {
-  left: calc(-1 * var(--space-0-5));
-}
-.tsp-tool.inline.tsp-run-child::before {
-  left: calc(-1 * (var(--space-3) + var(--space-0-5)));
-}
-.tsp-tool.tsp-run-child[data-run-last]::before,
-.tsp-col.tsp-run-col[data-run-last]::before {
-  bottom: 0;
-}
-/* 工具组里夹着的安静助手列（思考块）：跟着组员缩进，左侧引导线（页面左边 6px）跨过它和块间距连成一条。 */
+/* 工具组里夹着的安静助手列（思考块）：跟着组员缩进，引导线和工具卡同一条轴。 */
 .tsp-col.tsp-run-col {
   position: relative;
   margin-inline-start: var(--space-5);
-}
-.tsp-col.tsp-run-col::before {
-  content: "";
-  position: absolute;
-  top: calc(-1 * var(--space-2));
-  bottom: calc(-1 * var(--space-2));
-  left: calc(-1 * (var(--space-3) + var(--space-0-5)));
-  width: 1px;
-  background: var(--border);
-  pointer-events: none;
+  --tsp-run-rail-x: calc(-1 * (var(--space-3) + var(--space-0-5)));
 }
 .tsp-surface[data-mode="screen"] .tsp-column {
   --content-w: clamp(960px, 80cqi, var(--content-w-max));
@@ -949,7 +923,8 @@
     background-color var(--dur-instant) var(--ease-out);
 }
 .tsp-fold-rail:hover .tsp-fold-rail-line,
-.tsp-fold-rail:focus-visible .tsp-fold-rail-line {
+.tsp-fold-rail:focus-visible .tsp-fold-rail-line,
+.tsp-fold-rail[data-hover] .tsp-fold-rail-line {
   width: 2px;
   background: var(--text-3);
 }
@@ -957,6 +932,31 @@
   outline: 3px solid var(--focus-ring);
   outline-offset: -2px;
   border-radius: var(--radius-sm);
+}
+/* 展开内容不另铺高亮色：沿用 Studio 原本的 1px --border 引导线；鼠标悬浮任意一段时，
+   FoldRail 把同一连续组的所有分段标上 data-hover，整条竖线一起从 1px 加粗到 2px 并提亮。 */
+.tsp-fold-rail.tsp-run-rail {
+  top: calc(-1 * var(--space-2));
+  bottom: calc(-1 * var(--space-2));
+  left: calc(var(--tsp-run-rail-x, -6px) - 6px);
+}
+.tsp-tool.tsp-run-child[data-run-first] > .tsp-fold-rail.tsp-run-rail,
+.tsp-col.tsp-run-col[data-run-first] > .tsp-fold-rail.tsp-run-rail {
+  top: calc(-1 * var(--space-4));
+}
+.tsp-tool.tsp-run-child[data-run-last] > .tsp-fold-rail.tsp-run-rail,
+.tsp-col.tsp-run-col[data-run-last] > .tsp-fold-rail.tsp-run-rail {
+  bottom: 0;
+}
+/* 思考行 / 组头的图标容器保持原布局；图标与文字沿用原本的中性颜色，展开态不铺高亮底、不染强调色。 */
+.tsp-run-kind-ic,
+.tsp-section-ic {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+.tsp-section-ic {
+  color: var(--text-3);
 }
 /* 压缩 / 交接 / 分支摘要（omp.compaction / omp.handoff / omp.branch）：omp 终端里是整行分隔 `──── 📷 snap-compacted · 48K→6.1K ────`，
    前后各空一行；TSP 里它们是折叠的 section，头文字（"Snap-compacted · 48K → 6.1K tokens"）画在两段连贯横线中间，点文字展开摘要。
@@ -1834,6 +1834,17 @@ button.tsp-sh-fold:focus-visible {
     opacity: 1;
   }
 }
+@keyframes tsp-think {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(1.12) rotate(14deg);
+  }
+}
 @keyframes tsp-turn {
   from {
     transform: rotate(0deg);
@@ -2417,11 +2428,6 @@ button.tsp-sh-fold:focus-visible {
   border-radius: var(--radius-lg);
   color: var(--text);
 }
-/* 折叠箭头放到最左，紧挨工具图标 / 描述，不再钉在整行最右；右侧留给时间、状态和动作。 */
-.tsp-tool-head > .tsp-chev,
-.tsp-run-head > .tsp-chev {
-  order: -1;
-}
 .tsp-tool.inline > .tsp-tool-head {
   padding: 0;
   min-height: var(--lh-sm);
@@ -2659,11 +2665,16 @@ button.tsp-sh-fold:focus-visible {
   flex-direction: column;
   min-width: 0;
 }
-/* 卡片式工具 body 的坐标系从卡片左缘（内容列左边 -12px）开始：命中区占卡片左侧 12px，细线落在内容列左边 6px 处，
-   不挤内容、不改变正文对齐；inline 工具 body 自带左侧缩进，沿用默认的 left: -6px（以细线自身为轴居中）。
-   嵌套在连续工具组里的卡片左缘已在列内 8px，折线在卡片内偏移 6px，落在页面左边 14px，和父级引导线（6px）拉开层级。 */
+/* 卡片式工具的 body 和 inline 工具 / 思考段共用同一条左侧轴：卡片左缘比内容列多 -12px，
+   body 留 19px 左内边距（内容盒落在内容列 +7px；连续工具组里是列内 +27px，和组员图标中心对齐），
+   折叠轨中心也落在同一条轴（left: 13px + 半宽 6px = body 左缘 +19px）；子内容自带 12px 内边距，字不会被线压到。
+   折叠预览走 Clamp 包一层，同样补上 19px 左内边距，展开 / 收起时正文不会横向跳。 */
+.tsp-tool.card > .tsp-tool-body,
+.tsp-tool.card > .tsp-tool-clamp > .tsp-clamp > div > .tsp-tool-body {
+  padding-left: calc(var(--space-3) + var(--space-1-5) + 1px);
+}
 .tsp-tool.card > .tsp-tool-body > .tsp-fold-rail {
-  left: 0;
+  left: calc(var(--space-3) + 1px);
 }
 .tsp-tool-body > .tsp-code,
 .tsp-tool-body > .tsp-shell,
@@ -3347,20 +3358,46 @@ button.tsp-sh-fold:focus-visible {
 .tsp-col[data-role="omp.assistant"] {
   gap: var(--space-2);
 }
+/* 顶层助手列开了 content-visibility: auto（自带 paint containment）：把 border box 向两侧各扩 12px，再用 padding
+   补回内容宽度。这样思考行的 -12px 悬停底 / 图标底能像卡片工具一样向外伸，圆角不会被裁成直角、左右边距也对齐。 */
+.tsp-surface[data-mode="inline"] .tsp-column > .tsp-col[data-role="omp.assistant"][data-anchor]:not(.tsp-run-child) {
+  margin-inline: calc(-1 * var(--space-3));
+  padding-inline: var(--space-3);
+}
+/* 单张 inline 工具（不在一串工具里）同样是顶层 data-anchor + paint containment：border box 两侧各扩 6px，
+   padding 补回，展开时 24px 图标底不会在左缘被裁掉。 */
+.tsp-surface[data-mode="inline"] .tsp-column > .tsp-tool.inline[data-anchor]:not(.tsp-run-child) {
+  margin-inline: -6px;
+  padding-inline: 6px;
+}
 .tsp-section[data-role^="omp.thinking"] {
   color: var(--text-2);
 }
-/* 思考头照 Tern 里的 omp：`✳ Thinking… 2.7s ›`，斜体，折叠箭头跟在用时后面（不在行首） */
+/* 思考头也做成和工具行同宽的整行：左侧 sparkle 图标就是展开指示（不再额外放 > 箭头），斜体标题；
+   展开态不铺高亮底色，图标 / 标题保持中性白色，悬停底沿用原本的 --bg-hover。 */
 .tsp-section[data-role^="omp.thinking"] > .tsp-section-head {
-  align-self: flex-start;
-  padding-right: var(--space-1);
+  margin-inline: calc(-1 * var(--space-3));
+  padding: 0 var(--space-3);
+  min-height: var(--row-tool);
+  border-radius: var(--radius-lg);
   font-style: italic;
 }
 .tsp-section[data-role^="omp.thinking"] > .tsp-section-head > .tsp-head {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
 }
-.tsp-section[data-role^="omp.thinking"] > .tsp-section-head > .tsp-chev {
-  order: 1;
+.tsp-section[data-role^="omp.thinking"] > .tsp-section-head > .tsp-section-ic {
+  color: var(--text-3);
+}
+/* 进行中的思考（omp.thinking.live）：隐藏 omp 的 starburst spinner（第一帧是小点，和左侧 sparkle 并排像一颗莫名其妙的小红点）；
+   让左侧 sparkle 图标自己轻轻呼吸 / 缩放旋转来提示正在思考，颜色比结束态略亮一档；结束后自然恢复静态中性色。 */
+.tsp-section[data-role="omp.thinking.live"] > .tsp-section-head > .tsp-section-ic {
+  color: var(--text-2);
+  transform-origin: center;
+  animation: tsp-think var(--dur-breathe) var(--ease-in-out) infinite;
+  animation-play-state: var(--play-state);
+}
+.tsp-section[data-role="omp.thinking.live"] > .tsp-section-head .tsp-spinner[data-role="omp.thinking.spin"] {
+  display: none;
 }
 .tsp-row[data-role="omp.turn.usage"] {
   gap: var(--space-1-5);
@@ -3405,6 +3442,83 @@ button.tsp-sh-fold:focus-visible {
 }
 .tsp-status-note > .ui-btn {
   flex: none;
+}
+/* 后台任务 / 子代理完成收据（omp.fleet.receipt）：omp 只发英文状态和 Show，混在过程文字里看不出是什么。
+   按 Studio 的安静状态条画（--bg-tool 底、无强调条、不描边），标题写明是后台任务、状态和用时本地化，动作走标准按钮；
+   「查看输出」仍把 omp 的 tray.thread 动作发回去，actions.ts 在 omp 展开原工具卡 / 线程后滚过去。 */
+.tsp-fleet-receipt {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2-5);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--bg-tool);
+}
+.tsp-fleet-receipt-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--lh-sm);
+  color: var(--text-3);
+}
+.tsp-fleet-receipt[data-status="failed"] .tsp-fleet-receipt-icon {
+  color: var(--st-error);
+}
+.tsp-fleet-receipt-body {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.tsp-fleet-receipt-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-1-5);
+  row-gap: 2px;
+  min-width: 0;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+.tsp-fleet-receipt-kind {
+  color: var(--text-2);
+  font-weight: var(--fw-medium);
+}
+.tsp-fleet-receipt-name {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  overflow-wrap: anywhere;
+}
+.tsp-fleet-receipt-state {
+  color: var(--text-2);
+}
+.tsp-fleet-receipt[data-status="failed"] .tsp-fleet-receipt-state {
+  color: var(--st-error);
+}
+.tsp-fleet-receipt-meta {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+.tsp-fleet-receipt-line {
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  overflow-wrap: anywhere;
+}
+.tsp-fleet-receipt-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  margin-top: var(--space-0-5);
 }
 /* omp 的警告行（`row role=omp.notice.warning`，警告图标 + 文字）：备用模型切换 "Fallback: a -> b" 也是这一行。
    原来照普通行画，混在对话里看不出来（2026-11-06）；画成警告色的底条。 */

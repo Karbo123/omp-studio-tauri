@@ -13,6 +13,8 @@ export const tsp = {
   editMessage: "编辑这条消息（放进输入框）",
   copyMessage: "复制消息",
   rewindMessage: "回溯到这条消息…",
+  queueSendNow: "立即",
+  queueSendNowTitle: "立即发送这条排队消息（中断当前轮）",
   queueEdit: "编辑",
   queueEditTitle: "编辑这条排队消息",
   queueRemoveTitle: "移除这条排队消息",
@@ -42,4 +44,12 @@ export const tsp = {
   planMissing: "文件不存在",
   planMissingTitle: "当前会话的 local 挂载里找不到计划书文件",
   localPathMissing: "找不到内部路径：{path}",
+  /** 后台任务 / 子代理完成收据（omp.fleet.receipt）的 Studio 文案。 */
+  receiptKind: "后台任务",
+  receiptKindTitle: "子代理或后台作业完成后的通知",
+  receiptDone: "已完成",
+  receiptFailed: "失败",
+  receiptStopped: "已停止",
+  receiptShow: "查看输出",
+  receiptRetry: "重新运行",
 } satisfies Record<string, MessageEntry>;

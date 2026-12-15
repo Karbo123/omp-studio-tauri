@@ -141,7 +141,8 @@ omp 给 Tern 和 studio 发的帧一样；studio 的 DOM 在每帧后几十毫�
 
 一轮里并行派两个子代理 + 一个后台 bash,分别在 hello 里声明 / 不声明 `tray` 特性各跑一遍:
 
-- **收据 `omp.fleet.receipt`**:声不声明 `tray` 都发,子代理和后台作业各一张(`ref` 是名字,`status`,`aria` 是"名字 finished · 时长 · 花费, 第一行输出")。studio 按通用节点画:勾 + 名字 + 时长花费、一行输出、`Show` 按钮,不错位,先不专门做组件。
+- **收据 `omp.fleet.receipt`**:声不声明 `tray` 都发,子代理和后台作业各一张(`ref` 是名字,`status`,`aria` 是"名字 finished · 时长 · 花费, 第一行输出")。studio 现在用 `FleetReceipt.tsx` 把收据画成 Studio 安静状态条(本地化「后台任务」、状态、用时和「查看输出」「重新运行」,复用标准 `Button`);点击 `Show` 仍把 `tray.thread=<ref>` 发回 omp,`actions.ts` 等 omp 展开原工具卡/线程后滚动到可见处(必要时先用 `ToolRun.tsx openToolRunContaining` 展开收起的工具组)。
+- **过程区折叠改版**:工具卡 / 连续工具组去掉单独的 `>` 折叠箭头,用行本身的图标做展开指示;展开态不铺高亮底色、图标与文字保持原色,左侧引导线沿用原本的 1px `--border` 白色细线,悬浮组引导线任意一段时整条竖线一起加粗到 2px 并提亮为 `--text-3`;连续工具组的 `tsp-run-rail` 可点收起整组,展开内容用 `use-unfold.ts` 做自上而下高度动画。
 - **托盘 `omp.tray` / `omp.tray.card`**:不声明 `tray` 时只有一个 `hidden: true` 的空 `omp.tray`;声明后 dock 里多出每个子代理一张卡(名字、输出、模型、上下文、花费、`Result` 按钮),和收据、子代理面板内容重复。
 - **`/hub` 和 `agents.open`**:不声明 `tray` 时两条路都打开 Agent Hub(`picker`,页签 Agents / Activity);**声明后 `/hub` 改开 Tape**(`overlay` role `omp.overlay.tape`,下面 `omp.tape` → 每个子代理一条 `omp.tape.lane` → `omp.tape.span`,带 `t0` / `t1` / `state` / `label` / `tool`),子代理面板的后台驱动(`tsp-hub-driver.ts`,没有子代理在跑时靠 `/hub` 开 Hub)随之超时失败。
 - 结论:studio **不声明 `tray`**(`tsp-session.ts` 的 `TSP_TERMINAL_FEATURES`)。时间线由 studio 用子代理记录自己画,见 [subagents.md](subagents.md)「时间线页」。

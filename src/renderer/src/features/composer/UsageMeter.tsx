@@ -5,7 +5,9 @@ import type { ContextDetail, ModelOption, ProjectId, TaskState } from "../../../
 import { useT } from "../../i18n/use-t.ts";
 import { ChevronLeft, ChevronRight } from "../../icons.tsx";
 import { IconButton } from "../../ui/controls.tsx";
-import { DraftContextBreakdown, prefetchCompaction, TaskContextBreakdown } from "./ContextBreakdown.tsx";
+import { DraftContextBreakdown, TaskContextBreakdown } from "./ContextBreakdown.tsx";
+import { prefetchCompaction } from "./compaction-settings.ts";
+import { useInheritedAutoCompact } from "./inherited-compaction.ts";
 import { ContextDetails } from "./ContextDetails.tsx";
 import { hasModelUsage, ModelBreakdown, useModelUsage } from "./ModelBreakdown.tsx";
 import { Popover } from "../../ui/Popover.tsx";
@@ -43,10 +45,12 @@ const detailWidth = 380;
 function ContextButton({
   context,
   task,
+  inheritedAutoAt,
   children,
 }: {
   context: NonNullable<TaskState["contextUsage"]>;
   task?: TaskState;
+  inheritedAutoAt?: number | null;
   children: (detailsAction: ReactNode) => ReactNode;
 }) {
   const t = useT();
@@ -99,8 +103,10 @@ function ContextButton({
   };
   const label = t("composer.context", { p: formatPercent(context.percent) });
   const expanded = task !== undefined && hasModelUsage(usage);
-  // omp 的自动压缩触发点（输入框卡片的 meter 里读到的生效值）；圆环上画一道刻度。
-  const autoAt = task?.contextCompaction?.autoAtPercent ?? null;
+  // 本会话阈值覆盖优先（主进程写 overlay 后 omp 才重读，避免切换瞬间刻度闪回旧值）；跟随全局时用全局设置算出的生效值。
+  const override = task?.autoCompactThreshold ?? null;
+  const autoAt =
+    override === 0 ? null : override !== null ? override : task === undefined ? null : (inheritedAutoAt ?? null);
   const toggleDetails = () =>
     setDetailsOpen((current) => {
       if (!current) setDetailError(null);
@@ -185,9 +191,10 @@ function ContextPlaceholder() {
 /** 任务的上下文条；omp 还没给出上下文占用时是占位。 */
 export function ContextMeter({ task }: { task: TaskState }) {
   const context = task.contextUsage;
+  const inheritedAutoAt = useInheritedAutoCompact(task);
   if (context === null) return <ContextPlaceholder />;
   return (
-    <ContextButton context={context} task={task}>
+    <ContextButton context={context} task={task} inheritedAutoAt={inheritedAutoAt}>
       {(detailsAction) => (
         <TaskContextBreakdown
           key={task.id}

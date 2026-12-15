@@ -59,6 +59,9 @@ pub struct TaskRecord {
     pub archived: bool,
     pub model: Option<ModelKey>,
     pub thinking_level: Option<String>,
+    /// 本会话的自动压缩阈值覆盖：null / 缺省 = 跟随全局；0 = 不压缩；5..=100（5 的倍数）= 自定义百分比。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_threshold: Option<i64>,
     // 老版本写的记录没有 worktree 三件套：缺字段当 null（Electron 版 task-registry.ts 的 load 同样补 null）。
     #[serde(default)]
     pub worktree_path: Option<String>,
@@ -504,6 +507,13 @@ fn sanitize_task(index: usize, value: &Value) -> Result<TaskRecord, String> {
     // rpc 引擎、"保持运行"删除之前写的字段：丢掉，不写回。
     record.remove("engine");
     record.remove("keepAlive");
+    if let Some(value) = record.get("autoCompactThreshold") {
+        if value.is_null() {
+            record.remove("autoCompactThreshold");
+        } else if let Err(error) = crate::tasks::auto_compact::parse_threshold(value) {
+            return Err(format!("tasks[{index}] 无效: {error}"));
+        }
+    }
     if let Some(left) = record.get("leftSessionFiles") {
         let files: Vec<String> = left
             .as_array()
@@ -725,6 +735,7 @@ mod tests {
         assert!(task.worktree_path.is_none());
         assert!(task.worktree_branch.is_none());
         assert!(task.worktree_base.is_none());
+        assert!(task.auto_compact_threshold.is_none());
         assert_eq!(task.left_session_files, Some(vec!["a.jsonl".to_string()]));
         assert!(!task.extra.contains_key("engine"));
         assert!(!task.extra.contains_key("keepAlive"));
@@ -732,6 +743,7 @@ mod tests {
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(!saved.contains("engine"), "{saved}");
         assert!(!saved.contains("keepAlive"), "{saved}");
+        assert!(!saved.contains("autoCompactThreshold"), "{saved}");
         let reloaded = TaskRegistry::load(file.clone()).unwrap();
         assert_eq!(reloaded.find_task("t").unwrap().id, "t");
         std::fs::remove_dir_all(dir).ok();

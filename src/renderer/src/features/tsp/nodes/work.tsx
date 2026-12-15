@@ -42,6 +42,7 @@ import { TspNode } from "../TspChildren.tsx";
 import { peekTspNode, useTspDerived } from "../tsp-store.ts";
 import { useTaskValue } from "../../../store/tasks-store.ts";
 import { useFold } from "../use-fold.ts";
+import { useUnfold } from "../use-unfold.ts";
 import { useEntrance } from "../entrance.ts";
 import { useAge } from "../use-clock.ts";
 import { useTspEnded } from "../tsp-context.ts";
@@ -257,11 +258,17 @@ export function Tool(props: NodeProps) {
   // 进程不在了：还在跑的卡片画成已取消（和 `/jobs kill` 之后 omp 自己画的一样），计时停在进程结束那一刻（ToolTime 仍按运行中算）。
   const ended = useTspEnded();
   const status = ended && (reported === "running" || reported === "pending") ? "cancelled" : reported;
-  const collapsible = p.collapsible === true;
-  const [collapsed, toggle] = useFold(props, collapsible && p.collapsed === true);
+  // wait 卡片在 omp 协议里默认 collapsed:true + preview:"children"，但 children 里只有磁贴、没有自己的折叠规则；
+  // 照协议画会导致「收起」和「展开」画面完全一样、点标题没反应。这里按普通可折叠卡处理：
+  // 默认展开（保留后台作业磁贴默认可见），点标题 / 左侧折叠轨收起整个 body；其他 preview:"children"（如 eval）照旧。
+  const waitCard = p.name === "wait" || nodeRole(node) === "omp.tool.wait";
+  const collapsible = p.collapsible === true || waitCard;
+  const rawPreview = toolPreview(p.preview);
+  const waitChildrenPreview = waitCard && rawPreview.mode === "children";
+  const preview: ToolPreview = waitChildrenPreview ? { mode: "none" } : rawPreview;
+  const [collapsed, toggle] = useFold(props, collapsible && p.collapsed === true && !waitChildrenPreview);
   // 属于某个展开着的连续工具组：组头是 parent；缩进 + 左侧引导线在视觉上挂到组头下面。
   const runChild = useToolRunChild();
-  const preview = toolPreview(p.preview);
   // 设置"工具调用只显示标题"（toolHeadsOnly）：折叠时不画 omp 给的预览。wait 卡除外：它的预览就是后台作业的进度磁贴。
   const headsOnly = (useSettings()?.toolHeadsOnly ?? false) && p.name !== "wait";
   const inline = p.frame === "inline";
@@ -286,6 +293,8 @@ export function Tool(props: NodeProps) {
         })
       : undefined;
   const childIds = node.c.filter((id) => id !== duplicateId);
+  const hasBody = childIds.length > 0;
+  const bodyRef = useUnfold<HTMLDivElement>(!collapsed && hasBody);
   const kinds: string[] = childIds.map((id) => peekTspNode(ctx.taskId, ctx.sf, id)?.k ?? "");
   const bodyNodes = childIds.map((id, index) => (
     <Fragment key={id}>
@@ -299,14 +308,13 @@ export function Tool(props: NodeProps) {
   const showRail =
     collapsible && !collapsed && childIds.length > 0 && (!inline || (railName !== "read" && railName !== "glob"));
   const body = (
-    <div className="tsp-tool-body">
+    <div className="tsp-tool-body" ref={bodyRef}>
       {showRail && <FoldRail label={labels.collapse} onCollapse={toggle} />}
       {bodyNodes}
     </div>
   );
   let content: ReactNode = null;
   let fold = collapsible ? OPEN_FOLD : NO_FOLD;
-  const hasBody = childIds.length > 0;
   if (!hasBody) content = null;
   else if (!collapsed) content = body;
   else if (headsOnly) content = null;
@@ -367,6 +375,14 @@ export function Tool(props: NodeProps) {
       data-run-last={runChild?.last ? "" : undefined}
     >
       <i className="tsp-tool-bar" />
+      {runChild !== null && (
+        <FoldRail
+          className="tsp-run-rail"
+          label={labels.collapse}
+          onCollapse={runChild.collapse}
+          group={runChild.group}
+        />
+      )}
       <div
         className="tsp-tool-head"
         role={collapsible ? "button" : undefined}
@@ -410,11 +426,6 @@ export function Tool(props: NodeProps) {
         <span className="tsp-tool-st">
           <ToolStatusGlyph status={status} />
         </span>
-        {collapsible && (
-          <span className="tsp-chev" data-collapsed={collapsed || undefined}>
-            <ChevronDown size={12} />
-          </span>
-        )}
         <span className="tsp-tool-acts" onClick={(event) => event.stopPropagation()}>
           {command !== undefined && <CopyCommand command={command} />}
           {tools.map((tool) => (

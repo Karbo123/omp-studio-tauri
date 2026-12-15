@@ -3,7 +3,7 @@
 //   其它名字原样发 `action` 事件（{ev:"action", sf, id, act, mods?}）交给 omp。`outside` 见 outside-actions.ts。
 import type { MouseEvent } from "react";
 import { createT } from "../../../../shared/i18n/index.ts";
-import type { DocNode } from "../../../../shared/tsp/document.ts";
+import type { DocNode, DocSurface } from "../../../../shared/tsp/document.ts";
 import { answerNodeIds } from "../../../../shared/tsp/last-answer.ts";
 import { currentLocale } from "../../store/settings-store.ts";
 import { reportErrorNow } from "../../ui/errors.ts";
@@ -19,6 +19,7 @@ import { openAgentsPanel } from "../agents/agents-store.ts";
 import { peekTspDocument, peekTspNode } from "./tsp-store.ts";
 import { showTspMenu, type TspMenuEntry } from "./menu-store.ts";
 import { contextEntries } from "./nodes/menu-model.ts";
+import { openToolRunContaining } from "./ToolRun.tsx";
 import { watchOutside } from "./outside-actions.ts";
 import { isRecord } from "../../../../shared/type-guards.ts";
 import { splitPathSelector, type PathSelector } from "../../../../shared/path-links.ts";
@@ -192,6 +193,113 @@ export function showAnswerCopyMenu(
   ]);
 }
 
+const FLEET_THREAD_ACTION = /^(?:tray|fleet)\.thread=(.+)$/;
+
+function fleetThreadRef(act: string): string | null {
+  const ref = FLEET_THREAD_ACTION.exec(act)?.[1] ?? "";
+  return ref === "" ? null : ref;
+}
+
+/** 节点上可能让 omp 展开线程 / 输出卡的字段：用来发现 Show 动作之后哪一个节点被打开了。 */
+function threadSignature(node: DocNode): string {
+  const reveal = typeof node.p.reveal === "number" ? String(node.p.reveal) : "";
+  const open = node.p.open === true ? "1" : "";
+  return `${reveal}/${open}`;
+}
+
+function fleetRevealSnapshot(taskId: TspContext["taskId"], sf: string): Map<string, string> {
+  const surface = peekTspDocument(taskId)?.surfaces.get(sf);
+  const snapshot = new Map<string, string>();
+  if (surface === undefined) return snapshot;
+  for (const [id, node] of surface.nodes) {
+    const signature = threadSignature(node);
+    if (signature !== "/") snapshot.set(id, signature);
+  }
+  return snapshot;
+}
+
+/** 收据的 Show 动作展开的是 omp 原来的工具卡 / 线程；把按钮这类子节点换算成要滚到的节点 id。 */
+function fleetTargetAnchor(surface: DocSurface, id: string): string {
+  let current = surface.nodes.get(id);
+  if (current === undefined) return id;
+  let top = current;
+  while (current !== undefined) {
+    if (current.k === "tool" || current.k === "card") return current.id;
+    if (current.parent === null || current.parent === "main") return top.id;
+    const parent = surface.nodes.get(current.parent);
+    if (parent === undefined) break;
+    top = parent;
+    current = parent;
+  }
+  return top.id;
+}
+
+/** 动作按钮所在的工具 / 卡片容器；收据自己也带 Re-run 按钮（同样的 tray.retry 动作），不能把它自己当成要滚到的输出卡。 */
+function fleetToolContainer(surface: DocSurface, id: string): string | null {
+  let current = surface.nodes.get(id);
+  while (current !== undefined) {
+    if (current.k === "tool" || current.k === "card") return current.id;
+    if (current.parent === null || current.parent === "main") return null;
+    current = surface.nodes.get(current.parent);
+  }
+  return null;
+}
+
+function fleetTargetId(surface: DocSurface, ref: string, before: Map<string, string>): string | null {
+  const retries = new Set([`tray.retry=${ref}`, `fleet.retry=${ref}`]);
+  const folds = new Set([`agent.fold=${ref}`, `tray.fold=${ref}`]);
+  for (const [id, node] of surface.nodes) {
+    const actions = isRecord(node.p.actions) ? node.p.actions : null;
+    const click = typeof actions?.click === "string" ? actions.click : null;
+    if (click === null || (!retries.has(click) && !folds.has(click))) continue;
+    const container = fleetToolContainer(surface, id);
+    if (container !== null) return container;
+  }
+  let opened: string | null = null;
+  for (const [id, node] of surface.nodes) {
+    const signature = threadSignature(node);
+    if (before.get(id) === signature) continue;
+    if (typeof node.p.reveal === "number") return fleetTargetAnchor(surface, id);
+    if (node.p.open === true) opened ??= fleetTargetAnchor(surface, id);
+  }
+  return opened;
+}
+
+function scrollFleetNodeIntoView(sf: string, id: string): boolean {
+  const surface = document.querySelector<HTMLElement>(`.tsp-surface[data-sf="${CSS.escape(sf)}"]`);
+  const scope: ParentNode = surface ?? document;
+  for (const element of scope.querySelectorAll<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)) {
+    if (element.getClientRects().length === 0) continue;
+    element.scrollIntoView({ block: "center", behavior: "smooth" });
+    return true;
+  }
+  return false;
+}
+
+/** 后台任务收据 / 提及点击 Show 后，omp 会把原来的工具卡或线程展开；展开块可能离收据很远或在收起的分组里，滚过去让操作有回应。 */
+function revealFleetThread(
+  taskId: TspContext["taskId"],
+  sf: string,
+  ref: string,
+  before: Map<string, string>,
+): void {
+  let attempts = 0;
+  const deadline = Date.now() + 1800;
+  const tick = (): void => {
+    const surface = peekTspDocument(taskId)?.surfaces.get(sf);
+    if (surface !== undefined) {
+      const target = fleetTargetId(surface, ref, before);
+      if (target !== null) {
+        openToolRunContaining(taskId, sf, target);
+        if (scrollFleetNodeIntoView(sf, target)) return;
+      }
+    }
+    attempts += 1;
+    if (Date.now() < deadline) window.setTimeout(tick, attempts < 12 ? 40 : 100);
+  };
+  window.setTimeout(tick, 0);
+}
+
 /** 执行一个动作名。 */
 export function runAction(act: string, node: DocNode, ctx: TspContext, own?: OwnActions, event?: MouseEvent): void {
   switch (act) {
@@ -226,10 +334,13 @@ export function runAction(act: string, node: DocNode, ctx: TspContext, own?: Own
         openAgentsPanel(ctx.taskId);
         return;
       }
+      const threadRef = fleetThreadRef(act);
+      const before = threadRef === null ? null : fleetRevealSnapshot(ctx.taskId, ctx.sf);
       const mods = modifiers(event);
       ctx.send(
         mods ? { ev: "action", sf: ctx.sf, id: node.id, act, mods } : { ev: "action", sf: ctx.sf, id: node.id, act },
       );
+      if (threadRef !== null && before !== null) revealFleetThread(ctx.taskId, ctx.sf, threadRef, before);
     }
   }
 }

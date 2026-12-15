@@ -13,7 +13,7 @@ import {
 } from "react";
 import { ASK_BUTTON_ROLE, isAskGateRole } from "../../../../../shared/tsp/ask-gate.ts";
 import type { TspSpace, TspText } from "../../../../../shared/tsp/tsp.generated.ts";
-import { ChevronDown, Close, Pencil } from "../../../icons.tsx";
+import { ArrowUp, ChevronDown, Close, Pencil } from "../../../icons.tsx";
 import { AskGateCol } from "../interactive/AskGate.tsx";
 import { AskGateRoleContext } from "../interactive/List.tsx";
 import { Button } from "../interactive/Button.tsx";
@@ -24,6 +24,7 @@ import { Clamp, USER_BUBBLE_LINES } from "../Clamp.tsx";
 import { FoldCtx, NO_FOLD, OPEN_FOLD, useFoldState } from "../fold-context.ts";
 import { useToolRunChild } from "../tool-run-context.ts";
 import { FoldRail } from "../FoldRail.tsx";
+import { FleetReceipt } from "../FleetReceipt.tsx";
 import { resolveIconName, toolIconName } from "../icon-names.ts";
 import { useEntrance } from "../entrance.ts";
 import { TspIcon } from "../icons.tsx";
@@ -36,6 +37,7 @@ import { isRecord } from "../../../../../shared/type-guards.ts";
 import { previewToLines } from "../props-util.ts";
 import { TspChildren, TspNode } from "../TspChildren.tsx";
 import { useFold } from "../use-fold.ts";
+import { useUnfold } from "../use-unfold.ts";
 import {
   peekTspDocument,
   peekTspNode,
@@ -51,7 +53,12 @@ import { useSessionExtras } from "../session-extras-store.ts";
 import { useTaskValue } from "../../../store/index.ts";
 import { formatTurnFooter, matchesTurnTitle, withTurnDetails } from "../turn-footer.ts";
 import { copyAnswerPlainText, runAction, showAnswerCopyMenu, TURN_COPY_ROLE } from "../actions.ts";
-import { editQueuedMessage, removeQueuedMessage, reorderQueuedMessages } from "../queue-actions.ts";
+import {
+  editQueuedMessage,
+  removeQueuedMessage,
+  reorderQueuedMessages,
+  submitQueuedMessageNow,
+} from "../queue-actions.ts";
 import { editUserCard, forkAfterAnswer, forkFromUserCard } from "../../conversation/fork-actions.ts";
 import { reportErrorNow } from "../../../ui/errors.ts";
 import { useT } from "../../../i18n/use-t.ts";
@@ -104,6 +111,7 @@ function TileCol(props: NodeProps) {
 
 export function Col(props: NodeProps) {
   if (props.node.p.role === "omp.job.tile") return <TileCol {...props} />;
+  if (props.node.p.role === "omp.fleet.receipt") return <FleetReceipt {...props} />;
   if (props.node.p.role === "omp.assistant") return <AssistantCol {...props} />;
   if (isAskGateRole(props.node.p.role)) return <GateCol {...props} />;
   if (props.node.p.role === "omp.run") return <RunCol {...props} />;
@@ -213,6 +221,14 @@ function AssistantCol(props: NodeProps) {
       data-run-first={runChild?.first ? "" : undefined}
       data-run-last={runChild?.last ? "" : undefined}
     >
+      {runChild !== null && (
+        <FoldRail
+          className="tsp-run-rail"
+          label={labels.collapse}
+          onCollapse={runChild.collapse}
+          group={runChild.group}
+        />
+      )}
       <TspChildren {...props} />
       {text !== null && (
         <div className="tsp-row" data-role="omp.turn.usage" data-restored="" title={text.title}>
@@ -260,6 +276,7 @@ interface QueueContextValue {
   drop: { id: string; edge: QueueDropEdge } | null;
   indexOf(id: string): number;
   transformOf(id: string): CSSProperties | undefined;
+  sendNow(id: string): void;
   edit(id: string): void;
   remove(id: string): void;
   pointerDown(id: string, followUp: boolean, event: PointerEvent<HTMLDivElement>): void;
@@ -487,6 +504,7 @@ function QueueRowView({
   const busy = queue?.busy ?? false;
   const inert = busy || pending === true;
   const dom = nodeDomProps({ node, ctx }, "tsp-row", { className: "tsp-queue-item", noTitle: true });
+  const sendNowLabel = t("tsp.queueSendNowTitle");
   const label = t("tsp.queueEditTitle");
   const removeLabel = t("tsp.queueRemoveTitle");
   return (
@@ -525,6 +543,20 @@ function QueueRowView({
       <div className="tsp-queue-body">{body}</div>
       {queue !== null && (
         <span className="tsp-queue-actions">
+          <UiButton
+            size="sm"
+            variant="quiet"
+            icon={<ArrowUp size={14} />}
+            testId="tsp-queue-send-now"
+            title={sendNowLabel}
+            aria-label={sendNowLabel}
+            disabled={inert}
+            onClick={() => {
+              if (!inert) queue.sendNow(itemId);
+            }}
+          >
+            {t("tsp.queueSendNow")}
+          </UiButton>
           <UiButton
             size="sm"
             variant="quiet"
@@ -708,6 +740,7 @@ function QueueCol(props: NodeProps) {
       return index < 0 ? 0 : index + 1;
     },
     transformOf: (id) => transformById.get(id),
+    sendNow: (id) => run(() => submitQueuedMessageNow(taskId, id, t)),
     edit: (id) => run(() => editQueuedMessage(taskId, id, t)),
     remove: (id) => run(() => removeQueuedMessage(taskId, id, t)),
     // 原生 HTML5 拖放在 Windows WebView2 上会被 Tauri 的 drag-drop 处理器拦截（页面收不到 drag 事件），
@@ -1180,6 +1213,7 @@ export function Card(props: NodeProps) {
   const p = node.p;
   const collapsible = p.collapsible === true;
   const [collapsed, toggle] = useFold(props, collapsible && p.collapsed === true);
+  const bodyRef = useUnfold<HTMLDivElement>(collapsible && !collapsed);
   const fold = useMemo(() => (collapsible ? { collapsed, expand: toggle } : NO_FOLD), [collapsible, collapsed, toggle]);
   const headId = headChildId(node);
   const hasHead =
@@ -1201,7 +1235,7 @@ export function Card(props: NodeProps) {
     p.role === "omp.user" && peekTspNode(props.ctx.taskId, props.ctx.sf, id)?.p.role === "omp.user.tools";
   const bodyIds = node.c.filter((id) => id !== headId);
   const body: ReactNode = (
-    <div className="tsp-card-body">
+    <div className="tsp-card-body" ref={bodyRef}>
       {bodyIds
         .filter((id) => !isUserTools(id))
         .map((id) => (
@@ -1266,6 +1300,8 @@ export function Section(props: NodeProps) {
   const p = node.p;
   const collapsible = p.collapsible === true;
   const [collapsed, toggle] = useFold(props, collapsible && p.collapsed === true);
+  const thinking = typeof p.role === "string" && p.role.startsWith("omp.thinking");
+  const bodyRef = useUnfold<HTMLDivElement>(collapsible && !collapsed);
   const headId = headChildId(node);
   const nodeBodyIds = node.c.filter((id) => id !== headId);
   const classes = [collapsible && "collapsible", collapsed && "collapsed"].filter(
@@ -1286,16 +1322,24 @@ export function Section(props: NodeProps) {
         onClick={collapsible ? (event) => !event.metaKey && toggle() : undefined}
         onKeyDown={collapsible ? onHeadKey(toggle) : undefined}
       >
-        <span className="tsp-chev" data-collapsed={collapsed || undefined}>
-          <ChevronDown size={12} />
-        </span>
+        {thinking ? (
+          <span className="tsp-section-ic" aria-hidden="true">
+            <TspIcon name="thinking" />
+          </span>
+        ) : (
+          collapsible && (
+            <span className="tsp-chev" data-collapsed={collapsed || undefined}>
+              <ChevronDown size={12} />
+            </span>
+          )
+        )}
         <div className="tsp-head">
           <HeadContent props={props} headId={headId} />
         </div>
       </div>
       {!collapsed && (
         <FoldCtx.Provider value={collapsible ? OPEN_FOLD : NO_FOLD}>
-          <div className="tsp-section-body">
+          <div className="tsp-section-body" ref={bodyRef}>
             {collapsible && nodeBodyIds.length > 0 && (
               <FoldRail label={labels.collapse} onCollapse={toggle} />
             )}
