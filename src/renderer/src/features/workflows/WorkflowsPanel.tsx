@@ -84,7 +84,9 @@ export function WorkflowsPanel({
   const current = useMemo(() => runs.find((run) => run.runId === selected) ?? runs[0] ?? null, [runs, selected]);
   const webConsole = useWorkflowWebConsole(taskId, current?.updatedAt ?? null);
   const [tab, setTab] = useState<WorkflowsTab>("graph");
-  const [direction, setDirection] = useState<WorkflowGraphDirection>("vertical");
+  const [directionOverride, setDirectionOverride] = useState<WorkflowGraphDirection | null>(null);
+  const [autoDirection, setAutoDirection] = useState<WorkflowGraphDirection>("vertical");
+  const direction = directionOverride ?? autoDirection;
   const tabBase = `workflows-${taskId}`;
 
   // 触发设置：第一次打开浮层时读一次，之后改动即时保存（文本输入防抖）。
@@ -103,6 +105,12 @@ export function WorkflowsPanel({
     setTriggerSettings(null);
     setTriggerLoadFailed(false);
   }, [taskId]);
+
+  // 换任务或换 run 时回到自动选向；手动点过切换按钮后保持用户选的方向。
+  useEffect(() => {
+    setDirectionOverride(null);
+    setAutoDirection("vertical");
+  }, [taskId, current?.runId]);
 
   useEffect(() => {
     if (!settingsOpen || triggerSettings !== null) return;
@@ -247,7 +255,7 @@ export function WorkflowsPanel({
             label={t(direction === "vertical" ? "workflows.graphHorizontal" : "workflows.graphVertical")}
             pressed={direction === "horizontal"}
             testId="workflows-graph-direction"
-            onClick={() => setDirection((value) => (value === "vertical" ? "horizontal" : "vertical"))}
+            onClick={() => setDirectionOverride(direction === "vertical" ? "horizontal" : "vertical")}
           >
             {direction === "horizontal" ? <WorkflowIcon size={14} /> : <Branch size={14} />}
           </IconButton>
@@ -302,7 +310,8 @@ export function WorkflowsPanel({
           run={current}
           tab={tab}
           tabBase={tabBase}
-          direction={direction}
+          directionOverride={directionOverride}
+          onAutoDirection={setAutoDirection}
           webConsole={webConsole}
           onOpenSessions={() => setTab("sessions")}
         />
@@ -323,7 +332,8 @@ function WorkflowDetail({
   run,
   tab,
   tabBase,
-  direction,
+  directionOverride,
+  onAutoDirection,
   webConsole,
   onOpenSessions,
 }: {
@@ -332,7 +342,8 @@ function WorkflowDetail({
   run: WorkflowRunView;
   tab: WorkflowsTab;
   tabBase: string;
-  direction: WorkflowGraphDirection;
+  directionOverride: WorkflowGraphDirection | null;
+  onAutoDirection(direction: WorkflowGraphDirection): void;
   webConsole: string | null;
   onOpenSessions(): void;
 }) {
@@ -427,7 +438,8 @@ function WorkflowDetail({
             <WorkflowLogicGraph
               run={run}
               graph={run.graph}
-              direction={direction}
+              directionOverride={directionOverride}
+              onAutoDirection={onAutoDirection}
               selectedAgent={selected?.id ?? null}
               onSelectAgent={openAgent}
             />
@@ -438,7 +450,8 @@ function WorkflowDetail({
                 run={run}
                 noPhase={t("workflows.noPhaseAgent")}
                 emptyLabel={t("workflows.graphEmpty")}
-                direction={direction}
+                directionOverride={directionOverride}
+                onAutoDirection={onAutoDirection}
                 selectedAgent={selected?.id ?? null}
                 onSelectAgent={openAgent}
               />

@@ -1057,20 +1057,23 @@
 /* 标签片：左侧尖角 + 右侧圆角矩形，整个轮廓由两层 CSS 形状绘制：
    .sb-tag-outline 是外轮廓（填描边色），.sb-tag-fill 是内缩 1px 的填充层（填填充色）。
    所有转角（尖角、上下两个三角/矩形交界、右侧两角）统一 4px 圆角；内层是同一组圆心、半径小 1px 的 3px 圆角，
-   斜边也按法线内缩 1px，所以整个轮廓的描边宽度一致；小圆点绝对定位压在交界处。色相来自数据里的 --tag-hue。 */
+   斜边也按法线内缩 1px，所以整个轮廓的描边宽度一致；小圆点绝对定位压在交界处。
+   色相 = 当前主题强调色相（theme-hue.ts 写入 --theme-hue）+ 标签内容哈希偏移（--tag-offset），
+   所以同一标签在同一主题下稳定，换主题时整体落在该主题的邻近色范围里。 */
 .sb-tag-chip,
 .sb-tag-pill {
   /* 内层的「表面底」必须不透明，才能盖住外轮廓层、只留下 1px 描边；对话框里的标签用弹层底色。 */
   --tag-surface: var(--bg-sidebar);
-  --tag-color: light-dark(hsl(var(--tag-hue) 64% 42%), hsl(var(--tag-hue) 72% 70%));
-  --tag-fill: light-dark(hsl(var(--tag-hue) 64% 42% / 12%), hsl(var(--tag-hue) 72% 70% / 16%));
-  --tag-hover-fill: light-dark(hsl(var(--tag-hue) 64% 42% / 20%), hsl(var(--tag-hue) 72% 70% / 24%));
-  --tag-active-fill: light-dark(hsl(var(--tag-hue) 64% 42% / 27%), hsl(var(--tag-hue) 72% 70% / 32%));
+  --tag-hue: calc(var(--theme-hue, 255) + var(--tag-offset, 0));
+  --tag-color: light-dark(hsl(var(--tag-hue) 64% 42%), hsl(var(--tag-hue) 68% 70%));
+  --tag-fill: light-dark(hsl(var(--tag-hue) 64% 42% / 12%), hsl(var(--tag-hue) 68% 70% / 16%));
+  --tag-hover-fill: light-dark(hsl(var(--tag-hue) 64% 42% / 20%), hsl(var(--tag-hue) 68% 70% / 24%));
+  --tag-active-fill: light-dark(hsl(var(--tag-hue) 64% 42% / 27%), hsl(var(--tag-hue) 68% 70% / 32%));
   /* 轮廓线要比底色亮（深色）/ 暗（浅色）一档，1px 描边才一眼看得出；悬停 / 选中继续提亮（压暗）。 */
-  --tag-border: light-dark(hsl(var(--tag-hue) 58% 32% / 85%), hsl(var(--tag-hue) 74% 76% / 86%));
-  --tag-hover-border: light-dark(hsl(var(--tag-hue) 60% 28% / 95%), hsl(var(--tag-hue) 78% 80% / 95%));
-  --tag-active-border: light-dark(hsl(var(--tag-hue) 62% 24%), hsl(var(--tag-hue) 82% 84%));
-  --tag-dot: light-dark(hsl(var(--tag-hue) 72% 44%), hsl(var(--tag-hue) 80% 72%));
+  --tag-border: light-dark(hsl(var(--tag-hue) 58% 32% / 85%), hsl(var(--tag-hue) 70% 76% / 86%));
+  --tag-hover-border: light-dark(hsl(var(--tag-hue) 60% 28% / 95%), hsl(var(--tag-hue) 74% 80% / 95%));
+  --tag-active-border: light-dark(hsl(var(--tag-hue) 62% 24%), hsl(var(--tag-hue) 78% 84%));
+  --tag-dot: light-dark(hsl(var(--tag-hue) 66% 44%), hsl(var(--tag-hue) 72% 72%));
   position: relative;
   display: inline-flex;
   align-items: stretch;
@@ -1078,7 +1081,7 @@
   height: 20px;
   min-width: 0;
   max-width: 100%;
-  padding: 0 0 0 12px;
+  padding: 0 0 0 13px;
   color: var(--tag-color);
   font-family: var(--font-sans);
   font-size: var(--fs-2xs);
@@ -1206,14 +1209,13 @@
 }
 .sb-tag-dot {
   position: absolute;
-  left: 8px;
+  left: 10px;
   top: 50%;
   z-index: 2;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 50%;
   background: var(--tag-dot);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--tag-dot) 30%, transparent);
   transform: translateY(-50%);
   pointer-events: none;
 }

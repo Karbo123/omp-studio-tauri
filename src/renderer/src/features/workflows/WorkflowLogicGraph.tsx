@@ -11,7 +11,7 @@ import {
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { useId, useMemo } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type {
   WorkflowAgentStatus,
   WorkflowAgentView,
@@ -21,7 +21,12 @@ import type {
 import { useT } from "../../i18n/use-t.ts";
 import { Badge } from "../../ui/controls.tsx";
 import { formatCount } from "../composer/usage-format.ts";
-import { layoutWorkflowGraph, type WorkflowGraphDirection } from "../../../../shared/workflow-graph-layout.ts";
+import {
+  chooseWorkflowGraphDirection,
+  layoutWorkflowGraph,
+  type WorkflowGraphDirection,
+  type WorkflowGraphViewportSize,
+} from "../../../../shared/workflow-graph-layout.ts";
 import { WorkflowGraphViewport } from "./WorkflowGraphViewport.tsx";
 import { agentDotStatus, agentStatusKey, type WorkflowDotStatus } from "./workflows-model.ts";
 
@@ -104,7 +109,7 @@ type LogicEdge = Edge<NonNullable<ReturnType<Layout["edges"]["get"]>>, "logic">;
 function RoutedEdge({ data, style, markerEnd }: EdgeProps<LogicEdge>) {
   const maskId = useId();
   if (data === undefined) return null;
-  const { path, label, gaps } = data;
+  const { path, loop, label, gaps, junctions } = data;
   return (
     <>
       {gaps && (
@@ -124,6 +129,16 @@ function RoutedEdge({ data, style, markerEnd }: EdgeProps<LogicEdge>) {
         {...(markerEnd && { markerEnd })}
         {...(gaps && { mask: `url(#${maskId})` })}
       />
+      {junctions?.map(({ x, y }) => (
+        <circle
+          key={`junction:${x},${y}`}
+          cx={x}
+          cy={y}
+          r={3}
+          fill={loop ? LOOP_STROKE : EDGE_STROKE}
+          pointerEvents="none"
+        />
+      ))}
       {label && (
         <foreignObject x={label.x} y={label.y} width={label.width} height={label.height}>
           <div className="workflows-edge-label" title={label.text}>
@@ -250,19 +265,36 @@ function graphEdges(graph: NonNullable<WorkflowRunView["graph"]>, layout: Layout
 export function WorkflowLogicGraph({
   run,
   graph,
-  direction,
+  directionOverride,
+  onAutoDirection,
   selectedAgent,
   onSelectAgent,
 }: {
   run: WorkflowRunView;
   graph: NonNullable<WorkflowRunView["graph"]>;
-  direction: WorkflowGraphDirection;
+  directionOverride: WorkflowGraphDirection | null;
+  onAutoDirection(direction: WorkflowGraphDirection): void;
   selectedAgent: number | null;
   onSelectAgent(agentId: number): void;
 }) {
   const t = useT();
   const loopLabel = t("workflows.graphLoop");
-  const layout = useMemo(() => layoutWorkflowGraph(graph, direction, loopLabel), [graph, direction, loopLabel]);
+  const [viewport, setViewport] = useState<WorkflowGraphViewportSize | null>(null);
+  const verticalLayout = useMemo(() => layoutWorkflowGraph(graph, "vertical", loopLabel), [graph, loopLabel]);
+  const horizontalLayout = useMemo(() => layoutWorkflowGraph(graph, "horizontal", loopLabel), [graph, loopLabel]);
+  const autoDirection = useMemo(
+    () =>
+      chooseWorkflowGraphDirection(
+        { vertical: verticalLayout.bounds, horizontal: horizontalLayout.bounds },
+        viewport,
+      ),
+    [horizontalLayout.bounds, verticalLayout.bounds, viewport],
+  );
+  useEffect(() => {
+    onAutoDirection(autoDirection);
+  }, [autoDirection, onAutoDirection]);
+  const direction = directionOverride ?? autoDirection;
+  const layout = direction === "vertical" ? verticalLayout : horizontalLayout;
   const { nodes, unmapped } = useMemo(
     () => graphNodes(graph, layout.positions, run.agents, selectedAgent),
     [graph, layout.positions, run.agents, selectedAgent],
@@ -272,6 +304,7 @@ export function WorkflowLogicGraph({
     <WorkflowGraphViewport
       bounds={layout.bounds}
       direction={direction}
+      onViewportSize={setViewport}
       nodes={nodes}
       edges={edges}
       nodeTypes={nodeTypes}

@@ -575,17 +575,21 @@ export function tagKey(raw: string): string {
   return normalizeTag(raw).toLowerCase();
 }
 
+/** 标签色相围绕当前主题强调色展开的半宽（度）：±60° 的邻近色范围，既保留标签区分度又跟主题同色系。 */
+export const TAG_HUE_SPREAD = 60;
+
 /**
- * 标签色相：对规范化后的标签名做 FNV-1a 32 位哈希，取 0..359。
- * 只由内容决定（同一标签在任何视图、重启、不同会话里颜色一致）；大小写 / 前后空白 / 开头 # 不影响结果。
+ * 标签相对主题强调色的色相偏移：对规范化后的标签名做 FNV-1a 32 位哈希，映射到 [-60, 60]。
+ * 只由内容决定（同一标签在同一主题下颜色一致）；主题强调色变化时整体随主题平移，大小写 / # 不影响偏移。
  */
-export function tagHue(raw: string): number {
+export function tagHueOffset(raw: string): number {
   let hash = 0x811c9dc5;
   for (const char of tagKey(raw)) {
     hash ^= char.codePointAt(0) ?? 0;
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
-  return (hash >>> 0) % 360;
+  const span = TAG_HUE_SPREAD * 2 + 1;
+  return ((hash >>> 0) % span) - TAG_HUE_SPREAD;
 }
 
 /**

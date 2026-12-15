@@ -1,10 +1,14 @@
 // Phase overview for runs without a declared logic graph. Only declared phases
 // are connected, and the cards inside them represent runtime agent sessions.
 import { Handle, MarkerType, Position, type Edge, type Node, type NodeProps, type Rect } from "@xyflow/react";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { WorkflowAgentStatus, WorkflowAgentView, WorkflowRunView } from "../../../../shared/workflows.ts";
 import { formatCount } from "../composer/usage-format.ts";
-import type { WorkflowGraphDirection } from "../../../../shared/workflow-graph-layout.ts";
+import {
+  chooseWorkflowGraphDirection,
+  type WorkflowGraphDirection,
+  type WorkflowGraphViewportSize,
+} from "../../../../shared/workflow-graph-layout.ts";
 import { WorkflowGraphViewport } from "./WorkflowGraphViewport.tsx";
 import { agentDotStatus, type WorkflowDotStatus } from "./workflows-model.ts";
 
@@ -185,21 +189,41 @@ export function WorkflowGraph({
   run,
   noPhase,
   emptyLabel,
-  direction,
+  directionOverride,
+  onAutoDirection,
   selectedAgent,
   onSelectAgent,
 }: {
   run: WorkflowRunView;
   noPhase: string;
   emptyLabel: string;
-  direction: WorkflowGraphDirection;
+  directionOverride: WorkflowGraphDirection | null;
+  onAutoDirection(direction: WorkflowGraphDirection): void;
   selectedAgent: number | null;
   onSelectAgent(agentId: number): void;
 }) {
-  const { nodes, edges, bounds } = useMemo(
-    () => buildGraph(run, noPhase, selectedAgent, direction === "vertical"),
-    [run, noPhase, selectedAgent, direction],
+  const [viewport, setViewport] = useState<WorkflowGraphViewportSize | null>(null);
+  const verticalGraph = useMemo(
+    () => buildGraph(run, noPhase, selectedAgent, true),
+    [run, noPhase, selectedAgent],
   );
+  const horizontalGraph = useMemo(
+    () => buildGraph(run, noPhase, selectedAgent, false),
+    [run, noPhase, selectedAgent],
+  );
+  const autoDirection = useMemo(
+    () =>
+      chooseWorkflowGraphDirection(
+        { vertical: verticalGraph.bounds, horizontal: horizontalGraph.bounds },
+        viewport,
+      ),
+    [horizontalGraph.bounds, verticalGraph.bounds, viewport],
+  );
+  useEffect(() => {
+    onAutoDirection(autoDirection);
+  }, [autoDirection, onAutoDirection]);
+  const direction = directionOverride ?? autoDirection;
+  const { nodes, edges, bounds } = direction === "vertical" ? verticalGraph : horizontalGraph;
 
   if (nodes.length === 0) {
     return (
@@ -213,6 +237,7 @@ export function WorkflowGraph({
     <WorkflowGraphViewport
       bounds={bounds}
       direction={direction}
+      onViewportSize={setViewport}
       nodes={nodes}
       edges={edges}
       nodeTypes={nodeTypes}

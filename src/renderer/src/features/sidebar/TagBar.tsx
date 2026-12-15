@@ -1,11 +1,10 @@
 // 标签视图的筛选标签片：按 organize.tags 顺序显示（无 #），点击切换；选中多个取交集。
-// 色相由标签内容哈希稳定得到；形状 / 配色与行内标签一致（左侧尖角 + 右侧圆角主体 + 小圆点）。
+// 色相偏移由标签内容哈希稳定得到，再叠到当前主题的强调色相上；形状 / 配色与行内标签一致。
 // 有选中时最前显示「清除筛选」。没有任何标签时 bar 不占位（由调用方隐藏）。
-import type { CSSProperties } from "react";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
-import { tagHue, tagKey } from "../../../../shared/ui/sidebar-model.ts";
+import { tagHueOffset, tagKey } from "../../../../shared/ui/sidebar-model.ts";
 import { Close } from "../../icons.tsx";
-import { TagShape } from "./TagChips.tsx";
+import { TagShape, tagHueStyle } from "./TagChips.tsx";
 
 export function TagBar({
   tags,
@@ -43,8 +42,8 @@ export function TagBar({
           key={tagKey(tag)}
           type="button"
           className="sb-tag-pill"
-          data-hue={tagHue(tag)}
-          style={{ "--tag-hue": String(tagHue(tag)) } as CSSProperties}
+          data-hue-offset={tagHueOffset(tag)}
+          style={tagHueStyle(tag)}
           data-testid={`sidebar-tag-${tagKey(tag)}`}
           aria-pressed={selectedKeys.has(tagKey(tag))}
           onClick={() => onToggle(tag)}

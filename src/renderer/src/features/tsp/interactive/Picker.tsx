@@ -28,7 +28,7 @@ import {
   buildEntries,
   compactNumber,
   emptyCatalog,
-  markHue,
+  markHueOffset,
   markInitials,
   splitMonoLabel,
   updateCatalog,
@@ -628,7 +628,9 @@ function Lead({
     return (
       <span
         className="tspi-pk-mark"
-        style={{ "--tspi-hue": markHue(mark.seed ?? mark.text) } as React.CSSProperties}
+        style={
+          { "--tspi-hue": `calc(var(--theme-hue, 255) + ${markHueOffset(mark.seed ?? mark.text)})` } as React.CSSProperties
+        }
         aria-hidden="true"
       >
         {markInitials(mark.text)}

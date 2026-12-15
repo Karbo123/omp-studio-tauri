@@ -12,12 +12,16 @@ import {
   type ReactFlowProps,
   type Rect,
 } from "@xyflow/react";
-import { useCallback, useLayoutEffect, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { useT } from "../../i18n/use-t.ts";
 import { Button } from "../../ui/controls.tsx";
-import type { WorkflowGraphDirection } from "../../../../shared/workflow-graph-layout.ts";
+import {
+  WORKFLOW_GRAPH_VIEWPORT_PADDING,
+  type WorkflowGraphDirection,
+  type WorkflowGraphViewportSize,
+} from "../../../../shared/workflow-graph-layout.ts";
 
-const padding = 16;
+const padding = WORKFLOW_GRAPH_VIEWPORT_PADDING;
 const readableZoom = 0.78;
 const minZoom = 0.01;
 
@@ -25,15 +29,20 @@ type ViewportProps = {
   bounds: Rect;
   direction: WorkflowGraphDirection;
   legend?: ReactNode;
+  onViewportSize?: ((size: WorkflowGraphViewportSize) => void) | undefined;
 };
 
-function GraphControls({ bounds, direction, legend }: ViewportProps) {
+function GraphControls({ bounds, direction, legend, onViewportSize }: ViewportProps) {
   const t = useT();
   const width = useStore((state) => state.width);
   const height = useStore((state) => state.height);
   const ready = useStore((state) => state.panZoom !== null);
   const { setViewport } = useReactFlow();
   const { x, y, width: graphWidth, height: graphHeight } = bounds;
+
+  useEffect(() => {
+    if (width > 0 && height > 0) onViewportSize?.({ width, height });
+  }, [height, onViewportSize, width]);
 
   const fit = useCallback(
     (overview: boolean) => {
@@ -83,6 +92,7 @@ export function WorkflowGraphViewport<N extends Node, E extends Edge>({
   direction,
   legend,
   note,
+  onViewportSize,
   ...flow
 }: ViewportProps &
   Pick<ReactFlowProps<N, E>, "nodes" | "edges" | "nodeTypes" | "edgeTypes" | "onNodeClick"> & {
@@ -106,7 +116,7 @@ export function WorkflowGraphViewport<N extends Node, E extends Edge>({
             <Background variant={BackgroundVariant.Dots} gap={18} size={1} color="var(--border)" />
           </ReactFlow>
         </div>
-        <GraphControls bounds={bounds} direction={direction} legend={legend} />
+        <GraphControls bounds={bounds} direction={direction} legend={legend} onViewportSize={onViewportSize} />
         {note}
       </div>
     </ReactFlowProvider>

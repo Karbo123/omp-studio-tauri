@@ -186,11 +186,11 @@ export function markInitials(text: string): string {
   return [...text.replace(/\s+/g, "")].slice(0, 2).join("");
 }
 
-/** 头像色相：同一个 seed 永远同一种颜色。 */
-export function markHue(seed: string): number {
+/** 头像相对主题强调色的色相偏移（±90°）：同一个 seed 永远同一个偏移，颜色落在当前主题的邻近色范围内。 */
+export function markHueOffset(seed: string): number {
   let h = 0;
-  for (const ch of seed) h = (h * 31 + (ch.codePointAt(0) ?? 0)) % 360;
-  return h;
+  for (const ch of seed) h = (h * 31 + (ch.codePointAt(0) ?? 0)) % 181;
+  return h - 90;
 }
 
 /** mono 标签里的 `dir/name` 拆分：最后一个 `/` 之前（含）是 dir。没有 `/` 时 dir 为空。 */

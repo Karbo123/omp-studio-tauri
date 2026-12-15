@@ -20,6 +20,8 @@
 
 工作流面板的 run 轮询在会话文件还没落盘时也会用文件名尾段的会话 id 先接上刚开始的后台 run，避免等第一条回复写入 `session.jsonl` 才显示；同项目的 run JSON 解析缓存在全局锁外读取/解析，只做瞬时快照和写回，并且不会因为当前任务的会话链不包含其他会话就删掉其他任务的缓存项（只按目录成员和容量淘汰）。历史会话索引扫描同样在进程内串行，避免并发扫描清空/覆盖共享缓存。
 
+工作流逻辑图（`meta.graph` 的节点/边）由 `src/shared/workflow-graph-layout.ts` 计算纯几何：每个节点只有一个居中的输出/输入锚点，不再按边数拆成一排端口；同源扇出共用一条干线 + 一条横向总线再垂直落到各目标中心，同目标扇入从各源直线落到共享横向总线再汇入单干线；分叉/汇合点只在三向以上连接处画实心节点，两条线真正交叉时在干线一侧开槽。回路、回边和跨层边仍走外侧独立车道。布局方向默认由 `chooseWorkflowGraphDirection` 按实测画布尺寸比较纵向/横向布局的适配渲染面积自动选择；点面板的切换按钮后固定为该 run 的手动方向，换任务或换 run 回到自动。
+
 `workflowsAvailable` 先看 `StudioSettings.dynamicWorkflowEnabled`，关闭时直接返回 `false`；再按 omp 加载器同样的规则检查 `<plugins>/package.json` 是否声明了该插件（文件不存在或解析失败时按加载器行为退回只看锁文件），避免锁文件里还留着 `enabled=true`、加载器实际跳过插件时界面误报可用。前端 `WorkflowsToggle` 也直接读设置做门控，不等 IPC；`workflows-store` 在开关变化时清掉按任务的可用性缓存并重新查询，避免“设置已关闭但图标还在”的滞后。
 `ipc/plugin-handlers.ts` 用 `runOmpCommand`（和用量查询同一个，args 数组、不走 shell）跑：用户范围在 `userData/service/`，项目范围在项目目录（见下）。
 
