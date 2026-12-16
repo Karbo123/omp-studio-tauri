@@ -2,12 +2,13 @@
 // 演示视频录制（owner request，2026-12-14）：README 里内嵌的 GIF 从这里生成。
 //
 // 四段，可分开跑：
-//   node test/demo/record-demo.mjs seed     — 在隔离 profile 里准备演示数据：小项目、带分叉的主会话、额外的真实文件夹 /
-//                                             合成会话、语义文件夹和彩色标签、多个打开的任务标签，打开 Dynamic Workflow 并写好触发。
+//   node test/demo/record-demo.mjs seed     — 在隔离 profile 里准备演示数据：小项目、主会话、额外的真实文件夹 /
+//                                             合成会话（合法 omp 会话，不出现启动失败）、语义文件夹和彩色标签、多个打开的任务标签、
+//                                             隐藏项目 / 回溯旧版本 / 孤立附属目录的演示数据，打开 Dynamic Workflow 并写好触发。
 //   node test/demo/record-demo.mjs record   — 启动 release，按分镜驱动界面（真 omp、真模型），逐帧截图到 frames/，
 //                                             时间轴（帧号 + 毫秒 + 分镜标记）写 timeline.json。
 //   node test/demo/record-demo.mjs encode   — 用 ffmpeg ≥ 4.3（FFMPEG 环境变量，或 PATH 上的 ffmpeg）把分镜按
-//                                             侧栏整理与多标签 / 核心对话 / Dynamic Workflow / 会话图 加转场合成一条
+//                                             侧栏整理与多标签 / 会话管理 / 核心对话 / Dynamic Workflow / 会话图 加转场合成一条
 //                                             docs/demo/demo.gif（两遍调色板），并打印尺寸、帧数、时长、大小。
 //   node test/demo/record-demo.mjs probe    — 调试：打开会话图点一个刻度，打印曲线/刻度/卡片状态并截图。
 //   node test/demo/record-demo.mjs all      — 顺序跑 seed / record / encode。
@@ -40,6 +41,9 @@ const OUT_DIR = path.join(repoRoot, "docs/demo");
 const CONFIG_DIR = "omp-studio-demo";
 const PORT = 9411;
 const MODEL_ID = "local/deepseek-v4.1-flash";
+const DEMO_LEFT_SESSION_ID = "7d8e4d20-0005-4a01-8a01-000000000105";
+const DEMO_HIDDEN_PROJECT_ID = "demo-hidden-project";
+const DEMO_HIDDEN_SESSION_ID = "7d8e4d20-0006-4a01-8a01-000000000106";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let child;
@@ -689,33 +693,103 @@ async function deleteTaskById(taskId) {
 
 // ---------------------------------------------------------------- seed phase
 
-/** 合成演示会话（和 sidebar-organize-smoke 同形）：给侧栏多文件夹、语义文件夹、标签和打开标签提供素材。 */
+/** omp 的会话桶：cwd 在临时目录下时是 `-tmp-<相对路径>`；在 home 下是 `-<相对路径>`（与真实 omp 会话目录一致）。 */
+function ompBucketForCwd(cwd) {
+  const normalized = path.resolve(cwd);
+  const tempRoot = path.resolve(os.tmpdir());
+  const home = path.resolve(os.homedir());
+  const encode = (prefix, relative) =>
+    `${prefix}${relative
+      .replace(/[\\/]+/g, "-")
+      .replace(/[^A-Za-z0-9._-]+/g, "-")
+      .toLowerCase()}`;
+  if (normalized.toLowerCase().startsWith(`${tempRoot.toLowerCase()}${path.sep}`)) {
+    return encode("-tmp-", path.relative(tempRoot, normalized));
+  }
+  if (normalized.toLowerCase().startsWith(`${home.toLowerCase()}${path.sep}`)) {
+    return encode("-", path.relative(home, normalized));
+  }
+  const parsed = path.parse(normalized);
+  const rest = normalized.slice(parsed.root.length);
+  const drive = parsed.root.replace(/[:\\/]/g, "");
+  return encode(`--${drive}--`, rest).replace(/--$/, "--");
+}
+
+/** omp 的 title 行是定长预分配的（实测第一行 UTF-8 255 字节）；太短会让 `--resume` 报 header malformed。 */
+function paddedTitleLine(title, at) {
+  const base = { type: "title", v: 1, title, source: "auto", updatedAt: new Date(at).toISOString() };
+  const text = JSON.stringify(base);
+  const overhead = Buffer.byteLength(',"pad":""}', "utf8");
+  const pad = " ".repeat(Math.max(0, 255 - Buffer.byteLength(text, "utf8") - overhead));
+  return `${text.slice(0, -1)},"pad":${JSON.stringify(pad)}}`;
+}
+
+/**
+ * 合成演示会话：给侧栏多文件夹、语义文件夹、标签、打开标签和会话管理页提供素材。
+ * 必须是 omp 能 `--resume` 的合法会话：定长 title 行、model_change、带 model/provider/usage 的回答；
+ * 否则点开标签时 omp 以 1 退出，侧栏就会出现失败红叉。
+ */
 function syntheticSessionFile({ id, title, cwd, at, question, answer }) {
+  const iso = new Date(at).toISOString();
+  const runtime = { version: "19.6.1" };
+  const [provider, ...modelParts] = MODEL_ID.split("/");
+  const model = modelParts.join("/");
   const lines = [
-    JSON.stringify({ type: "title", v: 1, title }),
+    paddedTitleLine(title, at),
+    JSON.stringify({ type: "session", version: 3, id, timestamp: iso, cwd }),
     JSON.stringify({
-      type: "session",
-      version: 3,
-      id,
-      timestamp: new Date(at).toISOString(),
-      cwd,
+      type: "model_change",
+      id: `${id}-m`,
+      parentId: null,
+      timestamp: iso,
+      runtime,
+      model: MODEL_ID,
+      resolvedModelIsFallback: false,
+    }),
+    JSON.stringify({
+      type: "thinking_level_change",
+      id: `${id}-t`,
+      parentId: `${id}-m`,
+      timestamp: iso,
+      runtime,
+      thinkingLevel: "high",
+      configured: null,
     }),
     JSON.stringify({
       type: "message",
       id: `${id}-u`,
-      parentId: null,
-      timestamp: new Date(at).toISOString(),
-      message: { role: "user", content: [{ type: "text", text: question }] },
+      parentId: `${id}-t`,
+      timestamp: iso,
+      runtime,
+      message: {
+        role: "user",
+        content: [{ type: "text", text: question }],
+        attribution: "user",
+        timestamp: at,
+      },
     }),
     JSON.stringify({
       type: "message",
       id: `${id}-a`,
       parentId: `${id}-u`,
       timestamp: new Date(at + 1000).toISOString(),
+      runtime,
       message: {
         role: "assistant",
         content: [{ type: "text", text: answer }],
+        api: "openai-responses",
+        provider,
+        model,
+        usage: {
+          input: 240,
+          output: 48,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 288,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
         stopReason: "stop",
+        timestamp: at + 1000,
       },
     }),
   ];
@@ -904,6 +978,7 @@ async function phaseSeed() {
   }
   console.log("[demo] profile ready");
 
+  let seeded = null;
   await launch();
   try {
     // 演示项目写进默认 chats 目录（渲染进程没有"按路径加项目"的命令，addProject 会弹系统对话框）。
@@ -974,54 +1049,7 @@ async function phaseSeed() {
     }
     console.log(`[demo] filler turns done: ${FILLER_QUESTIONS.length}`);
 
-    // 会话图：找"用户消息"刻度（卡片带 chat-graph-fork-before），在最后一个上分叉（图里就有两条分支）。
-    await openChatGraph(taskId);
-    await sleep(600);
-    let userTick = -1;
-    for (let index = 0; index < 6; index += 1) {
-      try {
-        await clickGraphTick(index);
-      } catch {
-        break;
-      }
-      const hasFork = await evaluate(
-        `Boolean(document.querySelector('[data-testid="chat-graph-dialog"] [data-testid="chat-graph-fork-before"]'))`,
-      );
-      if (hasFork) userTick = index;
-    }
-    let forked = false;
-    let forkTaskId = null;
-    if (userTick >= 0) {
-      await clickGraphTick(userTick);
-      await sleep(400);
-      forked = await evaluate(`(() => {
-        const button = document.querySelector('[data-testid="chat-graph-dialog"] [data-testid="chat-graph-fork-before"]');
-        if (!button) return false;
-        button.click();
-        return true;
-      })()`);
-    } else {
-      console.log("[demo] WARN: no user tick in the graph; skipping the fork");
-    }
-    console.log(`[demo] fork clicked: ${forked} (tick ${userTick})`);
-    await sleep(8000);
-    if (forked) {
-      const afterFork = await evaluate("window.studio.listTasks()");
-      forkTaskId = afterFork.find((task) => task.id !== taskId)?.id ?? null;
-      console.log(`[demo] fork task id: ${forkTaskId}`);
-    }
-    await pressEscape();
-    await sleep(800);
-
-    // 分叉后焦点在子会话上，点回原任务：录制阶段恢复的会是它，hero 的上下文里才有第 2 轮那次编辑
-    //（子会话是从"给 store.ts 加上 done"之前分出来的，里面没有这次改动）。会话图先录，那时两条都还在。
-    const backTo = await centerOf(`[data-testid="task-row"][data-flip-key="${taskId}"]`);
-    if (backTo) {
-      await clickPoint(backTo);
-      await sleep(1500);
-      console.log("[demo] switched back to the parent task");
-    }
-
+    // 分叉不提前 seed：录会话图时现场点「从这里新建会话」，并立刻演示左边的父子行。
     // Dynamic Workflow：打开开关（部署插件），keyword 触发词 workflow / 工作流。
     await evaluate(`window.studio.setDynamicWorkflowEnabled(true)`);
     await sleep(1200);
@@ -1047,7 +1075,7 @@ async function phaseSeed() {
     const demoExtras = [
       {
         key: "design",
-        id: "demo-design-notes",
+        id: "7d8e4d20-0001-4a01-8a01-000000000101",
         title: "看板交互稿",
         cwd: designDir,
         at: now - 4 * 60_000,
@@ -1056,7 +1084,7 @@ async function phaseSeed() {
       },
       {
         key: "api",
-        id: "demo-api-docs",
+        id: "7d8e4d20-0002-4a01-8a01-000000000102",
         title: "接口文档校对",
         cwd: docsDir,
         at: now - 3 * 60_000,
@@ -1065,7 +1093,7 @@ async function phaseSeed() {
       },
       {
         key: "release",
-        id: "demo-release-notes",
+        id: "7d8e4d20-0003-4a01-8a01-000000000103",
         title: "发布说明整理",
         cwd: docsDir,
         at: now - 2 * 60_000,
@@ -1074,7 +1102,7 @@ async function phaseSeed() {
       },
       {
         key: "tests",
-        id: "demo-release-tests",
+        id: "7d8e4d20-0004-4a01-8a01-000000000104",
         title: "回归测试清单",
         cwd: releaseDir,
         at: now - 1 * 60_000,
@@ -1082,9 +1110,10 @@ async function phaseSeed() {
         answer: "回归清单：多选批量操作、路径视图排序、语义文件夹跨层拖拽、标签筛选与多标签页切换。",
       },
     ];
-    const bucket = path.join(AGENT_DIR, "sessions", new Date(now).toISOString().slice(0, 7));
-    fs.mkdirSync(bucket, { recursive: true });
+    // 合成会话必须放在 omp 按 cwd 算出的项目桶里，并且是合法会话头；否则点开标签时 omp 启动失败会出现红叉。
     for (const item of demoExtras) {
+      const bucket = path.join(AGENT_DIR, "sessions", ompBucketForCwd(item.cwd));
+      fs.mkdirSync(bucket, { recursive: true });
       const file = path.join(bucket, `${item.id}.jsonl`);
       fs.writeFileSync(file, syntheticSessionFile(item));
       fs.utimesSync(file, new Date(item.at), new Date(item.at));
@@ -1095,6 +1124,20 @@ async function phaseSeed() {
       extra[item.key] = { ...item, taskId: task.id };
       console.log(`[demo] extra task ${item.title}: ${task.id}`);
       await sleep(1000);
+    }
+    // 等所有合成任务真的和 omp 握上手并进入空闲；任何一个 error 都直接让 seed 失败，别把失败红叉录进视频。
+    const extraTaskIds = new Set(Object.values(extra).map((item) => item.taskId));
+    const extraStartDeadline = Date.now() + 45_000;
+    while (Date.now() < extraStartDeadline) {
+      const states = (await evaluate("window.studio.listTasks()")).filter((task) => extraTaskIds.has(task.id));
+      const errored = states.find((task) => task.status === "error" || task.error);
+      if (errored) {
+        throw new Error(`demo extra task failed to start: ${errored.title}: ${JSON.stringify(errored.error)}`);
+      }
+      if (states.length === extraTaskIds.size && states.every((task) => task.status !== "starting" && task.status !== "running")) {
+        break;
+      }
+      await sleep(500);
     }
     const mainTitle = "看板重构 · 主会话";
     await evaluate(`window.studio.renameTask(${JSON.stringify(taskId)}, ${JSON.stringify(mainTitle)})`);
@@ -1192,7 +1235,6 @@ async function phaseSeed() {
     console.log(`[demo] open tabs visible: ${tabCount}`);
     const meta = {
       mainTaskId: taskId,
-      forkTaskId,
       titles: {
         main: mainTitle,
         design: "看板交互稿",
@@ -1213,9 +1255,84 @@ async function phaseSeed() {
     fs.writeFileSync(META, JSON.stringify(meta, null, 2));
     const tasks = await evaluate("window.studio.listTasks()");
     console.log(`[demo] tasks after seed: ${tasks.map((task) => task.id).join(", ")}`);
+    seeded = { taskId, now };
   } finally {
     await quit();
   }
+  if (seeded) seedSessionManagementFixtures(seeded);
+}
+
+/** seed 完 quit 之后改 tasks.json / 写附属文件：隐藏项目、回溯旧版本、孤立附属目录（会话管理分镜用）。 */
+function seedSessionManagementFixtures({ taskId, now }) {
+  const tasksFile = path.join(USER_DATA, "tasks.json");
+  if (!fs.existsSync(tasksFile)) {
+    console.log("[demo] WARN: tasks.json missing; skipping session management fixtures");
+    return;
+  }
+  const store = JSON.parse(fs.readFileSync(tasksFile, "utf8"));
+  const mainTask = store.tasks?.find((task) => task.id === taskId);
+  if (!mainTask?.sessionFile) {
+    console.log("[demo] WARN: main task missing; skipping session management fixtures");
+    return;
+  }
+  const mainProject = store.projects?.find((project) => project.id === mainTask.projectId);
+  const mainCwd = mainTask.cwd ?? mainProject?.path ?? path.join(USER_DATA, "chats");
+  const mainBucket = path.dirname(mainTask.sessionFile);
+
+  // 回溯旧版本：同一任务桶里的另一个旧会话文件，被 mainTask.leftSessionFiles 隐藏（不会出现在 Chat Graph）。
+  const leftOldFile = path.join(mainBucket, `2026-12-10T09-30-00-000Z_${DEMO_LEFT_SESSION_ID}.jsonl`);
+  fs.writeFileSync(
+    leftOldFile,
+    syntheticSessionFile({
+      id: DEMO_LEFT_SESSION_ID,
+      title: "看板重构 · 回溯前",
+      cwd: mainCwd,
+      at: now - 6 * 60_000,
+      question: "先读一下这个项目，用一句话介绍它是做什么的",
+      answer: "这是回溯前的旧版本快照：保留了读项目和生成贡献指南之前的对话历史。",
+    }),
+  );
+  fs.utimesSync(leftOldFile, new Date(now - 6 * 60_000), new Date(now - 6 * 60_000));
+  mainTask.leftSessionFiles = [leftOldFile];
+
+  // 被移出列表的项目：项目 hidden=true，里面有一条历史会话；会话管理页显示「已移出列表的项目」。
+  const hiddenDir = path.join(DEMO_ROOT, "projects", "hidden-demo");
+  fs.mkdirSync(hiddenDir, { recursive: true });
+  fs.writeFileSync(path.join(hiddenDir, "README.md"), "# hidden-demo\n\n移出列表的演示项目；数据仍在，可恢复到侧栏。\n");
+  const hiddenBucket = path.join(AGENT_DIR, "sessions", ompBucketForCwd(hiddenDir));
+  fs.mkdirSync(hiddenBucket, { recursive: true });
+  const hiddenFile = path.join(hiddenBucket, `2026-12-11T10-00-00-000Z_${DEMO_HIDDEN_SESSION_ID}.jsonl`);
+  fs.writeFileSync(
+    hiddenFile,
+    syntheticSessionFile({
+      id: DEMO_HIDDEN_SESSION_ID,
+      title: "旧版官网改版",
+      cwd: hiddenDir,
+      at: now - 20 * 60_000,
+      question: "整理旧版官网改版的待办",
+      answer: "旧版官网改版的待办已整理；项目从侧栏移出列表，但会话数据仍保留在磁盘上。",
+    }),
+  );
+  if (!store.projects.some((project) => project.id === DEMO_HIDDEN_PROJECT_ID)) {
+    store.projects.push({
+      id: DEMO_HIDDEN_PROJECT_ID,
+      name: "hidden-demo",
+      path: hiddenDir,
+      hidden: true,
+    });
+  }
+
+  // 孤立附属目录：没有同名 .jsonl 的附属目录，里面有子代理记录、变更追踪、local 日志和 blobs 缓存。
+  const orphanDir = path.join(mainBucket, "orphan-demo");
+  fs.mkdirSync(path.join(orphanDir, "local"), { recursive: true });
+  fs.mkdirSync(path.join(orphanDir, "blobs"), { recursive: true });
+  fs.writeFileSync(path.join(orphanDir, "Agent.jsonl"), "旧子代理记录（演示用的孤立附属目录）\n");
+  fs.writeFileSync(path.join(orphanDir, "changes.jsonl"), '{"type":"demo","entries":12}\n');
+  fs.writeFileSync(path.join(orphanDir, "local", "0.log"), "工具输出日志（演示用的孤立附属目录）\n");
+  fs.writeFileSync(path.join(orphanDir, "blobs", "demo-cache"), Buffer.alloc(64 * 1024, 1));
+
+  fs.writeFileSync(tasksFile, `${JSON.stringify(store, null, 2)}\n`);
+  console.log("[demo] session management fixtures: hidden project, rewind old version, orphan folder");
 }
 
 // ---------------------------------------------------------------- record phase
@@ -1308,9 +1425,9 @@ async function phaseRecord() {
     await installCursor();
     const captureLoop = startCapture();
     const director = (async () => {
-      // 1) 会话图：标题卡 → 右键会话 → 会话图 → 点分支曲线 → 点刻度 → 卡片动作 → 框选多条线 / 右键菜单 / 精确删除。
+      // 1) 会话图：标题卡 → 右键会话 → 会话图 → 点刻度 → 扫曲线 → 现场「从这里新建会话」分叉 → 回主会话看两条线 → 框选 / 菜单 / 精确删除分叉线。
       mark("gif:graph:start");
-      await showTitle("会话图编辑", "分支曲线 · 框选多线 · 精确删除 / 合并 / 压缩摘要");
+      await showTitle("会话图编辑", "现场分叉 · 框选多线 · 精确删除 / 合并 / 压缩摘要");
       await sleep(2600);
       await hideTitle();
       await sleep(600);
@@ -1346,11 +1463,59 @@ async function phaseRecord() {
         await hoverPoint(point);
         await sleep(70);
       }
-      await sleep(900);
-      // 画布编辑：先关掉刻度卡片，再拖动框选全部线条，右键查看合并 / 压缩 / 删除菜单。
-      await pressEscape();
-      await sleep(500);
-      await pressEscape();
+      await sleep(600);
+      // 现场分叉：选一个靠后的用户消息刻度，点「从这里新建会话」，让左侧真正出现父子两行（不是提前 seed 的）。
+      const graphDialogSelector = '[data-testid="chat-graph-dialog"]';
+      let forkTick = -1;
+      for (let index = 0; index < 6; index += 1) {
+        try {
+          await clickGraphTick(index);
+        } catch {
+          break;
+        }
+        const hasFork = await evaluate(
+          `Boolean(document.querySelector('${graphDialogSelector} [data-testid="chat-graph-fork-before"]'))`,
+        );
+        if (hasFork) forkTick = index;
+        await sleep(180);
+      }
+      let liveForkTaskId = null;
+      if (forkTick >= 0) {
+        await clickGraphTick(forkTick);
+        await sleep(500);
+        const forkButton = await centerOf(`${graphDialogSelector} [data-testid="chat-graph-fork-before"]`);
+        if (forkButton) await hoverPoint(forkButton);
+        await sleep(1300);
+        const beforeForkIds = new Set((await evaluate("window.studio.listTasks()")).map((task) => task.id));
+        await clickSelector(`${graphDialogSelector} [data-testid="chat-graph-fork-before"]`);
+        liveForkTaskId = await waitForNewTask(beforeForkIds, 30_000);
+        console.log(`[demo] live fork task id: ${liveForkTaskId}`);
+        await sleep(1200);
+        // 给分叉任务一个可辨认的标题，避免顶栏 / 侧栏出现两条同名会话；这是演示数据的命名，不是隐藏操作。
+        await evaluate(`window.studio.renameTask(${JSON.stringify(liveForkTaskId)}, "看板重构 · 分叉")`);
+        await sleep(800);
+        // 焦点已经切到分叉子任务：让左侧父子行停一下，观众能看清这就是上一步「从这里新建会话」产生的。
+        const childRow = await centerOf(`[data-testid="task-row"][data-flip-key="${liveForkTaskId}"]`);
+        if (childRow) await moveCursor(childRow.x, childRow.y);
+        await sleep(1700);
+        // 切回主会话再打开会话图：现在图里有主会话和分叉两条线，接着演示精确删除分叉。
+        await clickTaskTabByTitle(meta.titles.main);
+        await parkPointer();
+        await sleep(1400);
+        await openChatGraph(meta.mainTaskId);
+        await sleep(1600);
+      } else {
+        console.log("[demo] WARN: no user tick in the graph; skipping live fork");
+      }
+      // 画布编辑：先关掉刻度的卡片（重新打开会话图后本来就没有卡片），再拖动框选全部线条，右键查看合并 / 压缩 / 删除菜单。
+      if (await evaluate(`Boolean(document.querySelector('${graphDialogSelector} [data-testid="chat-graph-card"]'))`)) {
+        await pressEscape();
+        await sleep(500);
+        if (await evaluate(`Boolean(document.querySelector('[data-testid="chat-graph-compress-menu"]'))`)) {
+          await pressEscape();
+          await sleep(300);
+        }
+      }
       await sleep(700);
       const graphCanvas = await evaluate(`(() => {
         const box = document.querySelector('[data-testid="chat-graph-dialog"] .chat-graph-canvas')?.getBoundingClientRect();
@@ -1385,7 +1550,7 @@ async function phaseRecord() {
         await sleep(500);
         const forkSession = await evaluate(`(async () => {
           const tasks = await window.studio.listTasks();
-          const fork = tasks.find((task) => task.id === ${JSON.stringify(meta.forkTaskId)});
+          const fork = tasks.find((task) => task.id === ${JSON.stringify(liveForkTaskId)});
           const main = tasks.find((task) => task.id === ${JSON.stringify(meta.mainTaskId)});
           if (!fork?.sessionFile || !main) return null;
           const graph = await window.studio.getProjectChatGraph(main.cwd);
@@ -1433,9 +1598,13 @@ async function phaseRecord() {
       mark("gif:graph:end");
       await evaluate(`document.querySelector('[data-testid="chat-graph-dialog-close"]')?.click()`);
       await sleep(500);
-      // 2) 图录完了：删掉分叉任务（删任务会删会话文件，所以放到图之后）；其余合成任务和真实文件夹保留。
-      const forkStillExists = await evaluate(`window.studio.listTasks().then((tasks) => tasks.some((task) => task.id === ${JSON.stringify(meta.forkTaskId)}))`);
-      if (forkStillExists) await deleteTaskById(meta.forkTaskId);
+      // 2) 图录完了：删掉刚才的分叉任务（删任务会删会话文件，所以放到图之后）；侧栏在下面的侧栏分镜里不再留着父子行。
+      const forkStillExists =
+        liveForkTaskId !== null &&
+        (await evaluate(
+          `window.studio.listTasks().then((tasks) => tasks.some((task) => task.id === ${JSON.stringify(liveForkTaskId)}))`,
+        ));
+      if (forkStillExists) await deleteTaskById(liveForkTaskId);
       await sleep(1200);
       // 路径视图默认只展开当前选中任务所在的文件夹：先点开其余真实文件夹，让多文件夹分组和行内标签都露出来。
       await evaluate(`(() => {
@@ -1642,6 +1811,67 @@ async function phaseRecord() {
       mark("gif:workflow:end");
       await pressEscape();
       await sleep(1000);
+
+      // 3b) 会话管理：放在工作流之后录，主会话的同名附属目录里已经有子代理 / 工具输出等真实附属记录。
+      mark("gif:sessions:start");
+      await clickSelector(".sb-settings");
+      await sleep(1000);
+      await clickSelector('[data-testid="settings-nav-sessions"]');
+      await waitFor('[data-testid="session-management"]', 12_000);
+      await sleep(1200);
+      await showTitle("会话管理", "全局会话 · 隐藏项目 · 回溯旧版本 · 孤立附属目录 · 附属记录");
+      await sleep(2300);
+      await hideTitle();
+      await sleep(500);
+      const summaryPoint = await centerOf('[data-testid="sessions-summary"]');
+      if (summaryPoint) await hoverPoint(summaryPoint);
+      await sleep(1100);
+      // 隐藏项目：滚动到项目行并悬停「恢复到侧栏」。
+      await evaluate(
+        `document.querySelector('[data-testid^="sessions-hidden-project-"]')?.scrollIntoView({ block: "center" })`,
+      );
+      await sleep(1000);
+      const restoreProject = await centerOf('[data-testid^="sessions-hidden-project-"] button');
+      if (restoreProject) await hoverPoint(restoreProject);
+      await sleep(1100);
+      // 回溯旧版本行。
+      const leftRow = await evaluate(`(() => {
+        const row = [...document.querySelectorAll('[data-testid^="sessions-session-"]')]
+          .find((node) => (node.textContent ?? "").includes("回溯旧版本"));
+        if (!row) return false;
+        row.scrollIntoView({ block: "center" });
+        return true;
+      })()`);
+      if (leftRow) await sleep(1200);
+      // 孤立附属目录行。
+      const orphanRow = await evaluate(`(() => {
+        const row = document.querySelector('[data-testid^="sessions-orphan-"]');
+        if (!row) return false;
+        row.scrollIntoView({ block: "center" });
+        return true;
+      })()`);
+      if (orphanRow) {
+        await sleep(800);
+        const point = await centerOf('[data-testid^="sessions-orphan-"]');
+        if (point) await moveCursor(point.x, point.y);
+        await sleep(1100);
+      }
+      // 附属记录分类。
+      const aux = await evaluate(`(() => {
+        const list = document.querySelector('[data-testid="sessions-auxiliary"]');
+        if (!list) return false;
+        list.scrollIntoView({ block: "center" });
+        return true;
+      })()`);
+      if (aux) {
+        await sleep(800);
+        const firstAux = await centerOf(".smg-aux-row");
+        if (firstAux) await hoverPoint(firstAux);
+        await sleep(1100);
+      }
+      // 录到会话管理页为止；不再按 Esc 返回（否则会闪回上次打开的工作流面板）。
+      mark("gif:sessions:end");
+      await sleep(300);
     })();
     await director;
     await stopCapture();
@@ -1792,9 +2022,9 @@ function gifInfo(file) {
 }
 
 /** 演示里的等待段压快一点（hero / workflow 各带一个 1.2-1.4 倍速；侧栏 / 会话图保持原速看清文字）。 */
-const SCENE_SPEED = { sidebar: 1, hero: 1.3, workflow: 1.25, graph: 1 };
+const SCENE_SPEED = { sidebar: 1, sessions: 1.15, hero: 1.3, workflow: 1.25, graph: 1 };
 /** README 里只内嵌一条演示 GIF：按这个顺序把分镜串起来。 */
-const SCENE_ORDER = ["sidebar", "hero", "workflow", "graph"];
+const SCENE_ORDER = ["sidebar", "sessions", "hero", "workflow", "graph"];
 const GIF_SIZE = "960:641";
 const GIF_FPS = 12;
 /** 分镜之间在深色底上淡出再淡入（0.6s），首尾各淡入淡出，循环时不跳帧。 */

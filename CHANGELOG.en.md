@@ -8,6 +8,17 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.22] - 2026-12-17
+
+### Added
+
+- Settings now has a Sessions page: a single inventory of global session storage that groups main sessions by purpose (task, history, archived, hidden project, rewind old version, empty-shell) and lists orphaned auxiliary folders plus six kinds of auxiliary records (subagent, file changes, Local, blob cache, BTW history, other), each with an explanation and a storage total.
+- From the Sessions page you can restore a hidden project to the sidebar, restore a rewind-old-version session as history, delete a session through omp (busy or referenced sessions are refused), and move orphaned auxiliary folders to the system Recycle Bin (recoverable), each with confirmation.
+
+### Changed
+
+- The single README demo GIF was re-recorded (about 135 seconds): fixed the demo session file headers so demo sessions no longer show failure crosses, added a live fork from a tick with a recognizable parent/child pair, showed the new Sessions page, and kept sidebar organization, core conversation, Dynamic Workflow and session graph editing.
+
 ## [0.13.21] - 2026-12-16
 
 ### Added
