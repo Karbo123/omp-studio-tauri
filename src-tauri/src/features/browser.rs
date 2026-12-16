@@ -33,6 +33,28 @@ struct BrowserEntry {
 }
 
 static BROWSER: OnceLock<Mutex<HashMap<String, BrowserEntry>>> = OnceLock::new();
+
+/// 主 WebView 的 WebView2 环境；子 WebView 通过 `with_environment` 复用它。
+/// 这样浏览器页和主界面共享 profile / 浏览器进程，也能在带 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`
+/// （E2E 远程调试端口）启动时创建成功。环境在 UI 线程创建、只在 UI 线程交给 WebView2，
+/// COM 接口本身不实现 Send/Sync，这里只用来跨线程暂存同一个引用（AddRef 由 Clone 完成）。
+#[cfg(windows)]
+struct SharedEnvironment(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment);
+
+#[cfg(windows)]
+unsafe impl Send for SharedEnvironment {}
+#[cfg(windows)]
+unsafe impl Sync for SharedEnvironment {}
+
+#[cfg(windows)]
+static MAIN_ENVIRONMENT: OnceLock<SharedEnvironment> = OnceLock::new();
+
+#[cfg(windows)]
+pub fn remember_main_environment(
+    environment: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
+) {
+    let _ = MAIN_ENVIRONMENT.set(SharedEnvironment(environment));
+}
 static CREATING: OnceLock<Mutex<()>> = OnceLock::new();
 /// omp 进程在的任务：新建页面时取初值，之后由 set_omp_running 更新。
 static OMP_RUNNING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -307,6 +329,11 @@ pub fn ensure_child(app: &AppHandle, task_id: &str) -> Result<(tauri::Webview, V
     })
     // 隐藏的页面也要照常跑定时器、渲染：omp 在后台操作、截图不受影响。
     .background_throttling(BackgroundThrottlingPolicy::Disabled);
+    #[cfg(windows)]
+    let builder = match MAIN_ENVIRONMENT.get() {
+        Some(environment) => builder.with_environment(environment.0.clone()),
+        None => builder,
+    };
     let webview = window
         .add_child(
             builder,

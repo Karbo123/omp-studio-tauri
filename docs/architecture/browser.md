@@ -48,7 +48,7 @@ Puppeteer 25 用 Chrome 的 tab 目标模型（每个页面一个 `tab` 目标�
 
 - CDP 口只 bind `127.0.0.1`；请求必须带正确的 `Host`，`Origin` 只能是本口（浏览器页面发起的请求会被挡），WebSocket 路径带随机 token。token 只经环境变量和本任务的 overlay 交给这个任务的 omp。
 - 子页面拒绝所有权限请求；只能导航到 http/https/`about:blank`。
-- 子页面和应用主页面共用 WebView2 profile（Tauri 的默认行为）；应用主页面只加载本地 `app://`，不把远程页面放进主 WebView。需要彻底隔离时再给浏览器页面单独的 WebView2 data directory。
+- 子页面通过 `with_environment` 复用主 WebView 的 WebView2 环境（同一个 profile / 浏览器进程；也让带 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 的自动化录制 / 调试启动能正常创建子页面）；应用主页面只加载本地 `app://`，不把远程页面放进主 WebView。需要彻底隔离时再给浏览器页面单独的 WebView2 data directory。
 
 ## 平台
 

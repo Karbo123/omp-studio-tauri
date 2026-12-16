@@ -948,6 +948,30 @@ fn handle_http(mut stream: TcpStream, server: Arc<CdpServer>) -> Result<(), Stri
             serde_json::to_string(&body).unwrap_or_default().as_bytes(),
         );
     }
+    if path == "/json" || path == "/json/list" {
+        let targets = if has_page(&server.bridge.task_id) {
+            let (url, title) = page_state(&server.bridge.task_id);
+            json!([{
+                "description": "",
+                "devtoolsFrontendUrl": "",
+                "id": server.bridge.page_id,
+                "title": title,
+                "type": "page",
+                "url": url,
+                "active": "true",
+            }])
+        } else {
+            json!([])
+        };
+        return write_http(
+            &mut stream,
+            200,
+            "OK",
+            serde_json::to_string(&targets)
+                .unwrap_or_default()
+                .as_bytes(),
+        );
+    }
     if path == format!("/devtools/browser/{}", server.token) {
         return upgrade_websocket(stream, &headers, server);
     }

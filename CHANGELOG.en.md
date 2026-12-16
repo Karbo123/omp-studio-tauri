@@ -8,6 +8,16 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.23] - 2026-12-17
+
+### Fixed
+
+- Browser panel child pages now reuse the main window's WebView2 environment, fixing child-page creation when WebView2 remote debugging is enabled (automated recording / debugging) and avoiding duplicate browser processes and profile usage.
+
+### Changed
+
+- The single README demo GIF was re-recorded as one continuous ~99-second story (no title cards or scene transitions): Path / Semantic / Tags / Recent views, creating a semantic folder on the spot and dragging a session across folders, tagging a session, the context panel, a real streamed model answer, Dynamic Workflow and subagents finishing in the background, model settings and the Tokyo Night theme switch, multi-tabs, and a local kanban preview actually rendered and scrolling inside the browser panel; failure sessions, unrelated management pages and command-line noise are gone.
+
 ## [0.13.22] - 2026-12-17
 
 ### Added

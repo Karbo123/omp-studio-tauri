@@ -21,23 +21,23 @@
 > [!IMPORTANT]
 > **Ported from official omp-studio [`v0.13.4`](https://github.com/DawnJson/omp-studio/releases/tag/v0.13.4) (`f679973a370`, 2026-12-08).**
 > Based on official `d735985f` (36 commits after v0.13.4, the snapshot just before v0.13.5); renderer and contract additions made by this port are recorded in `test/parity/allowlist.json`.
-> This repository's `0.13.22` is its own release sequence, not an official version number. Official is at `0.14.1`; those later releases are not synced yet.
+> This repository's `0.13.23` is its own release sequence, not an official version number. Official is at `0.14.1`; those later releases are not synced yet.
 
 omp-studio is the desktop app for [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi). Each task launches a real omp process; the window only renders the node tree it emits over TSP. Logins, settings and session files keep using `~/.omp` and the official desktop app's userData formats. This repository keeps the same React UI and `window.studio` contract, and replaces the Electron/Node main process with Rust + Tauri 2 + WebView2.
 
 ## Demo
 
 <div align="center">
-  <img src="docs/demo/demo.gif" width="960" alt="omp-studio demo: sidebar organization, multi-select and tabs, core loop, Dynamic Workflow, Sessions management, and session graph editing">
+  <img src="docs/demo/demo-story.gif" width="960" alt="omp-studio demo: semantic folders and colorful tags, context panel, core conversation, Dynamic Workflow and subagents, Tokyo Night theme, multi-tabs and the browser panel">
 </div>
 
-One continuous demo (about 135 seconds):
+One continuous take (about 99 seconds; the GIF plays in a loop automatically):
 
-- **Sidebar organization and tabs**: the Path view groups sessions by real folders, the Semantic view shows a nested folder tree with per-folder counts, and the Tags view filters sessions with colorful tag chips; Ctrl+click enters multi-select and opens a right-click batch menu for pin / archive / delete; several task tabs are open in the top bar and switched live.
-- **Core conversation**: send an instruction and omp runs tools in a real terminal while streaming the answer; model and thinking level switch right under the input, the context panel's slider sets a per-session auto-compact threshold, and tool / thinking sections fold by clicking the left rail.
-- **Dynamic Workflow**: “use a workflow to analyze this project” spins up a multi-perspective agent run with a live orthogonal execution graph, progress and cost.
-- **Sessions management**: Settings → Sessions lists global sessions by purpose (task, history, archived, hidden project, rewind old version, empty-shell), orphaned auxiliary folders, and six kinds of auxiliary records with explanations and a storage total; restore a hidden project to the sidebar, restore a rewind-old-version session as history, delete sessions through omp, or move orphaned auxiliary folders to the system Recycle Bin.
-- **Session graph editing**: the branch curves of a conversation — rewind to here, fork from here, view in conversation; marquee-select several lines and right-click to delete, merge or compress them into a summary. The delete confirmation lists the session titles and line counts, then removes only the selected branches’ records, keeping other branches in the same file and deleting the whole session file only when no lines remain.
+- **Workspace and sidebar organization**: opens straight into a real workspace — the Path view groups sessions by real folders with colorful tag chips; switch to Semantic, create a “本周迭代” folder on the spot, drag “看板交互稿” into it from another folder, then right-click to add a “视觉走查” tag; filter by that new tag in the Tags view and glance at Recent.
+- **Context and core conversation**: open the context panel to inspect usage, breakdown and the auto-compact threshold; ask for “the next three-step plan” and watch the real model stream its answer.
+- **Dynamic Workflow and subagents**: one sentence — run workflow's multi-perspective mode for a lightweight review — starts a five-node parallel execution graph; the panel shows live progress and every subagent's transcript. Leave it running in the background and come back to find it completed with a four-perspective conclusion.
+- **Settings and theme**: open Settings to inspect model roles and thinking level, then switch General → Appearance to the Tokyo Night theme — the whole window, sidebar and conversation backdrop re-skin together.
+- **Multi-tabs and browser panel**: several task tabs stay open in the top bar; switch to “看板交互稿” and let it open the local kanban preview in Studio's browser panel — the real page renders in the right column and scrolls through its three columns; hop past “接口文档校对” and “回归测试清单”, then return to the main session to accept the finished workflow.
 
 ## Why this port
 
@@ -56,7 +56,7 @@ One continuous demo (about 135 seconds):
 | Port baseline | Official omp-studio **v0.13.4**, commit `f679973a370` (2026-12-08) |
 | Current reference snapshot | Official `d735985f` (36 commits after v0.13.4, 2026-12-12; just before v0.13.5) |
 | Official current release | `0.14.1` (as of 2026-12-13, not synced) |
-| This repository | `0.13.22` (independent release sequence) |
+| This repository | `0.13.23` (independent release sequence) |
 | Runtime | Rust + Tauri 2 + WebView2 (official: Electron + Node) |
 | Artifacts | NSIS installer + portable exe + signed updater feed |
 
@@ -171,7 +171,7 @@ node test/parity/audit.mjs
 - **The browser panel's in-frame Esc/CDP injection is Windows-only**; other platforms have no equivalent native relay.
 - **The portable exe does not auto-update.**
 - Third-party OAuth, production NSIS installation and real model requests have only been verified in limited environments; see [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md) for evidence and platform boundaries.
-- `0.13.22` is this repository's own release sequence, not the official omp-studio version.
+- `0.13.23` is this repository's own release sequence, not the official omp-studio version.
 
 ## Documentation
 

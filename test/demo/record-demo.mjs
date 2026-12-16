@@ -1,22 +1,22 @@
 #!/usr/bin/env node
-// 演示视频录制（owner request，2026-12-14）：README 里内嵌的 GIF 从这里生成。
+// 演示视频录制（owner request）：README 里内嵌的单个 GIF 从这里生成。
 //
-// 四段，可分开跑：
-//   node test/demo/record-demo.mjs seed     — 在隔离 profile 里准备演示数据：小项目、主会话、额外的真实文件夹 /
-//                                             合成会话（合法 omp 会话，不出现启动失败）、语义文件夹和彩色标签、多个打开的任务标签、
-//                                             隐藏项目 / 回溯旧版本 / 孤立附属目录的演示数据，打开 Dynamic Workflow 并写好触发。
-//   node test/demo/record-demo.mjs record   — 启动 release，按分镜驱动界面（真 omp、真模型），逐帧截图到 frames/，
-//                                             时间轴（帧号 + 毫秒 + 分镜标记）写 timeline.json。
-//   node test/demo/record-demo.mjs encode   — 用 ffmpeg ≥ 4.3（FFMPEG 环境变量，或 PATH 上的 ffmpeg）把分镜按
-//                                             侧栏整理与多标签 / 会话管理 / 核心对话 / Dynamic Workflow / 会话图 加转场合成一条
-//                                             docs/demo/demo.gif（两遍调色板），并打印尺寸、帧数、时长、大小。
-//   node test/demo/record-demo.mjs probe    — 调试：打开会话图点一个刻度，打印曲线/刻度/卡片状态并截图。
+// 三段，可分开跑：
+//   node test/demo/record-demo.mjs seed     — 在隔离 profile 里准备演示数据：小项目、主会话（两条真实工具调用 +
+//                                             几条短问答）、三个真实文件夹的合成会话、语义文件夹、彩色标签和四个打开的标签。
+//   node test/demo/record-demo.mjs record   — 启动 release，一条连续长镜头（真 omp、真模型 + 本地看板页面）：
+//                                             路径/语义/标签/最近视图与新建文件夹、跨文件夹拖拽、贴标签、上下文面板、
+//                                             真问一条 → 拉起 workflow → 设置页改主题 → 切到看板交互稿用浏览器面板看预览 →
+//                                             切多个标签回主会话看 workflow 完成；不盖标题卡、不切分镜。
+//   node test/demo/record-demo.mjs encode   — 用 ffmpeg ≥ 4.3（FFMPEG 环境变量，或 PATH 上的 ffmpeg）把一条连续时间轴
+//                                             合成 docs/demo/demo-story.gif（两遍调色板）；浏览器面板的原生子 WebView 用
+//                                             CDP 单独截帧后按槽位合成进主画面。
 //   node test/demo/record-demo.mjs all      — 顺序跑 seed / record / encode。
 //
-// 隔离：STUDIO_USER_DATA / PI_CODING_AGENT_DIR 指向 %TEMP%/omp-studio-demo，PI_CONFIG_DIR=omp-studio-demo
-// （插件、workflows/settings.json 落 ~/omp-studio-demo，不碰 ~/.omp）。agent 目录里复制真实
-// ~/.omp/agent/models.yml，演示用 local/deepseek-v4.1-flash 真跑几条短请求（几分钱）。
-// seed 会先清空 profile、演示项目和 ~/omp-studio-demo。
+// 隔离：STUDIO_USER_DATA / PI_CODING_AGENT_DIR 指向 %TEMP%/omp-studio-demo，PI_CONFIG_DIR=omp-studio-demo。
+// agent 目录里复制真实 ~/.omp/agent/models.yml，演示用 local/deepseek-v4.1-flash 真跑几条短请求（几分钱）。
+// workflow 触发设置和关闭 web console 通知写在演示 cwd 的项目级覆盖文件里，不改用户自己的 ~/.omp/workflows/settings.json。
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -41,9 +41,10 @@ const OUT_DIR = path.join(repoRoot, "docs/demo");
 const CONFIG_DIR = "omp-studio-demo";
 const PORT = 9411;
 const MODEL_ID = "local/deepseek-v4.1-flash";
-const DEMO_LEFT_SESSION_ID = "7d8e4d20-0005-4a01-8a01-000000000105";
-const DEMO_HIDDEN_PROJECT_ID = "demo-hidden-project";
-const DEMO_HIDDEN_SESSION_ID = "7d8e4d20-0006-4a01-8a01-000000000106";
+const DEMO_GIF = "demo-story.gif";
+const FAST_RATE = 4;
+const BROWSER_PAGE_PORT = 9422;
+const BROWSER_PAGE_URL = `http://127.0.0.1:${BROWSER_PAGE_PORT}`;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let child;
@@ -179,10 +180,9 @@ async function clearGate() {
   return true;
 }
 
-// ---------------------------------------------------------------- 假光标 + 分镜标题（录进 GIF）
+// ---------------------------------------------------------------- 假光标（录进 GIF）
 // CDP 截图拍不到系统光标，所以往页面里插一个跟着脚本移动的 SVG 光标；位移带 CSS 过渡，
-// 截图是 7fps，每帧都落在插值位置上，看起来是连续移动。seed 阶段不装（没在录）。
-// 每个分镜开头还会盖一张居中的标题卡（半透明遮罩 + 大字），只是覆盖在界面上，不是新页面。
+// 截图每帧都落在插值位置上，看起来是连续移动。seed 阶段不装（没在录）。点击时加一圈扩散的涟漪作为反馈。
 
 let cursorReady = false;
 
@@ -191,32 +191,23 @@ async function installCursor() {
     if (window.__demoCursor) return true;
     const style = document.createElement("style");
     style.textContent = [
-      "#demo-title{position:fixed;inset:0;z-index:2147483646;pointer-events:none;display:flex;",
-      "flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(8,9,12,.52);",
-      "opacity:0;transition:opacity 260ms ease;font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;}",
-      "#demo-title.on{opacity:1;}",
-      "#demo-title .t{font-size:46px;font-weight:600;color:#fff;letter-spacing:.01em;",
-      "text-shadow:0 4px 24px rgba(0,0,0,.55);transform:scale(.94);transition:transform 260ms ease;}",
-      "#demo-title.on .t{transform:scale(1);}",
-      "#demo-title .s{font-size:18px;color:rgba(255,255,255,.85);}",
       "#demo-cursor{position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;transform-origin:0 0;",
-      "transition:transform 300ms cubic-bezier(.22,.61,.36,1);will-change:transform;}",
+      "transition:transform 320ms cubic-bezier(.22,.61,.36,1);will-change:transform;}",
       "#demo-cursor .b{transform-origin:0 0;transition:transform 110ms ease;}",
+      ".demo-ping{position:fixed;z-index:2147483645;pointer-events:none;width:18px;height:18px;margin:-9px 0 0 -9px;",
+      "border-radius:50%;border:2px solid rgba(122,162,247,.9);opacity:.9;",
+      "animation:demo-ping 420ms cubic-bezier(.2,.7,.3,1) forwards;}",
+      "@keyframes demo-ping{to{transform:scale(2.6);opacity:0;}}",
     ].join("");
     document.documentElement.appendChild(style);
-
-    const title = document.createElement("div");
-    title.id = "demo-title";
-    title.innerHTML = '<div class="t"></div><div class="s"></div>';
-    document.documentElement.appendChild(title);
-    window.__demoTitle = (main, sub = "") => {
-      title.querySelector(".t").textContent = main;
-      const line = title.querySelector(".s");
-      line.textContent = sub;
-      line.style.display = sub === "" ? "none" : "";
-      title.classList.add("on");
+    window.__demoPing = (x, y) => {
+      const node = document.createElement("span");
+      node.className = "demo-ping";
+      node.style.left = x + "px";
+      node.style.top = y + "px";
+      document.documentElement.appendChild(node);
+      setTimeout(() => node.remove(), 460);
     };
-    window.__demoTitleHide = () => title.classList.remove("on");
 
     const node = document.createElement("div");
     node.id = "demo-cursor";
@@ -241,24 +232,14 @@ async function moveCursor(x, y, scale = 1) {
   await evaluate(`window.__demoCursor(${x}, ${y}, ${scale})`);
 }
 
-/** 分镜开头盖一张居中标题卡（停留约 2.6s，由调用方再收起）。 */
-async function showTitle(main, sub = "") {
-  if (!cursorReady) return;
-  await evaluate(`window.__demoTitle(${JSON.stringify(main)}, ${JSON.stringify(sub)})`);
-}
-
-async function hideTitle() {
-  if (!cursorReady) return;
-  await evaluate(`window.__demoTitleHide()`);
-}
-
-/** 视口坐标点一下；先 mouseMoved，悬停态能画出来。假光标先滑到位再按下（按 300ms 过渡等它到）。 */
+/** 视口坐标点一下；先 mouseMoved，悬停态能画出来。假光标先滑到位再按下（按 320ms 过渡等它到）。 */
 async function clickPoint(point, button = "left", modifiers = 0) {
   if (!point) return false;
   await moveCursor(point.x, point.y);
   await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", modifiers });
   await sleep(340);
   await moveCursor(point.x, point.y, 0.82);
+  if (cursorReady && button === "left") await evaluate(`window.__demoPing(${point.x}, ${point.y})`);
   await call("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, modifiers, clickCount: 1 });
   await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, modifiers, clickCount: 1 });
   await sleep(140);
@@ -406,7 +387,15 @@ async function clickTaskTabByTitle(title, timeoutMs = 20_000) {
   return clickByText('[data-testid="task-tab"] .task-tab-main', title, timeoutMs);
 }
 
-async function typePrompt(text) {
+async function typeSlow(text, delayMs = 30) {
+  const chars = Array.from(text);
+  for (let index = 0; index < chars.length; index += 2) {
+    await type(chars.slice(index, index + 2).join(""));
+    await sleep(delayMs);
+  }
+}
+
+async function typePrompt(text, { delayMs = 0 } = {}) {
   // 门开着时打字会进"拒绝"输入框、回车也不发送：先答掉再输入。
   for (let attempt = 0; attempt < 6; attempt += 1) {
     if (!(await clearGate())) break;
@@ -425,7 +414,11 @@ async function typePrompt(text) {
   await call("Input.dispatchKeyEvent", { type: "keyDown", ...back });
   await call("Input.dispatchKeyEvent", { type: "keyUp", ...back });
   await sleep(150);
-  await type(text);
+  if (delayMs > 0) {
+    await typeSlow(text, delayMs);
+  } else {
+    await type(text);
+  }
   await sleep(250);
   await pressEnter();
 }
@@ -586,109 +579,6 @@ async function scrollTranscript(to) {
     scroller.scrollTop = ${to === "top" ? "0" : "scroller.scrollHeight"};
     return true;
   })()`);
-}
-
-// ---------------------------------------------------------------- graph helpers
-
-/** 右键任务行 → 任务菜单 → 会话图；菜单偶尔自己收掉，整段重试。 */
-async function openChatGraph(taskId) {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await pressEscape();
-    await sleep(300);
-    const row = await centerOf(`[data-testid="task-row"][data-flip-key="${taskId}"]`);
-    if (!row) continue;
-    await clickPoint(row, "right");
-    const entry = await waitFor('[data-testid="task-menu-chat-graph"]', 8_000);
-    if (!entry) continue;
-    await clickPoint(entry);
-    const dialog = await waitFor('[data-testid="chat-graph-dialog"]', 15_000);
-    if (dialog) return true;
-  }
-  throw new Error("chat graph did not open");
-}
-
-/** 曲线画出来 → 点曲线选中分支 → 沿曲线扫（刻度在指针靠近时才画）→ 点第 index 个刻度。 */
-async function clickGraphTick(index) {
-  const dialog = '[data-testid="chat-graph-dialog"]';
-  const selected = await evaluate(
-    `Boolean(document.querySelector('${dialog} [data-testid="chat-graph-curve"][data-selected]'))`,
-  );
-  if (!selected) {
-    let curvePoints = null;
-    const curveDeadline = Date.now() + 30_000;
-    while (Date.now() < curveDeadline) {
-      curvePoints = await evaluate(`(() => {
-        const path = document.querySelector('${dialog} [data-testid="chat-graph-curve"] path');
-        if (!path) return null;
-        const ctm = path.getScreenCTM();
-        const total = path.getTotalLength();
-        if (total <= 0) return null;
-        const points = [];
-        for (let i = 0; i <= 40; i += 1) {
-          const point = path.getPointAtLength((total * i) / 40).matrixTransform(ctm);
-          points.push({ x: point.x, y: point.y });
-        }
-        return points;
-      })()`);
-      if (curvePoints !== null) break;
-      await sleep(300);
-    }
-    if (!curvePoints) throw new Error("no graph curve");
-    await clickPoint(curvePoints[0]);
-    await sleep(400);
-  }
-  const scanPoints = await evaluate(`(() => {
-    const path = document.querySelector('${dialog} [data-testid="chat-graph-curve"] path');
-    if (!path) return [];
-    const ctm = path.getScreenCTM();
-    const total = path.getTotalLength();
-    const points = [];
-    for (let i = 0; i <= 40; i += 1) {
-      const point = path.getPointAtLength((total * i) / 40).matrixTransform(ctm);
-      points.push({ x: point.x, y: point.y });
-    }
-    return points;
-  })()`);
-  let ticks = [];
-  for (const point of scanPoints) {
-    await hoverPoint(point);
-    ticks = await evaluate(`(() => {
-      const nodes = Array.from(document.querySelectorAll('${dialog} [data-testid="chat-graph-tick"]'));
-      return nodes.map((node) => {
-        const box = node.getBoundingClientRect();
-        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-      });
-    })()`);
-    if (ticks.length > index) break;
-  }
-  const tickPoint = ticks[index];
-  if (!tickPoint) throw new Error(`no graph tick at index ${index} (have ${ticks.length})`);
-  await clickPoint(tickPoint);
-  await sleep(700);
-}
-
-/** 删掉指定任务（会话图录完之后删掉分叉任务；删任务会经 omp `/delete` 删掉会话文件）。 */
-async function deleteTaskById(taskId) {
-  if (!taskId) return false;
-  const result = await evaluate(`window.studio.deleteTask(${JSON.stringify(taskId)}).then(
-    () => ({ ok: true }),
-    (error) => ({ ok: false, message: String(error?.message ?? error) }),
-  )`);
-  if (!result?.ok) {
-    console.log(`[demo] WARN: fork delete failed: ${JSON.stringify(result)}`);
-    return false;
-  }
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    const present = await evaluate(`Boolean(document.querySelector('[data-testid="task-row"][data-flip-key="${taskId}"]'))`);
-    if (!present) {
-      console.log(`[demo] fork task ${taskId} deleted`);
-      return true;
-    }
-    await sleep(250);
-  }
-  console.log(`[demo] WARN: fork row ${taskId} still visible after delete`);
-  return false;
 }
 
 // ---------------------------------------------------------------- seed phase
@@ -945,6 +835,37 @@ const FILLER_QUESTIONS = [
   "用三句话总结这个项目的整体设计",
 ];
 
+/** 和插件 / Rust 端一致的 workflow 项目 key：目录名 slug + resolve(cwd) sha256 前 12 位。 */
+function workflowProjectKey(cwd) {
+  const resolved = path.resolve(cwd);
+  const base = path.basename(resolved) || "project";
+  const slug =
+    base
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || "project";
+  const hash = createHash("sha256").update(resolved).digest("hex").slice(0, 12);
+  return `${slug}-${hash}`;
+}
+
+/**
+ * 写演示 cwd 的项目级 workflow 覆盖文件（~/.omp/workflows/projects/<key>/settings.json），
+ * 不改用户自己的 ~/.omp/workflows/settings.json；演示结束无需还原。
+ */
+function writeProjectWorkflowSettings(cwd, patch, { fresh = false } = {}) {
+  const root = path.join(os.homedir(), ".omp", "workflows", "projects", workflowProjectKey(cwd));
+  if (fresh) {
+    fs.rmSync(path.join(root, "runs"), { recursive: true, force: true });
+    fs.rmSync(path.join(root, "web"), { recursive: true, force: true });
+  }
+  const file = path.join(root, "settings.json");
+  const existing = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8") || "{}") : {};
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ ...existing, ...patch }, null, 2)}\n`);
+  console.log(`[demo] workflow project settings: ${workflowProjectKey(cwd)} (${Object.keys(patch).join(", ")})`);
+}
+
 async function phaseSeed() {
   if (!fs.existsSync(exe)) throw new Error(`missing binary: ${exe}`);
   // 清掉上一轮：profile、config dir（~ 下的 omp-studio-demo）。
@@ -955,30 +876,13 @@ async function phaseSeed() {
   const realModels = path.join(os.homedir(), ".omp/agent/models.yml");
   if (!fs.existsSync(realModels)) throw new Error(`no models.yml at ${realModels}`);
   fs.copyFileSync(realModels, path.join(AGENT_DIR, "models.yml"));
-  // omp-dynamic-workflows 的触发设置写死在 ~/.omp/workflows/settings.json（不看 PI_CONFIG_DIR），
-  // 演示需要 keywordTriggerEnabled: true：先备份用户真实设置，encode 阶段再还原。
-  const realSettings = path.join(os.homedir(), ".omp/workflows/settings.json");
-  if (fs.existsSync(realSettings)) {
-    fs.copyFileSync(realSettings, path.join(DEMO_ROOT, "settings-backup.json"));
-    console.log("[demo] backed up ~/.omp/workflows/settings.json");
-  } else {
-    fs.writeFileSync(path.join(DEMO_ROOT, "settings-backup.json"), "");
-    console.log("[demo] no real workflow settings; will remove the file after");
-  }
-  // 关键词自动触发要 keywordTriggerEnabled（插件读的是这个文件，不看 PI_CONFIG_DIR）：备份完把开关写进去，
-  // encode 阶段整体还原。arming 的指令是隐藏消息（display:false），对话里只留用户那句自然的话。
-  try {
-    const seeded = fs.existsSync(realSettings) ? JSON.parse(fs.readFileSync(realSettings, "utf8") || "{}") : {};
-    seeded.keywordTriggerEnabled = true;
-    fs.mkdirSync(path.dirname(realSettings), { recursive: true });
-    fs.writeFileSync(realSettings, `${JSON.stringify(seeded, null, 2)}\n`);
-    console.log("[demo] keyword trigger enabled in ~/.omp/workflows/settings.json");
-  } catch (error) {
-    console.log(`[demo] WARN: could not enable the keyword trigger: ${error}`);
-  }
+  // 关掉 omp 启动更新检查（演示里不要出现 "Update available · New version ..." 通知）。
+  fs.writeFileSync(
+    path.join(AGENT_DIR, "config.yml"),
+    ["goal:", "  continuationModes:", "    - interactive", "    - rpc", "startup:", "  setupWizard: false", "  checkUpdate: false", ""].join("\n"),
+  );
   console.log("[demo] profile ready");
 
-  let seeded = null;
   await launch();
   try {
     // 演示项目写进默认 chats 目录（渲染进程没有"按路径加项目"的命令，addProject 会弹系统对话框）。
@@ -989,6 +893,18 @@ async function phaseSeed() {
       fs.writeFileSync(file, text);
     }
     console.log(`[demo] project files in ${projectPath}`);
+    // 项目级覆盖：主任务开 keyword 触发（workflow / 工作流）；关掉 web console 通知，录屏里不出现临时 URL。
+    writeProjectWorkflowSettings(
+      projectPath,
+      {
+        keywordTriggerEnabled: true,
+        triggerMode: "keyword",
+        keywordTriggerWord: "workflow",
+        keywordTriggerWords: ["workflow", "工作流"],
+        web: { enabled: false },
+      },
+      { fresh: true },
+    );
 
     // 任务走界面流程建（IPC 建的没有标签行；渲染进程的 store 只跟自己的动作和事件走）：
     // 草稿里先把模型换成 DeepSeek（和手动一样双击应用），再打字回车。
@@ -1039,27 +955,23 @@ async function phaseSeed() {
       await sleep(800);
     }
 
-    // 灌一批短问答：会话撑到 ~50 条消息（会话图刻度更密，hero 的滚动更有内容）。
-    for (const [index, question] of FILLER_QUESTIONS.entries()) {
+    // 灌几条短问答：让对话滚起来有内容，不必把会话撑到几十条。
+    const fillers = FILLER_QUESTIONS.slice(0, 5);
+    for (const [index, question] of fillers.entries()) {
       const before = await lastEndedAt(taskId);
       await typePrompt(question);
       const settled = await waitTurn(taskId, before, 90_000);
       if (settled === "timeout") console.log(`[demo] WARN: filler ${index + 1} timed out`);
       await sleep(250);
     }
-    console.log(`[demo] filler turns done: ${FILLER_QUESTIONS.length}`);
+    console.log(`[demo] filler turns done: ${fillers.length}`);
 
-    // 分叉不提前 seed：录会话图时现场点「从这里新建会话」，并立刻演示左边的父子行。
-    // Dynamic Workflow：打开开关（部署插件），keyword 触发词 workflow / 工作流。
+    // Dynamic Workflow：打开开关（部署插件）；触发设置已在项目级覆盖文件里写好。
     await evaluate(`window.studio.setDynamicWorkflowEnabled(true)`);
     await sleep(1200);
-    const settings = await evaluate(`window.studio.saveWorkflowSettings(${JSON.stringify(taskId)}, {
-      enabled: true,
-      mode: "keyword",
-      words: ["workflow", "工作流"],
-    })`);
+    const settings = await evaluate(`window.studio.getWorkflowSettings(${JSON.stringify(taskId)})`);
     console.log(`[demo] workflow settings: ${JSON.stringify(settings)}`);
-    await sleep(1500);
+    await sleep(1000);
 
     // 额外演示数据：三个真实文件夹，各有自己的合成会话；用来展示路径视图多文件夹、语义文件夹树、彩色标签和多标签页。
     const now = Date.now();
@@ -1072,6 +984,9 @@ async function phaseSeed() {
     fs.writeFileSync(path.join(designDir, "README.md"), "# design-notes\n\n看板交互稿与评审记录。\n");
     fs.writeFileSync(path.join(docsDir, "README.md"), "# docs-site\n\nAPI reference and release notes.\n");
     fs.writeFileSync(path.join(releaseDir, "package.json"), '{\n  "name": "release-tools"\n}\n');
+    for (const dir of [designDir, docsDir, releaseDir, path.join(USER_DATA, "service")]) {
+      writeProjectWorkflowSettings(dir, { web: { enabled: false } }, { fresh: dir !== path.join(USER_DATA, "service") });
+    }
     const demoExtras = [
       {
         key: "design",
@@ -1177,11 +1092,11 @@ async function phaseSeed() {
     })()`);
     await evaluate(`(async () => {
       const tags = ${JSON.stringify({
-        main: ["核心", "重构", "工作流", "长会话", "待评审"],
+        main: ["核心", "重构", "待评审"],
         design: ["设计", "前端", "待评审"],
-        api: ["文档", "API", "进行中"],
+        api: ["文档", "API"],
         release: ["文档", "发布"],
-        tests: ["测试", "前端", "质量"],
+        tests: ["测试", "前端"],
       })};
       await window.studio.setSessionTags(${JSON.stringify(sessionIds.main)}, tags.main);
       await window.studio.setSessionTags(${JSON.stringify(sessionIds.design)}, tags.design);
@@ -1230,6 +1145,7 @@ async function phaseSeed() {
         [extra.tests.taskId]: 2,
       },
     })})`);
+    await evaluate(`window.studio.setTheme("dark")`);
     await sleep(1500);
     const tabCount = await evaluate(`document.querySelectorAll('[data-testid="task-tab"]').length`);
     console.log(`[demo] open tabs visible: ${tabCount}`);
@@ -1255,84 +1171,9 @@ async function phaseSeed() {
     fs.writeFileSync(META, JSON.stringify(meta, null, 2));
     const tasks = await evaluate("window.studio.listTasks()");
     console.log(`[demo] tasks after seed: ${tasks.map((task) => task.id).join(", ")}`);
-    seeded = { taskId, now };
   } finally {
     await quit();
   }
-  if (seeded) seedSessionManagementFixtures(seeded);
-}
-
-/** seed 完 quit 之后改 tasks.json / 写附属文件：隐藏项目、回溯旧版本、孤立附属目录（会话管理分镜用）。 */
-function seedSessionManagementFixtures({ taskId, now }) {
-  const tasksFile = path.join(USER_DATA, "tasks.json");
-  if (!fs.existsSync(tasksFile)) {
-    console.log("[demo] WARN: tasks.json missing; skipping session management fixtures");
-    return;
-  }
-  const store = JSON.parse(fs.readFileSync(tasksFile, "utf8"));
-  const mainTask = store.tasks?.find((task) => task.id === taskId);
-  if (!mainTask?.sessionFile) {
-    console.log("[demo] WARN: main task missing; skipping session management fixtures");
-    return;
-  }
-  const mainProject = store.projects?.find((project) => project.id === mainTask.projectId);
-  const mainCwd = mainTask.cwd ?? mainProject?.path ?? path.join(USER_DATA, "chats");
-  const mainBucket = path.dirname(mainTask.sessionFile);
-
-  // 回溯旧版本：同一任务桶里的另一个旧会话文件，被 mainTask.leftSessionFiles 隐藏（不会出现在 Chat Graph）。
-  const leftOldFile = path.join(mainBucket, `2026-12-10T09-30-00-000Z_${DEMO_LEFT_SESSION_ID}.jsonl`);
-  fs.writeFileSync(
-    leftOldFile,
-    syntheticSessionFile({
-      id: DEMO_LEFT_SESSION_ID,
-      title: "看板重构 · 回溯前",
-      cwd: mainCwd,
-      at: now - 6 * 60_000,
-      question: "先读一下这个项目，用一句话介绍它是做什么的",
-      answer: "这是回溯前的旧版本快照：保留了读项目和生成贡献指南之前的对话历史。",
-    }),
-  );
-  fs.utimesSync(leftOldFile, new Date(now - 6 * 60_000), new Date(now - 6 * 60_000));
-  mainTask.leftSessionFiles = [leftOldFile];
-
-  // 被移出列表的项目：项目 hidden=true，里面有一条历史会话；会话管理页显示「已移出列表的项目」。
-  const hiddenDir = path.join(DEMO_ROOT, "projects", "hidden-demo");
-  fs.mkdirSync(hiddenDir, { recursive: true });
-  fs.writeFileSync(path.join(hiddenDir, "README.md"), "# hidden-demo\n\n移出列表的演示项目；数据仍在，可恢复到侧栏。\n");
-  const hiddenBucket = path.join(AGENT_DIR, "sessions", ompBucketForCwd(hiddenDir));
-  fs.mkdirSync(hiddenBucket, { recursive: true });
-  const hiddenFile = path.join(hiddenBucket, `2026-12-11T10-00-00-000Z_${DEMO_HIDDEN_SESSION_ID}.jsonl`);
-  fs.writeFileSync(
-    hiddenFile,
-    syntheticSessionFile({
-      id: DEMO_HIDDEN_SESSION_ID,
-      title: "旧版官网改版",
-      cwd: hiddenDir,
-      at: now - 20 * 60_000,
-      question: "整理旧版官网改版的待办",
-      answer: "旧版官网改版的待办已整理；项目从侧栏移出列表，但会话数据仍保留在磁盘上。",
-    }),
-  );
-  if (!store.projects.some((project) => project.id === DEMO_HIDDEN_PROJECT_ID)) {
-    store.projects.push({
-      id: DEMO_HIDDEN_PROJECT_ID,
-      name: "hidden-demo",
-      path: hiddenDir,
-      hidden: true,
-    });
-  }
-
-  // 孤立附属目录：没有同名 .jsonl 的附属目录，里面有子代理记录、变更追踪、local 日志和 blobs 缓存。
-  const orphanDir = path.join(mainBucket, "orphan-demo");
-  fs.mkdirSync(path.join(orphanDir, "local"), { recursive: true });
-  fs.mkdirSync(path.join(orphanDir, "blobs"), { recursive: true });
-  fs.writeFileSync(path.join(orphanDir, "Agent.jsonl"), "旧子代理记录（演示用的孤立附属目录）\n");
-  fs.writeFileSync(path.join(orphanDir, "changes.jsonl"), '{"type":"demo","entries":12}\n');
-  fs.writeFileSync(path.join(orphanDir, "local", "0.log"), "工具输出日志（演示用的孤立附属目录）\n");
-  fs.writeFileSync(path.join(orphanDir, "blobs", "demo-cache"), Buffer.alloc(64 * 1024, 1));
-
-  fs.writeFileSync(tasksFile, `${JSON.stringify(store, null, 2)}\n`);
-  console.log("[demo] session management fixtures: hidden project, rewind old version, orphan folder");
 }
 
 // ---------------------------------------------------------------- record phase
@@ -1344,17 +1185,44 @@ function mark(name) {
 }
 
 function startCapture() {
-  capture = { frames: [], marks: [], startedAt: Date.now(), stopped: false };
+  capture = {
+    frames: [],
+    marks: [],
+    startedAt: Date.now(),
+    stopped: false,
+    child: null,
+    lastChildFile: null,
+    overlay: null,
+  };
   const session = capture;
   return (async () => {
     while (!session.stopped) {
       const at = Date.now() - session.startedAt;
       try {
-        const shot = await call("Page.captureScreenshot", { format: "jpeg", quality: 85 });
+        const shot = await call("Page.captureScreenshot", { format: "jpeg", quality: 86 });
         if (session.stopped) break;
-        const file = `frame-${String(session.frames.length + 1).padStart(5, "0")}.jpg`;
+        const index = session.frames.length + 1;
+        const file = `frame-${String(index).padStart(5, "0")}.jpg`;
         fs.writeFileSync(path.join(FRAMES, file), Buffer.from(shot.data, "base64"));
-        session.frames.push({ at, file });
+        const frame = { at, file };
+        if (session.child) {
+          // 浏览器子 WebView 是原生覆盖层，主 WebView 截图只有黑底：隔帧抓一次子页面，其余帧复用上一张。
+          if (index % 2 === 0 || !session.lastChildFile) {
+            try {
+              const childShot = await session.child.call("Page.captureScreenshot", {
+                format: "jpeg",
+                quality: 86,
+              });
+              const childFile = `child-${String(index).padStart(5, "0")}.jpg`;
+              fs.writeFileSync(path.join(FRAMES, childFile), Buffer.from(childShot.data, "base64"));
+              session.lastChildFile = childFile;
+            } catch {
+              // 子页面刚关掉或暂时忙：下一次再试，仍复用上一张
+            }
+          }
+          if (session.lastChildFile) frame.child = session.lastChildFile;
+        }
+        session.frames.push(frame);
       } catch {
         // 截图偶发失败：跳过这一帧
       }
@@ -1362,13 +1230,103 @@ function startCapture() {
   })();
 }
 
+/** 连上浏览器面板的原生子 WebView（主 WebView 同一个 WebView2 环境，远程调试端口里是另一个 page target）。 */
+async function attachChildCapture(urlPart) {
+  const deadline = Date.now() + 12_000;
+  let target = null;
+  while (Date.now() < deadline && target === null) {
+    try {
+      const targets = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+      target = targets.find((item) => item.type === "page" && item.webSocketDebuggerUrl && item.url.includes(urlPart)) ?? null;
+    } catch {
+      // not up yet
+    }
+    if (target === null) await sleep(180);
+  }
+  if (target === null) throw new Error(`browser child target not found: ${urlPart}`);
+  const socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.addEventListener("open", resolve);
+    socket.addEventListener("error", () => reject(new Error("browser child websocket failed")));
+  });
+  let seq = 0;
+  const pending = new Map();
+  const failAll = () => {
+    for (const item of pending.values()) {
+      clearTimeout(item.timer);
+      item.reject(new Error("browser child closed"));
+    }
+    pending.clear();
+  };
+  socket.addEventListener("close", failAll);
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(event.data);
+    const item = pending.get(message.id);
+    if (!item) return;
+    pending.delete(message.id);
+    clearTimeout(item.timer);
+    if (message.error) item.reject(new Error(message.error.message));
+    else item.resolve(message.result);
+  });
+  const callChild = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = ++seq;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`${method} timeout`));
+      }, 15_000);
+      pending.set(id, { resolve, reject, timer });
+      socket.send(JSON.stringify({ id, method, params }));
+    });
+  if (capture) capture.child = { call: callChild, socket };
+  console.log(`[demo] child browser attached: ${target.url}`);
+  return callChild;
+}
+
+function detachChildCapture() {
+  if (!capture) return;
+  const child = capture.child;
+  capture.child = null;
+  capture.lastChildFile = null;
+  try {
+    child?.socket?.close();
+  } catch {
+    // gone
+  }
+}
+
+async function childScroll(callChild, top, behavior = "smooth") {
+  try {
+    await callChild("Runtime.evaluate", {
+      expression: `window.scrollTo({ top: ${top}, behavior: ${JSON.stringify(behavior)} })`,
+      returnByValue: true,
+    });
+  } catch {
+    // child closing
+  }
+}
+
+async function childScrollHeight(callChild) {
+  try {
+    const result = await callChild("Runtime.evaluate", {
+      expression: "({ height: document.documentElement.scrollHeight, view: innerHeight })",
+      returnByValue: true,
+    });
+    return result?.result?.value ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function stopCapture() {
   capture.stopped = true;
   await sleep(500);
+  detachChildCapture();
   const timeline = {
     exe,
     startedAt: capture.startedAt,
-    frames: capture.frames.map(({ at, file }) => ({ at, file })),
+    overlay: capture.overlay,
+    frames: capture.frames.map(({ at, file, child }) => ({ at, file, ...(child ? { child } : {}) })),
     marks: capture.marks,
   };
   fs.writeFileSync(TIMELINE, JSON.stringify(timeline, null, 2));
@@ -1393,22 +1351,99 @@ async function waitForRun(timeoutMs) {
   return false;
 }
 
+/** 本地看板预览页：窄面板下自动变成单列，颜色跟 tokyo-night 主题相配；页面头部有一条轻微的呼吸动画。 */
+function kanbanPageHtml() {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Task Board · 交互预览</title>
+<style>
+  :root { color-scheme: dark; --bg:#16161e; --panel:#1c1f30; --card:#24283b; --line:#2f3554; --text:#c8d3f5; --muted:#7f87b7; --accent:#7aa2f7; --purple:#bb9af7; --green:#9ece6a; --amber:#e0af68; --pink:#f7768e; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin:0; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; background:radial-gradient(1100px 480px at 10% -5%, #23284a 0, var(--bg) 55%); color:var(--text); padding:20px 16px 30px; }
+  header { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:16px; }
+  h1 { font-size:23px; margin:0; letter-spacing:.015em; }
+  .sub { color:var(--muted); font-size:12px; margin-top:4px; }
+  .badge { display:inline-flex; align-items:center; gap:6px; background:rgba(122,162,247,.14); color:#a9c4ff; border:1px solid rgba(122,162,247,.35); border-radius:999px; padding:5px 11px; font-size:11px; white-space:nowrap; }
+  .badge::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--green); box-shadow:0 0 0 0 rgba(158,206,106,.5); animation:pulse 2.2s ease-out infinite; }
+  @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(158,206,106,.45);} 70%{box-shadow:0 0 0 6px rgba(158,206,106,0);} 100%{box-shadow:0 0 0 0 rgba(158,206,106,0);} }
+  .filters { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 14px; }
+  .filter { font-size:11px; padding:4px 10px; border-radius:999px; border:1px solid var(--line); color:var(--muted); background:rgba(28,31,48,.7); }
+  .filter.on { color:#c8d3f5; border-color:rgba(122,162,247,.55); background:rgba(122,162,247,.16); }
+  .board { display:grid; grid-template-columns:1fr; gap:14px; }
+  @media (min-width: 760px) { .board { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+  .col { background:rgba(28,31,48,.78); border:1px solid var(--line); border-radius:14px; padding:12px; }
+  .col h2 { font-size:12px; letter-spacing:.08em; color:var(--muted); display:flex; align-items:center; gap:7px; margin:2px 2px 10px; }
+  .col h2 .status { width:7px; height:7px; border-radius:50%; }
+  .col[data-kind="todo"] .status { background:var(--accent); }
+  .col[data-kind="doing"] .status { background:var(--amber); }
+  .col[data-kind="done"] .status { background:var(--green); }
+  .count { margin-left:auto; background:#2a2f49; color:var(--text); border-radius:999px; padding:2px 8px; font-size:11px; }
+  .card { background:var(--card); border:1px solid #353b5e; border-radius:12px; padding:12px 13px; margin-bottom:10px; box-shadow:0 5px 18px rgba(0,0,0,.16); }
+  .card:last-child { margin-bottom:0; }
+  .card strong { display:block; font-size:13.5px; font-weight:600; margin-bottom:6px; color:#e6ecff; }
+  .card p { margin:0 0 10px; color:#9aa5cf; font-size:11.5px; line-height:1.55; }
+  .row { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .pill { font-size:10px; border-radius:999px; padding:2px 8px; white-space:nowrap; }
+  .p1 { background:rgba(247,118,142,.16); color:#ff9fb0; }
+  .p2 { background:rgba(224,175,104,.16); color:#f3c782; }
+  .p3 { background:rgba(158,206,106,.16); color:#b9e189; }
+  .p4 { background:rgba(122,162,247,.16); color:#a9c4ff; }
+  .p5 { background:rgba(187,154,247,.16); color:#d4bdff; }
+  .avatar { margin-left:auto; width:20px; height:20px; border-radius:50%; background:linear-gradient(135deg,#7aa2f7,#bb9af7); font-size:9px; display:grid; place-items:center; color:#16161e; font-weight:700; flex:none; }
+</style></head><body>
+<header>
+  <div><h1>Task Board</h1><div class="sub">看板重构 · 交互预览</div></div>
+  <span class="badge">7 个任务 · 本周迭代</span>
+</header>
+<div class="filters"><span class="filter on">全部</span><span class="filter">交互</span><span class="filter">前端</span><span class="filter">测试</span><span class="filter">高优先级</span></div>
+<div class="board">
+  <section class="col" data-kind="todo"><h2><span class="status"></span>待办 <span class="count">3</span></h2>
+    <article class="card"><strong>整理拖拽落点状态</strong><p>卡片跨列拖动时显示占位，松手后才写入状态。</p><div class="row"><span class="pill p1">高优先级</span><span class="pill p4">交互</span><span class="avatar">林</span></div></article>
+    <article class="card"><strong>补齐空状态文案</strong><p>未分类和空文件夹需要明确的下一步提示。</p><div class="row"><span class="pill p2">中优先级</span><span class="pill p5">文案</span><span class="avatar">周</span></div></article>
+    <article class="card"><strong>键盘快捷键速查</strong><p>整理常用的移动与切换焦点操作。</p><div class="row"><span class="pill p3">低优先级</span><span class="pill p4">交互</span><span class="avatar">陈</span></div></article>
+  </section>
+  <section class="col" data-kind="doing"><h2><span class="status"></span>进行中 <span class="count">2</span></h2>
+    <article class="card"><strong>实时协作光标</strong><p>显示其他成员正在编辑的卡片。</p><div class="row"><span class="pill p1">高优先级</span><span class="pill p4">前端</span><span class="avatar">王</span></div></article>
+    <article class="card"><strong>筛选栏与标签联动</strong><p>点击标签胶囊后即时过滤看板卡片。</p><div class="row"><span class="pill p2">中优先级</span><span class="pill p4">筛选</span><span class="avatar">林</span></div></article>
+  </section>
+  <section class="col" data-kind="done"><h2><span class="status"></span>已完成 <span class="count">2</span></h2>
+    <article class="card"><strong>三列基础布局</strong><p>待办 / 进行中 / 已完成。</p><div class="row"><span class="pill p3">完成</span><span class="pill p4">前端</span><span class="avatar">陈</span></div></article>
+    <article class="card"><strong>任务卡片层级</strong><p>标题、优先级和负责人对齐。</p><div class="row"><span class="pill p3">完成</span><span class="pill p5">设计</span><span class="avatar">周</span></div></article>
+  </section>
+</div>
+</body></html>`;
+}
+
 async function phaseRecord() {
   if (!fs.existsSync(exe)) throw new Error(`missing binary: ${exe}`);
   if (!fs.existsSync(META)) throw new Error(`missing demo metadata: ${META} (run seed first)`);
   const meta = JSON.parse(fs.readFileSync(META, "utf8"));
   fs.rmSync(FRAMES, { recursive: true, force: true });
   fs.mkdirSync(FRAMES, { recursive: true });
+
+  const http = await import("node:http");
+  const pageHtml = kanbanPageHtml();
+  const server = http.createServer((req, res) => {
+    if (req.url === "/favicon.ico") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(pageHtml);
+  });
+  await new Promise((resolve) => server.listen(BROWSER_PAGE_PORT, "127.0.0.1", resolve));
+
   await launch();
   try {
-    // 恢复上次打开的任务：等界面稳下来，先把可能挂着的"等你确认"全部批掉。
+    // 等界面稳下来，先把可能挂着的"等你确认"全部批掉。
     await sleep(4000);
     for (let attempt = 0; attempt < 10; attempt += 1) {
       if (!(await clearGate())) break;
       await sleep(500);
     }
-    await sleep(1500);
-    // 上一次录制留在 drafts.json 里的草稿会显示在输入框里：趁还没开录清掉（此时还没有假光标）。
+    await sleep(1200);
+    // 上一轮留在 drafts.json 里的草稿清掉（此时还没装假光标）。
     const stale = await waitFor('[data-testid="composer-input"]', 5_000);
     if (stale) {
       await clickPoint(stale);
@@ -1422,498 +1457,400 @@ async function phaseRecord() {
       await call("Input.dispatchKeyEvent", { type: "keyUp", ...back });
       await sleep(250);
     }
+    // 路径视图把真实文件夹都展开（展开状态只在内存里，seed 后要重新点开），让第一帧就有完整工作区。
+    await evaluate(`(() => {
+      for (const button of document.querySelectorAll('[data-testid="sidebar-folder"] .sb-group-toggle[data-collapsed="true"]')) button.click();
+      return true;
+    })()`);
+    await scrollTranscript("bottom");
+    await sleep(900);
     await installCursor();
     const captureLoop = startCapture();
     const director = (async () => {
-      // 1) 会话图：标题卡 → 右键会话 → 会话图 → 点刻度 → 扫曲线 → 现场「从这里新建会话」分叉 → 回主会话看两条线 → 框选 / 菜单 / 精确删除分叉线。
-      mark("gif:graph:start");
-      await showTitle("会话图编辑", "现场分叉 · 框选多线 · 精确删除 / 合并 / 压缩摘要");
-      await sleep(2600);
-      await hideTitle();
-      await sleep(600);
-      await openChatGraph(await currentTaskId());
-      await sleep(1500);
-      await clickGraphTick(0);
-      await sleep(2200);
-      const card = await waitFor('[data-testid="chat-graph-card"]', 10_000);
-      if (card) {
-        await hoverPoint(card);
-        await sleep(1200);
-        const fork = await centerOf('[data-testid="chat-graph-fork-before"]');
-        await hoverPoint(fork);
-        await sleep(1500);
-      }
-      // 沿最长的曲线扫一遍：刻度是指针靠近才画的，扫过去全部点亮（主线有 25 个刻度）。
-      const sweep = await evaluate(`(() => {
-        const dialog = document.querySelector('[data-testid="chat-graph-dialog"]');
-        if (!dialog) return [];
-        const paths = Array.from(dialog.querySelectorAll('[data-testid="chat-graph-curve"] path'));
-        if (paths.length === 0) return [];
-        const path = paths.reduce((best, node) => (node.getTotalLength() > best.getTotalLength() ? node : best));
-        const ctm = path.getScreenCTM();
-        const total = path.getTotalLength();
-        const out = [];
-        for (let i = 0; i <= 28; i += 1) {
-          const point = path.getPointAtLength((total * i) / 28).matrixTransform(ctm);
-          out.push({ x: point.x, y: point.y });
-        }
-        return out;
-      })()`);
-      for (const point of sweep) {
-        await hoverPoint(point);
-        await sleep(70);
-      }
-      await sleep(600);
-      // 现场分叉：选一个靠后的用户消息刻度，点「从这里新建会话」，让左侧真正出现父子两行（不是提前 seed 的）。
-      const graphDialogSelector = '[data-testid="chat-graph-dialog"]';
-      let forkTick = -1;
-      for (let index = 0; index < 6; index += 1) {
-        try {
-          await clickGraphTick(index);
-        } catch {
-          break;
-        }
-        const hasFork = await evaluate(
-          `Boolean(document.querySelector('${graphDialogSelector} [data-testid="chat-graph-fork-before"]'))`,
-        );
-        if (hasFork) forkTick = index;
-        await sleep(180);
-      }
-      let liveForkTaskId = null;
-      if (forkTick >= 0) {
-        await clickGraphTick(forkTick);
-        await sleep(500);
-        const forkButton = await centerOf(`${graphDialogSelector} [data-testid="chat-graph-fork-before"]`);
-        if (forkButton) await hoverPoint(forkButton);
-        await sleep(1300);
-        const beforeForkIds = new Set((await evaluate("window.studio.listTasks()")).map((task) => task.id));
-        await clickSelector(`${graphDialogSelector} [data-testid="chat-graph-fork-before"]`);
-        liveForkTaskId = await waitForNewTask(beforeForkIds, 30_000);
-        console.log(`[demo] live fork task id: ${liveForkTaskId}`);
-        await sleep(1200);
-        // 给分叉任务一个可辨认的标题，避免顶栏 / 侧栏出现两条同名会话；这是演示数据的命名，不是隐藏操作。
-        await evaluate(`window.studio.renameTask(${JSON.stringify(liveForkTaskId)}, "看板重构 · 分叉")`);
-        await sleep(800);
-        // 焦点已经切到分叉子任务：让左侧父子行停一下，观众能看清这就是上一步「从这里新建会话」产生的。
-        const childRow = await centerOf(`[data-testid="task-row"][data-flip-key="${liveForkTaskId}"]`);
-        if (childRow) await moveCursor(childRow.x, childRow.y);
-        await sleep(1700);
-        // 切回主会话再打开会话图：现在图里有主会话和分叉两条线，接着演示精确删除分叉。
-        await clickTaskTabByTitle(meta.titles.main);
-        await parkPointer();
-        await sleep(1400);
-        await openChatGraph(meta.mainTaskId);
-        await sleep(1600);
-      } else {
-        console.log("[demo] WARN: no user tick in the graph; skipping live fork");
-      }
-      // 画布编辑：先关掉刻度的卡片（重新打开会话图后本来就没有卡片），再拖动框选全部线条，右键查看合并 / 压缩 / 删除菜单。
-      if (await evaluate(`Boolean(document.querySelector('${graphDialogSelector} [data-testid="chat-graph-card"]'))`)) {
-        await pressEscape();
-        await sleep(500);
-        if (await evaluate(`Boolean(document.querySelector('[data-testid="chat-graph-compress-menu"]'))`)) {
-          await pressEscape();
-          await sleep(300);
-        }
-      }
-      await sleep(700);
-      const graphCanvas = await evaluate(`(() => {
-        const box = document.querySelector('[data-testid="chat-graph-dialog"] .chat-graph-canvas')?.getBoundingClientRect();
-        if (!box) return null;
-        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
-      })()`);
-      if (graphCanvas) {
-        await dragPoint(
-          { x: graphCanvas.left + 14, y: graphCanvas.top + 14 },
-          { x: graphCanvas.right - 14, y: graphCanvas.bottom - 14 },
-        );
-        await sleep(1300);
-        const blank = { x: graphCanvas.right - 34, y: graphCanvas.bottom - 34 };
-        await clickPoint(blank, "right");
-        await sleep(900);
-        const mergeItem = await centerOf('[data-testid="chat-graph-menu"] [data-testid="chat-graph-merge"]');
-        if (mergeItem) {
-          await hoverPoint(mergeItem);
-          await sleep(1000);
-        }
-        await clickSelector('[data-testid="chat-graph-menu"] [data-testid="chat-graph-compress"]');
-        await sleep(1200);
-        const softItem = await centerOf('[data-testid="chat-graph-compress-menu"] [data-testid="chat-graph-compress-soft"]');
-        if (softItem) {
-          await hoverPoint(softItem);
-          await sleep(1300);
-        }
-        await pressEscape();
-        await sleep(700);
-        // 只选中分叉会话的曲线，演示删除确认框里的会话标题和安全删除；保留主会话曲线。
-        await clickPoint(blank);
-        await sleep(500);
-        const forkSession = await evaluate(`(async () => {
-          const tasks = await window.studio.listTasks();
-          const fork = tasks.find((task) => task.id === ${JSON.stringify(liveForkTaskId)});
-          const main = tasks.find((task) => task.id === ${JSON.stringify(meta.mainTaskId)});
-          if (!fork?.sessionFile || !main) return null;
-          const graph = await window.studio.getProjectChatGraph(main.cwd);
-          const session = graph.sessions.find((entry) => entry.taskId === fork.id || entry.file === fork.sessionFile);
-          return session ? { id: session.id, title: session.title } : null;
-        })()`);
-        let forkCurve = null;
-        if (forkSession) {
-          forkCurve = await evaluate(`(() => {
-            const prefix = ${JSON.stringify(`${forkSession.id}:`)};
-            const group = [...document.querySelectorAll('[data-testid="chat-graph-curve"]')]
-              .find((node) => node.getAttribute('data-curve-id')?.startsWith(prefix));
-            const path = group?.querySelector('path');
-            if (!path) return null;
-            const ctm = path.getScreenCTM();
-            const point = path.getPointAtLength(path.getTotalLength() * 0.55).matrixTransform(ctm);
-            return { x: point.x, y: point.y };
-          })()`);
-        }
-        if (forkCurve) {
-          await clickPoint(forkCurve);
-          await sleep(900);
-          await clickPoint(blank, "right");
-          await sleep(750);
-          await clickSelector('[data-testid="chat-graph-menu"] [data-testid="chat-graph-delete-lines"]');
-          await waitFor('[data-testid="chat-graph-delete-dialog"]', 5_000);
-          await sleep(2200);
-          await clickSelector('[data-testid="chat-graph-delete-dialog-confirm"]');
-          mark("gif:graph:cut");
-          const forkPrefix = `${forkSession.id}:`;
-          const deleteDeadline = Date.now() + 20_000;
-          while (Date.now() < deleteDeadline) {
-            const stillThere = await evaluate(`[...document.querySelectorAll('[data-testid="chat-graph-curve"]')]
-              .some((node) => node.getAttribute('data-curve-id')?.startsWith(${JSON.stringify(forkPrefix)}))`);
-            if (!stillThere) break;
-            await sleep(350);
-          }
-          await sleep(1400);
-          mark("gif:graph:resume");
-        } else {
-          console.log("[demo] WARN: fork curve not found for delete scene");
-        }
-        await sleep(500);
-      }
-      mark("gif:graph:end");
-      await evaluate(`document.querySelector('[data-testid="chat-graph-dialog-close"]')?.click()`);
+      mark("story:start");
       await sleep(500);
-      // 2) 图录完了：删掉刚才的分叉任务（删任务会删会话文件，所以放到图之后）；侧栏在下面的侧栏分镜里不再留着父子行。
-      const forkStillExists =
-        liveForkTaskId !== null &&
-        (await evaluate(
-          `window.studio.listTasks().then((tasks) => tasks.some((task) => task.id === ${JSON.stringify(liveForkTaskId)}))`,
-        ));
-      if (forkStillExists) await deleteTaskById(liveForkTaskId);
-      await sleep(1200);
-      // 路径视图默认只展开当前选中任务所在的文件夹：先点开其余真实文件夹，让多文件夹分组和行内标签都露出来。
-      await evaluate(`(() => {
-        for (const button of document.querySelectorAll('[data-testid="sidebar-folder"] .sb-group-toggle[data-collapsed="true"]')) {
-          button.click();
-        }
-        return true;
-      })()`);
-      await sleep(800);
 
-      // 3) 侧栏整理与多标签：路径多文件夹 → 视图菜单 → 语义嵌套文件夹 / 数量 → 标签筛选 → 多选批量菜单 → 顶栏切标签。
-      mark("gif:sidebar:start");
-      await showTitle("侧栏整理与多标签", "路径 / 语义 / 标签视图 · 多选批量操作 · 彩色标签片 · 多标签页");
-      await sleep(2000);
-      await hideTitle();
-      await sleep(400);
-      // 路径视图：真实文件夹分组（默认文件夹 + design-notes / docs-site / release-tools）。
-      // 不用 hoverPoint：真实鼠标悬停 1 秒会弹出原生路径提示，改只移假光标看布局。
-      const pathHead = await centerOf('[data-testid="sidebar-folder"][data-default] .sb-group-toggle');
-      if (pathHead) await moveCursor(pathHead.x, pathHead.y);
-      await sleep(800);
-      const designHead = await pointOfText('[data-testid="sidebar-folder"] .sb-group-toggle', "design-notes");
-      if (designHead) await moveCursor(designHead.x, designHead.y);
-      await sleep(500);
-      // 打开视图菜单：四个分类视图都带图标和说明。
-      await clickSelector('[data-testid="sidebar-view-toggle"]');
-      await parkPointer();
-      await sleep(1200);
-      // 语义视图：自建嵌套文件夹树、每个文件夹右侧数量、行内多行彩色标签。
-      await clickSelector('[data-testid="sidebar-view-semantic"]');
-      await parkPointer();
-      await sleep(1100);
-      const newFolderButton = await waitFor('[data-testid="sidebar-semantic-new"]', 3_000);
-      if (newFolderButton) {
-        await hoverPoint(newFolderButton);
-        await sleep(900);
+      // 1) 侧栏视图与整理：路径 → 语义（折叠 → 新建「本周迭代」→ 把看板交互稿拖进去 → 贴新标签）→ 标签筛选 → 最近 → 回到路径。
+      let head = await pointOfText('[data-testid="sidebar-folder"] .sb-group-toggle', "design-notes");
+      if (head) {
+        await moveCursor(head.x, head.y);
+        await sleep(650);
       }
-      const nested = await pointOfText('[data-testid="sidebar-semantic-folder"] .sb-group-toggle', "核心会话");
-      if (nested) await moveCursor(nested.x, nested.y);
-      await sleep(700);
-      const semanticRow = await pointOfText('[data-testid="task-row"] .sb-row-main', meta.titles.main);
-      if (semanticRow) await moveCursor(semanticRow.x, semanticRow.y);
-      await sleep(1000);
-      // 标签视图：彩色标签筛选条 + 所有会话的标签片；点「前端」只看相关会话。
       await clickSelector('[data-testid="sidebar-view-toggle"]');
-      await parkPointer();
-      await sleep(400);
-      await clickSelector('[data-testid="sidebar-view-tags"]');
-      await parkPointer();
-      await sleep(1000);
-      const tagBarPoint = await pointOfText('[data-testid="sidebar-tag-bar"] .sb-tag-pill', "前端");
-      if (tagBarPoint) {
-        await moveCursor(tagBarPoint.x, tagBarPoint.y);
+      await sleep(500);
+      const semanticItem = await waitFor('[data-testid="sidebar-view-semantic"]', 5_000);
+      if (semanticItem) {
+        await moveCursor(semanticItem.x, semanticItem.y);
         await sleep(450);
       }
-      await clickSelector('[data-testid="sidebar-tag-前端"]');
-      await parkPointer();
-      await sleep(1400);
-      // 清掉筛选，回到路径视图，再演示顶栏多个打开的任务标签切换。
-      const clearPoint = await waitFor('[data-testid="sidebar-tags-clear"]', 6_000);
-      if (clearPoint) {
-        await clickPoint(clearPoint);
-        await parkPointer();
-        await sleep(700);
+      await clickSelector('[data-testid="sidebar-view-semantic"]');
+      await sleep(900);
+      for (const name of ["文档与发布", "质量保障"]) {
+        const toggle = await pointOfText(".sb-sem-toggle", name);
+        if (toggle) {
+          await moveCursor(toggle.x, toggle.y);
+          await sleep(350);
+          await clickPoint(toggle);
+          await sleep(550);
+        }
+      }
+      const newFolderButton = await waitFor('[data-testid="sidebar-semantic-new"]', 4_000);
+      if (newFolderButton) {
+        await hoverPoint(newFolderButton);
+        await sleep(600);
+        await clickPoint(newFolderButton);
+        await sleep(450);
+        const input = await waitFor(".sb-sem-input", 4_000);
+        if (input) {
+          await clickPoint(input);
+          await sleep(150);
+          await typeSlow("本周迭代", 46);
+          await sleep(300);
+          await pressEnter();
+          await sleep(900);
+        }
+      }
+      const newFolderHead = await pointOfText('[data-testid="sidebar-semantic-folder"] .sb-sem-toggle', "本周迭代");
+      if (newFolderHead) {
+        await moveCursor(newFolderHead.x, newFolderHead.y);
+        await sleep(650);
+      }
+      const designRow = await pointOfText('[data-testid="task-row"] .sb-row-main', meta.titles.design);
+      if (designRow && newFolderHead) {
+        await hoverPoint(designRow);
+        await sleep(260);
+        await dragPoint(designRow, newFolderHead, 18);
+        await sleep(1200);
+        const moved = await evaluate(`(() => {
+          const folder = [...document.querySelectorAll('[data-testid="sidebar-semantic-folder"]')]
+            .find((section) => (section.querySelector(".sb-sem-folder .sb-group-name, .sb-sem-folder .sb-group-name, .sb-sem-toggle")?.textContent ?? "").includes("本周迭代"));
+          return Boolean(folder && (folder.textContent ?? "").includes(${JSON.stringify(meta.titles.design)}));
+        })()`);
+        console.log(`[demo] semantic drag moved design task: ${moved}`);
+        if (!moved) throw new Error("dragging the task into the new semantic folder did not move it");
+      } else {
+        throw new Error("could not locate design row or new semantic folder for drag");
+      }
+      const movedRow = await pointOfText('[data-testid="task-row"] .sb-row-main', meta.titles.design);
+      if (movedRow) {
+        await clickPoint(movedRow, "right");
+        await sleep(600);
+        const tagsItem = await waitFor('[data-testid="task-menu-tags"]', 4_000);
+        if (tagsItem) {
+          await hoverPoint(tagsItem);
+          await sleep(420);
+          await clickPoint(tagsItem);
+          await sleep(700);
+          const tagInput = await waitFor('[data-testid="tag-editor-input"]', 5_000);
+          if (tagInput) {
+            await clickPoint(tagInput);
+            await sleep(150);
+            await typeSlow("视觉走查", 52);
+            await pressEnter();
+            await sleep(500);
+            await clickSelector('[data-testid="tag-editor-save"]');
+            await sleep(900);
+          }
+        }
       }
       await clickSelector('[data-testid="sidebar-view-toggle"]');
-      await parkPointer();
-      await sleep(400);
-      await clickSelector('[data-testid="sidebar-view-path"]');
-      await parkPointer();
-      await sleep(800);
-      // 多选：Ctrl+点击进入选择模式，再点另一行选中两项；头部换成批量操作，右键弹批量菜单。
-      const mainRowPoint = await pointOfText('[data-testid="task-row"] .sb-row-main', meta.titles.main);
-      if (mainRowPoint) {
-        await clickPoint(mainRowPoint, "left", 2);
-        await sleep(900);
+      await sleep(450);
+      await clickSelector('[data-testid="sidebar-view-tags"]');
+      await sleep(900);
+      const newTag = await waitFor('[data-testid="sidebar-tag-视觉走查"]', 4_000);
+      if (newTag) {
+        await hoverPoint(newTag);
+        await sleep(450);
+        await clickPoint(newTag);
+        await sleep(1100);
       }
-      const designRowPoint = await pointOfText('[data-testid="task-row"] .sb-row-main', meta.titles.design);
-      if (designRowPoint) {
-        await clickPoint(designRowPoint);
-        await sleep(1000);
-        await clickPoint(designRowPoint, "right");
-        await sleep(900);
-        const archiveItem = await centerOf('[data-testid="sidebar-batch-menu"] [data-testid="sidebar-batch-archive"]');
-        if (archiveItem) {
-          await hoverPoint(archiveItem);
-          await sleep(1100);
-        }
-        await pressEscape();
-        await sleep(600);
-      }
-      const exitSelection = await waitFor('[data-testid="sidebar-exit-selection"]', 4_000);
-      if (exitSelection) {
-        await hoverPoint(exitSelection);
-        await sleep(700);
-        await clickPoint(exitSelection);
-        await sleep(600);
-      }
-      await parkPointer();
-      await sleep(400);
-      await clickTaskTabByTitle(meta.titles.api);
-      await parkPointer();
-      await sleep(1400);
-      await clickTaskTabByTitle(meta.titles.main);
-      await parkPointer();
-      await sleep(1400);
-      mark("gif:sidebar:end");
+      const recentStart = await clickSelector('[data-testid="sidebar-view-toggle"]');
       await sleep(300);
+      await clickSelector('[data-testid="sidebar-view-recent"]');
+      await sleep(950);
+      await clickSelector('[data-testid="sidebar-view-toggle"]');
+      await sleep(250);
+      await clickSelector('[data-testid="sidebar-view-path"]');
+      await sleep(800);
 
-      // 4) 核心对话：标题卡 → 滚到顶再滑回底，展示已有的两轮 + 工具卡片。
-      mark("gif:hero:start");
-      await showTitle("核心对话", "一条指令：工具调用、流式回答都在一个窗口里");
-      await sleep(2600);
-      await hideTitle();
-      await sleep(600);
+      // 2) 核心对话 + 上下文面板 + 真发一条短问题（流式回答）。
       await scrollTranscript("top");
-      await sleep(1800);
+      await sleep(1200);
       await scrollTranscript("bottom");
-      await sleep(2200);
-
-      // 上下文面板：为当前会话单独调自动压缩阈值（滑杆每档 5%，可随时恢复跟随全局）。
-      const meter = await waitFor('[data-testid="context-meter"]', 8_000);
+      await sleep(900);
+      const meter = await waitFor('[data-testid="context-meter"]', 6_000);
       if (meter) {
         await clickPoint(meter);
-        await sleep(1300);
+        await sleep(1100);
         const knob = await evaluate(`(() => {
           const node = document.querySelector('[data-testid="context-auto-slider"]');
           if (!node) return null;
           const box = node.getBoundingClientRect();
-          if (box.width === 0 || box.height === 0) return null;
-          return { x: box.x + box.width * 0.8, y: box.y + box.height / 2 };
+          return box.width > 0 ? { x: box.x + box.width * 0.8, y: box.y + box.height / 2 } : null;
         })()`);
         if (knob) {
           await clickPoint(knob);
-          await sleep(1200);
+          await sleep(900);
         }
         await pressEscape();
-        await sleep(800);
+        await sleep(600);
       }
-
-      // 5) 真发一条（不用工具、答得快）：把刚才的改动总结成提交信息（流式回答）。
-      const heroTask = await currentTaskId();
-      const heroPrevious = await lastEndedAt(heroTask);
-      await typePrompt("把刚才加的 CONTRIBUTING.md 总结成一条 git 提交信息，只根据对话里的内容回答，不要运行任何命令");
-      await sleep(6000); // 流式回答的开头
-      mark("gif:hero:cut");
-      await waitTurn(heroTask, heroPrevious, 180_000);
-      await sleep(1200);
-      mark("gif:hero:resume");
-      await sleep(1600);
-
-      // 6) 模型选择器：点胶囊、悬停一行、Esc 收起。
-      await clickSelector('[data-testid="model-chip"]');
-      await sleep(1500);
-      const option = await waitFor('[data-testid="model-option"]', 10_000);
-      await hoverPoint(option);
-      await sleep(1500);
-      await pressEscape();
+      const mainTaskId = await currentTaskId();
+      const mainPrevious = await lastEndedAt(mainTaskId);
+      await typePrompt("接下来把看板重构拆成三步计划，每一步一句话，直接回答", { delayMs: 30 });
+      await sleep(400);
+      mark("gif:fast:start");
+      const planTurn = await waitTurn(mainTaskId, mainPrevious, 120_000);
+      mark("gif:fast:end");
+      console.log(`[demo] plan turn: ${planTurn}`);
       await sleep(900);
+      await scrollTranscript("bottom");
+      await sleep(500);
 
-      mark("gif:hero:end");
-
-      // 7) Workflow：打开面板。先走关键词触发——arming 的指令是隐藏消息，对话里只留用户那句自然的话；
-      //    模型没动就退回 /workflows run（这条命令的指令文本会显示在对话里，但保证跑起来）。
-      mark("gif:workflow:start");
-      await showTitle("Dynamic Workflow", "一句命令，拉起多视角 agent 编排");
-      await sleep(2600);
-      await hideTitle();
-      await sleep(600);
-      await clickSelector('[data-testid="topbar-workflows"]');
-      await sleep(1800);
-      await clearGate();
-      await typePrompt("用 workflow 分析一下这个项目的架构，直接启动运行");
-      await sleep(4000);
-      mark("gif:workflow:cut");
-      let runVisible = await waitForRun(50_000);
+      // 3) Dynamic Workflow：一句自然语言带 workflow 关键词，面板实时看执行图和子代理。
+      const workflowButton = await waitFor('[data-testid="topbar-workflows"]', 5_000);
+      if (!workflowButton) throw new Error("workflow toggle not available");
+      const workflowPrevious = await lastEndedAt(mainTaskId);
+      await typePrompt(
+        "用 workflow 的 multi-perspective 模式做个轻量评审：从交互、状态、测试、发布四个视角看这块看板——三列状态、拖拽落点、标签筛选、回归清单。只根据这段描述回答，每个视角两句话，不用读文件直接开始",
+        { delayMs: 24 },
+      );
+      await sleep(350);
+      await clickPoint(workflowButton);
+      await sleep(900);
+      mark("gif:fast:start");
+      let runVisible = await waitForRun(60_000);
+      mark("gif:fast:end");
       if (!runVisible) {
         console.log("[demo] keyword trigger did not start a run; falling back to /workflows run");
-        // 这一轮可能还在自言自语：等它跑完再强令，别把命令当成插话发出去。
-        const task = await currentTaskId();
-        await waitTurn(task, await lastEndedAt(task), 150_000);
-        await typePrompt("/workflows run 用 multi_perspective_analysis 分析一下这个项目的架构");
-        // 斜杠守卫对不认识的命令会先拦一次：文本还留在输入框里就再回车一次。
+        await waitTurn(mainTaskId, workflowPrevious, 120_000);
+        await typePrompt(
+          "/workflows run 用 multi-perspective 从交互、状态、测试、发布四个视角快速评审三列看板、拖拽落点、标签筛选和回归清单，每个视角两句话，不读文件",
+          { delayMs: 14 },
+        );
         await sleep(500);
         const held = await evaluate(`(() => {
           const input = document.querySelector('[data-testid="composer-input"]');
           return Boolean(input && (input.value ?? "").trim().startsWith("/workflows"));
         })()`);
-        if (held) {
-          console.log("[demo] slash guard held the command; sending again");
-          await pressEnter();
-        }
+        if (held) await pressEnter();
+        mark("gif:fast:start");
         runVisible = await waitForRun(90_000);
+        mark("gif:fast:end");
       }
       console.log(`[demo] workflow run visible: ${runVisible}`);
-      // 让 agent 真跑起来（计数往上走）再录这一段。
-      await sleep(8000);
-      mark("gif:workflow:resume");
-      const recordUntil = Date.now() + 12_000;
-      while (Date.now() < recordUntil) {
+      await waitFor('[data-testid="workflows-graph-node"], [data-testid="workflows-graph-agent"]', 12_000);
+      await sleep(900);
+      const firstNode = await centerOf('[data-testid="workflows-graph-node"], [data-testid="workflows-graph-agent"]');
+      if (firstNode) {
+        await moveCursor(firstNode.x, firstNode.y);
+        await sleep(600);
+      }
+      const nodes = await evaluate(`Array.from(document.querySelectorAll('[data-testid="workflows-graph-node"], [data-testid="workflows-graph-agent"]')).map((node) => {
+        const box = node.getBoundingClientRect();
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2, status: node.getAttribute("data-status") };
+      })`);
+      if (nodes[1]) {
+        await moveCursor(nodes[1].x, nodes[1].y);
+        await sleep(650);
+      }
+      await sleep(800);
+      if (nodes[0]) {
+        await clickPoint(nodes[0]);
         await sleep(1200);
-        await clearGate();
+        await waitFor('[data-testid="workflows-session"]', 5_000);
+        await sleep(1200);
+        await evaluate(`(() => { const pane = document.querySelector('[data-testid="workflows-session"]'); if (pane) pane.scrollTop = Math.min(220, pane.scrollHeight); return true; })()`);
+        await sleep(900);
+        const graphTab = await waitFor('[data-testid="workflows-tabs-graph"]', 4_000);
+        if (graphTab) {
+          await clickPoint(graphTab);
+          await sleep(1100);
+        }
       }
-      mark("gif:workflow:end");
-      await pressEscape();
-      await sleep(1000);
+      const closeWorkflows = await waitFor('[data-testid="workflows-close"]', 3_000);
+      if (closeWorkflows) {
+        await clickPoint(closeWorkflows);
+        await sleep(900);
+      }
 
-      // 3b) 会话管理：放在工作流之后录，主会话的同名附属目录里已经有子代理 / 工具输出等真实附属记录。
-      mark("gif:sessions:start");
+      // 4) 设置页：模型角色与思考档位 → 通用外观切到 tokyo-night 主题 → 返回会话。
       await clickSelector(".sb-settings");
+      await sleep(900);
+      await clickSelector('[data-testid="settings-nav-models"]');
+      await waitFor('[data-testid="setting-role-row-default"]', 8_000);
+      await sleep(1100);
+      const defaultModel = await waitFor('[data-testid="setting-default-model"]', 5_000);
+      if (defaultModel) {
+        await hoverPoint(defaultModel);
+        await sleep(900);
+      }
+      const thinkingSelect = await waitFor('[data-testid="setting-role-default-thinking"]', 5_000);
+      if (thinkingSelect) {
+        await hoverPoint(thinkingSelect);
+        await sleep(800);
+      }
+      await clickSelector('[data-testid="settings-nav-general"]');
+      await sleep(800);
+      await evaluate(`document.querySelector('[data-testid="theme-gallery"]')?.scrollIntoView({ block: "center" })`);
       await sleep(1000);
-      await clickSelector('[data-testid="settings-nav-sessions"]');
-      await waitFor('[data-testid="session-management"]', 12_000);
-      await sleep(1200);
-      await showTitle("会话管理", "全局会话 · 隐藏项目 · 回溯旧版本 · 孤立附属目录 · 附属记录");
-      await sleep(2300);
-      await hideTitle();
+      const themeCard = await waitFor('[data-testid="theme-card-tokyo-night"]', 5_000);
+      if (themeCard) {
+        await hoverPoint(themeCard);
+        await sleep(700);
+        await clickPoint(themeCard);
+        await sleep(1700);
+      }
+      const back = await waitFor('[data-testid="settings-back"]', 4_000);
+      if (back) {
+        await clickPoint(back);
+        await sleep(1300);
+      }
+
+      // 5) 多标签 + 浏览器面板：切到「看板交互稿」，让 omp 用浏览器面板打开本地预览；页面滚动时子 WebView 一并录下。
+      await clickTaskTabByTitle(meta.titles.design);
+      await parkPointer();
+      await sleep(1100);
+      await scrollTranscript("bottom");
       await sleep(500);
-      const summaryPoint = await centerOf('[data-testid="sessions-summary"]');
-      if (summaryPoint) await hoverPoint(summaryPoint);
-      await sleep(1100);
-      // 隐藏项目：滚动到项目行并悬停「恢复到侧栏」。
-      await evaluate(
-        `document.querySelector('[data-testid^="sessions-hidden-project-"]')?.scrollIntoView({ block: "center" })`,
+      const designTaskId = await currentTaskId();
+      const designPrevious = await lastEndedAt(designTaskId);
+      await typePrompt(
+        `看板预览在 ${BROWSER_PAGE_URL} ：请直接用 Studio 的浏览器面板打开（默认 browser.open，不要指定 app，也不要用 headless Chromium），用一句话告诉我页面标题和三列名称。`,
+        { delayMs: 22 },
       );
+      await sleep(350);
+      mark("gif:fast:start");
+      let panelSeen = false;
+      const panelDeadline = Date.now() + 45_000;
+      while (Date.now() < panelDeadline) {
+        if (await clearGate()) continue;
+        if (await centerOf('[data-testid="browser-panel"]')) {
+          panelSeen = true;
+          break;
+        }
+        await sleep(350);
+      }
+      mark("gif:fast:end");
+      if (!panelSeen) throw new Error("browser panel did not open for the browser prompt");
+      await waitFor('[data-testid="browser-view"]', 6_000);
+      await sleep(650);
+      const slotInfo = await evaluate(`(() => {
+        const box = document.querySelector('[data-testid="browser-view"]')?.getBoundingClientRect();
+        return box ? { slot: { x: box.x, y: box.y, width: box.width, height: box.height }, innerWidth, innerHeight } : null;
+      })()`);
+      if (slotInfo && capture) capture.overlay = slotInfo;
+      const callChild = await attachChildCapture(String(BROWSER_PAGE_PORT));
+      const metrics = await childScrollHeight(callChild);
+      console.log(`[demo] browser slot: ${JSON.stringify(slotInfo)} child metrics: ${JSON.stringify(metrics)}`);
+      await childScroll(callChild, 0, "instant");
       await sleep(1000);
-      const restoreProject = await centerOf('[data-testid^="sessions-hidden-project-"] button');
-      if (restoreProject) await hoverPoint(restoreProject);
-      await sleep(1100);
-      // 回溯旧版本行。
-      const leftRow = await evaluate(`(() => {
-        const row = [...document.querySelectorAll('[data-testid^="sessions-session-"]')]
-          .find((node) => (node.textContent ?? "").includes("回溯旧版本"));
-        if (!row) return false;
-        row.scrollIntoView({ block: "center" });
-        return true;
-      })()`);
-      if (leftRow) await sleep(1200);
-      // 孤立附属目录行。
-      const orphanRow = await evaluate(`(() => {
-        const row = document.querySelector('[data-testid^="sessions-orphan-"]');
-        if (!row) return false;
-        row.scrollIntoView({ block: "center" });
-        return true;
-      })()`);
-      if (orphanRow) {
-        await sleep(800);
-        const point = await centerOf('[data-testid^="sessions-orphan-"]');
-        if (point) await moveCursor(point.x, point.y);
-        await sleep(1100);
+      await childScroll(callChild, 190, "smooth");
+      await sleep(1300);
+      await childScroll(callChild, 350, "smooth");
+      await sleep(1300);
+      await parkPointer();
+      await sleep(500);
+      const designState = await evaluate(`window.studio.listTasks().then((tasks) => {
+        const task = tasks.find((item) => item.id === ${JSON.stringify(designTaskId)});
+        return { status: task?.lastTurn?.status ?? null, endedAt: task?.lastTurn?.endedAt ?? null };
+      })`);
+      if (designState.status === "running" || designState.endedAt === designPrevious) {
+        mark("gif:fast:start");
+        const browserTurn = await waitTurn(designTaskId, designPrevious, 120_000);
+        mark("gif:fast:end");
+        console.log(`[demo] browser turn: ${browserTurn}`);
       }
-      // 附属记录分类。
-      const aux = await evaluate(`(() => {
-        const list = document.querySelector('[data-testid="sessions-auxiliary"]');
-        if (!list) return false;
-        list.scrollIntoView({ block: "center" });
-        return true;
-      })()`);
-      if (aux) {
-        await sleep(800);
-        const firstAux = await centerOf(".smg-aux-row");
-        if (firstAux) await hoverPoint(firstAux);
-        await sleep(1100);
+      await sleep(900);
+      await scrollTranscript("bottom");
+      await sleep(900);
+      const browserClose = await waitFor('[data-testid="browser-close"]', 4_000);
+      if (browserClose) {
+        await clickPoint(browserClose);
+        detachChildCapture();
+        await sleep(950);
+      } else {
+        detachChildCapture();
       }
-      // 录到会话管理页为止；不再按 Esc 返回（否则会闪回上次打开的工作流面板）。
-      mark("gif:sessions:end");
-      await sleep(300);
+      await clickTaskTabByTitle(meta.titles.api);
+      await parkPointer();
+      await sleep(950);
+      await clickTaskTabByTitle(meta.titles.tests);
+      await parkPointer();
+      await sleep(950);
+      await clickTaskTabByTitle(meta.titles.main);
+      await parkPointer();
+      await sleep(900);
+
+      // 6) 回到主会话：workflow 已在后台跑完，看完成后的执行图、点子代理结果，然后回到对话收尾。
+      const workflowsAgain = await waitFor('[data-testid="topbar-workflows"]', 5_000);
+      if (workflowsAgain) {
+        await clickPoint(workflowsAgain);
+        await sleep(900);
+        await waitForRun(12_000);
+        await waitFor('[data-testid="workflows-graph-node"], [data-testid="workflows-graph-agent"]', 8_000);
+        const readRunStatus = () =>
+          evaluate(`document.querySelector(".workflows-run-state")?.getAttribute("data-status") ?? null`);
+        let status = await readRunStatus();
+        if (status === "running" || status === "pending") {
+          mark("gif:fast:start");
+          const waitUntil = Date.now() + 60_000;
+          while (Date.now() < waitUntil) {
+            status = await readRunStatus();
+            if (status !== "running" && status !== "pending" && status !== null) break;
+            await clearGate();
+            await sleep(450);
+          }
+          mark("gif:fast:end");
+        }
+        console.log(`[demo] workflow final status: ${status}`);
+        await sleep(1000);
+        const doneNode = await evaluate(`(() => {
+          const node = document.querySelector('[data-testid="workflows-graph-node"][data-status="done"]') ??
+            document.querySelector('[data-testid="workflows-graph-agent"][data-status="done"]') ??
+            document.querySelector('[data-testid="workflows-graph-node"]') ??
+            document.querySelector('[data-testid="workflows-graph-agent"]');
+          if (!node) return null;
+          const box = node.getBoundingClientRect();
+          return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+        })()`);
+        if (doneNode) {
+          await moveCursor(doneNode.x, doneNode.y);
+          await sleep(550);
+          await clickPoint(doneNode);
+          await sleep(1100);
+          await waitFor('[data-testid="workflows-session"]', 4_000);
+          await sleep(1400);
+          const graphTab = await waitFor('[data-testid="workflows-tabs-graph"]', 4_000);
+          if (graphTab) {
+            await clickPoint(graphTab);
+            await sleep(950);
+          }
+        }
+        const closeAgain = await waitFor('[data-testid="workflows-close"]', 3_000);
+        if (closeAgain) {
+          await clickPoint(closeAgain);
+          await sleep(850);
+        }
+      }
+      await scrollTranscript("bottom");
+      await sleep(900);
+      const cursorEnd = await evaluate("({ x: innerWidth * 0.55, y: innerHeight * 0.82 })");
+      await moveCursor(cursorEnd.x, cursorEnd.y);
+      await sleep(850);
+      mark("story:end");
     })();
-    await director;
+    let directorError = null;
+    try {
+      await director;
+    } catch (error) {
+      directorError = error;
+    }
     await stopCapture();
     await captureLoop;
+    if (directorError) throw directorError;
   } finally {
-    await quit();
-  }
-}
-
-// ---------------------------------------------------------------- probe phase (调试用)
-
-async function phaseProbe() {
-  await launch();
-  try {
-    await sleep(6000);
-    await typePrompt("运行 git status，再用一句话告诉我结果");
-    const deadline = Date.now() + 120_000;
-    let found = false;
-    while (Date.now() < deadline) {
-      const tasks = await evaluate(`window.studio.listTasks()`);
-      const task = tasks.find((item) => (item.dialogs ?? []).length > 0);
-      if (task) {
-        console.log(`[demo] gate: status=${task.status} dialogs=${JSON.stringify(task.dialogs).slice(0, 2000)}`);
-        const dom = await evaluate(`(() => {
-          const card = document.querySelector(".tspi-ov-card");
-          const input = document.querySelector('[data-testid="composer-input"]');
-          return {
-            card: card ? card.outerHTML.slice(0, 3000) : null,
-            placeholder: input?.placeholder ?? null,
-            draft: input?.value ?? null,
-          };
-        })()`);
-        console.log(`[demo] probe dom: ${JSON.stringify(dom).slice(0, 4000)}`);
-        const shot = await call("Page.captureScreenshot", { format: "png" });
-        fs.writeFileSync(path.join(DEMO_ROOT, "probe-gate.png"), Buffer.from(shot.data, "base64"));
-        found = true;
-        break;
-      }
-      await sleep(1500);
-    }
-    if (!found) console.log("[demo] no gate appeared within 120s");
-  } finally {
+    server.close();
     await quit();
   }
 }
@@ -1928,42 +1865,14 @@ function ffmpegPath() {
   throw new Error("ffmpeg not found; set FFMPEG to ffmpeg.exe");
 }
 
-function sceneRanges(timeline, name) {
-  const at = (suffix) => timeline.marks.find((m) => m.name === `gif:${name}:${suffix}`);
-  const start = at("start");
-  const end = at("end");
-  if (!start || !end) throw new Error(`no marks for ${name}`);
-  const cut = at("cut");
-  const resume = at("resume");
-  const spans = cut && resume ? [[start.frame, cut.frame], [resume.frame, end.frame]] : [[start.frame, end.frame]];
-  return spans
-    .map(([from, to]) => timeline.frames.slice(from, to + 1))
-    .filter((frames) => frames.length > 1);
-}
-
-function concatList(ranges, listPath) {
-  const lines = [];
-  for (const frames of ranges) {
-    for (let i = 0; i < frames.length; i += 1) {
-      const current = frames[i];
-      const next = frames[i + 1] ?? { at: current.at + 80 };
-      const duration = Math.max(0.02, Math.min(0.5, (next.at - current.at) / 1000));
-      lines.push(`file '${path.join(FRAMES, current.file).replace(/\\/g, "/")}'`);
-      lines.push(`duration ${duration.toFixed(3)}`);
-    }
-    lines.push(`file '${path.join(FRAMES, frames[frames.length - 1].file).replace(/\\/g, "/")}'`);
-  }
-  fs.writeFileSync(listPath, lines.join("\n"));
-}
-
 function run(command, commandArgs) {
   const result = spawnSync(command, commandArgs, { stdio: ["ignore", "pipe", "pipe"] });
   if (result.status !== 0) {
-    throw new Error(`${command} failed:\n${result.stderr?.toString().slice(-2000)}`);
+    throw new Error(`${command} failed:\n${result.stderr?.toString().slice(-2500)}`);
   }
 }
 
-/** 中间无损视频（ffv1 恒定 12fps）的实际帧数；用来算转场 offset，不靠估算时长。 */
+/** 中间无损视频（ffv1 恒定 12fps）的实际帧数；用来确认 concat 列表和时间轴对齐。 */
 function videoFrames(command, file) {
   const result = spawnSync(command, ["-hide_banner", "-i", file, "-map", "0:v", "-f", "null", "-"], {
     encoding: "utf8",
@@ -2005,7 +1914,7 @@ function gifInfo(file) {
       const flags = bytes[p + 8];
       p += 9;
       if (flags & 0x80) p += 3 * (1 << ((flags & 7) + 1));
-      p += 1; // LZW minimum code size
+      p += 1;
       while (p < bytes.length) {
         const size = bytes[p++];
         if (size === 0) break;
@@ -2021,32 +1930,131 @@ function gifInfo(file) {
   return { width, height, frames, duration: delayCs / 100, bytes: bytes.length };
 }
 
-/** 演示里的等待段压快一点（hero / workflow 各带一个 1.2-1.4 倍速；侧栏 / 会话图保持原速看清文字）。 */
-const SCENE_SPEED = { sidebar: 1, sessions: 1.15, hero: 1.3, workflow: 1.25, graph: 1 };
-/** README 里只内嵌一条演示 GIF：按这个顺序把分镜串起来。 */
-const SCENE_ORDER = ["sidebar", "sessions", "hero", "workflow", "graph"];
 const GIF_SIZE = "960:641";
 const GIF_FPS = 12;
-/** 分镜之间在深色底上淡出再淡入（0.6s），首尾各淡入淡出，循环时不跳帧。 */
-const XFADE_DURATION = 0.6;
-const FADE_IN = 0.4;
-const FADE_OUT = 0.5;
-const FADE_TAIL = 0.05;
-const FADE_COLOR = "0x0b0c10";
+const GIF_WIDTH = 960;
+const GIF_HEIGHT = 641;
+
+/** 把连续时间轴展开成恒定的 12fps 输出帧：普通段按真实时间，fast 段按 FAST_RATE 压缩（允许丢帧）。 */
+function buildOutputFrames(timeline) {
+  const fastSpans = [];
+  let open = null;
+  for (const m of timeline.marks) {
+    if (m.name === "gif:fast:start") open = m.frame;
+    else if (m.name === "gif:fast:end" && open !== null) {
+      fastSpans.push([open, m.frame]);
+      open = null;
+    }
+  }
+  if (open !== null) fastSpans.push([open, timeline.frames.length]);
+  const fast = (index) => fastSpans.some(([from, to]) => index >= from && index < to);
+  const frames = timeline.frames;
+  const out = [];
+  let desired = 0;
+  let emitted = 0;
+  for (let index = 0; index < frames.length; index += 1) {
+    const current = frames[index];
+    const next = frames[index + 1];
+    let seconds = next ? (next.at - current.at) / 1000 : 0.09;
+    seconds = Math.max(0.03, Math.min(0.65, seconds));
+    if (fast(index)) seconds /= FAST_RATE;
+    desired += seconds * GIF_FPS;
+    const copies = Math.max(0, Math.round(desired) - emitted);
+    emitted += copies;
+    for (let copy = 0; copy < copies; copy += 1) {
+      out.push({ file: current.file, child: current.child ?? null });
+    }
+  }
+  if (out.length === 0) throw new Error("timeline produced no frames");
+  // 保证最后一帧一定是终点画面（快速段可能把最后一帧丢掉）。
+  const tail = frames[frames.length - 1];
+  if (out[out.length - 1]?.file !== tail.file) out.push({ file: tail.file, child: tail.child ?? null });
+  console.log(
+    `[demo] timeline ${frames.length} captured frames -> ${out.length} output frames (${(out.length / GIF_FPS).toFixed(2)}s), fast spans: ${fastSpans.map(([a, b]) => `${a}-${b}`).join(", ") || "none"}`,
+  );
+  return out;
+}
+
+function writeImageSequence(files, listPath) {
+  if (files.length === 0) throw new Error(`empty image sequence: ${listPath}`);
+  const lines = [];
+  const duration = (1 / GIF_FPS).toFixed(6);
+  for (const file of files) {
+    lines.push(`file '${path.join(FRAMES, file).replace(/\\/g, "/")}'`);
+    lines.push(`duration ${duration}`);
+  }
+  lines.push(`file '${path.join(FRAMES, files[files.length - 1]).replace(/\\/g, "/")}'`);
+  fs.writeFileSync(listPath, lines.join("\n"));
+}
 
 async function phaseEncode() {
   const ffmpeg = ffmpegPath();
   const timeline = JSON.parse(fs.readFileSync(TIMELINE, "utf8"));
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  const sceneFiles = [];
-  const sceneDurations = [];
-  for (const name of SCENE_ORDER) {
-    const ranges = sceneRanges(timeline, name);
-    const listPath = path.join(DEMO_ROOT, `${name}.txt`);
-    concatList(ranges, listPath);
-    const scene = path.join(DEMO_ROOT, `${name}-scene.mkv`);
-    const speed = SCENE_SPEED[name] ?? 1;
-    const pre = speed === 1 ? "" : `setpts=PTS/${speed},`;
+  const outFrames = buildOutputFrames(timeline);
+
+  // 浏览器子 WebView 的帧：找到第一段连续带 child 的输出帧，填平缺口，再按同一 12fps 节奏做成一条小视频。
+  let firstChild = -1;
+  let lastChild = -1;
+  for (let index = 0; index < outFrames.length; index += 1) {
+    if (outFrames[index].child) {
+      if (firstChild === -1) firstChild = index;
+      lastChild = index;
+    }
+  }
+  if (firstChild !== -1) {
+    let lastFile = outFrames[firstChild].child;
+    for (let index = firstChild; index <= lastChild; index += 1) {
+      if (outFrames[index].child) lastFile = outFrames[index].child;
+      else outFrames[index].child = lastFile;
+    }
+  }
+
+  const mainList = path.join(DEMO_ROOT, "main-frames.txt");
+  const mainMkv = path.join(DEMO_ROOT, "main-frames.mkv");
+  writeImageSequence(
+    outFrames.map((frame) => frame.file),
+    mainList,
+  );
+  run(ffmpeg, [
+    "-y",
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-f",
+    "concat",
+    "-safe",
+    "0",
+    "-i",
+    mainList,
+    "-vf",
+    `fps=${GIF_FPS},scale=${GIF_SIZE}:flags=lanczos,setsar=1,format=gbrp`,
+    "-an",
+    "-r",
+    String(GIF_FPS),
+    "-c:v",
+    "ffv1",
+    "-level",
+    "3",
+    mainMkv,
+  ]);
+  const mainCount = videoFrames(ffmpeg, mainMkv);
+  console.log(`[demo] main video: ${mainCount} frames (expected ${outFrames.length})`);
+  if (mainCount !== outFrames.length) throw new Error(`main video frame count mismatch: ${mainCount} != ${outFrames.length}`);
+
+  let finalMkv = mainMkv;
+  if (firstChild !== -1 && timeline.overlay) {
+    const slot = timeline.overlay.slot;
+    const sx = GIF_WIDTH / timeline.overlay.innerWidth;
+    const sy = GIF_HEIGHT / timeline.overlay.innerHeight;
+    const x = Math.round(slot.x * sx);
+    const y = Math.round(slot.y * sy);
+    const width = Math.max(2, Math.round(slot.width * sx));
+    const height = Math.max(2, Math.round(slot.height * sy));
+    const childFiles = outFrames.slice(firstChild, lastChild + 1).map((frame) => frame.child);
+    const childList = path.join(DEMO_ROOT, "child-frames.txt");
+    const childMkv = path.join(DEMO_ROOT, "child-frames.mkv");
+    writeImageSequence(childFiles, childList);
     run(ffmpeg, [
       "-y",
       "-hide_banner",
@@ -2057,52 +2065,66 @@ async function phaseEncode() {
       "-safe",
       "0",
       "-i",
-      listPath,
+      childList,
       "-vf",
-      `${pre}fps=${GIF_FPS},scale=${GIF_SIZE}:flags=lanczos,setsar=1,format=gbrp`,
+      `fps=${GIF_FPS},scale=${width}:${height}:flags=lanczos,setsar=1,format=gbrp`,
+      "-an",
+      "-r",
+      String(GIF_FPS),
+      "-c:v",
+      "ffv1",
+      "-level",
+      "3",
+      childMkv,
+    ]);
+    const childCount = videoFrames(ffmpeg, childMkv);
+    console.log(
+      `[demo] child video: ${childCount} frames at ${x},${y} ${width}x${height} (overlay ${firstChild}-${lastChild})`,
+    );
+    if (childCount !== childFiles.length) {
+      throw new Error(`child video frame count mismatch: ${childCount} != ${childFiles.length}`);
+    }
+    const start = firstChild / GIF_FPS;
+    const end = (lastChild + 1) / GIF_FPS;
+    finalMkv = path.join(DEMO_ROOT, "final-frames.mkv");
+    run(ffmpeg, [
+      "-y",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-i",
+      mainMkv,
+      "-i",
+      childMkv,
+      "-filter_complex",
+      `[1:v]setpts=PTS+${start.toFixed(6)}/TB[child];[0:v][child]overlay=x=${x}:y=${y}:eof_action=pass:enable='between(t,${start.toFixed(6)},${(end - 0.001).toFixed(6)})'[v]`,
+      "-map",
+      "[v]",
       "-an",
       "-c:v",
       "ffv1",
       "-level",
       "3",
-      scene,
+      finalMkv,
     ]);
-    const frames = videoFrames(ffmpeg, scene);
-    sceneFiles.push(scene);
-    sceneDurations.push(frames / GIF_FPS);
-    console.log(`[demo] scene ${name}: ${frames} frames, ${(frames / GIF_FPS).toFixed(2)}s, speed=${speed}`);
+    const finalCount = videoFrames(ffmpeg, finalMkv);
+    console.log(`[demo] composited video: ${finalCount} frames`);
+    if (finalCount !== mainCount) throw new Error(`composited frame count mismatch: ${finalCount} != ${mainCount}`);
+  } else {
+    console.log("[demo] no browser child frames; skipping overlay");
   }
-  // 每条分镜先转到恒定 12fps 的无损中间文件，再按实际时长用 xfade 接起来（需要 ffmpeg ≥ 4.3）。
-  const filters = sceneFiles.map(
-    (_, index) => `[${index}:v]fps=${GIF_FPS},setpts=PTS-STARTPTS,format=gbrp[v${index}]`,
-  );
-  let previous = "v0";
-  let total = sceneDurations[0];
-  for (let index = 1; index < sceneFiles.length; index += 1) {
-    const label = `x${index}`;
-    const offset = Math.max(0, total - XFADE_DURATION);
-    filters.push(
-      `[${previous}][v${index}]xfade=transition=fadeblack:duration=${XFADE_DURATION}:offset=${offset.toFixed(3)}[${label}]`,
-    );
-    previous = label;
-    total += sceneDurations[index] - XFADE_DURATION;
-  }
-  const fadeOutStart = Math.max(0, total - FADE_OUT - FADE_TAIL);
-  filters.push(
-    `[${previous}]fade=t=in:st=0:d=${FADE_IN}:color=${FADE_COLOR},fade=t=out:st=${fadeOutStart.toFixed(3)}:d=${FADE_OUT}:color=${FADE_COLOR}[vout]`,
-  );
-  const chain = filters.join(";");
-  const inputArgs = sceneFiles.flatMap((file) => ["-i", file]);
+
   const palette = path.join(DEMO_ROOT, "demo-palette.png");
-  const out = path.join(OUT_DIR, "demo.gif");
+  const out = path.join(OUT_DIR, DEMO_GIF);
   run(ffmpeg, [
     "-y",
     "-hide_banner",
     "-loglevel",
     "error",
-    ...inputArgs,
-    "-filter_complex",
-    `${chain};[vout]palettegen=stats_mode=diff:max_colors=220`,
+    "-i",
+    finalMkv,
+    "-vf",
+    "palettegen=stats_mode=diff:max_colors=180",
     "-frames:v",
     "1",
     "-update",
@@ -2114,36 +2136,28 @@ async function phaseEncode() {
     "-hide_banner",
     "-loglevel",
     "error",
-    ...inputArgs,
+    "-i",
+    finalMkv,
     "-i",
     palette,
     "-filter_complex",
-    `${chain};[vout][${sceneFiles.length}:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`,
+    "[0:v][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle",
     "-loop",
     "0",
     out,
   ]);
-  for (const file of [...sceneFiles, palette]) fs.rmSync(file, { force: true });
+  for (const file of [mainList, mainMkv, palette]) {
+    if (file !== finalMkv) fs.rmSync(file, { force: true });
+  }
+  for (const name of ["child-frames.txt", "child-frames.mkv", "final-frames.mkv"]) {
+    fs.rmSync(path.join(DEMO_ROOT, name), { force: true });
+  }
   const info = gifInfo(out);
   console.log(
     `[demo] ${path.relative(repoRoot, out)}  ${info.width}x${info.height}  ${info.frames} frames  ${info.duration.toFixed(2)}s  ${(info.bytes / 1048576).toFixed(2)} MB`,
   );
-  if (info.bytes > 25 * 1048576) {
-    console.warn(`[demo] WARN: ${path.relative(repoRoot, out)} is over 25 MB; trim a scene or lower max_colors`);
-  }
-  // 还原用户真实的 workflow 设置（seed 前备份的）。
-  const backup = path.join(DEMO_ROOT, "settings-backup.json");
-  const realSettings = path.join(os.homedir(), ".omp/workflows/settings.json");
-  if (fs.existsSync(backup)) {
-    const text = fs.readFileSync(backup, "utf8");
-    if (text.trim().length > 0) {
-      fs.mkdirSync(path.dirname(realSettings), { recursive: true });
-      fs.writeFileSync(realSettings, text);
-      console.log("[demo] restored ~/.omp/workflows/settings.json");
-    } else if (fs.existsSync(realSettings)) {
-      fs.rmSync(realSettings, { force: true });
-      console.log("[demo] removed the workflow settings file we created");
-    }
+  if (info.bytes > 20 * 1048576) {
+    console.warn(`[demo] WARN: ${path.relative(repoRoot, out)} is over 20 MB; trim a beat or lower max_colors`);
   }
 }
 
@@ -2151,7 +2165,6 @@ async function phaseEncode() {
 
 try {
   if (phase === "seed" || phase === "all") await phaseSeed();
-  if (phase === "probe") await phaseProbe();
   if (phase === "record" || phase === "all") await phaseRecord();
   if (phase === "encode" || phase === "all") await phaseEncode();
   console.log("[demo] done");

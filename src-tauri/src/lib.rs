@@ -116,6 +116,14 @@ pub fn run() {
 
             // tauri.conf.json 里的主窗口是 create:false：这里建，才能挂导航 / 新窗口钩子。
             create_configured_main_window(app.handle())?;
+            // 让后面的子 WebView（浏览器页）复用主 WebView 的 WebView2 环境：同一 profile / 同一进程，
+            // 也避免多个环境用不同启动参数抢同一个用户数据目录（比如 E2E 的远程调试端口）。
+            #[cfg(windows)]
+            if let Some(webview) = app.get_webview("main") {
+                let _ = webview.with_webview(|platform| {
+                    crate::features::browser::remember_main_environment(platform.environment());
+                });
+            }
             schedule_startup_fallback(app.handle());
             create_tray(app)?;
             let state = app.state::<AppState>();
