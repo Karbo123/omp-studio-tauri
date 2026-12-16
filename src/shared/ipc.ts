@@ -828,6 +828,17 @@ export interface ChatGraphCompressResult {
   results: ChatGraphCompressLineResult[];
 }
 
+export interface ChatGraphDeleteLineResult {
+  sessionId: string;
+  ok: boolean;
+  mode?: "deleted" | "trimmed" | "unchanged";
+  error?: string;
+}
+
+export interface ChatGraphDeleteResult {
+  results: ChatGraphDeleteLineResult[];
+}
+
 // ───────── 等你确认的门 ─────────
 
 /**
@@ -1790,6 +1801,16 @@ export interface StudioInvokeApi {
     mode: ChatGraphCompressionMode,
   ): Promise<ChatGraphCompressResult>;
   /**
+   * Chat Graph 精确删除：移除选中线条对应的会话消息记录。
+   * 如果某个会话还有未选中的线条（`remaining` 里对应会话有条目），只原子裁剪该会话文件，保留共享前缀和剩余分支；
+   * 如果该会话已经没有剩余线条，则经 omp `/delete` 彻底删除会话文件。
+   */
+  deleteChatGraphLines(
+    projectCwd: string,
+    lines: ChatGraphLineRef[],
+    remaining: ChatGraphLineRef[],
+  ): Promise<ChatGraphDeleteResult>;
+  /**
    * 从一条纯历史会话（还没挂在任务上）分叉：先把会话恢复成一个任务，再用 `forkTask` 分叉；新会话头自动写入 `parentSession`。
    * `entryId` 是图上的用户节点，null 表示当前分支最后一条用户消息；`mode` 同 forkTask。
    */
@@ -2369,6 +2390,7 @@ export const invokeNames = {
   getProjectChatGraph: true,
   mergeChatGraphLines: true,
   compressChatGraphLines: true,
+  deleteChatGraphLines: true,
   forkSession: true,
   branchTask: true,
   labelTreeEntry: true,

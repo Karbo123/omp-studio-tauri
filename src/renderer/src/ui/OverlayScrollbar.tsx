@@ -2,33 +2,28 @@
 // 这里画一个覆盖在内容上的细条：hover 容器或滚动时出现，可拖动，点轨道翻页。不占布局宽度，阅读列不会横移。
 // 用法：宿主元素 position: relative，里面放滚动容器（scrollbar-width: none）和 <OverlayScrollbar target={ref} />。
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { createPortal } from "react-dom";
+import { measureScrollbar, NO_SCROLLBAR, type ScrollbarMetrics as Metrics } from "./scrollbar-metrics.ts";
 import "./overlay-scrollbar.css";
 
-const MIN_THUMB = 28;
 const HIDE_DELAY_MS = 900;
 
-interface Metrics {
-  thumbTop: number;
-  thumbHeight: number;
-  trackHeight: number;
-  scrollable: boolean;
+function measure(el: HTMLElement, trackEl: HTMLElement | null): Metrics {
+  return measureScrollbar(el.scrollHeight, el.clientHeight, el.scrollTop, trackEl?.clientHeight ?? 0);
 }
 
-const none: Metrics = { thumbTop: 0, thumbHeight: 0, trackHeight: 0, scrollable: false };
-
-function measure(el: HTMLElement): Metrics {
-  const { scrollHeight, clientHeight, scrollTop } = el;
-  if (scrollHeight <= clientHeight + 1) return none;
-  const thumbHeight = Math.max(MIN_THUMB, (clientHeight / scrollHeight) * clientHeight);
-  const maxTop = clientHeight - thumbHeight;
-  const thumbTop = (scrollTop / (scrollHeight - clientHeight)) * maxTop;
-  return { thumbTop, thumbHeight, trackHeight: clientHeight, scrollable: true };
-}
-
-export function OverlayScrollbar({ target }: { target: RefObject<HTMLElement | null> }) {
-  const [metrics, setMetrics] = useState<Metrics>(none);
+export function OverlayScrollbar({
+  target,
+  portalHost = null,
+}: {
+  target: RefObject<HTMLElement | null>;
+  /** 把滚动条挂到主区面板（和对话线同一范围，含输入框）；不传时留在滚动容器旁边的原宿主里。 */
+  portalHost?: Element | null;
+}) {
+  const [metrics, setMetrics] = useState<Metrics>(NO_SCROLLBAR);
   const [active, setActive] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const trackRef = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const hovering = useRef(false);
   const drag = useRef<{ startY: number; startScroll: number } | null>(null);
@@ -37,9 +32,10 @@ export function OverlayScrollbar({ target }: { target: RefObject<HTMLElement | n
     const el = target.current;
     if (!el) return;
     setMetrics((previous) => {
-      const next = measure(el);
+      const next = measure(el, trackRef.current);
       return previous.thumbTop === next.thumbTop &&
         previous.thumbHeight === next.thumbHeight &&
+        previous.trackHeight === next.trackHeight &&
         previous.scrollable === next.scrollable
         ? previous
         : next;
@@ -58,7 +54,7 @@ export function OverlayScrollbar({ target }: { target: RefObject<HTMLElement | n
   useEffect(() => {
     const el = target.current;
     if (!el) return;
-    const host = el.parentElement;
+    const host = portalHost ?? el.parentElement;
     let frame = 0;
     const schedule = () => {
       if (frame !== 0) return;
@@ -87,6 +83,7 @@ export function OverlayScrollbar({ target }: { target: RefObject<HTMLElement | n
     const observer = new ResizeObserver(schedule);
     observer.observe(el);
     if (el.firstElementChild) observer.observe(el.firstElementChild);
+    if (host) observer.observe(host);
     update();
     return () => {
       cancelAnimationFrame(frame);
@@ -96,7 +93,11 @@ export function OverlayScrollbar({ target }: { target: RefObject<HTMLElement | n
       host?.removeEventListener("pointerleave", onLeave);
       observer.disconnect();
     };
-  }, [target, update, flash]);
+  }, [target, portalHost, update, flash]);
+  // 轨道元素在 scrollable 变 true 后才挂载（或切换到面板 portal 才出现）；挂载后再量一次真实轨道高度。
+  useEffect(() => {
+    if (metrics.scrollable) update();
+  }, [metrics.scrollable, portalHost, update]);
 
   const onThumbDown = (event: PointerEvent<HTMLDivElement>) => {
     const el = target.current;
@@ -132,9 +133,11 @@ export function OverlayScrollbar({ target }: { target: RefObject<HTMLElement | n
   };
 
   if (!metrics.scrollable) return null;
-  return (
+  const bar = (
     <div
+      ref={trackRef}
       className="osb"
+      data-panel={portalHost ? "" : undefined}
       data-visible={active || dragging || undefined}
       data-dragging={dragging || undefined}
       onPointerDown={onTrackDown}
@@ -150,4 +153,5 @@ export function OverlayScrollbar({ target }: { target: RefObject<HTMLElement | n
       />
     </div>
   );
+  return portalHost ? createPortal(bar, portalHost) : bar;
 }

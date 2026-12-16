@@ -1308,9 +1308,9 @@ async function phaseRecord() {
     await installCursor();
     const captureLoop = startCapture();
     const director = (async () => {
-      // 1) 会话图：标题卡 → 右键会话 → 会话图 → 点分支曲线 → 点刻度 → 卡片动作 → 框选多条线 / 右键菜单 / 删除恢复。
+      // 1) 会话图：标题卡 → 右键会话 → 会话图 → 点分支曲线 → 点刻度 → 卡片动作 → 框选多条线 / 右键菜单 / 精确删除。
       mark("gif:graph:start");
-      await showTitle("会话图编辑", "分支曲线 · 框选多线 · 删除 / 合并 / 压缩摘要");
+      await showTitle("会话图编辑", "分支曲线 · 框选多线 · 精确删除 / 合并 / 压缩摘要");
       await sleep(2600);
       await hideTitle();
       await sleep(600);
@@ -1380,17 +1380,53 @@ async function phaseRecord() {
         }
         await pressEscape();
         await sleep(700);
-        // 删除选中线条（只隐藏，不删会话文件）→ 空状态一键恢复。
-        await clickPoint(blank, "right");
-        await sleep(750);
-        await clickSelector('[data-testid="chat-graph-menu"] [data-testid="chat-graph-delete-lines"]');
-        await sleep(1200);
-        const restore = await waitFor('[data-testid="chat-graph-empty-restore"]', 5_000);
-        if (restore) {
-          await hoverPoint(restore);
-          await sleep(700);
-          await clickPoint(restore);
-          await sleep(1300);
+        // 只选中分叉会话的曲线，演示删除确认框里的会话标题和安全删除；保留主会话曲线。
+        await clickPoint(blank);
+        await sleep(500);
+        const forkSession = await evaluate(`(async () => {
+          const tasks = await window.studio.listTasks();
+          const fork = tasks.find((task) => task.id === ${JSON.stringify(meta.forkTaskId)});
+          const main = tasks.find((task) => task.id === ${JSON.stringify(meta.mainTaskId)});
+          if (!fork?.sessionFile || !main) return null;
+          const graph = await window.studio.getProjectChatGraph(main.cwd);
+          const session = graph.sessions.find((entry) => entry.taskId === fork.id || entry.file === fork.sessionFile);
+          return session ? { id: session.id, title: session.title } : null;
+        })()`);
+        let forkCurve = null;
+        if (forkSession) {
+          forkCurve = await evaluate(`(() => {
+            const prefix = ${JSON.stringify(`${forkSession.id}:`)};
+            const group = [...document.querySelectorAll('[data-testid="chat-graph-curve"]')]
+              .find((node) => node.getAttribute('data-curve-id')?.startsWith(prefix));
+            const path = group?.querySelector('path');
+            if (!path) return null;
+            const ctm = path.getScreenCTM();
+            const point = path.getPointAtLength(path.getTotalLength() * 0.55).matrixTransform(ctm);
+            return { x: point.x, y: point.y };
+          })()`);
+        }
+        if (forkCurve) {
+          await clickPoint(forkCurve);
+          await sleep(900);
+          await clickPoint(blank, "right");
+          await sleep(750);
+          await clickSelector('[data-testid="chat-graph-menu"] [data-testid="chat-graph-delete-lines"]');
+          await waitFor('[data-testid="chat-graph-delete-dialog"]', 5_000);
+          await sleep(2200);
+          await clickSelector('[data-testid="chat-graph-delete-dialog-confirm"]');
+          mark("gif:graph:cut");
+          const forkPrefix = `${forkSession.id}:`;
+          const deleteDeadline = Date.now() + 20_000;
+          while (Date.now() < deleteDeadline) {
+            const stillThere = await evaluate(`[...document.querySelectorAll('[data-testid="chat-graph-curve"]')]
+              .some((node) => node.getAttribute('data-curve-id')?.startsWith(${JSON.stringify(forkPrefix)}))`);
+            if (!stillThere) break;
+            await sleep(350);
+          }
+          await sleep(1400);
+          mark("gif:graph:resume");
+        } else {
+          console.log("[demo] WARN: fork curve not found for delete scene");
         }
         await sleep(500);
       }
@@ -1398,7 +1434,8 @@ async function phaseRecord() {
       await evaluate(`document.querySelector('[data-testid="chat-graph-dialog-close"]')?.click()`);
       await sleep(500);
       // 2) 图录完了：删掉分叉任务（删任务会删会话文件，所以放到图之后）；其余合成任务和真实文件夹保留。
-      await deleteTaskById(meta.forkTaskId);
+      const forkStillExists = await evaluate(`window.studio.listTasks().then((tasks) => tasks.some((task) => task.id === ${JSON.stringify(meta.forkTaskId)}))`);
+      if (forkStillExists) await deleteTaskById(meta.forkTaskId);
       await sleep(1200);
       // 路径视图默认只展开当前选中任务所在的文件夹：先点开其余真实文件夹，让多文件夹分组和行内标签都露出来。
       await evaluate(`(() => {

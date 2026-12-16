@@ -31,6 +31,7 @@
 - TSP 的对话区关掉浏览器的滚动锚定（`overflow-anchor: none`）：omp 一直在改写视口上方的节点，锚定会把 `scrollTop` 往上推，被误认成用户上滚（[tsp-migration.md](tsp-migration.md) §8）。脱离吸底时由上一条的阅读锚点补偿代替。
 - inline 对话区的顶层块（`.tsp-column > [data-anchor]`，用户消息除外）用 `content-visibility: auto`：离屏块不排版、不绘制；没画过的块按估计高度占位，滚到附近换成实际高度，差值由阅读锚点补偿。块自带 paint 包含：后代画到块外会被裁掉、点击也落不到，节点里不能放超出块边界的弹层（菜单、放大图在 `TspHosts` / `layer` 里）。用户消息不加：气泡下方常显的按钮行（`top: 100%`）在块外，加了就点不到回退、复制按钮（`overflow-clip-margin` 不管用）。
 - 覆盖式滚动条 `src/renderer/src/ui/OverlayScrollbar.tsx`：宿主 `position: relative`，滚动容器隐藏原生条，组件作为兄弟节点。hover 宿主或滚动时出现（指针还在宿主上不自动隐藏），拖滑块滚动，点轨道翻约一页，深浅随主题。对话区、侧栏任务列表、命令面板列表共用。
+  - 当前显示且处于对话页的 inline 对话把 `.osb` 一并 `createPortal` 到主区面板（`OverlayScrollbar` 的 `portalHost`，由 `InlineSurface` 的 `showPanelScrollbar = active && !parked && !screen` 控制），CSS `.osb[data-panel]` 与 `.panel > .tsp-convline` 同高：上下各留 `--space-4`，轨道跨过输入框直到面板底边。滑块高度按 `clientHeight / scrollHeight * 轨道高度` 计算，滚动映射仍作用于 `.tsp-scroller`；滚到底时滑块底边贴面板底边，而不是停在输入框上方。screen surface、隐藏任务和其他 OverlayScrollbar 宿主保持原宿主内定位。
 - 对话线 `features/tsp/ConversationLine.tsx`（spec §4.15）：用户消息从 TSP 文档取（`shared/tsp/user-messages.ts` 的 `userMessages`，main 里 `card role=omp.user`，id 是卡片的节点 id），页面里按 `[data-id]` 找卡片（消息列表变了才重找，元素被换掉时补找）。点刻度直接改 `scrollTop`（不走 `scrollIntoView`，免得连带滚外层），上滚就按"用户主动上滚"脱离吸底；之后短时间内对话列尺寸一变（落点附近的块从估计高度换成实际高度）就把落点放回原处，用户滚轮 / 按下 / 按键即停。当前刻度在滚动和尺寸变化时每帧至多算一次，按卡片顶边二分。omp 压缩后只留压缩点之后的消息（`omp.compaction` 之前的 `omp.user` 不再发），所以对话线也只有这些。
 
 ## Markdown（`markdown/`）
@@ -121,6 +122,8 @@
 ## 对话线覆盖整块主区（2026-12-15，所有者要求）
 
 `ConversationLine` 的刻度列和悬停大纲原先绝对定位在过程区 `.tsp-surface` 里，高度只跟着对话区，不覆盖下方输入框。现在只有当前选中且显示着对话页的 `TspView` 渲染它（`App.tsx` 给 `TspView` 传 `active`，`InlineSurface` 的 `showLine = active && !parked`），组件用 `createPortal` 把 `.tsp-convline` / `.tsp-outline` 直接挂到 `[data-testid="main-panel"]`（`.panel`，`position: relative`）。CSS 的 `.panel > .tsp-convline` 覆盖整块主区的高度（上下各留 `--space-4`），`.panel > .tsp-outline` 以整块主区为上限；层级在输入框栈（`--z-sticky + 1`）之上、菜单 / 对话框之下。隐藏的最近任务视图和设置页不 portal，不会在面板上留下重复的刻度或大纲。点击刻度仍通过 `scroller` 引用滚动对话区，落点 / 当前刻度 / 键盘上一轮下一轮逻辑不变。
+
+覆盖式滚动条也跟随这条规则：inline 对话的 `.osb[data-panel]` 与 `.tsp-convline` 使用同一对 `top/bottom: var(--space-4)`，轨道覆盖主区包括输入框；`scrollbar-metrics.ts` 的 `measureScrollbar` 用轨道高度计算滑块高度和最大位移，滚到底滑块贴面板底边。screen surface 与其他组件仍在各自宿主内定位。
 
 ## 压缩上下文
 

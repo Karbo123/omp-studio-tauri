@@ -147,6 +147,22 @@
   font-weight: var(--fw-medium);
   user-select: none;
 }
+/* 摘要胶囊随缩放比例淡入淡出，并轻微向曲线收拢（SVG g 的 CSS transform 在用户坐标系里）。
+   用 --dur-fade：减少动效时仍保留 100ms 透明度过渡，位移由 --summary-y 的 reduced-motion 规则归零。 */
+.chat-graph-summary {
+  transform: translateY(var(--summary-y, 0px));
+  transition:
+    opacity var(--dur-fade) var(--ease-out),
+    transform var(--dur-fade) var(--ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-graph-summary {
+    --summary-y: 0px !important;
+  }
+}
+:root[data-motion="reduced"] .chat-graph-summary {
+  --summary-y: 0px !important;
+}
 
 /* ── 轮次卡片 ── */
 .chat-graph-card-anchor {
@@ -268,6 +284,59 @@
   flex: none;
   color: var(--text-2);
   font-size: var(--fs-xs);
+}
+
+/* ── 线条操作确认框 ── */
+.chat-graph-confirm-option {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.chat-graph-confirm-option .ui-choice {
+  align-items: flex-start;
+  line-height: var(--lh-sm);
+}
+.chat-graph-confirm-option .ui-check {
+  flex: none;
+  margin-top: 2px;
+}
+.chat-graph-confirm-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chat-graph-confirm-session {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+.chat-graph-confirm-session-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-graph-confirm-session-count {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.chat-graph-confirm-note {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
 }
 
 /* ── 提示行 / 空状态 ── */

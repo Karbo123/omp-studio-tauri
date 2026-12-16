@@ -371,6 +371,80 @@ export function projectGraphPointAtLength(curve: ProjectChatGraphSampledPath, s:
   };
 }
 
+/**
+ * 指针沿曲线定位最近的刻度：先把指针投影到曲线折线上，只要指针在曲线
+ * `maxDistance` 范围内，就按曲线上的位置找最近刻度。
+ *
+ * 不能只比较指针到刻度点的距离：压缩 / 合并后的曲线节点很少，刻度间距会远大于
+ * 悬停吸附半径，指针落在线条中段时会出现一整段“悬浮没有刻度”的死区。
+ */
+export function projectGraphNearestTickOnCurve(
+  curve: Pick<ProjectChatGraphCurve, "samples" | "ticks">,
+  point: ProjectChatGraphPoint,
+  maxDistance: number,
+): string | null {
+  if (curve.ticks.length === 0 || curve.samples.length === 0 || !Number.isFinite(maxDistance) || maxDistance < 0) {
+    return null;
+  }
+  let closest: ProjectChatGraphPoint | null = null;
+  let closestDistanceSq = maxDistance * maxDistance;
+  const samples = curve.samples;
+  if (samples.length === 1) {
+    const only = samples[0]!.point;
+    const distanceSq = (point.x - only.x) ** 2 + (point.y - only.y) ** 2;
+    if (distanceSq <= closestDistanceSq) {
+      closestDistanceSq = distanceSq;
+      closest = only;
+    }
+  } else {
+    for (let index = 1; index < samples.length; index += 1) {
+      const before = samples[index - 1]!.point;
+      const after = samples[index]!.point;
+      const dx = after.x - before.x;
+      const dy = after.y - before.y;
+      const lengthSq = dx * dx + dy * dy;
+      const t =
+        lengthSq === 0
+          ? 0
+          : Math.min(1, Math.max(0, ((point.x - before.x) * dx + (point.y - before.y) * dy) / lengthSq));
+      const x = before.x + dx * t;
+      const y = before.y + dy * t;
+      const distanceSq = (point.x - x) ** 2 + (point.y - y) ** 2;
+      if (distanceSq <= closestDistanceSq) {
+        closestDistanceSq = distanceSq;
+        closest = { x, y };
+      }
+    }
+  }
+  if (closest === null) return null;
+  let nearestKey: string | null = null;
+  let nearestDistanceSq = Infinity;
+  for (const tick of curve.ticks) {
+    const distanceSq = (tick.point.x - closest.x) ** 2 + (tick.point.y - closest.y) ** 2;
+    if (distanceSq < nearestDistanceSq) {
+      nearestDistanceSq = distanceSq;
+      nearestKey = tick.nodeKey;
+    }
+  }
+  return nearestKey;
+}
+
+/** 摘要胶囊相对曲线长度开始淡出 / 完全显现的阈值（曲线屏幕长度 / 胶囊屏幕宽度）。 */
+export const projectGraphSummaryFadeStartRatio = 2.4;
+export const projectGraphSummaryFadeFullRatio = 3.6;
+
+/**
+ * 摘要胶囊的显现系数 0..1：曲线很短（缩得很小）时胶囊固定屏幕尺寸会显得过大，
+ * 因此按曲线屏幕长度与胶囊宽度的比例淡出/淡入；中间用 smoothstep 消除阈值处的突变。
+ */
+export function projectGraphSummaryReveal(curveScreenSpan: number, pillScreenWidth: number): number {
+  if (!Number.isFinite(curveScreenSpan) || !Number.isFinite(pillScreenWidth) || pillScreenWidth <= 0) return 0;
+  const start = pillScreenWidth * projectGraphSummaryFadeStartRatio;
+  const full = pillScreenWidth * projectGraphSummaryFadeFullRatio;
+  const t = Math.min(1, Math.max(0, (curveScreenSpan - start) / (full - start)));
+  return t * t * (3 - 2 * t);
+}
+
 /** 从起点到水平段 x 的路径：保留斜线和圆弧，剩下的水平部分截到 x。 */
 function projectGraphCurvePrefixPath(curve: ProjectChatGraphCurve, endX: number): string {
   if (curve.arcRadius <= 0.01) {
@@ -487,6 +561,56 @@ export function filterProjectGraphHiddenNodes(
   return { ...view, sessions, nodes: cleanNodes, edges };
 }
 
+/**
+ * 选中线条对「完整会话」的覆盖情况。会话文件按 sessionId 删除会删掉整个文件及其所有分支，
+ * 因此只有选中线条覆盖该会话在完整图（未折叠、未从画布移除、未按连通分量过滤）里的全部节点时，
+ * 才允许把它算作 complete；partial 的会话一律不能删文件，只能隐藏选中的线条。
+ */
+export interface ProjectGraphSessionSelectionCoverage {
+  /** 选中线条覆盖了该会话全部节点的会话 id。 */
+  completeSessionIds: string[];
+  /** 只选中了该会话部分节点的会话 id。 */
+  partialSessionIds: string[];
+}
+
+export function projectGraphSessionSelectionCoverage(
+  fullView: ProjectChatGraphView,
+  selectedCurves: readonly Pick<ProjectChatGraphCurve, "sessionId" | "nodeKeys">[],
+): ProjectGraphSessionSelectionCoverage {
+  const selectedKeys = new Set<string>();
+  const selectedSessions = new Set<string>();
+  for (const curve of selectedCurves) {
+    selectedSessions.add(curve.sessionId);
+    for (const key of curve.nodeKeys) selectedKeys.add(key);
+  }
+  const nodesBySession = new Map<string, string[]>();
+  for (const node of fullView.nodes) {
+    const keys = nodesBySession.get(node.sessionId);
+    if (keys === undefined) nodesBySession.set(node.sessionId, [node.nodeKey]);
+    else keys.push(node.nodeKey);
+  }
+  const completeSessionIds: string[] = [];
+  const partialSessionIds: string[] = [];
+  for (const sessionId of selectedSessions) {
+    const keys = nodesBySession.get(sessionId) ?? [];
+    if (keys.length > 0 && keys.every((key) => selectedKeys.has(key))) completeSessionIds.push(sessionId);
+    else partialSessionIds.push(sessionId);
+  }
+  return { completeSessionIds, partialSessionIds };
+}
+
+/**
+ * 真正允许删除会话文件的 session id 列表：只要选中线条中存在任何一个只选中了部分线条的会话，
+ * 就返回空数组（整次操作退回画布隐藏），绝不把部分选择提升为整份会话文件删除。
+ */
+export function deletableGraphSessionIds(
+  fullView: ProjectChatGraphView,
+  selectedCurves: readonly Pick<ProjectChatGraphCurve, "sessionId" | "nodeKeys">[],
+): string[] {
+  const coverage = projectGraphSessionSelectionCoverage(fullView, selectedCurves);
+  return coverage.partialSessionIds.length === 0 ? coverage.completeSessionIds : [];
+}
+
 /** 图坐标里的矩形（框选）；left/right 按 min/max 处理。 */
 export interface ProjectChatGraphRect {
   left: number;
@@ -571,6 +695,43 @@ export function projectGraphCurvePath(curve: ProjectChatGraphCurve): string {
   // SVG sweep=1 是屏幕坐标的顺时针；向下弯的圆心在上方，从 150° 到 90° 需要逆时针，即 sweep=0。
   const sweep = curve.p0.y < curve.p1.y ? 0 : 1;
   return `M ${curve.p0.x} ${curve.p0.y} L ${curve.arcStart.x} ${curve.arcStart.y} A ${curve.arcRadius} ${curve.arcRadius} 0 0 ${sweep} ${curve.tangentX} ${curve.p1.y} L ${curve.p1.x} ${curve.p1.y}`;
+}
+
+/**
+ * 同一会话的多个分支曲线里只让一条带会话标题：优先当前节点所在曲线，其次当前生效分支，
+ * 再其次最新节点所在曲线。否则同一 session 的 abandoned 分支会重复画同一个标题，像多个 session。
+ */
+function sessionTitleCurveOwners(
+  curves: readonly ProjectChatGraphCurve[],
+  nodes: ReadonlyMap<string, ProjectChatGraphLayoutNode>,
+): Map<string, string> {
+  const bySession = new Map<string, ProjectChatGraphCurve[]>();
+  for (const curve of curves) {
+    const list = bySession.get(curve.sessionId);
+    if (list === undefined) bySession.set(curve.sessionId, [curve]);
+    else list.push(curve);
+  }
+  const lastTimestamp = (curve: ProjectChatGraphCurve): number => {
+    let latest = -Infinity;
+    for (const key of curve.nodeKeys) {
+      const timestamp = nodes.get(key)?.timestamp;
+      if (typeof timestamp === "number" && timestamp > latest) latest = timestamp;
+    }
+    return latest;
+  };
+  const owners = new Map<string, string>();
+  for (const [sessionId, list] of bySession) {
+    let owner = list.find((curve) => curve.nodeKeys.some((key) => nodes.get(key)?.current === true));
+    if (owner === undefined) {
+      const active = list.filter((curve) => curve.active);
+      const candidates = active.length > 0 ? active : list;
+      for (const curve of candidates) {
+        if (owner === undefined || lastTimestamp(curve) > lastTimestamp(owner)) owner = curve;
+      }
+    }
+    if (owner !== undefined) owners.set(sessionId, owner.id);
+  }
+  return owners;
 }
 
 /**
@@ -1028,6 +1189,11 @@ export function layoutProjectChatGraph(
   const curves = [...curveByStart.values()].sort((a, b) => (startOrder.get(a.id) ?? 0) - (startOrder.get(b.id) ?? 0));
 
   // 同区域标题防重叠：先排激活分支，再排根/长子；撞了先翻到曲线另一侧，两侧都撞才隐藏。
+  // 同一 session 的多条分支只保留一个会话标题，避免重复标题被误认为多个 session。
+  const titleOwners = sessionTitleCurveOwners(curves, drawn);
+  for (const curve of curves) {
+    if (titleOwners.get(curve.sessionId) !== curve.id) curve.titleHidden = true;
+  }
   const titleBoxes: { left: number; right: number; top: number; bottom: number }[] = [];
   const titleOrder = [...curves].sort(
     (a, b) => Number(b.active) - Number(a.active) || (startOrder.get(a.id) ?? 0) - (startOrder.get(b.id) ?? 0),
@@ -1043,7 +1209,7 @@ export function layoutProjectChatGraph(
       (other) => box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top,
     );
   for (const curve of titleOrder) {
-    if (curve.titleWidth <= 0 || curve.titleMaxWidth <= 0) continue;
+    if (curve.titleHidden || curve.titleWidth <= 0 || curve.titleMaxWidth <= 0) continue;
     const primary = titleBox(curve, curve.titleAbove);
     if (!titleCollides(primary)) {
       titleBoxes.push(primary);

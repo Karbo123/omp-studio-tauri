@@ -28,14 +28,27 @@ pub struct CreatedSession {
 
 /// 校验并解析 IPC 的 lines 参数：`[{ sessionId, leafEntryId, title? }]`。
 pub fn parse_lines(value: &Value) -> Result<Vec<GraphLineInput>, String> {
+    parse_lines_with(value, 64, false)
+}
+
+/// 解析“保留线条”参数：允许为空数组，上限放宽到 4096 条未选中的分支。
+pub fn parse_keep_lines(value: &Value) -> Result<Vec<GraphLineInput>, String> {
+    parse_lines_with(value, 4096, true)
+}
+
+fn parse_lines_with(
+    value: &Value,
+    max_lines: usize,
+    allow_empty: bool,
+) -> Result<Vec<GraphLineInput>, String> {
     let items = value
         .as_array()
         .ok_or_else(|| "lines 必须是数组".to_string())?;
-    if items.is_empty() {
+    if items.is_empty() && !allow_empty {
         return Err("至少选择一条线".to_string());
     }
-    if items.len() > 64 {
-        return Err("一次最多操作 64 条线".to_string());
+    if items.len() > max_lines {
+        return Err(format!("一次最多操作 {max_lines} 条线"));
     }
     let mut lines = Vec::with_capacity(items.len());
     for item in items {

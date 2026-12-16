@@ -17,7 +17,9 @@ import {
   clampCurveAdjustment,
   projectGraphCurveIntersectsRect,
   projectGraphCurvePath,
+  projectGraphNearestTickOnCurve,
   projectGraphPointAtLength,
+  projectGraphSummaryReveal,
   projectGraphTickEnvelope,
   type ProjectChatGraphCurve,
   type ProjectChatGraphCurveAdjustment,
@@ -197,6 +199,21 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     () => new Map(props.layout.nodes.map((node) => [node.nodeKey, node])),
     [props.layout.nodes],
   );
+  const summaryLabel = t("tree.roleSummary");
+  const summaryPillScreenWidth = Math.max(44, measureTitleWidth(summaryLabel, 10) + 18);
+  // 缩得很小时摘要胶囊按固定屏幕尺寸显得过大：按曲线屏幕长度与胶囊宽度的比例淡出；
+  // 同时把不可见的摘要刻度从悬停命中里排除，避免画布上点不到却弹出摘要卡片。
+  const hiddenSummaryKeys = useMemo(() => {
+    const hidden = new Set<string>();
+    for (const curve of props.layout.curves) {
+      const curveScreenSpan = (curve.p1.x - curve.p0.x) * viewport.zoom;
+      if (projectGraphSummaryReveal(curveScreenSpan, summaryPillScreenWidth) > 0.02) continue;
+      for (const tick of curve.ticks) {
+        if (nodeByKey.get(tick.nodeKey)?.kind === "summary") hidden.add(tick.nodeKey);
+      }
+    }
+    return hidden;
+  }, [nodeByKey, props.layout.curves, summaryPillScreenWidth, viewport.zoom]);
   const selectedCurves = useMemo(
     () => props.layout.curves.filter((curve) => selectedCurveIds.has(curve.id)),
     [props.layout.curves, selectedCurveIds],
@@ -259,21 +276,22 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     [viewport.x, viewport.y, viewport.zoom],
   );
 
-  /** 离指针最近的刻度；超过 maxDistance（图坐标）视为没命中。悬停与点击共用同一套判定。 */
+  /**
+   * 指针在曲线附近时定位最近的刻度；超过 maxDistance（图坐标）视为没命中。
+   * 先把指针投影到曲线上再找刻度，避免稀疏曲线（压缩 / 合并后）在刻度之间的长线段上悬浮无反应。
+   */
   const nearestTickOnCurve = useCallback(
     (curve: ProjectChatGraphCurve, graph: ProjectChatGraphPoint, maxDistance: number): string | null => {
-      let best: string | null = null;
-      let bestDistance = maxDistance;
-      for (const tick of curve.ticks) {
-        const distanceToTick = distance(graph, tick.point);
-        if (distanceToTick <= bestDistance) {
-          bestDistance = distanceToTick;
-          best = tick.nodeKey;
-        }
+      if (hiddenSummaryKeys.size === 0 || !curve.ticks.some((tick) => hiddenSummaryKeys.has(tick.nodeKey))) {
+        return projectGraphNearestTickOnCurve(curve, graph, maxDistance);
       }
-      return best;
+      return projectGraphNearestTickOnCurve(
+        { samples: curve.samples, ticks: curve.ticks.filter((tick) => !hiddenSummaryKeys.has(tick.nodeKey)) },
+        graph,
+        maxDistance,
+      );
     },
-    [],
+    [hiddenSummaryKeys],
   );
 
   /**
@@ -829,7 +847,8 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     const screen = screenOf(activeTick.point);
     const width = Math.min(360, size.width - 24);
     const height = cardHeight > 0 ? cardHeight : 190;
-    const gap = 16;
+    // 摘要胶囊悬在曲线外侧（标题对侧），卡片要给胶囊让出垂直空间，不能压住它。
+    const gap = activeNode.kind === "summary" ? 30 : 16;
     const bounds = { left: 8, top: 8, right: size.width - 8, bottom: size.height - 8 };
     const candidates = [
       { left: screen.x + gap, top: screen.y - height - gap },
@@ -958,6 +977,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     {
       id: "merge-curves",
       label: t("tree.chatGraphMergeLines"),
+      note: t("tree.chatGraphMergeLinesNote"),
       icon: <Branch size={14} />,
       disabledReason: mergeDisabledReason,
       testId: "chat-graph-merge",
@@ -1282,19 +1302,43 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                 {curve.ticks.map((tick) => {
                   const node = nodeByKey.get(tick.nodeKey);
                   if (node === undefined || node.kind !== "summary") return null;
-                  const label = t("tree.roleSummary");
-                  const pillWidth = Math.max(44, measureTitleWidth(label, 10) + 18) / viewport.zoom;
+                  const pillWidth = summaryPillScreenWidth / viewport.zoom;
                   const pillHeight = 20 / viewport.zoom;
                   const selectedSummary = selectedTick === tick.nodeKey;
+                  const reveal = projectGraphSummaryReveal(
+                    (curve.p1.x - curve.p0.x) * viewport.zoom,
+                    summaryPillScreenWidth,
+                  );
+                  const pillHidden = reveal <= 0.02;
+                  // 胶囊是固定屏幕尺寸；缩小时若仍压在线上，会盖住端点圆点和标题。
+                  // 放到标题的对侧、离曲线留 8px 的短引线，既避开端点和标题，也不和别的线挤在同一高度。
+                  const placedTitle = titlePlacement.get(curve.id);
+                  const pillAbove =
+                    placedTitle === undefined || placedTitle.hidden ? !curve.titleAbove : !placedTitle.above;
+                  const summaryGap = 8 / viewport.zoom;
+                  const pillCenterY = tick.point.y + (pillAbove ? -1 : 1) * (pillHeight / 2 + summaryGap);
+                  const leaderEndY = tick.point.y + (pillAbove ? -1 : 1) * summaryGap;
                   return (
                     <g
                       key={`summary-${tick.nodeKey}`}
+                      className="chat-graph-summary"
                       data-graph-interactive
                       data-testid="chat-graph-summary-node"
                       data-node-key={tick.nodeKey}
                       data-node-kind="summary"
                       data-selected={selectedSummary || undefined}
-                      style={{ cursor: "pointer" }}
+                      data-pill-side={pillAbove ? "above" : "below"}
+                      data-visible={!pillHidden || undefined}
+                      aria-hidden={pillHidden || undefined}
+                      style={
+                        {
+                          cursor: pillHidden ? "default" : "pointer",
+                          opacity: opacity * reveal,
+                          // 减少动效下由 chat-graph.css 的规则把 --summary-y 归零。
+                          "--summary-y": `${((pillAbove ? 1 : -1) * (1 - reveal) * 4) / viewport.zoom}px`,
+                          pointerEvents: pillHidden ? "none" : "auto",
+                        } as CSSProperties
+                      }
                       onPointerDown={(event) => event.stopPropagation()}
                       onClick={(event) => {
                         event.stopPropagation();
@@ -1304,29 +1348,37 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                         setHoverTick(null);
                       }}
                     >
+                      <line
+                        x1={tick.point.x}
+                        y1={tick.point.y}
+                        x2={tick.point.x}
+                        y2={leaderEndY}
+                        stroke={sessionColor(curve.colorHue)}
+                        strokeWidth={1 / viewport.zoom}
+                        opacity={0.7}
+                        pointerEvents="none"
+                      />
                       <rect
                         x={tick.point.x - pillWidth / 2}
-                        y={tick.point.y - pillHeight / 2}
+                        y={pillCenterY - pillHeight / 2}
                         width={pillWidth}
                         height={pillHeight}
                         rx={pillHeight / 2}
                         fill="var(--bg-overlay)"
                         stroke={sessionColor(curve.colorHue)}
                         strokeWidth={(selectedSummary ? 2 : 1.2) / viewport.zoom}
-                        opacity={opacity}
                       />
                       <text
                         x={tick.point.x}
-                        y={tick.point.y}
+                        y={pillCenterY}
                         textAnchor="middle"
                         dominantBaseline="central"
                         fontSize={10 / viewport.zoom}
                         fontWeight="500"
                         fill={sessionColor(curve.colorHue)}
-                        opacity={opacity}
                         pointerEvents="none"
                       >
-                        {label}
+                        {summaryLabel}
                       </text>
                     </g>
                   );

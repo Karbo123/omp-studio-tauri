@@ -1,6 +1,6 @@
 // 项目级 Chat Graph：90vw × 90vh 的曲线画布。宏观看分支曲线，框选多条线后可在右键菜单里删除 / 合并 / 压缩；
-// 点击刻度锁定消息卡片，卡片里做分叉、改写提问、就地回退、标签、复制。删除 / 合并 / 压缩只新建派生会话或改本地画布隐藏集，
-// 不改任何已有会话文件（派生文件边界见 docs/architecture/omp-boundaries.md 例外 6）。
+// 点击刻度锁定消息卡片，卡片里做分叉、改写提问、就地回退、标签、复制。默认只新建派生会话或改本地画布隐藏集；
+// 只有选中线条覆盖了这些会话的全部节点，且用户在确认框显式勾选时，才经 omp 删除整个会话文件（边界见 docs/architecture/omp-boundaries.md 例外 6）。
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type {
   ChatGraphCompressionMode,
@@ -17,6 +17,7 @@ import type {
   ProjectChatGraphLayoutNode,
 } from "../../../../shared/project-chat-graph-layout.ts";
 import {
+  deletableGraphSessionIds,
   filterProjectGraphComponent,
   filterProjectGraphHiddenNodes,
   layoutProjectChatGraph,
@@ -25,7 +26,7 @@ import {
 import { selectTask, useSelectedTaskId, useTasks } from "../../store/index.ts";
 import { Search } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
-import { Button, TextField } from "../../ui/controls.tsx";
+import { Button, Checkbox, TextField } from "../../ui/controls.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { explainError, reportError } from "../../ui/errors.ts";
 import { errorDetail } from "../../../../shared/ui/errors.ts";
@@ -76,6 +77,158 @@ function ChatGraphHint({
 /** 搜索时用的"全展开"：不用每次新建 Set，layout 的 memo 依赖才不会每帧变化。 */
 const noCollapsed: ReadonlySet<string> = new Set();
 
+type PendingGraphAction =
+  | { kind: "delete"; curves: ProjectChatGraphCurve[] }
+  | { kind: "merge"; curves: ProjectChatGraphCurve[] }
+  | { kind: "compress"; curves: ProjectChatGraphCurve[]; mode: ChatGraphCompressionMode };
+
+/** 画布线条的删除 / 合并 / 压缩确认：默认只改画布；只有完整选中会话时才允许显式勾选彻底删除会话文件。 */
+function GraphActionConfirm({
+  action,
+  fullView,
+  sessionTitleOf,
+  onCancel,
+  onConfirm,
+}: {
+  action: PendingGraphAction;
+  /** 完整图（未折叠、未隐藏、未按连通分量过滤）；用于判断是否真的选中了整个会话文件。 */
+  fullView: ProjectChatGraphView | null;
+  sessionTitleOf(sessionId: string): string;
+  onCancel(): void;
+  onConfirm(deleteFiles: boolean): void;
+}) {
+  const t = useT();
+  const [deleteFiles, setDeleteFiles] = useState(false);
+  const [decision, setDecision] = useState<"confirm" | "cancel" | null>(null);
+  const decide = (next: "confirm" | "cancel") => {
+    if (decision === null) setDecision(next);
+  };
+  const canDeleteFiles = fullView !== null && deletableGraphSessionIds(fullView, action.curves).length > 0;
+  const isDelete = action.kind === "delete";
+  const destructive = isDelete ? true : canDeleteFiles && deleteFiles;
+  const methodLabel = (mode: ChatGraphCompressionMode): string => {
+    switch (mode) {
+      case "auto":
+        return t("tree.chatGraphCompressionAuto");
+      case "soft":
+        return t("tree.chatGraphCompressionSoft");
+      case "remote":
+        return t("tree.chatGraphCompressionRemote");
+      case "snapcompact":
+        return t("tree.chatGraphCompressionSnapcompact");
+      case "handoff":
+        return t("tree.chatGraphCompressionHandoff");
+    }
+  };
+  const lineCount = action.curves.length;
+  const sessionCount = new Set(action.curves.map((curve) => curve.sessionId)).size;
+  const selectedSessionLines = isDelete
+    ? [...action.curves
+        .reduce((map, curve) => {
+          map.set(curve.sessionId, (map.get(curve.sessionId) ?? 0) + 1);
+          return map;
+        }, new Map<string, number>())
+        .entries()]
+        .map(([sessionId, lines]) => ({ sessionId, title: sessionTitleOf(sessionId), lines }))
+    : [];
+  const title = isDelete
+    ? t("tree.chatGraphConfirmDeleteTitle")
+    : action.kind === "merge"
+      ? t("tree.chatGraphConfirmMergeTitle")
+      : t("tree.chatGraphConfirmCompressTitle");
+  const desc = isDelete
+    ? t("tree.chatGraphConfirmDeleteDesc", { lines: lineCount, sessions: sessionCount })
+    : action.kind === "merge"
+      ? t("tree.chatGraphConfirmMergeDesc", { lines: lineCount })
+      : t("tree.chatGraphConfirmCompressDesc", { lines: lineCount, method: methodLabel(action.mode) });
+  const testId = isDelete
+    ? "chat-graph-delete-dialog"
+    : action.kind === "merge"
+      ? "chat-graph-merge-dialog"
+      : "chat-graph-compress-dialog";
+  const checkboxLabel = t("tree.chatGraphConfirmDeleteSources");
+  const checkedNote = t("tree.chatGraphConfirmDeleteSourcesNote");
+  const uncheckedNote = t("tree.chatGraphConfirmKeepSourcesNote");
+  const confirmLabel = isDelete
+    ? canDeleteFiles
+      ? t("tree.chatGraphConfirmDeleteWhole")
+      : t("tree.chatGraphConfirmDeletePrecise")
+    : action.kind === "merge"
+      ? destructive
+        ? t("tree.chatGraphConfirmMergeDelete")
+        : t("tree.chatGraphConfirmMerge")
+      : destructive
+        ? t("tree.chatGraphConfirmCompressDelete")
+        : t("tree.chatGraphConfirmCompress");
+  return (
+    <Dialog
+      open={decision === null}
+      onClose={() => decide("cancel")}
+      onExited={() => {
+        if (decision === "confirm") onConfirm(isDelete ? false : destructive);
+        else onCancel();
+      }}
+      title={title}
+      desc={desc}
+      size="sm"
+      hideClose
+      role={destructive ? "alertdialog" : "dialog"}
+      testId={testId}
+      footer={
+        <>
+          <Button data-autofocus="" onClick={() => decide("cancel")} testId={`${testId}-cancel`}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            variant={destructive ? "danger-solid" : "primary"}
+            onClick={() => decide("confirm")}
+            testId={`${testId}-confirm`}
+          >
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      {isDelete ? (
+        <div className="chat-graph-confirm-option">
+          {selectedSessionLines.length > 0 && (
+            <ul className="chat-graph-confirm-sessions" data-testid={`${testId}-sessions`}>
+              {selectedSessionLines.map((session) => (
+                <li className="chat-graph-confirm-session" key={session.sessionId}>
+                  <span className="chat-graph-confirm-session-title" title={session.title}>
+                    {session.title}
+                  </span>
+                  <span className="chat-graph-confirm-session-count">
+                    {t("tree.chatGraphConfirmSessionLines", { count: session.lines })}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="chat-graph-confirm-note" data-testid={`${testId}-note`}>
+            {canDeleteFiles
+              ? t("tree.chatGraphConfirmDeleteWholeNote")
+              : t("tree.chatGraphConfirmDeletePreciseNote")}
+          </p>
+        </div>
+      ) : canDeleteFiles ? (
+        <div className="chat-graph-confirm-option">
+          <Checkbox checked={deleteFiles} onChange={setDeleteFiles} testId={`${testId}-files`}>
+            {checkboxLabel}
+          </Checkbox>
+          <p className="chat-graph-confirm-note">{destructive ? checkedNote : uncheckedNote}</p>
+        </div>
+      ) : (
+        <div className="chat-graph-confirm-option">
+          <p className="chat-graph-confirm-note" data-testid={`${testId}-partial`}>
+            {t("tree.chatGraphConfirmPartialNote")}
+          </p>
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
 function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; open: boolean; onExited(): void }) {
   const t = useT();
   const selectedTaskId = useSelectedTaskId();
@@ -103,6 +256,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<PendingGraphAction | null>(null);
   const [fitToken, setFitToken] = useState(0);
   const [adjustments, setAdjustments] = useState(() => loadCurveAdjustments(target.cwd));
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => loadHiddenNodeKeys(target.cwd));
@@ -163,10 +317,11 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     setQuery("");
     setCollapsed(new Set());
     setHoveredNode(null);
+    setPendingAction(null);
     setHidden(loadHiddenNodeKeys(target.cwd));
   }, [open, target.cwd, target.sessionId, target.taskId]);
 
-  // 画布线删除 / 合并 / 压缩后隐藏的源线节点只属于 Studio 视图，不删任何会话文件。
+  // 从画布移除的源线节点只记在 Studio 本地隐藏集里；只有完整选中会话并显式勾选时才会另外删除会话文件。
   const workspaceView = useMemo(
     () => (displayView === null ? null : filterProjectGraphHiddenNodes(displayView, hidden)),
     [displayView, hidden],
@@ -272,6 +427,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
       | "tree.forkFailed"
       | "tree.chatGraphOpenFailed"
       | "tree.branchFailed"
+      | "tree.chatGraphDeleteFailed"
       | "tree.chatGraphMergeFailed"
       | "tree.chatGraphCompressFailed",
     label: string | null = null,
@@ -454,14 +610,102 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     return layout.nodes.find((node) => node.nodeKey === lastKey)?.entryId ?? null;
   };
 
-  const deleteCurves = (curves: readonly ProjectChatGraphCurve[]) => {
-    const keys = curves.flatMap((curve) => curve.nodeKeys);
-    if (keys.length === 0) return;
-    hideNodeKeys(keys);
-    setHoveredNode(null);
+  const deleteSessionsById = async (sessionIds: readonly string[]) => {
+    const deleted: string[] = [];
+    const failures: string[] = [];
+    for (const sessionId of sessionIds) {
+      try {
+        await window.studio.deleteSession(sessionId);
+        deleted.push(sessionId);
+      } catch (reason: unknown) {
+        failures.push(`${sessionTitleOf(sessionId)}: ${errorDetail(reason) ?? String(reason)}`);
+      }
+    }
+    return { deleted, failures };
   };
 
-  const mergeCurves = (curves: readonly ProjectChatGraphCurve[]) => {
+  const completeSelectionSessions = (curves: readonly ProjectChatGraphCurve[]): string[] => {
+    if (displayView === null) return [];
+    return deletableGraphSessionIds(displayView, curves);
+  };
+
+  const deleteCurves = (curves: readonly ProjectChatGraphCurve[]) => {
+    if (curves.length === 0) return;
+    run(
+      async () => {
+        // 删除前重新拉取完整图：既防止画布打开后会话文件变化删掉未选中的新分支，
+        // 也拿完整（未折叠、未隐藏、未按连通分量过滤）的曲线列表来生成精确的保留列表。
+        const freshView = await window.studio.getProjectChatGraph(target.cwd);
+        const freshLayout = layoutProjectChatGraph({ ...freshView, currentSessionId }, noCollapsed);
+        const freshByKey = new Map(freshLayout.curves.map((curve) => [curve.id, curve]));
+        const entryIdByNodeKey = new Map(freshLayout.nodes.map((node) => [node.nodeKey, node.entryId]));
+        const selectedIds = new Set<string>();
+        const selectedLines: ChatGraphLineRef[] = [];
+        for (const curve of curves) {
+          const full = freshByKey.get(curve.id);
+          if (
+            full === undefined ||
+            full.sessionId !== curve.sessionId ||
+            full.nodeKeys.length !== curve.nodeKeys.length ||
+            full.nodeKeys.some((key, index) => key !== curve.nodeKeys[index])
+          ) {
+            // 选中线条被折叠 / 隐藏截断，或画布打开后图已变化：拒绝精确删除，不做任何修改。
+            throw new Error(t("tree.chatGraphDeleteIncomplete"));
+          }
+          const leafKey = full.nodeKeys.at(-1);
+          const leafEntryId = leafKey === undefined ? undefined : entryIdByNodeKey.get(leafKey);
+          if (leafEntryId === undefined) throw new Error(t("tree.chatGraphDeleteIncomplete"));
+          selectedIds.add(full.id);
+          selectedLines.push({ sessionId: full.sessionId, leafEntryId });
+        }
+        const selectedSessionIds = new Set(selectedLines.map((line) => line.sessionId));
+        const remainingLines: ChatGraphLineRef[] = [];
+        for (const curve of freshLayout.curves) {
+          if (!selectedSessionIds.has(curve.sessionId) || selectedIds.has(curve.id)) continue;
+          const leafKey = curve.nodeKeys.at(-1);
+          const leafEntryId = leafKey === undefined ? undefined : entryIdByNodeKey.get(leafKey);
+          if (leafEntryId === undefined) throw new Error(t("tree.chatGraphDeleteIncomplete"));
+          remainingLines.push({ sessionId: curve.sessionId, leafEntryId });
+        }
+        const result = await window.studio.deleteChatGraphLines(target.cwd, selectedLines, remainingLines);
+        const failures = result.results
+          .filter((item) => !item.ok)
+          .map((item) => `${sessionTitleOf(item.sessionId)}: ${item.error ?? t("tree.chatGraphDeleteUnknownError")}`);
+        const deletedWhole = new Set(
+          result.results.filter((item) => item.ok && item.mode === "deleted").map((item) => item.sessionId),
+        );
+        const succeeded = new Set(result.results.filter((item) => item.ok).map((item) => item.sessionId));
+        const removedKeys = new Set<string>();
+        for (const curve of curves) {
+          if (succeeded.has(curve.sessionId)) for (const key of curve.nodeKeys) removedKeys.add(key);
+        }
+        setHidden((current) => {
+          let changed = false;
+          const next = new Set(current);
+          for (const key of next) {
+            const separator = key.indexOf(":");
+            const sessionId = separator === -1 ? key : key.slice(0, separator);
+            if (removedKeys.has(key) || deletedWhole.has(sessionId)) {
+              next.delete(key);
+              changed = true;
+            }
+          }
+          if (!changed) return current;
+          saveHiddenNodeKeys(target.cwd, next);
+          return next;
+        });
+        setHoveredNode(null);
+        refreshHistorySessions();
+        await load(true);
+        if (failures.length > 0) throw new Error(failures.join("; "));
+      },
+      "tree.chatGraphDeleteFailed",
+      t("tree.chatGraphDeleting"),
+      true,
+    );
+  };
+
+  const mergeCurves = (curves: readonly ProjectChatGraphCurve[], deleteSources: boolean) => {
     if (curves.length < 2) return;
     const ordered = [...curves].sort(
       (a, b) => a.lane - b.lane || a.p0.x - b.p0.x || a.id.localeCompare(b.id),
@@ -473,7 +717,9 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     });
     if (prepared.length < 2) return;
     const lines = prepared.map((entry) => entry.line);
-    const sourceKeys = prepared.flatMap((entry) => entry.curve.nodeKeys);
+    const sourceCurves = prepared.map((entry) => entry.curve);
+    const sourceKeys = sourceCurves.flatMap((curve) => curve.nodeKeys);
+    const sourceSessionIds = deleteSources ? completeSelectionSessions(sourceCurves) : [];
     const firstTitle = sessionTitleOf(prepared[0]!.curve.sessionId);
     run(
       async () => {
@@ -482,9 +728,27 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
           lines,
           t("tree.chatGraphMergedTitle", { title: firstTitle }),
         );
-        hideNodeKeys(sourceKeys);
+        let failures: string[] = [];
+        let graphChanged = false;
+        if (sourceSessionIds.length > 0) {
+          const freshView = await window.studio.getProjectChatGraph(target.cwd);
+          const freshIds = new Set(deletableGraphSessionIds(freshView, sourceCurves));
+          if (sourceSessionIds.every((sessionId) => freshIds.has(sessionId))) {
+            const deletion = await deleteSessionsById(sourceSessionIds);
+            failures = deletion.failures;
+          } else {
+            graphChanged = true;
+            hideNodeKeys(sourceKeys);
+          }
+        } else {
+          hideNodeKeys(sourceKeys);
+        }
         refreshHistorySessions();
         await load(true);
+        if (graphChanged) {
+          pushToast({ level: "warning", message: t("tree.chatGraphSelectionChanged") });
+        }
+        if (failures.length > 0) throw new Error(failures.join("; "));
       },
       "tree.chatGraphMergeFailed",
       t("tree.chatGraphMerging"),
@@ -492,7 +756,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     );
   };
 
-  const compressCurves = (curves: readonly ProjectChatGraphCurve[], mode: ChatGraphCompressionMode) => {
+  const compressCurves = (curves: readonly ProjectChatGraphCurve[], mode: ChatGraphCompressionMode, deleteSources: boolean) => {
     const prepared: { curve: ProjectChatGraphCurve; line: ChatGraphLineRef }[] = [];
     for (const curve of curves) {
       const leafEntryId = curveLeafEntryId(curve);
@@ -508,28 +772,65 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     }
     if (prepared.length === 0) return;
     const lines = prepared.map((entry) => entry.line);
+    const sourceCurves = prepared.map((entry) => entry.curve);
     const curveByLine = new Map(
       prepared.map((entry) => [`${entry.line.sessionId}\u0000${entry.line.leafEntryId}`, entry.curve] as const),
     );
+    const selectedBySession = new Map<string, number>();
+    for (const entry of prepared) {
+      selectedBySession.set(entry.line.sessionId, (selectedBySession.get(entry.line.sessionId) ?? 0) + 1);
+    }
+    const fullSourceSessionIds = deleteSources ? completeSelectionSessions(sourceCurves) : [];
     run(
       async () => {
         const result = await window.studio.compressChatGraphLines(target.cwd, lines, mode);
-        const succeededKeys: string[] = [];
+        const succeededKeysBySession = new Map<string, string[]>();
+        const succeededBySession = new Map<string, number>();
         const failures: string[] = [];
         for (const item of result.results) {
           if (item.ok) {
             const curve = curveByLine.get(`${item.sessionId}\u0000${item.leafEntryId}`);
-            if (curve !== undefined) succeededKeys.push(...curve.nodeKeys);
+            if (curve !== undefined) {
+              const keys = succeededKeysBySession.get(item.sessionId);
+              if (keys === undefined) succeededKeysBySession.set(item.sessionId, [...curve.nodeKeys]);
+              else keys.push(...curve.nodeKeys);
+            }
+            succeededBySession.set(item.sessionId, (succeededBySession.get(item.sessionId) ?? 0) + 1);
           } else {
             failures.push(item.error ?? t("tree.chatGraphCompressNone"));
           }
         }
         if (result.results.length === 0) failures.push(t("tree.chatGraphCompressNone"));
-        if (succeededKeys.length > 0) {
-          hideNodeKeys(succeededKeys);
+        const deleted = new Set<string>();
+        let graphChanged = false;
+        if (fullSourceSessionIds.length > 0) {
+          const freshView = await window.studio.getProjectChatGraph(target.cwd);
+          const freshComplete = new Set(deletableGraphSessionIds(freshView, sourceCurves));
+          if (!fullSourceSessionIds.every((sessionId) => freshComplete.has(sessionId))) {
+            graphChanged = true;
+          } else {
+            const deletable = fullSourceSessionIds.filter(
+              (sessionId) => (succeededBySession.get(sessionId) ?? 0) >= (selectedBySession.get(sessionId) ?? Infinity),
+            );
+            if (deletable.length > 0) {
+              const deletion = await deleteSessionsById(deletable);
+              for (const sessionId of deletion.deleted) deleted.add(sessionId);
+              failures.push(...deletion.failures);
+            }
+          }
+        }
+        // 只有整个源会话文件真的被删掉时才不隐藏线条；部分选中、压缩失败或删文件失败的会话保留文件，
+        // 但已成功生成摘要的选中线条要从画布隐藏，避免出现重复的源线。
+        const keysToHide: string[] = [];
+        for (const [sessionId, keys] of succeededKeysBySession) {
+          if (!deleted.has(sessionId)) keysToHide.push(...keys);
+        }
+        if (keysToHide.length > 0) hideNodeKeys(keysToHide);
+        if (succeededBySession.size > 0) {
           refreshHistorySessions();
           await load(true);
         }
+        if (graphChanged) pushToast({ level: "warning", message: t("tree.chatGraphSelectionChanged") });
         if (failures.length > 0) throw new Error(failures.join("; "));
       },
       "tree.chatGraphCompressFailed",
@@ -667,14 +968,31 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
             onBranch={branch}
             onLabel={label}
             onToggleCollapse={toggleCollapse}
-            onDeleteCurves={deleteCurves}
-            onMergeCurves={mergeCurves}
-            onCompressCurves={compressCurves}
+            onDeleteCurves={(curves) => setPendingAction({ kind: "delete", curves: [...curves] })}
+            onMergeCurves={(curves) => setPendingAction({ kind: "merge", curves: [...curves] })}
+            onCompressCurves={(curves, mode) =>
+              setPendingAction({ kind: "compress", curves: [...curves], mode })
+            }
             onRestoreHidden={restoreHidden}
           />
         )}
         <ChatGraphHint matched={matched} skipped={view?.skippedSessions ?? 0} sessionTitleOf={sessionTitleOf} />
       </div>
+      {pendingAction !== null && (
+        <GraphActionConfirm
+          action={pendingAction}
+          fullView={displayView}
+          sessionTitleOf={sessionTitleOf}
+          onCancel={() => setPendingAction(null)}
+          onConfirm={(deleteFiles) => {
+            const action = pendingAction;
+            setPendingAction(null);
+            if (action.kind === "delete") deleteCurves(action.curves);
+            else if (action.kind === "merge") mergeCurves(action.curves, deleteFiles);
+            else compressCurves(action.curves, action.mode, deleteFiles);
+          }}
+        />
+      )}
     </Dialog>
   );
 }

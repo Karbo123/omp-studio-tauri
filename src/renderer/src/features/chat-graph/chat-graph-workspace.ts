@@ -1,5 +1,5 @@
-// Chat Graph 画布的本地编辑状态（移除的线条）：按项目目录存在 localStorage，不写任何会话文件。
-// 删除 / 合并 / 压缩后的源线节点记在这里，只影响 Studio 画布的显示；「恢复已移除线条」清空即可让源会话重新出现。
+// Chat Graph 画布的本地编辑状态（仅从画布移除的线条）：按项目目录存在 localStorage，不写任何会话文件。
+// 仅“从画布移除”/“保留源会话”的删除、合并、压缩把源线节点记在这里；「恢复已移除线条」清空即可让源会话重新出现。
 const STORAGE_PREFIX = "omp-studio.chat-graph.hidden:";
 
 function key(cwd: string): string {

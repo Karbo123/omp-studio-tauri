@@ -2,6 +2,7 @@
 // 删除 / 打标签 / 分叉 / 回溯都交给任务池（经 omp 的 `/delete`、`/tree`），这里只做参数校验和文件读取。
 // 参数一律是未知值，先校验再用（和 Electron 版 src/main/ipc/history-handlers.ts、session-info-handlers.ts 对齐）。
 mod chat_graph;
+mod chat_graph_delete;
 mod chat_graph_edit;
 pub(crate) mod image_refs;
 pub(crate) mod index;
@@ -14,6 +15,7 @@ pub(crate) mod subagent;
 mod summaries;
 pub(crate) mod usage;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -440,6 +442,120 @@ fn merge_chat_graph_lines(
     }))
 }
 
+fn delete_chat_graph_lines(
+    state: &AppState,
+    project_cwd: &Value,
+    lines: &Value,
+    remaining: &Value,
+) -> Result<Value, String> {
+    let project_cwd = parse_string(project_cwd, "projectCwd", 4096)?;
+    let selected = chat_graph_edit::parse_lines(lines)?;
+    let remaining = chat_graph_edit::parse_keep_lines(remaining)?;
+    let wanted = crate::tasks::registry::path_key(&project_cwd);
+    let scan = index::scan_sessions(&sessions_dir(state));
+    let sessions_by_id: HashMap<&str, &IndexedSession> = scan
+        .sessions
+        .iter()
+        .filter(|session| crate::tasks::registry::path_key(&session.cwd) == wanted)
+        .map(|session| (session.id.as_str(), session))
+        .collect();
+    struct Group {
+        session_id: String,
+        selected: Vec<String>,
+        keep: Vec<String>,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    let mut group_index: HashMap<String, usize> = HashMap::new();
+    for line in selected {
+        let index = *group_index.entry(line.session_id.clone()).or_insert_with(|| {
+            let index = groups.len();
+            groups.push(Group {
+                session_id: line.session_id.clone(),
+                selected: Vec::new(),
+                keep: Vec::new(),
+            });
+            index
+        });
+        if !groups[index].selected.contains(&line.leaf_entry_id) {
+            groups[index].selected.push(line.leaf_entry_id);
+        }
+    }
+    for line in remaining {
+        if let Some(&index) = group_index.get(&line.session_id) {
+            if !groups[index].keep.contains(&line.leaf_entry_id) {
+                groups[index].keep.push(line.leaf_entry_id);
+            }
+        }
+    }
+    let pool = pool(state)?;
+    let mut results: Vec<Value> = Vec::with_capacity(groups.len());
+    for group in groups {
+        let Some(session) = sessions_by_id.get(group.session_id.as_str()).copied() else {
+            results.push(json!({
+                "sessionId": group.session_id,
+                "ok": false,
+                "error": "会话不在当前项目里或已经不存在",
+            }));
+            continue;
+        };
+        if group.keep.is_empty() {
+            match pool.delete_session(&session.file, &session.cwd) {
+                Ok(()) => results.push(json!({
+                    "sessionId": group.session_id,
+                    "ok": true,
+                    "mode": "deleted",
+                })),
+                Err(error) => results.push(json!({
+                    "sessionId": group.session_id,
+                    "ok": false,
+                    "error": error,
+                })),
+            }
+            continue;
+        }
+        let paused = match pool.pause_session_file_owner_for_rewrite(&session.file) {
+            Ok(paused) => paused,
+            Err(error) => {
+                results.push(json!({
+                    "sessionId": group.session_id,
+                    "ok": false,
+                    "error": error,
+                }));
+                continue;
+            }
+        };
+        let rewrite = (|| -> Result<&'static str, String> {
+            let text = session_file::read_session_text(Path::new(&session.file))?
+                .ok_or_else(|| "会话文件不存在".to_string())?;
+            let trimmed = chat_graph_delete::trim_session_text(&text, &group.selected, &group.keep)?;
+            if trimmed.removed_entries == 0 {
+                return Ok("unchanged");
+            }
+            crate::settings::write_text_atomic(Path::new(&session.file), &trimmed.text)
+                .map_err(|error| error.to_string())?;
+            Ok("trimmed")
+        })();
+        if let Some(task_id) = paused {
+            if let Err(error) = pool.restart_task(&task_id) {
+                log::warn!("restarting task {task_id} after trimming session failed: {error}");
+            }
+        }
+        match rewrite {
+            Ok(mode) => results.push(json!({
+                "sessionId": group.session_id,
+                "ok": true,
+                "mode": mode,
+            })),
+            Err(error) => results.push(json!({
+                "sessionId": group.session_id,
+                "ok": false,
+                "error": error,
+            })),
+        }
+    }
+    Ok(json!({ "results": results }))
+}
+
 fn compression_command(mode: &str) -> Result<&'static str, String> {
     match mode {
         "auto" => Ok("/compact"),
@@ -652,6 +768,9 @@ pub fn dispatch(
         }
         "compressChatGraphLines" => {
             compress_chat_graph_lines(state, &at(args, 0), &at(args, 1), &at(args, 2))
+        }
+        "deleteChatGraphLines" => {
+            delete_chat_graph_lines(state, &at(args, 0), &at(args, 1), &at(args, 2))
         }
         "labelTreeEntry" => label_tree_entry(state, &at(args, 0), &at(args, 1), &at(args, 2)),
         "forkTask" => fork_task(state, &at(args, 0), &at(args, 1), &at(args, 2)),

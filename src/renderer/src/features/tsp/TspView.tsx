@@ -203,6 +203,8 @@ interface SurfaceParts {
   find?: ReactNode;
   /** 对话列右缘的宽度拖拽条（只有 inline 有）。 */
   resizer?: ReactNode;
+  /** 把 conversation 的覆盖式滚动条挂到主区面板（只有当前可见的 inline 有）。 */
+  scrollbarHost?: HTMLElement | null;
   /** main 前面、对话列最开头的内容（压缩前的历史区）。 */
   head?: ReactNode;
   /** main 后面、对话列末尾的内容（首发气泡，omp 回显前占位）。 */
@@ -242,6 +244,7 @@ function SurfaceBody({
   line,
   find,
   resizer,
+  scrollbarHost,
   head,
   tail,
   mode,
@@ -271,7 +274,7 @@ function SurfaceBody({
             <div className="tsp-column-end" />
           </div>
         </div>
-        <OverlayScrollbar target={scroller} />
+        <OverlayScrollbar target={scroller} portalHost={scrollbarHost ?? null} />
         <Dock taskId={taskId} sf={sf} ctx={ctx} />
         <div className="tsp-layer">
           <Layer taskId={taskId} sf={sf} ctx={ctx} />
@@ -312,12 +315,15 @@ function InlineSurface({
   sf,
   pendingText,
   showLine,
+  showPanelScrollbar,
 }: {
   taskId: TaskId;
   sf: string | null;
   pendingText?: string | undefined;
   /** 只有当前显示着的任务对话才把对话线 portal 到主区面板，hidden / 设置页里的缓存视图不画。 */
   showLine: boolean;
+  /** 当前显示着的 inline 对话把覆盖式滚动条也挂到主区面板，和对话线一样跨过输入框。 */
+  showPanelScrollbar: boolean;
 }) {
   const t = useT();
   const surfaceId = sf ?? "";
@@ -325,6 +331,14 @@ function InlineSurface({
   const scroller = useRef<HTMLDivElement>(null);
   const column = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement>(null);
+  const [scrollbarHost, setScrollbarHost] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!showPanelScrollbar) {
+      setScrollbarHost(null);
+      return;
+    }
+    setScrollbarHost(document.querySelector<HTMLElement>('[data-testid="main-panel"]'));
+  }, [showPanelScrollbar]);
   // 一轮结束的时刻（lastTurn 每个事件都是新对象，取它的数字）。
   const lastTurnAt = useTaskValue(taskId, (task) => task?.lastTurn?.endedAt ?? null);
   const sessionFile = useTaskValue(taskId, (task) => task?.sessionFile ?? null);
@@ -360,6 +374,7 @@ function InlineSurface({
       }
       tail={pendingText !== undefined && !hasUser ? <PendingUser text={pendingText} /> : null}
       line={showLine ? <ConversationLine taskId={taskId} scroller={scroller} /> : null}
+      scrollbarHost={showPanelScrollbar ? scrollbarHost : null}
       find={<ConversationFind taskId={taskId} scroller={scroller} column={column} />}
       resizer={<ColumnResizer column={column} scroller={scroller} />}
       jump={
@@ -474,6 +489,7 @@ export const TspView = memo(function TspView({
                   sf={inline?.id ?? null}
                   pendingText={firstPrompt?.text}
                   showLine={active && !parked}
+                  showPanelScrollbar={active && !parked && screen === undefined}
                 />
               ) : (
                 <div className="tsp-empty" role="status" />

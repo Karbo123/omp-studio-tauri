@@ -1187,6 +1187,39 @@ impl TaskPool {
         self.remove_task(id)
     }
 
+    /// 精确裁剪现有会话文件前调用：如果这条会话正被一个**空闲**任务进程打开，先关闭进程拿开文件锁并返回任务 id，
+    /// 调用方改写完文件后用 `restart_task` 让它重新加载裁剪后的会话；正在运行 / 等待确认的任务直接拒绝，避免打断或并发写坏。
+    pub fn pause_session_file_owner_for_rewrite(&self, session_file: &str) -> Result<Option<String>, String> {
+        let wanted = crate::tasks::registry::path_key(session_file);
+        let existing = self
+            .registry
+            .lock()
+            .find_task_by_session_file(session_file)
+            .map(|task| task.id);
+        let Some(task_id) = existing else {
+            return Ok(None);
+        };
+        let runner = self.runners.lock().get(&task_id).cloned();
+        let Some(runner) = runner else {
+            return Ok(None);
+        };
+        if !runner.has_process_or_starting() {
+            return Ok(None);
+        }
+        let matches = runner
+            .current_session_file()
+            .map(|current| crate::tasks::registry::path_key(&current) == wanted)
+            .unwrap_or(true);
+        if !matches {
+            return Ok(None);
+        }
+        if !runner.restartable() {
+            return Err("会话正在运行、等待确认或执行工作流，无法精确删除分支；请先停止任务，或选择整个会话彻底删除".to_string());
+        }
+        runner.close();
+        Ok(Some(task_id))
+    }
+
     /// 删除一条历史会话（已归档的、终端里开的）：挂在任务上的按任务删，没挂的起临时 omp 删。
     pub fn delete_session(&self, session_file: &str, cwd: &str) -> Result<(), String> {
         let existing = self.registry.lock().find_task_by_session_file(session_file);

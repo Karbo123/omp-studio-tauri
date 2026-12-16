@@ -21,7 +21,7 @@
 > [!IMPORTANT]
 > **Ported from official omp-studio [`v0.13.4`](https://github.com/DawnJson/omp-studio/releases/tag/v0.13.4) (`f679973a370`, 2026-12-08).**
 > Based on official `d735985f` (36 commits after v0.13.4, the snapshot just before v0.13.5); renderer and contract additions made by this port are recorded in `test/parity/allowlist.json`.
-> This repository's `0.13.20` is its own release sequence, not an official version number. Official is at `0.14.1`; those later releases are not synced yet.
+> This repository's `0.13.21` is its own release sequence, not an official version number. Official is at `0.14.1`; those later releases are not synced yet.
 
 omp-studio is the desktop app for [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi). Each task launches a real omp process; the window only renders the node tree it emits over TSP. Logins, settings and session files keep using `~/.omp` and the official desktop app's userData formats. This repository keeps the same React UI and `window.studio` contract, and replaces the Electron/Node main process with Rust + Tauri 2 + WebView2.
 
@@ -36,7 +36,7 @@ One continuous demo (about 100 seconds):
 - **Sidebar organization and tabs**: the Path view groups sessions by real folders, the Semantic view shows a nested folder tree with per-folder counts, and the Tags view filters sessions with colorful tag chips; Ctrl+click enters multi-select and opens a right-click batch menu for pin / archive / delete; several task tabs are open in the top bar and switched live.
 - **Core conversation**: send an instruction and omp runs tools in a real terminal while streaming the answer; model and thinking level switch right under the input, the context panel's slider sets a per-session auto-compact threshold, and tool / thinking sections fold by clicking the left rail.
 - **Dynamic Workflow**: “use a workflow to analyze this project” spins up a multi-perspective agent run with a live orthogonal execution graph, progress and cost.
-- **Session graph editing**: the branch curves of a conversation — rewind to here, fork from here, view in conversation; marquee-select several lines and right-click to delete, merge or compress them into a summary, with one-click restore after deletion.
+- **Session graph editing**: the branch curves of a conversation — rewind to here, fork from here, view in conversation; marquee-select several lines and right-click to delete, merge or compress them into a summary. The delete confirmation lists the session titles and line counts, then removes only the selected branches’ records, keeping other branches in the same file and deleting the whole session file only when no lines remain.
 
 ## Why this port
 
@@ -55,7 +55,7 @@ One continuous demo (about 100 seconds):
 | Port baseline | Official omp-studio **v0.13.4**, commit `f679973a370` (2026-12-08) |
 | Current reference snapshot | Official `d735985f` (36 commits after v0.13.4, 2026-12-12; just before v0.13.5) |
 | Official current release | `0.14.1` (as of 2026-12-13, not synced) |
-| This repository | `0.13.20` (independent release sequence) |
+| This repository | `0.13.21` (independent release sequence) |
 | Runtime | Rust + Tauri 2 + WebView2 (official: Electron + Node) |
 | Artifacts | NSIS installer + portable exe + signed updater feed |
 
@@ -64,7 +64,7 @@ One continuous demo (about 100 seconds):
 | Kind | Content |
 |---|---|
 | **Upstream additions already synced (not invented here)** | The session-graph rewrite (shared prefixes, branches, rename, auto-layout), full context details and copy, pre-compaction history by default, file-preview line numbers, workflow trigger editing, path links, subagent/workflow transcript styling, project-level session graph, and more. |
-| **Added by this port** | The native Rust/Tauri host and portable exe; **Dynamic Workflow bundled with the app** and enabled from one setting (official requires installing the plugin separately); **a plan → build session is connected back to its plan branch in the session graph**; **session-graph canvas editing**: marquee multi-select, hide / restore, merge branches, compress into a Summary node with every omp compaction method, adding derived sessions only and preserving message labels; an orthogonal circuit-style Dynamic Workflow graph and theme-adaptive tag colors; fixed-height context details with per-subtype proportions; per-session auto-compact thresholds (5%–100% / off / follow global); sidebar path/semantic/tag/recent grouping, flattening, multi-select batches, list refresh and row dragging, hashed colorful multi-line tag shapes; omp `:::` callouts, folds, tabs, columns, steps, stats and trees rendered as Studio components; user-message image chips with thumbnails; localized background command / subagent completion receipts with job ID, purpose / result and working output / subagent / re-run actions; multi-tab Studio-styled built-in terminal; natural-language Studio commands (user-explicit instructions only, including conversational model and reasoning-effort phrasing); queued-message numbering, removal, drag reordering, send now and compact collapse overflow; middle-click tab close and unified menu icons; clickable process fold rails, unfold animation, collapsible wait cards and an animated thinking icon. |
+| **Added by this port** | The native Rust/Tauri host and portable exe; **Dynamic Workflow bundled with the app** and enabled from one setting (official requires installing the plugin separately); **a plan → build session is connected back to its plan branch in the session graph**; **session-graph canvas editing**: marquee multi-select, precise branch deletion (keeps other branches in the same file; deletes the whole session file only when no lines remain; confirmation lists session titles), merge branches, compress into a Summary node with every omp compaction method, keeping source sessions by default and preserving message labels; an orthogonal circuit-style Dynamic Workflow graph and theme-adaptive tag colors; fixed-height context details with per-subtype proportions; per-session auto-compact thresholds (5%–100% / off / follow global); sidebar path/semantic/tag/recent grouping, flattening, multi-select batches, list refresh and row dragging, hashed colorful multi-line tag shapes; omp `:::` callouts, folds, tabs, columns, steps, stats and trees rendered as Studio components; user-message image chips with thumbnails; localized background command / subagent completion receipts with job ID, purpose / result and working output / subagent / re-run actions; multi-tab Studio-styled built-in terminal; natural-language Studio commands (user-explicit instructions only, including conversational model and reasoning-effort phrasing); queued-message numbering, removal, drag reordering, send now and compact collapse overflow; middle-click tab close and unified menu icons; clickable process fold rails, unfold animation, collapsible wait cards and an animated thinking icon. |
 | **Fixed by this port** | The model picker now refreshes live; BTW follow-ups send correctly; subagent wait cards update to completed when jobs finish; and parity-audit gaps such as event subscriptions, file drag-and-drop, process cleanup and update hand-off are closed; always-visible user-message actions with no duplicate edit button, Studio callout / tag / Git status styling, aligned process rails and no live-thinking stray dot. The full list and remaining platform boundaries are in [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md). |
 
 > "Upstream additions" are features official merged after v0.13.4 and before v0.13.5. They came over with the snapshot and are not claimed as original work of this port.
@@ -74,11 +74,11 @@ One continuous demo (about 100 seconds):
 | Area | Capabilities |
 |---|---|
 | Tasks & TSP | Multiple tasks, real PTY, TSP node tree, omp `:::` blocks (callouts / folds / tabs / columns / steps / stats / tree), pause/resume, plan/build, fork/branch, goals, BTW, queued messages (numbering / removal / drag reorder / send now), per-session auto-compact threshold, fold rails with unfold animation, collapsible wait cards, animated thinking icon, background task completion receipts, natural-language Studio commands (user-explicit instructions only) |
-| Sessions | History search, session graph canvas editing (marquee / delete and restore / merge / compress to summary), context details, pre-compaction history, drafts, export and share, user-message image chips and fork attachment restoration, sidebar path/semantic/tag/recent grouping and flattening, multi-select batches, list refresh and drag reorder, hashed colorful tag shapes |
+| Sessions | History search, session graph canvas editing (marquee / precise branch or whole-session delete / merge / compress to summary), context details, pre-compaction history, drafts, export and share, user-message image chips and fork attachment restoration, sidebar path/semantic/tag/recent grouping and flattening, multi-select batches, list refresh and drag reorder, hashed colorful tag shapes |
 | Models | Model picker, provider login, custom models, thinking/effort, usage and quotas |
 | Extensions | Subagents, Dynamic Workflow (orthogonal graph, CJK trigger words and semantic trigger judgment), todos, skills, MCP, plugins |
 | Tools | Multi-tab Studio-styled built-in terminal, browser panel, file preview, Git/worktree, review comments |
-| Interaction | Unified menu icons, middle-click tab close, full-height conversation rail, always-visible user-message actions, readable Git status labels, Studio-styled callouts and tag shapes |
+| Interaction | Unified menu icons, middle-click tab close, full-height conversation rail and right scrollbar reaching the composer bottom, always-visible user-message actions, readable Git status labels, Studio-styled callouts and tag shapes |
 | Desktop | Tray, notifications, window state, themes/backdrop/glass, pet, auto-update |
 
 ## Quick start
@@ -170,7 +170,7 @@ node test/parity/audit.mjs
 - **The browser panel's in-frame Esc/CDP injection is Windows-only**; other platforms have no equivalent native relay.
 - **The portable exe does not auto-update.**
 - Third-party OAuth, production NSIS installation and real model requests have only been verified in limited environments; see [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md) for evidence and platform boundaries.
-- `0.13.20` is this repository's own release sequence, not the official omp-studio version.
+- `0.13.21` is this repository's own release sequence, not the official omp-studio version.
 
 ## Documentation
 

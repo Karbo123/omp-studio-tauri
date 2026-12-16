@@ -11,6 +11,13 @@
   /* 不可见时不拦截鼠标：下面的内容照常可点。 */
   pointer-events: none;
 }
+/* 对话页滚动条 portal 到主区面板：和右侧对话线同一垂直范围（上下各留 --space-4），
+   轨道跨过输入框直到面板底边，不再停在输入框上方。 */
+.osb[data-panel] {
+  top: var(--space-4);
+  bottom: var(--space-4);
+  z-index: calc(var(--z-sticky) + 2);
+}
 .osb[data-visible] {
   opacity: 1;
   pointer-events: auto;

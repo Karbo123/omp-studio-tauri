@@ -8,6 +8,24 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.21] - 2026-12-16
+
+### Added
+
+- Session-graph deletion is now precise: selecting some branches permanently removes only those branches’ message records while keeping the shared prefix, other branches in the same session file and their labels; the whole session file is deleted only when no lines remain. The delete confirmation lists the session titles and how many selected lines belong to each session.
+- The right-hand scrollbar on conversation pages now extends to the bottom of the main panel, level with the area below the composer.
+- Hovering sparse merged / compressed session-graph curves now finds the nearest tick; when zoomed out the summary pill fades smoothly and avoids the title, and each session shows only one title.
+
+### Fixed
+
+- Fixed deleting unactivated dashed branches from a shared session file also removing the unselected solid line and active conversation; partial selections now only trim the selected branch records, whole-file deletion requires no remaining lines, and collapsed / hidden / stale graphs and busy tasks are safely rejected.
+- Merge / compress keep source session files by default and delete them only when the whole session is selected and permanent deletion is explicitly checked, re-validating the latest graph first.
+- Dynamic Workflow now requires workflows to declare `meta.graph`; scripts missing the graph declaration or with mismatched node bindings fail loudly instead of running without a graph, and built-in / example workflows now declare it.
+
+### Changed
+
+- The single README demo GIF was re-recorded to show precise session-graph deletion and session titles in the confirmation dialog while keeping the sidebar organization, core conversation and Dynamic Workflow scenes.
+
 ## [0.13.20] - 2026-12-16
 
 ### Added
