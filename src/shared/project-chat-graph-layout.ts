@@ -204,8 +204,12 @@ export interface ProjectChatGraphLayoutNode {
   sessionId: string;
   taskId: ProjectChatGraphNode["taskId"];
   entryId: string;
-  /** user / assistant（合并后的 AI Output）。 */
+  /** user / assistant（合并后的 AI Output）/ summary（压缩点或分支摘要）。 */
   kind: ProjectChatGraphNode["kind"];
+  summarySource?: ProjectChatGraphNode["summarySource"];
+  compactionMethod?: ProjectChatGraphNode["compactionMethod"];
+  tokensBefore?: number;
+  tokensAfter?: number;
   /** 这条消息的时间戳（毫秒）；没有为 null。 */
   timestamp: number | null;
   /** 会话内第几条用户消息（1 起；收起分支也不变）。 */
@@ -443,6 +447,120 @@ export function filterProjectGraphComponent(view: ProjectChatGraphView, sessionI
   const nodeKeys = new Set(nodes.map((node) => node.nodeKey));
   const edges = view.edges.filter((edge) => nodeKeys.has(edge.source) && nodeKeys.has(edge.target));
   return { ...view, sessions, nodes, edges };
+}
+
+/**
+ * Chat Graph 画布编辑的“移除线条”：从视图里去掉隐藏的节点（不删任何会话文件）。
+ * 被移除节点的子节点保留为新的孤立根；指向已移除节点的父引用一并清空，布局不会把它们挂回隐藏位置。
+ */
+export function filterProjectGraphHiddenNodes(
+  view: ProjectChatGraphView,
+  hidden: ReadonlySet<string>,
+): ProjectChatGraphView {
+  if (hidden.size === 0) return view;
+  const nodes = view.nodes.filter((node) => !hidden.has(node.nodeKey));
+  if (nodes.length === view.nodes.length) return view;
+  const nodeKeys = new Set(nodes.map((node) => node.nodeKey));
+  const sessionIds = new Set(nodes.map((node) => node.sessionId));
+  const sessions = view.sessions.filter((session) => sessionIds.has(session.id));
+  const edges = view.edges.filter((edge) => nodeKeys.has(edge.source) && nodeKeys.has(edge.target));
+  const crossEdges = new Set(
+    edges.filter((edge) => edge.crossSession).map((edge) => edge.target),
+  );
+  const parentSessionOf = new Map(sessions.map((session) => [session.id, session.parentId] as const));
+  const cleanNodes = nodes.map((node) => {
+    let next = node;
+    if (node.parentEntryId !== null && !nodeKeys.has(`${node.sessionId}:${node.parentEntryId}`)) {
+      next = { ...next, parentEntryId: null };
+    }
+    if (node.crossSessionFrom !== null) {
+      const parentSessionId = parentSessionOf.get(node.sessionId) ?? null;
+      const hasKeptCrossEdge = crossEdges.has(node.nodeKey);
+      const parentKey =
+        parentSessionId === null ? null : `${parentSessionId}:${node.crossSessionFrom}`;
+      if (!hasKeptCrossEdge && (parentKey === null || !nodeKeys.has(parentKey))) {
+        next = { ...next, crossSessionFrom: null };
+      }
+    }
+    return next;
+  });
+  return { ...view, sessions, nodes: cleanNodes, edges };
+}
+
+/** 图坐标里的矩形（框选）；left/right 按 min/max 处理。 */
+export interface ProjectChatGraphRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+function segmentIntersectsRect(
+  a: ProjectChatGraphPoint,
+  b: ProjectChatGraphPoint,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const clips: readonly [number, number][] = [
+    [-dx, a.x - left],
+    [dx, right - a.x],
+    [-dy, a.y - top],
+    [dy, bottom - a.y],
+  ];
+  for (const [p, q] of clips) {
+    if (p === 0) {
+      if (q < 0) return false;
+      continue;
+    }
+    const ratio = q / p;
+    if (p < 0) {
+      if (ratio > t1) return false;
+      if (ratio > t0) t0 = ratio;
+    } else {
+      if (ratio < t0) return false;
+      if (ratio < t1) t1 = ratio;
+    }
+  }
+  return t0 <= t1;
+}
+
+/** 框选命中：只要曲线的任意一段落在矩形里（包含穿过矩形）就算选中。 */
+export function projectGraphCurveIntersectsRect(
+  curve: ProjectChatGraphCurve,
+  rect: ProjectChatGraphRect,
+): boolean {
+  const left = Math.min(rect.left, rect.right);
+  const right = Math.max(rect.left, rect.right);
+  const top = Math.min(rect.top, rect.bottom);
+  const bottom = Math.max(rect.top, rect.bottom);
+  const samples = curve.samples;
+  for (const sample of samples) {
+    const { x, y } = sample.point;
+    if (x >= left && x <= right && y >= top && y <= bottom) return true;
+  }
+  for (let index = 1; index < samples.length; index += 1) {
+    if (
+      segmentIntersectsRect(
+        samples[index - 1]!.point,
+        samples[index]!.point,
+        left,
+        top,
+        right,
+        bottom,
+      )
+    ) {
+      return true;
+    }
+  }
+  // 极短的退化曲线：采样点全在矩形边界外但端点穿过矩形的情况由线段裁剪覆盖；这里再兜底检查端点。
+  const points = [curve.p0, curve.p1];
+  return points.some((point) => point.x >= left && point.x <= right && point.y >= top && point.y <= bottom);
 }
 
 /** SVG path：60° 斜线 → 圆形倒角 → 水平尾段；根曲线没有阶跃。 */
@@ -725,6 +843,10 @@ export function layoutProjectChatGraph(
       taskId: node.taskId,
       entryId: node.entryId,
       kind: node.kind,
+      ...(node.summarySource === undefined ? {} : { summarySource: node.summarySource }),
+      ...(node.compactionMethod === undefined ? {} : { compactionMethod: node.compactionMethod }),
+      ...(node.tokensBefore === undefined ? {} : { tokensBefore: node.tokensBefore }),
+      ...(node.tokensAfter === undefined ? {} : { tokensAfter: node.tokensAfter }),
       timestamp: node.timestamp,
       turn: turnOf.get(node.nodeKey) ?? 0,
       turnIndex: 0,

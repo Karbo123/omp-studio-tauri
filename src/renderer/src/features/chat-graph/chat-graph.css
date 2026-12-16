@@ -61,12 +61,75 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background-color: var(--bg-sunken);
-  cursor: grab;
+  cursor: crosshair;
   touch-action: none;
   user-select: none;
 }
+.chat-graph-canvas[data-pan-ready] {
+  cursor: grab;
+}
 .chat-graph-canvas[data-dragging] {
   cursor: grabbing;
+}
+.chat-graph-marquee {
+  position: absolute;
+  z-index: 1;
+  border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent);
+  pointer-events: none;
+}
+.chat-graph-selection-pill {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-overlay-glass);
+  box-shadow: var(--overlay-edge);
+  backdrop-filter: var(--overlay-filter);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  pointer-events: none;
+}
+.chat-graph-selection-pill-hint {
+  color: var(--text-3);
+}
+.chat-graph-busy-pill {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-overlay-glass);
+  box-shadow: var(--overlay-edge);
+  backdrop-filter: var(--overlay-filter);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  pointer-events: none;
+}
+.chat-graph-busy-spin {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--text-2);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: ui-spin var(--dur-spin) var(--tick-spin) infinite;
+  animation-play-state: var(--play-state);
 }
 .chat-graph-svg {
   position: absolute;
@@ -116,14 +179,17 @@
 }
 .chat-graph-card-title {
   display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
   min-width: 0;
   color: var(--text-2);
   font-size: var(--fs-xs);
 }
 .chat-graph-card-session {
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   color: var(--text);
   font-weight: var(--fw-medium);

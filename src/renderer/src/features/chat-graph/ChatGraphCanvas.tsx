@@ -1,5 +1,6 @@
 // Chat Graph 的曲线画布：宏观只画分支曲线；选中一条后只在鼠标附近画轮次刻度，点击刻度锁定消息卡片。
-// 画布自己处理滚轮缩放、空白拖拽平移、端点拖拽长度；曲线几何和弧长参数化在 shared/project-chat-graph-layout.ts。
+// 画布自己处理滚轮缩放、左键框选多选、空格 / 中键拖拽平移、右键画布菜单、端点拖拽长度；
+// 曲线几何和弧长参数化在 shared/project-chat-graph-layout.ts。
 import {
   useCallback,
   useEffect,
@@ -7,11 +8,14 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 
+import type { ChatGraphCompressionMode } from "../../../../shared/ipc.ts";
 import {
   clampCurveAdjustment,
+  projectGraphCurveIntersectsRect,
   projectGraphCurvePath,
   projectGraphPointAtLength,
   projectGraphTickEnvelope,
@@ -23,7 +27,9 @@ import {
   type ProjectChatGraphLayoutNode,
   type ProjectChatGraphPoint,
 } from "../../../../shared/project-chat-graph-layout.ts";
+import { Branch, Close, SelectAll, Sparkle, Trash, Undo } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
+import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
 import { ChatGraphCard } from "./ChatGraphCard.tsx";
 import { setHoveredNode } from "./chat-graph-hover.ts";
 
@@ -140,6 +146,12 @@ export interface ChatGraphCanvasProps {
   onBranch(node: ProjectChatGraphLayoutNode, include: boolean, summarize: boolean): void;
   onLabel(node: ProjectChatGraphLayoutNode, label: string | null): Promise<void>;
   onToggleCollapse(nodeKey: string): void;
+  /** 画布本地保存的已移除线条节点数（0 = 没有恢复项）。 */
+  hiddenCount: number;
+  onDeleteCurves(curves: readonly ProjectChatGraphCurve[]): void;
+  onMergeCurves(curves: readonly ProjectChatGraphCurve[]): void;
+  onCompressCurves(curves: readonly ProjectChatGraphCurve[], mode: ChatGraphCompressionMode): void;
+  onRestoreHidden(): void;
 }
 
 export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
@@ -148,7 +160,9 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
   const [hoverTick, setHoverTick] = useState<string | null>(null);
   const [hoverHandle, setHoverHandle] = useState<{ curveId: string; end: "start" | "end" } | null>(null);
-  const [selectedCurve, setSelectedCurve] = useState<string | null>(null);
+  // 多选集合：一条时仍进入原来的“跟随鼠标波包 + 卡片”状态；多条时只做画布选择，不弹卡片。
+  const [selectedCurveIds, setSelectedCurveIds] = useState<ReadonlySet<string>>(() => new Set());
+  const selectedCurve = selectedCurveIds.size === 1 ? ([...selectedCurveIds][0] ?? null) : null;
   const [selectedTick, setSelectedTick] = useState<string | null>(null);
   const [cardHeight, setCardHeight] = useState(0);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -158,12 +172,34 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   const [handleDrag, setHandleDrag] = useState<HandleDrag | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const pan = useRef<{ clientX: number; clientY: number; view: Viewport; moved: boolean } | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const marquee = useRef<{
+    clientX: number;
+    clientY: number;
+    base: ReadonlySet<string>;
+    additive: boolean;
+    moved: boolean;
+  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ anchor: MenuAnchor; kind: "canvas" | "compress" } | null>(
+    null,
+  );
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const spaceHeldRef = useRef(false);
   const layoutRef = useRef(props.layout);
   layoutRef.current = props.layout;
 
   const nodeByKey = useMemo(
     () => new Map(props.layout.nodes.map((node) => [node.nodeKey, node])),
     [props.layout.nodes],
+  );
+  const selectedCurves = useMemo(
+    () => props.layout.curves.filter((curve) => selectedCurveIds.has(curve.id)),
+    [props.layout.curves, selectedCurveIds],
   );
   const selected = props.layout.curves.find((curve) => curve.id === selectedCurve) ?? null;
   const activeTick = selected?.ticks.find((tick) => tick.nodeKey === (selectedTick ?? hoverTick)) ?? null;
@@ -246,7 +282,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
    */
   const activateCurveAt = useCallback(
     (curve: ProjectChatGraphCurve, clientX: number, clientY: number) => {
-      setSelectedCurve(curve.id);
+      setSelectedCurveIds(new Set([curve.id]));
       setSelectedTick(null);
       setHoverHandle(null);
       setHoverTick(nearestTickOnCurve(curve, graphOf(clientX, clientY), tickSnap / viewport.zoom));
@@ -262,17 +298,22 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   }, [fit, props.fitToken]);
 
   useEffect(() => {
-    if (selectedCurve !== null && !props.layout.curves.some((curve) => curve.id === selectedCurve)) {
-      setSelectedCurve(null);
-      setSelectedTick(null);
-    }
+    const valid = new Set(props.layout.curves.map((curve) => curve.id));
+    setSelectedCurveIds((current) => {
+      const next = new Set([...current].filter((id) => valid.has(id)));
+      return next.size === current.size ? current : next;
+    });
+    if (selectedCurve !== null && !valid.has(selectedCurve)) setSelectedTick(null);
     if (selectedTick !== null && !props.layout.nodes.some((node) => node.nodeKey === selectedTick)) {
       setSelectedTick(null);
     }
   }, [props.layout.curves, props.layout.nodes, selectedCurve, selectedTick]);
 
   useEffect(() => {
-    if (selectedCurve === null) setHoverTick(null);
+    if (selectedCurve === null) {
+      setHoverTick(null);
+      setSelectedTick(null);
+    }
   }, [selectedCurve]);
 
   useEffect(() => {
@@ -281,7 +322,13 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   useEffect(() => () => setHoveredNode(null), []);
 
   useEffect(() => {
-    if (selectedCurve === null && selectedTick === null && hoverTick === null) return;
+    if (
+      selectedCurveIds.size === 0 &&
+      selectedTick === null &&
+      hoverTick === null
+    ) {
+      return;
+    }
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       // 有打开的下拉菜单时 Esc 先交给菜单自己：只关菜单，不连带关掉卡片/曲线选中。
@@ -295,11 +342,64 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
       if (selectedTick !== null || hoverTick !== null) {
         setSelectedTick(null);
         setHoverTick(null);
-      } else setSelectedCurve(null);
+      } else if (selectedCurveIds.size > 0) {
+        setSelectedCurveIds(new Set());
+      }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [selectedCurve, selectedTick, hoverTick]);
+  }, [selectedCurveIds.size, selectedTick, hoverTick]);
+
+  // Ctrl/Cmd+A：选中画布上的全部线条（卡片输入框里仍然是全选文字）。
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "a") return;
+      if (event.altKey || props.layout.curves.length === 0) return;
+      if (document.querySelector("[role='menu']") !== null) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest("input, textarea, [contenteditable='true']") !== null) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setSelectedCurveIds(new Set(props.layout.curves.map((curve) => curve.id)));
+      setSelectedTick(null);
+      setHoverTick(null);
+      setHoverHandle(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [props.layout.curves]);
+
+  // 空格按住进入平移态（与中键拖动画布一起，避免抢走左键框选）。
+  useEffect(() => {
+    const isTyping = (target: EventTarget | null) =>
+      target instanceof Element &&
+      target.closest("input, textarea, [contenteditable='true'], button, a, select, [role='menuitem']") !== null;
+    const release = () => {
+      spaceHeldRef.current = false;
+      setSpaceHeld(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== "Space" && event.key !== " ") return;
+      if (isTyping(event.target) || document.querySelector("[role='menu']") !== null) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      spaceHeldRef.current = true;
+      setSpaceHeld(true);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code !== "Space" && event.key !== " ") return;
+      if (isTyping(event.target)) return;
+      release();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", release);
+    };
+  }, [contextMenu]);
 
   const layoutCurves = props.layout.curves;
   const { onAdjust, onAdjustCommit } = props;
@@ -416,19 +516,46 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     [viewport.x, viewport.y, viewport.zoom],
   );
 
-  const selectCurve = (curveId: string) => {
-    if (selectedCurve !== curveId) {
-      setSelectedCurve(curveId);
+  const selectSingleCurve = (curveId: string) => {
+    if (selectedCurveIds.size !== 1 || selectedCurve !== curveId) {
+      setSelectedCurveIds(new Set([curveId]));
       setSelectedTick(null);
       setHoverTick(null);
       setHoverHandle(null);
     }
   };
 
+  const toggleCurveSelection = (curveId: string) => {
+    setSelectedCurveIds((current) => {
+      const next = new Set(current);
+      if (next.has(curveId)) next.delete(curveId);
+      else next.add(curveId);
+      return next;
+    });
+    setSelectedTick(null);
+    setHoverTick(null);
+    setHoverHandle(null);
+  };
+
+  const curveSelectionOnClick = (curve: ProjectChatGraphCurve, event: ReactMouseEvent) => {
+    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+      toggleCurveSelection(curve.id);
+      return;
+    }
+    activateCurveAt(curve, event.clientX, event.clientY);
+  };
+
   const selectTick = (curve: ProjectChatGraphCurve, tick: ProjectChatGraphCurveTick) => {
-    setSelectedCurve(curve.id);
+    setSelectedCurveIds(new Set([curve.id]));
     setHoverHandle(null);
     setSelectedTick((current) => (current === tick.nodeKey ? null : tick.nodeKey));
+  };
+
+  const clearCanvasSelection = () => {
+    setSelectedCurveIds(new Set());
+    setSelectedTick(null);
+    setHoverTick(null);
+    setHoverHandle(null);
   };
 
   /** 关卡片：解锁刻度同时清掉悬停刻度，否则指针还停在卡片上时会立刻按 hoverTick 重新弹出来。 */
@@ -463,12 +590,62 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     return () => element.removeEventListener("wheel", onWheel);
   }, [onWheel]);
 
+  const marqueeSelectionAt = (
+    clientX: number,
+    clientY: number,
+    origin: { clientX: number; clientY: number; base: ReadonlySet<string>; additive: boolean },
+  ): { screen: { left: number; top: number; width: number; height: number }; hits: ReadonlySet<string> } | null => {
+    const rect = container.current?.getBoundingClientRect();
+    if (rect === undefined) return null;
+    const sx = origin.clientX - rect.left;
+    const sy = origin.clientY - rect.top;
+    const ex = clientX - rect.left;
+    const ey = clientY - rect.top;
+    const left = Math.min(sx, ex);
+    const top = Math.min(sy, ey);
+    const width = Math.abs(ex - sx);
+    const height = Math.abs(ey - sy);
+    const graphRect = {
+      left: (left - viewport.x) / viewport.zoom,
+      top: (top - viewport.y) / viewport.zoom,
+      right: (left + width - viewport.x) / viewport.zoom,
+      bottom: (top + height - viewport.y) / viewport.zoom,
+    };
+    const hits = new Set<string>();
+    if (origin.additive) for (const id of origin.base) hits.add(id);
+    for (const curve of props.layout.curves) {
+      if (projectGraphCurveIntersectsRect(curve, graphRect)) hits.add(curve.id);
+    }
+    return { screen: { left, top, width, height }, hits };
+  };
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if ((event.target as Element).closest("[data-graph-interactive], [role='menu'], .chat-graph-card-anchor") !== null) {
+      return;
+    }
+    const panRequested = event.button === 1 || (event.button === 0 && spaceHeldRef.current);
+    if (panRequested) {
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      pan.current = { clientX: event.clientX, clientY: event.clientY, view: viewport, moved: false };
+      setDragging(true);
+      return;
+    }
     if (event.button !== 0) return;
-    if ((event.target as Element).closest("[data-graph-interactive]") !== null) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    pan.current = { clientX: event.clientX, clientY: event.clientY, view: viewport, moved: false };
-    setDragging(true);
+    setSelectedTick(null);
+    setHoverTick(null);
+    setHoverHandle(null);
+    setContextMenu(null);
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    marquee.current = {
+      clientX: event.clientX,
+      clientY: event.clientY,
+      base: additive ? new Set(selectedCurveIds) : new Set(),
+      additive,
+      moved: false,
+    };
+    setMarqueeRect(null);
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -478,6 +655,19 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
       const dy = event.clientY - pan.current.clientY;
       if (Math.abs(dx) + Math.abs(dy) > 3) pan.current.moved = true;
       setViewport({ ...pan.current.view, x: pan.current.view.x + dx, y: pan.current.view.y + dy });
+      return;
+    }
+    if (marquee.current !== null) {
+      const dx = event.clientX - marquee.current.clientX;
+      const dy = event.clientY - marquee.current.clientY;
+      if (!marquee.current.moved) {
+        if (Math.abs(dx) + Math.abs(dy) <= 3) return;
+        marquee.current.moved = true;
+      }
+      const next = marqueeSelectionAt(event.clientX, event.clientY, marquee.current);
+      if (next === null) return;
+      setMarqueeRect(next.screen);
+      setSelectedCurveIds(next.hits);
       return;
     }
     const graph = graphOf(event.clientX, event.clientY);
@@ -522,21 +712,36 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
     const current = pan.current;
     pan.current = null;
+    const selected = marquee.current;
+    marquee.current = null;
+    setMarqueeRect(null);
     setDragging(false);
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
+    if (selected !== null && !selected.moved) {
+      // 空白处点击：先关卡片，再清掉当前选择（按住 Shift/Ctrl 时保留多选）。
+      if (selectedTick !== null) {
+        setSelectedTick(null);
+        setHoverTick(null);
+      } else if (!selected.additive) {
+        setSelectedCurveIds(new Set());
+      }
+      return;
+    }
     if (current !== null && !current.moved) {
       if (selectedTick !== null) {
         setSelectedTick(null);
         // 解锁时指针可能还停在刻度上：留着 hoverTick 会立刻按悬停态把卡片又弹出来。
         setHoverTick(null);
-      } else if (selectedCurve !== null) setSelectedCurve(null);
+      } else if (selectedCurveIds.size > 0) setSelectedCurveIds(new Set());
     }
   };
 
   /** 指针被系统抢走（触摸中断、窗口失焦）：只做清理，不把这次交互当成"点击空白"。 */
   const onPointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
     pan.current = null;
+    marquee.current = null;
+    setMarqueeRect(null);
     discardAdjust();
     handleDragMoved.current = false;
     setDragging(false);
@@ -546,13 +751,15 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   };
 
   const onPointerLeave = () => {
-    if (pan.current !== null || handleDrag !== null) return;
+    if (pan.current !== null || handleDrag !== null || marquee.current !== null) return;
     setHoverTick(null);
     setHoverHandle(null);
   };
 
   const onLostPointerCapture = () => {
     pan.current = null;
+    marquee.current = null;
+    setMarqueeRect(null);
     discardAdjust();
     setDragging(false);
   };
@@ -562,6 +769,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     curve: ProjectChatGraphCurve,
     end: "start" | "end",
   ) => {
+    if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
     handleDragMoved.current = false;
@@ -576,8 +784,13 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
   };
 
   const curveOrder = useMemo(
-    () => [...props.layout.curves].sort((a, b) => (a.id === selectedCurve ? 1 : 0) - (b.id === selectedCurve ? 1 : 0)),
-    [props.layout.curves, selectedCurve],
+    () =>
+      [...props.layout.curves].sort((a, b) => {
+        const selectedRank = Number(selectedCurveIds.has(a.id)) - Number(selectedCurveIds.has(b.id));
+        if (selectedRank !== 0) return selectedRank;
+        return Number(a.id === selectedCurve) - Number(b.id === selectedCurve);
+      }),
+    [props.layout.curves, selectedCurve, selectedCurveIds],
   );
 
   const visibleTicks = useMemo(() => {
@@ -588,6 +801,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     const centerIndex = anchorKey === null ? -1 : selected.ticks.findIndex((tick) => tick.nodeKey === anchorKey);
     return selected.ticks.flatMap((tick, index) => {
       const node = nodeByKey.get(tick.nodeKey);
+      if (node?.kind === "summary") return [];
       const always = tick.nodeKey === selectedTick || node?.label != null || props.matched?.has(tick.nodeKey) === true;
       // 鼠标没停在选中曲线上时，不显示普通刻度；标签 / 搜索命中 / 已锁定刻度仍常驻。
       if (centerIndex < 0 && !always) return [];
@@ -602,7 +816,10 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
       curve.id === selectedCurve
         ? []
         : curve.ticks
-            .filter((tick) => props.matched?.has(tick.nodeKey) === true)
+            .filter((tick) => {
+              const node = nodeByKey.get(tick.nodeKey);
+              return node?.kind !== "summary" && props.matched?.has(tick.nodeKey) === true;
+            })
             .map((tick) => ({ curve, tick, node: nodeByKey.get(tick.nodeKey) })),
     );
   }, [nodeByKey, props.layout.curves, props.matched, selectedCurve]);
@@ -703,11 +920,168 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
     backgroundPosition: `${viewport.x}px ${viewport.y}px`,
   };
 
+  const onContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const target = event.target as Element;
+    if (target.closest(".chat-graph-card-anchor") !== null || target.closest("[role='menu']") !== null) return;
+    event.preventDefault();
+    const curveId =
+      target.closest("[data-testid='chat-graph-curve']")?.getAttribute("data-curve-id") ?? null;
+    if (curveId !== null && !selectedCurveIds.has(curveId)) {
+      setSelectedCurveIds(new Set([curveId]));
+    }
+    setSelectedTick(null);
+    setHoverTick(null);
+    setHoverHandle(null);
+    setContextMenu({
+      kind: "canvas",
+      anchor: { x: event.clientX, y: event.clientY, returnFocus: container.current },
+    });
+  };
+
+  const applySelectionAction = (action: (curves: readonly ProjectChatGraphCurve[]) => void) => {
+    const curves = selectedCurves;
+    clearCanvasSelection();
+    action(curves);
+  };
+
+  const busyReason = props.busy ? t("tree.chatGraphBusy") : undefined;
+  const noneSelectedReason = busyReason ?? (selectedCurves.length === 0 ? t("tree.chatGraphSelectLinesFirst") : undefined);
+  const mergeDisabledReason =
+    busyReason ??
+    (selectedCurves.length === 0
+      ? t("tree.chatGraphSelectLinesFirst")
+      : selectedCurves.length < 2
+        ? t("tree.chatGraphMergeNeedsTwo")
+        : undefined);
+  const anchor = contextMenu?.anchor ?? null;
+  const canvasMenuItems: MenuEntry[] = [
+    {
+      id: "merge-curves",
+      label: t("tree.chatGraphMergeLines"),
+      icon: <Branch size={14} />,
+      disabledReason: mergeDisabledReason,
+      testId: "chat-graph-merge",
+      onSelect: () => applySelectionAction(props.onMergeCurves),
+    },
+    {
+      id: "compress-curves",
+      label: t("tree.chatGraphCompressEntry"),
+      icon: <Sparkle size={14} />,
+      disabledReason: noneSelectedReason,
+      testId: "chat-graph-compress",
+      onSelect: () => {
+        if (anchor === null) return;
+        setContextMenu({ kind: "compress", anchor });
+      },
+    },
+    { kind: "separator", id: "sep-edit" },
+    {
+      id: "delete-curves",
+      label: t("tree.chatGraphDeleteLines"),
+      note: t("tree.chatGraphDeleteLinesNote"),
+      icon: <Trash size={14} />,
+      tone: "danger",
+      disabledReason: noneSelectedReason,
+      testId: "chat-graph-delete-lines",
+      onSelect: () => applySelectionAction(props.onDeleteCurves),
+    },
+    { kind: "separator", id: "sep-select" },
+    {
+      id: "select-all",
+      label: t("tree.chatGraphSelectAll"),
+      icon: <SelectAll size={14} />,
+      shortcut: "Ctrl+A",
+      disabled: props.layout.curves.length === 0,
+      testId: "chat-graph-select-all",
+      onSelect: () => {
+        setSelectedCurveIds(new Set(props.layout.curves.map((curve) => curve.id)));
+        setSelectedTick(null);
+        setHoverTick(null);
+        setHoverHandle(null);
+      },
+    },
+    {
+      id: "clear-selection",
+      label: t("tree.chatGraphClearSelection"),
+      icon: <Close size={14} />,
+      shortcut: "Esc",
+      disabled: selectedCurves.length === 0,
+      testId: "chat-graph-clear-selection",
+      onSelect: clearCanvasSelection,
+    },
+    {
+      id: "restore-hidden",
+      label: t("tree.chatGraphRestoreHidden"),
+      icon: <Undo size={14} />,
+      disabled: props.hiddenCount === 0,
+      testId: "chat-graph-restore-hidden",
+      onSelect: props.onRestoreHidden,
+    },
+  ];
+  const compressMethods: readonly {
+    mode: ChatGraphCompressionMode;
+    label: string;
+    note: string;
+    testId: string;
+  }[] = [
+    {
+      mode: "auto",
+      label: t("tree.chatGraphCompressionAuto"),
+      note: t("tree.chatGraphCompressionAutoNote"),
+      testId: "chat-graph-compress-auto",
+    },
+    {
+      mode: "soft",
+      label: t("tree.chatGraphCompressionSoft"),
+      note: t("tree.chatGraphCompressionSoftNote"),
+      testId: "chat-graph-compress-soft",
+    },
+    {
+      mode: "remote",
+      label: t("tree.chatGraphCompressionRemote"),
+      note: t("tree.chatGraphCompressionRemoteNote"),
+      testId: "chat-graph-compress-remote",
+    },
+    {
+      mode: "snapcompact",
+      label: t("tree.chatGraphCompressionSnapcompact"),
+      note: t("tree.chatGraphCompressionSnapcompactNote"),
+      testId: "chat-graph-compress-snapcompact",
+    },
+    {
+      mode: "handoff",
+      label: t("tree.chatGraphCompressionHandoff"),
+      note: t("tree.chatGraphCompressionHandoffNote"),
+      testId: "chat-graph-compress-handoff",
+    },
+  ];
+  const compressMenuItems: MenuEntry[] = [
+    { kind: "label", id: "compress-title", label: t("tree.chatGraphCompressionPickTitle") },
+    ...compressMethods.map((method) => ({
+      id: `compress-${method.mode}`,
+      label: method.label,
+      note: method.note,
+      icon: <Sparkle size={14} />,
+      disabledReason: busyReason,
+      testId: method.testId,
+      onSelect: () => applySelectionAction((curves) => props.onCompressCurves(curves, method.mode)),
+    })),
+    { kind: "separator" as const, id: "sep-compress" },
+    {
+      id: "compress-cancel",
+      label: t("common.cancel"),
+      icon: <Close size={14} />,
+      testId: "chat-graph-compress-cancel",
+      onSelect: () => undefined,
+    },
+  ];
+
   return (
     <div
       ref={container}
       className="chat-graph-canvas"
       data-dragging={dragging || undefined}
+      data-pan-ready={spaceHeld || undefined}
       style={dotStyle}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -715,15 +1089,26 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
       onPointerCancel={onPointerCancel}
       onPointerLeave={onPointerLeave}
       onLostPointerCapture={onLostPointerCapture}
+      onContextMenu={onContextMenu}
     >
       <svg className="chat-graph-svg" width="100%" height="100%" aria-label={t("tree.chatGraphCanvas")}>
         <g transform={`translate(${viewport.x} ${viewport.y}) scale(${viewport.zoom})`}>
           {curveOrder.map((curve) => {
-            const isSelected = curve.id === selectedCurve;
+            const isSelected = selectedCurveIds.has(curve.id);
+            const isFocused = curve.id === selectedCurve;
+            const selectionActive = selectedCurveIds.size > 0;
             const curveMatches =
               props.matched === null || curve.nodeKeys.some((key) => props.matched?.has(key) === true);
             const dimmed = props.matched !== null && !curveMatches;
-            const opacity = isSelected ? 1 : selectedCurve !== null ? (dimmed ? 0.15 : 0.35) : dimmed ? 0.2 : 0.85;
+            const opacity = isSelected
+              ? 1
+              : selectionActive
+                ? dimmed
+                  ? 0.12
+                  : 0.25
+                : dimmed
+                  ? 0.2
+                  : 0.85;
             const path = projectGraphCurvePath(curve);
             return (
               <g
@@ -732,6 +1117,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                 data-testid="chat-graph-curve"
                 data-curve-id={curve.id}
                 data-selected={isSelected || undefined}
+                data-focused={isFocused || undefined}
                 data-active={curve.active || undefined}
                 data-color-hue={curve.colorHue}
               >
@@ -746,8 +1132,8 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                   onClick={(event) => {
                     event.stopPropagation();
                     // 点击曲线（包括已选中的那条）都按本次坐标重新定位刻度：
-                    // 已锁定的卡片会解锁，立刻回到跟随鼠标的波包态。
-                    activateCurveAt(curve, event.clientX, event.clientY);
+                    // 已锁定的卡片会解锁，立刻回到跟随鼠标的波包态；Shift/Ctrl 点击切换多选。
+                    curveSelectionOnClick(curve, event);
                   }}
                 />
                 {isSelected &&
@@ -760,7 +1146,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                       strokeWidth={9 / viewport.zoom}
                       strokeLinecap="butt"
                       strokeDasharray={segment.active ? undefined : `${6 / viewport.zoom} ${5 / viewport.zoom}`}
-                      opacity={0.16}
+                      opacity={isFocused ? 0.16 : 0.12}
                       pointerEvents="none"
                     />
                   ))}
@@ -770,7 +1156,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                     d={segment.path}
                     fill="none"
                     stroke={sessionColor(curve.colorHue)}
-                    strokeWidth={(isSelected ? 3.5 : 2) / viewport.zoom}
+                    strokeWidth={(isSelected ? (isFocused ? 3.5 : 3) : 2) / viewport.zoom}
                     strokeLinecap="butt"
                     strokeDasharray={segment.active ? undefined : `${6 / viewport.zoom} ${5 / viewport.zoom}`}
                     opacity={opacity}
@@ -792,7 +1178,7 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                     screenFontSize,
                   );
                   if (displayTitle === "") return null;
-                  const gap = 7 + (selectedCurve === curve.id ? 6 : 0);
+                  const gap = 7 + (isSelected ? 6 : 0);
                   const titleY = curve.p1.y + (placed.above ? -gap : gap) / viewport.zoom;
                   return (
                     <text
@@ -815,7 +1201,8 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                       onPointerDown={(event) => event.stopPropagation()}
                       onClick={(event) => {
                         event.stopPropagation();
-                        selectCurve(curve.id);
+                        if (event.shiftKey || event.ctrlKey || event.metaKey) toggleCurveSelection(curve.id);
+                        else selectSingleCurve(curve.id);
                       }}
                     >
                       {displayTitle}
@@ -892,6 +1279,58 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                     </g>
                   );
                 })}
+                {curve.ticks.map((tick) => {
+                  const node = nodeByKey.get(tick.nodeKey);
+                  if (node === undefined || node.kind !== "summary") return null;
+                  const label = t("tree.roleSummary");
+                  const pillWidth = Math.max(44, measureTitleWidth(label, 10) + 18) / viewport.zoom;
+                  const pillHeight = 20 / viewport.zoom;
+                  const selectedSummary = selectedTick === tick.nodeKey;
+                  return (
+                    <g
+                      key={`summary-${tick.nodeKey}`}
+                      data-graph-interactive
+                      data-testid="chat-graph-summary-node"
+                      data-node-key={tick.nodeKey}
+                      data-node-kind="summary"
+                      data-selected={selectedSummary || undefined}
+                      style={{ cursor: "pointer" }}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setSelectedCurveIds(new Set([curve.id]));
+                        setSelectedTick(tick.nodeKey);
+                        setHoverHandle(null);
+                        setHoverTick(null);
+                      }}
+                    >
+                      <rect
+                        x={tick.point.x - pillWidth / 2}
+                        y={tick.point.y - pillHeight / 2}
+                        width={pillWidth}
+                        height={pillHeight}
+                        rx={pillHeight / 2}
+                        fill="var(--bg-overlay)"
+                        stroke={sessionColor(curve.colorHue)}
+                        strokeWidth={(selectedSummary ? 2 : 1.2) / viewport.zoom}
+                        opacity={opacity}
+                      />
+                      <text
+                        x={tick.point.x}
+                        y={tick.point.y}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fontSize={10 / viewport.zoom}
+                        fontWeight="500"
+                        fill={sessionColor(curve.colorHue)}
+                        opacity={opacity}
+                        pointerEvents="none"
+                      >
+                        {label}
+                      </text>
+                    </g>
+                  );
+                })}
                 {(["start", "end"] as const).map((end) => {
                   const point = end === "start" ? curve.p0 : curve.p1;
                   const hot = hoverHandle?.curveId === curve.id && hoverHandle.end === end;
@@ -956,7 +1395,9 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => {
                     event.stopPropagation();
-                    selectCurve(curve.id);
+                    setSelectedCurveIds(new Set([curve.id]));
+                    setHoverHandle(null);
+                    setHoverTick(null);
                     setSelectedTick(tick.nodeKey);
                   }}
                 />
@@ -1055,6 +1496,33 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
             ))}
         </g>
       </svg>
+      {marqueeRect !== null && (
+        <div
+          className="chat-graph-marquee"
+          data-testid="chat-graph-marquee"
+          style={{
+            left: marqueeRect.left,
+            top: marqueeRect.top,
+            width: marqueeRect.width,
+            height: marqueeRect.height,
+          }}
+        />
+      )}
+      {props.busy && props.busyLabel !== null && cardPosition === null && (
+        <div className="chat-graph-busy-pill" data-testid="chat-graph-busy" role="status" aria-live="polite">
+          <span className="chat-graph-busy-spin" aria-hidden="true" />
+          <span>{props.busyLabel}</span>
+        </div>
+      )}
+      {selectedCurveIds.size > 0 &&
+        !(props.busy && props.busyLabel !== null && cardPosition === null) && (
+        <div className="chat-graph-selection-pill" data-testid="chat-graph-selection-pill">
+          <span>{t("tree.chatGraphSelectedCount", { count: selectedCurveIds.size })}</span>
+          <span className="chat-graph-selection-pill-hint">
+            {t("tree.chatGraphClearSelection")} · Esc
+          </span>
+        </div>
+      )}
       {cardPosition !== null && activeNode !== null && activeTick !== null && (
         <div
           ref={cardRef}
@@ -1081,6 +1549,26 @@ export function ChatGraphCanvas(props: ChatGraphCanvasProps) {
             onToggleCollapse={props.onToggleCollapse}
           />
         </div>
+      )}
+      {contextMenu?.kind === "canvas" && (
+        <Menu
+          key="chat-graph-canvas-menu"
+          anchor={contextMenu.anchor}
+          label={t("tree.chatGraphCanvasMenuLabel")}
+          testId="chat-graph-menu"
+          items={canvasMenuItems}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+      {contextMenu?.kind === "compress" && (
+        <Menu
+          key="chat-graph-compress-menu"
+          anchor={contextMenu.anchor}
+          label={t("tree.chatGraphCompressionPickTitle")}
+          testId="chat-graph-compress-menu"
+          items={compressMenuItems}
+          onClose={() => setContextMenu(null)}
+        />
       )}
     </div>
   );

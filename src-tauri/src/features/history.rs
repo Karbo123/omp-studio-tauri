@@ -2,6 +2,7 @@
 // 删除 / 打标签 / 分叉 / 回溯都交给任务池（经 omp 的 `/delete`、`/tree`），这里只做参数校验和文件读取。
 // 参数一律是未知值，先校验再用（和 Electron 版 src/main/ipc/history-handlers.ts、session-info-handlers.ts 对齐）。
 mod chat_graph;
+mod chat_graph_edit;
 pub(crate) mod image_refs;
 pub(crate) mod index;
 pub(crate) mod mutations;
@@ -413,6 +414,101 @@ fn get_project_chat_graph(state: &AppState, project_cwd: &Value) -> Result<Value
     ))
 }
 
+fn merge_chat_graph_lines(
+    state: &AppState,
+    project_cwd: &Value,
+    lines: &Value,
+    title: &Value,
+) -> Result<Value, String> {
+    let project_cwd = parse_string(project_cwd, "projectCwd", 4096)?;
+    let lines = chat_graph_edit::parse_lines(lines)?;
+    if lines.len() < 2 {
+        return Err("合并至少需要选择两条线".to_string());
+    }
+    let title = chat_graph_edit::parse_title(title)?;
+    let scan = index::scan_sessions(&sessions_dir(state));
+    let created = chat_graph_edit::create_derived_session(
+        &project_cwd,
+        &scan.sessions,
+        &lines,
+        title.as_deref(),
+    )?;
+    Ok(json!({
+        "sessionId": created.id,
+        "file": created.file,
+        "title": created.title,
+    }))
+}
+
+fn compression_command(mode: &str) -> Result<&'static str, String> {
+    match mode {
+        "auto" => Ok("/compact"),
+        "soft" => Ok("/compact soft"),
+        "remote" => Ok("/compact remote"),
+        "snapcompact" => Ok("/compact snapcompact"),
+        "handoff" => Ok("/handoff"),
+        _ => Err(format!("不支持的压缩方式：{mode}")),
+    }
+}
+
+fn compress_chat_graph_lines(
+    state: &AppState,
+    project_cwd: &Value,
+    lines: &Value,
+    mode: &Value,
+) -> Result<Value, String> {
+    let project_cwd = parse_string(project_cwd, "projectCwd", 4096)?;
+    let lines = chat_graph_edit::parse_lines(lines)?;
+    let mode = parse_string(mode, "mode", 40)?;
+    let command = compression_command(&mode)?;
+    let scan = index::scan_sessions(&sessions_dir(state));
+    let pool = pool(state)?;
+    let mut results: Vec<Value> = Vec::with_capacity(lines.len());
+    for line in lines {
+        let source_session = line.session_id.clone();
+        let source_leaf = line.leaf_entry_id.clone();
+        let created = match chat_graph_edit::create_derived_session(
+            &project_cwd,
+            &scan.sessions,
+            std::slice::from_ref(&line),
+            line.title.as_deref(),
+        ) {
+            Ok(created) => created,
+            Err(error) => {
+                results.push(json!({
+                    "sessionId": source_session,
+                    "leafEntryId": source_leaf,
+                    "ok": false,
+                    "error": error,
+                }));
+                continue;
+            }
+        };
+        match pool.compress_session_file(&created.file, &project_cwd, command) {
+            Ok(()) => results.push(json!({
+                "sessionId": source_session,
+                "leafEntryId": source_leaf,
+                "ok": true,
+                "created": {
+                    "sessionId": created.id,
+                    "file": created.file,
+                    "title": created.title,
+                },
+            })),
+            Err(error) => {
+                let _ = std::fs::remove_file(&created.file);
+                results.push(json!({
+                    "sessionId": source_session,
+                    "leafEntryId": source_leaf,
+                    "ok": false,
+                    "error": error,
+                }));
+            }
+        }
+    }
+    Ok(json!({ "results": results }))
+}
+
 fn share_settings(state: &AppState, task_id: &Value) -> Result<Value, String> {
     let id = parse_string(task_id, "taskId", 200)?;
     let cwd = pool(state)?.task_cwd(&id)?;
@@ -551,6 +647,12 @@ pub fn dispatch(
         "getTspSubagentRecord" => get_tsp_subagent_record(state, &at(args, 0), &at(args, 1)),
         "getPreCompactionHistory" => get_pre_compaction_history(state, &at(args, 0)),
         "getProjectChatGraph" => get_project_chat_graph(state, &at(args, 0)),
+        "mergeChatGraphLines" => {
+            merge_chat_graph_lines(state, &at(args, 0), &at(args, 1), &at(args, 2))
+        }
+        "compressChatGraphLines" => {
+            compress_chat_graph_lines(state, &at(args, 0), &at(args, 1), &at(args, 2))
+        }
         "labelTreeEntry" => label_tree_entry(state, &at(args, 0), &at(args, 1), &at(args, 2)),
         "forkTask" => fork_task(state, &at(args, 0), &at(args, 1), &at(args, 2)),
         "forkSession" => fork_session(state, &at(args, 0), &at(args, 1), &at(args, 2)),
@@ -675,6 +777,24 @@ mod share_tests {
         let emoji = "\u{1f600}".repeat(300);
         let message = share_error_message(&format!("error: {emoji}"));
         assert_eq!(message.encode_utf16().count(), 400);
+    }
+}
+
+#[cfg(test)]
+mod chat_graph_edit_tests {
+    use super::compression_command;
+
+    #[test]
+    fn maps_every_supported_chat_graph_compression_mode() {
+        assert_eq!(compression_command("auto").unwrap(), "/compact");
+        assert_eq!(compression_command("soft").unwrap(), "/compact soft");
+        assert_eq!(compression_command("remote").unwrap(), "/compact remote");
+        assert_eq!(
+            compression_command("snapcompact").unwrap(),
+            "/compact snapcompact"
+        );
+        assert_eq!(compression_command("handoff").unwrap(), "/handoff");
+        assert!(compression_command("unknown").is_err());
     }
 }
 

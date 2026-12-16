@@ -2522,9 +2522,11 @@ button.tsp-sh-fold:focus-visible {
   border-radius: var(--radius-lg);
   color: var(--text);
 }
+/* inline 工具的标题行和思考行、卡片工具统一为 --row-tool 行高并同一左轴：悬停底色向两侧各伸出 12px，文字仍落在原内容列。 */
 .tsp-tool.inline > .tsp-tool-head {
-  padding: 0;
-  min-height: var(--lh-sm);
+  margin-inline: calc(-1 * var(--space-3));
+  padding: 0 var(--space-3);
+  min-height: var(--row-tool);
 }
 .tsp-tool-head[role="button"] {
   cursor: pointer;
@@ -2720,7 +2722,7 @@ button.tsp-sh-fold:focus-visible {
   display: inline-flex;
 }
 /* 工具卡头部悬停出来的动作（复制命令 = 方形图标键；omp 给的文字动作 = 安静的小按钮）：同图标按钮，--text-2，悬停 --bg-hover。
-   高 --control-h-xs；行内工具头只有一行字高（--lh-sm），动作压到同高，悬停出现时不把这一行撑高。 */
+   所有工具头（卡片 / 行内 / 思考 / 工具组）统一 --row-tool 行高，动作高 --control-h-xs，悬停出现时不把这一行撑高。 */
 .tsp-tool-act {
   display: inline-flex;
   align-items: center;
@@ -2740,10 +2742,6 @@ button.tsp-sh-fold:focus-visible {
   transition:
     background-color var(--dur-instant) var(--ease-out),
     color var(--dur-instant) var(--ease-out);
-}
-.tsp-tool.inline > .tsp-tool-head .tsp-tool-act {
-  min-width: var(--lh-sm);
-  height: var(--lh-sm);
 }
 .tsp-tool-act:hover {
   background: var(--bg-hover);
@@ -3458,11 +3456,11 @@ button.tsp-sh-fold:focus-visible {
   margin-inline: calc(-1 * var(--space-3));
   padding-inline: var(--space-3);
 }
-/* 单张 inline 工具（不在一串工具里）同样是顶层 data-anchor + paint containment：border box 两侧各扩 6px，
-   padding 补回，展开时 24px 图标底不会在左缘被裁掉。 */
+/* 单张 inline 工具（不在一串工具里）同样是顶层 data-anchor + paint containment：border box 两侧各扩 12px，
+   和思考行 / 卡片工具一样给标题行的悬停底色留出整段外扩区（padding 补回，内容列不变）。 */
 .tsp-surface[data-mode="inline"] .tsp-column > .tsp-tool.inline[data-anchor]:not(.tsp-run-child) {
-  margin-inline: -6px;
-  padding-inline: 6px;
+  margin-inline: calc(-1 * var(--space-3));
+  padding-inline: var(--space-3);
 }
 .tsp-section[data-role^="omp.thinking"] {
   color: var(--text-2);
@@ -3601,11 +3599,23 @@ button.tsp-sh-fold:focus-visible {
   line-height: var(--lh-xs);
   white-space: nowrap;
 }
+.tsp-fleet-receipt-jobid {
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+}
+.tsp-fleet-receipt-jobid-value {
+  font-family: var(--font-mono);
+}
 .tsp-fleet-receipt-line {
   color: var(--text-2);
   font-size: var(--fs-sm);
   line-height: var(--lh-sm);
   overflow-wrap: anywhere;
+}
+.tsp-fleet-receipt-line-label {
+  color: var(--text-3);
 }
 .tsp-fleet-receipt-acts {
   display: flex;

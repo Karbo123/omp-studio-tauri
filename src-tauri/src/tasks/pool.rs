@@ -1218,20 +1218,13 @@ impl TaskPool {
         })
     }
 
-    /// 没有进程的会话：先问 `omp session lease`（占着就拒绝），再起一个临时 omp `--resume` 发 `/delete`；不进任务表。
-    fn delete_with_temporary_process(
+    /// 临时进程用的任务记录 / 项目：file 是它用 `--resume` 打开的那个会话。
+    fn temporary_record_for_file(
         &self,
         file: &Path,
         owner: Option<&TaskRecord>,
         cwd: Option<&str>,
-    ) -> Result<(), String> {
-        let state = self
-            .app
-            .try_state::<AppState>()
-            .ok_or_else(|| "app state is not available".to_string())?;
-        if crate::features::history::mutations::session_lease_held(&state, file)? {
-            return Err("the session is open in another omp process".into());
-        }
+    ) -> (TaskRecord, Project) {
         let dir = owner
             .and_then(|record| record.cwd.clone())
             .or_else(|| cwd.map(str::to_owned))
@@ -1282,15 +1275,57 @@ impl TaskPool {
                 worktree_branch: None,
                 worktree_base: None,
                 fork_from: None,
-                cwd: dir.clone(),
+                cwd: dir,
                 left_session_files: None,
                 extra: Map::new(),
             },
         };
+        (record, project)
+    }
+
+    /// 没有进程的会话：先问 `omp session lease`（占着就拒绝），再起一个临时 omp `--resume` 发 `/delete`；不进任务表。
+    fn delete_with_temporary_process(
+        &self,
+        file: &Path,
+        owner: Option<&TaskRecord>,
+        cwd: Option<&str>,
+    ) -> Result<(), String> {
+        let state = self
+            .app
+            .try_state::<AppState>()
+            .ok_or_else(|| "app state is not available".to_string())?;
+        if crate::features::history::mutations::session_lease_held(&state, file)? {
+            return Err("the session is open in another omp process".into());
+        }
+        let (record, project) = self.temporary_record_for_file(file, owner, cwd);
         let host = self.temporary_host(record.clone());
         let runner = TspRunner::new(record, project, host);
         self.temporary.lock().push(Arc::clone(&runner));
         let result = runner.delete_session(&file.to_string_lossy());
+        self.temporary
+            .lock()
+            .retain(|entry| !Arc::ptr_eq(entry, &runner));
+        runner.dispose();
+        result
+    }
+
+    /// Chat Graph 压缩：对一个 Studio 刚写出的派生会话文件起临时 omp 发压缩命令（经 omp 写它自己的会话文件），
+    /// 成功后进程立即退出；派生文件失败由调用方清理。
+    pub fn compress_session_file(
+        &self,
+        file: &str,
+        cwd: &str,
+        command: &str,
+    ) -> Result<(), String> {
+        let path = Path::new(file);
+        if session_file_missing(file) {
+            return Err("the derived session file does not exist".into());
+        }
+        let (record, project) = self.temporary_record_for_file(path, None, Some(cwd));
+        let host = self.temporary_host(record.clone());
+        let runner = TspRunner::new(record, project, host);
+        self.temporary.lock().push(Arc::clone(&runner));
+        let result = runner.compact_command(command);
         self.temporary
             .lock()
             .retain(|entry| !Arc::ptr_eq(entry, &runner));

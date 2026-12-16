@@ -95,7 +95,7 @@ struct BuiltSession {
     /// 会话被明确回溯到第一条消息之前（叶子为 null）：图里不要再兜底点亮末尾节点。
     rewound_to_root: bool,
     tree: Vec<SessionTreeNode>,
-    /// 树里能画成图节点的节点下标（user / 合并后的 AI Output），先序。
+    /// 树里能画成图节点的节点下标（user / 合并后的 AI Output / compaction / branch_summary），先序。
     displayed: Vec<usize>,
     /// 树里的用户节点下标，先序；按时间找锚点时用。
     users: Vec<usize>,
@@ -231,10 +231,12 @@ fn built_session(
     let approved_plan =
         session_header::read_approved_plan(Path::new(&session.file)).map(|plan| plan.relative);
     let mut tree = build_tree_from_entries(&entries, override_value);
-    if !tree
-        .iter()
-        .any(|node| node.kind == "user" || node.kind == "assistant")
-    {
+    if !tree.iter().any(|node| {
+        matches!(
+            node.kind.as_str(),
+            "user" | "assistant" | "compaction" | "branch_summary"
+        )
+    }) {
         if let Some(node) = activity_node(Path::new(&session.file)) {
             tree.push(node);
         }
@@ -248,9 +250,7 @@ fn built_session(
     let mut raw_by_id: HashMap<String, serde_json::Map<String, Value>> = HashMap::new();
     let mut children_by_parent: HashMap<String, Vec<String>> = HashMap::new();
     for entry in &entries {
-        if entry.raw.get("type").and_then(Value::as_str) == Some("message") {
-            raw_by_id.insert(entry.id.clone(), entry.raw.clone());
-        }
+        raw_by_id.insert(entry.id.clone(), entry.raw.clone());
         if let Some(parent) = &entry.parent_id {
             children_by_parent
                 .entry(parent.clone())
@@ -258,10 +258,45 @@ fn built_session(
                 .push(entry.id.clone());
         }
     }
+    // 压缩点把此前这条分支上的消息都收进摘要：图上只保留概要节点（以及压缩后新产生的消息），
+    // 不再同时画压缩前的 user / AI 节点；更早的压缩 / 分支摘要也被新摘要取代。
+    let index_by_id: HashMap<&str, usize> = tree
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.entry_id.as_str(), index))
+        .collect();
+    let mut hidden_by_compaction: HashSet<String> = HashSet::new();
+    for node in &tree {
+        if node.kind != "compaction" {
+            continue;
+        }
+        let mut current = node.parent.clone();
+        let mut seen: HashSet<String> = HashSet::new();
+        while let Some(parent_id) = current {
+            if !seen.insert(parent_id.clone()) {
+                break;
+            }
+            let Some(&parent_index) = index_by_id.get(parent_id.as_str()) else {
+                break;
+            };
+            let parent_node = &tree[parent_index];
+            if matches!(
+                parent_node.kind.as_str(),
+                "user" | "assistant" | "compaction" | "branch_summary"
+            ) {
+                hidden_by_compaction.insert(parent_id.clone());
+            }
+            current = parent_node.parent.clone();
+        }
+    }
     let mut displayed: Vec<usize> = Vec::new();
     let mut displayed_by_id: HashMap<String, usize> = HashMap::new();
     for (index, node) in tree.iter().enumerate() {
-        if node.kind != "user" && node.kind != "assistant" {
+        if !matches!(
+            node.kind.as_str(),
+            "user" | "assistant" | "compaction" | "branch_summary"
+        ) || hidden_by_compaction.contains(&node.entry_id)
+        {
             continue;
         }
         displayed.push(index);
@@ -743,11 +778,11 @@ pub fn build_project_chat_graph(
                 continue;
             };
             let message = &entry.tree[message_index];
-            if message.kind != "user" && message.kind != "assistant" {
+            let is_summary = message.kind == "compaction" || message.kind == "branch_summary";
+            if !is_summary && message.kind != "user" && message.kind != "assistant" {
                 continue;
             }
             let key = node_key(&entry.session.id, entry_id);
-            // 压缩点 / 摘要不是图节点；边接到最近的可画祖先，避免布局引用不存在的 nodeKey。
             if let Some(parent_entry_id) = &link.parent_entry_id {
                 add_edge(
                     node_key(&entry.session.id, parent_entry_id),
@@ -763,25 +798,63 @@ pub fn build_project_chat_graph(
                     &mut edges,
                 );
             }
+            let raw = entry.raw_by_id.get(entry_id);
+            let mut text = message.text.clone();
+            let mut full_text = message.full_text.clone();
+            if is_summary {
+                let summary_full = raw
+                    .and_then(|raw| raw.get("summary").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned);
+                let short = raw
+                    .and_then(|raw| raw.get("shortSummary").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| summary_full.clone());
+                if text.trim().is_empty() {
+                    if let Some(short) = short.as_ref() {
+                        text = super::image_refs::normalize_image_refs(short);
+                        text = super::index::truncate_chars(
+                            &text.split_whitespace().collect::<Vec<_>>().join(" "),
+                            200,
+                        );
+                    }
+                }
+                if let Some(summary_full) = summary_full {
+                    full_text = Some(super::image_refs::normalize_image_refs(&summary_full));
+                }
+            }
+            let kind = if is_summary {
+                "summary"
+            } else {
+                message.kind.as_str()
+            };
+            let has_reply = if is_summary {
+                false
+            } else {
+                message.kind == "assistant"
+                    || has_assistant_reply(entry_id, &entry.children_by_parent, &entry.raw_by_id)
+            };
             let mut node = json!({
                 "nodeKey": key,
                 "sessionId": entry.session.id,
                 "taskId": entry.task_id,
                 "entryId": entry_id,
-                "kind": message.kind,
-                "timestamp": timestamp_of(entry.raw_by_id.get(entry_id)),
-                "text": message.text,
+                "kind": kind,
+                "timestamp": timestamp_of(raw),
+                "text": text,
                 "label": message.label,
                 "parentEntryId": link.parent_entry_id,
                 "crossSessionFrom": link.cross_session.as_ref().map(|(_, entry_id)| entry_id.clone()),
                 "onCurrentBranch": message.on_current_branch,
                 "current": message.current,
-                "hasReply": message.kind == "assistant"
-                    || has_assistant_reply(entry_id, &entry.children_by_parent, &entry.raw_by_id),
+                "hasReply": has_reply,
                 "lastTurn": entry.session.last_turn,
             });
             let object = node.as_object_mut().expect("node object");
-            if let Some(full_text) = &message.full_text {
+            if let Some(full_text) = &full_text {
                 object.insert("fullText".into(), Value::String(full_text.clone()));
             }
             if let Some(first_entry_id) = &message.first_entry_id {
@@ -789,6 +862,24 @@ pub fn build_project_chat_graph(
             }
             if let Some(last_entry_id) = &message.last_entry_id {
                 object.insert("lastEntryId".into(), Value::String(last_entry_id.clone()));
+            }
+            if is_summary {
+                object.insert("summarySource".into(), Value::String(message.kind.clone()));
+                if let Some(method) = raw
+                    .and_then(|raw| raw.get("method").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|method| !method.is_empty())
+                {
+                    object.insert("compactionMethod".into(), Value::String(method.to_string()));
+                }
+                for field in ["tokensBefore", "tokensAfter"] {
+                    if let Some(value) = raw
+                        .and_then(|raw| raw.get(field).and_then(Value::as_f64))
+                        .filter(|value| value.is_finite())
+                    {
+                        object.insert(field.into(), json!(value));
+                    }
+                }
             }
             nodes.push(node);
         }
@@ -1447,6 +1538,48 @@ mod tests {
             .find(|edge| edge["crossSession"] == true && edge["target"] == "build:a1")
             .unwrap();
         assert_eq!(cross["source"], "plan:p1");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn compacted_session_is_drawn_as_a_summary_node_only() {
+        let (dir, bucket) = temp_sessions();
+        let compacted = include_str!("../../../../fixtures/omp-session/compacted.jsonl");
+        std::fs::write(bucket.join("2026-10-21T18-31-34-200Z_s1.jsonl"), compacted).unwrap();
+        let scan = scan_sessions(&dir.join("sessions"));
+        let graph =
+            build_project_chat_graph("C:/work/project", &scan.sessions, &[], &HashMap::new());
+        let nodes = graph["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 1);
+        let node = &nodes[0];
+        assert_eq!(node["kind"], "summary");
+        assert_eq!(node["summarySource"], "compaction");
+        assert_eq!(node["compactionMethod"], "soft");
+        assert_eq!(node["tokensBefore"], 8934.0);
+        assert!(node["text"].as_str().unwrap().contains("BETA"));
+        assert!(node["fullText"].as_str().unwrap().contains("Goal"));
+        assert_eq!(node["parentEntryId"], Value::Null);
+        assert_eq!(node["current"], true);
+        assert!(graph["edges"].as_array().unwrap().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn branch_summary_is_a_summary_node_while_history_stays() {
+        let (dir, bucket) = temp_sessions();
+        let summarized = include_str!("../../../../fixtures/omp-session/summarized.jsonl");
+        std::fs::write(bucket.join("2026-10-21T18-39-44-423Z_s1.jsonl"), summarized).unwrap();
+        let scan = scan_sessions(&dir.join("sessions"));
+        let graph =
+            build_project_chat_graph("C:/work/project", &scan.sessions, &[], &HashMap::new());
+        let nodes = graph["nodes"].as_array().unwrap();
+        let summary = nodes
+            .iter()
+            .find(|node| node["kind"] == "summary")
+            .expect("branch summary node");
+        assert_eq!(summary["summarySource"], "branch_summary");
+        assert!(!summary["text"].as_str().unwrap().is_empty());
+        assert!(nodes.iter().any(|node| node["kind"] == "user"));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

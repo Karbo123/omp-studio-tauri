@@ -11,8 +11,9 @@ use serde_json::{json, Value};
 use super::composer::{
     compaction_in_progress, derive_composer_info, find_composer_editor, find_composer_editor_any,
     find_composer_targets, find_message_target, find_picker, has_blocking_panel,
-    has_queued_messages, pending_image_count, status_toast_texts, ComposerInfo, MessageTarget,
-    ACTION_CYCLE_THINKING, ACTION_PICK_MODEL, TSP_COMPOSER_UNAVAILABLE,
+    has_queued_messages, pending_image_count, status_note_occurrences, status_toast_texts,
+    ComposerInfo, MessageTarget, ACTION_CYCLE_THINKING, ACTION_PICK_MODEL,
+    TSP_COMPOSER_UNAVAILABLE,
 };
 use super::document::{
     find_node, live_surfaces, plain_text, tree_nodes, DocNode, DocSurface, TspDocument,
@@ -350,6 +351,11 @@ impl TspCommands {
         self.run_compaction("/handoff")
     }
 
+    /// 任意 omp 压缩命令（`/compact`、`/compact soft|remote|snapcompact`、`/handoff`），结局判定同上。
+    pub fn compact_command(&self, text: &str) -> Result<(), String> {
+        self.run_compaction(text)
+    }
+
     fn run_compaction(&self, text: &str) -> Result<(), String> {
         self.host.start()?;
         let target = self.host.await_composer()?;
@@ -358,8 +364,39 @@ impl TspCommands {
             .session()
             .ok_or_else(|| "the omp process exited".to_string())?;
         let before = session.probe(compaction_mark)?;
+        let errors_before = session.probe(error_lines)?;
+        let warnings_before = session.probe(warning_lines)?;
+        let toasts_before = session.probe(status_toast_texts)?;
+        let notes_before = session.probe(status_note_occurrences)?;
         session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
-        let check = move |document: &TspDocument| compaction_outcome(document, &before);
+        let check = move |document: &TspDocument| -> Option<CompactionOutcome> {
+            if let Some(outcome) = compaction_outcome(document, &before) {
+                return Some(outcome);
+            }
+            // 挂起不做的压缩（Already compacted / Nothing to compact 等）omp 只显示一条提示，
+            // 不写会话文件；不能干等 5 分钟超时。
+            if let Some(notice) = new_error_line(document, &errors_before)
+                .filter(|notice| compaction_terminal_notice(notice))
+            {
+                return Some(CompactionOutcome::Failed(notice));
+            }
+            if let Some(notice) = new_warning_line(document, &warnings_before)
+                .filter(|notice| compaction_terminal_notice(notice))
+            {
+                return Some(CompactionOutcome::Failed(notice));
+            }
+            if let Some(notice) = fresh_toast_texts(document, &toasts_before)
+                .filter(|notice| compaction_terminal_notice(notice))
+            {
+                return Some(CompactionOutcome::Failed(notice));
+            }
+            status_note_occurrences(document)
+                .into_iter()
+                .find(|occurrence| {
+                    !notes_before.contains(occurrence) && compaction_terminal_notice(&occurrence.1)
+                })
+                .map(|(_, notice)| CompactionOutcome::Failed(notice))
+        };
         let outcome = session.wait_for(
             check,
             Duration::from_millis(COMPACT_TIMEOUT_MS),
@@ -967,6 +1004,34 @@ fn compaction_mark(document: &TspDocument) -> CompactionMark {
 fn compaction_failure(text: &str) -> bool {
     let text = text.strip_prefix("Error: ").unwrap_or(text);
     text.starts_with("Compaction failed") || text.starts_with("Handoff failed")
+}
+
+/// 压缩命令提前结束的提示（跳过 / 失败 / 取消）：不会写会话文件，只显示一条通知。
+/// 回退到下一个压缩方法的过程性提醒（“…; trying the next preferred …”）不算终局。
+fn compaction_terminal_notice(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.contains("trying the next preferred") || lower.contains("trying next") {
+        return false;
+    }
+    [
+        "nothing to compact",
+        "already compacted",
+        "nothing to shake",
+        "compaction already in progress",
+        "cannot compact",
+        "does not take focus instructions",
+        "compaction failed",
+        "handoff failed",
+        "compaction cancelled",
+        "handoff cancelled",
+        "compaction skipped",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+        || (lower.contains("compaction")
+            && (lower.contains(" failed:") || lower.contains(" unavailable")))
+        || (lower.contains("snapcompact")
+            && (lower.contains("cannot run") || lower.contains("needs a vision")))
 }
 
 fn compaction_outcome(
@@ -1961,6 +2026,26 @@ mod tests {
         assert!(is_context_breakdown("toolCalls%2Fcall-1"));
         assert!(!is_context_breakdown("toolOutput"));
         assert!(!is_context_breakdown("messages"));
+    }
+
+    #[test]
+    fn recognises_terminal_compaction_notices() {
+        assert!(compaction_terminal_notice(
+            "Nothing to compact (session too small)"
+        ));
+        assert!(compaction_terminal_notice("Already compacted"));
+        assert!(compaction_terminal_notice(
+            "Soft compaction failed: model unavailable"
+        ));
+        assert!(compaction_terminal_notice(
+            "/compact snapcompact does not take focus instructions."
+        ));
+        assert!(!compaction_terminal_notice(
+            "remote compaction is unavailable for local/x; trying the next preferred method"
+        ));
+        assert!(!compaction_terminal_notice(
+            "Snapcompact produced too much standing image payload; trying the next preferred compaction method."
+        ));
     }
 
     #[test]

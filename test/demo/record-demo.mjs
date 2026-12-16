@@ -249,16 +249,59 @@ async function hideTitle() {
 }
 
 /** 视口坐标点一下；先 mouseMoved，悬停态能画出来。假光标先滑到位再按下（按 300ms 过渡等它到）。 */
-async function clickPoint(point, button = "left") {
+async function clickPoint(point, button = "left", modifiers = 0) {
   if (!point) return false;
   await moveCursor(point.x, point.y);
-  await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none" });
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", modifiers });
   await sleep(340);
   await moveCursor(point.x, point.y, 0.82);
-  await call("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, clickCount: 1 });
-  await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, clickCount: 1 });
+  await call("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button, modifiers, clickCount: 1 });
+  await call("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button, modifiers, clickCount: 1 });
   await sleep(140);
   await moveCursor(point.x, point.y, 1);
+  return true;
+}
+
+/** 按住左键从 from 拖到 to（会话图框选），带假光标移动。 */
+async function dragPoint(from, to, steps = 14) {
+  if (!from || !to) return false;
+  await hoverPoint(from);
+  await sleep(260);
+  await moveCursor(from.x, from.y, 0.82);
+  await call("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    x: from.x,
+    y: from.y,
+    button: "left",
+    buttons: 1,
+    clickCount: 1,
+  });
+  for (let step = 1; step <= steps; step += 1) {
+    const point = {
+      x: from.x + ((to.x - from.x) * step) / steps,
+      y: from.y + ((to.y - from.y) * step) / steps,
+    };
+    await moveCursor(point.x, point.y, 0.82);
+    await call("Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: point.x,
+      y: point.y,
+      button: "left",
+      buttons: 1,
+    });
+    await sleep(55);
+  }
+  await moveCursor(to.x, to.y, 0.82);
+  await call("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    x: to.x,
+    y: to.y,
+    button: "left",
+    buttons: 0,
+    clickCount: 1,
+  });
+  await sleep(160);
+  await moveCursor(to.x, to.y, 1);
   return true;
 }
 
@@ -1265,9 +1308,9 @@ async function phaseRecord() {
     await installCursor();
     const captureLoop = startCapture();
     const director = (async () => {
-      // 1) 会话图：标题卡 → 右键会话 → 会话图 → 点分支曲线 → 点刻度 → 卡片三个动作。
+      // 1) 会话图：标题卡 → 右键会话 → 会话图 → 点分支曲线 → 点刻度 → 卡片动作 → 框选多条线 / 右键菜单 / 删除恢复。
       mark("gif:graph:start");
-      await showTitle("会话图", "对话的分支曲线：回溯、分叉、在对话中查看");
+      await showTitle("会话图编辑", "分支曲线 · 框选多线 · 删除 / 合并 / 压缩摘要");
       await sleep(2600);
       await hideTitle();
       await sleep(600);
@@ -1303,7 +1346,54 @@ async function phaseRecord() {
         await hoverPoint(point);
         await sleep(70);
       }
-      await sleep(1000);
+      await sleep(900);
+      // 画布编辑：先关掉刻度卡片，再拖动框选全部线条，右键查看合并 / 压缩 / 删除菜单。
+      await pressEscape();
+      await sleep(500);
+      await pressEscape();
+      await sleep(700);
+      const graphCanvas = await evaluate(`(() => {
+        const box = document.querySelector('[data-testid="chat-graph-dialog"] .chat-graph-canvas')?.getBoundingClientRect();
+        if (!box) return null;
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
+      })()`);
+      if (graphCanvas) {
+        await dragPoint(
+          { x: graphCanvas.left + 14, y: graphCanvas.top + 14 },
+          { x: graphCanvas.right - 14, y: graphCanvas.bottom - 14 },
+        );
+        await sleep(1300);
+        const blank = { x: graphCanvas.right - 34, y: graphCanvas.bottom - 34 };
+        await clickPoint(blank, "right");
+        await sleep(900);
+        const mergeItem = await centerOf('[data-testid="chat-graph-menu"] [data-testid="chat-graph-merge"]');
+        if (mergeItem) {
+          await hoverPoint(mergeItem);
+          await sleep(1000);
+        }
+        await clickSelector('[data-testid="chat-graph-menu"] [data-testid="chat-graph-compress"]');
+        await sleep(1200);
+        const softItem = await centerOf('[data-testid="chat-graph-compress-menu"] [data-testid="chat-graph-compress-soft"]');
+        if (softItem) {
+          await hoverPoint(softItem);
+          await sleep(1300);
+        }
+        await pressEscape();
+        await sleep(700);
+        // 删除选中线条（只隐藏，不删会话文件）→ 空状态一键恢复。
+        await clickPoint(blank, "right");
+        await sleep(750);
+        await clickSelector('[data-testid="chat-graph-menu"] [data-testid="chat-graph-delete-lines"]');
+        await sleep(1200);
+        const restore = await waitFor('[data-testid="chat-graph-empty-restore"]', 5_000);
+        if (restore) {
+          await hoverPoint(restore);
+          await sleep(700);
+          await clickPoint(restore);
+          await sleep(1300);
+        }
+        await sleep(500);
+      }
       mark("gif:graph:end");
       await evaluate(`document.querySelector('[data-testid="chat-graph-dialog-close"]')?.click()`);
       await sleep(500);
@@ -1319,9 +1409,9 @@ async function phaseRecord() {
       })()`);
       await sleep(800);
 
-      // 3) 侧栏整理与多标签：路径多文件夹 → 视图菜单 → 语义嵌套文件夹 / 数量 → 标签筛选 → 顶栏切标签。
+      // 3) 侧栏整理与多标签：路径多文件夹 → 视图菜单 → 语义嵌套文件夹 / 数量 → 标签筛选 → 多选批量菜单 → 顶栏切标签。
       mark("gif:sidebar:start");
-      await showTitle("侧栏整理与多标签", "路径 / 语义 / 标签视图 · 彩色标签片 · 多任务标签页");
+      await showTitle("侧栏整理与多标签", "路径 / 语义 / 标签视图 · 多选批量操作 · 彩色标签片 · 多标签页");
       await sleep(2000);
       await hideTitle();
       await sleep(400);
@@ -1341,6 +1431,11 @@ async function phaseRecord() {
       await clickSelector('[data-testid="sidebar-view-semantic"]');
       await parkPointer();
       await sleep(1100);
+      const newFolderButton = await waitFor('[data-testid="sidebar-semantic-new"]', 3_000);
+      if (newFolderButton) {
+        await hoverPoint(newFolderButton);
+        await sleep(900);
+      }
       const nested = await pointOfText('[data-testid="sidebar-semantic-folder"] .sb-group-toggle', "核心会话");
       if (nested) await moveCursor(nested.x, nested.y);
       await sleep(700);
@@ -1375,6 +1470,35 @@ async function phaseRecord() {
       await clickSelector('[data-testid="sidebar-view-path"]');
       await parkPointer();
       await sleep(800);
+      // 多选：Ctrl+点击进入选择模式，再点另一行选中两项；头部换成批量操作，右键弹批量菜单。
+      const mainRowPoint = await pointOfText('[data-testid="task-row"] .sb-row-main', meta.titles.main);
+      if (mainRowPoint) {
+        await clickPoint(mainRowPoint, "left", 2);
+        await sleep(900);
+      }
+      const designRowPoint = await pointOfText('[data-testid="task-row"] .sb-row-main', meta.titles.design);
+      if (designRowPoint) {
+        await clickPoint(designRowPoint);
+        await sleep(1000);
+        await clickPoint(designRowPoint, "right");
+        await sleep(900);
+        const archiveItem = await centerOf('[data-testid="sidebar-batch-menu"] [data-testid="sidebar-batch-archive"]');
+        if (archiveItem) {
+          await hoverPoint(archiveItem);
+          await sleep(1100);
+        }
+        await pressEscape();
+        await sleep(600);
+      }
+      const exitSelection = await waitFor('[data-testid="sidebar-exit-selection"]', 4_000);
+      if (exitSelection) {
+        await hoverPoint(exitSelection);
+        await sleep(700);
+        await clickPoint(exitSelection);
+        await sleep(600);
+      }
+      await parkPointer();
+      await sleep(400);
       await clickTaskTabByTitle(meta.titles.api);
       await parkPointer();
       await sleep(1400);

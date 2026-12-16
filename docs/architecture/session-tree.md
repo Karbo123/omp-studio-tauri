@@ -91,7 +91,8 @@
 
 侧栏会话 ⋯ 菜单的「会话图」把同一项目（会话头 `cwd` 相同）里未归档的会话拼成一张图（IPC `getProjectChatGraph`，`src-tauri/src/features/history/chat_graph.rs`；布局在 `src/shared/project-chat-graph-layout.ts`，界面在 `src/renderer/src/features/chat-graph/`）。
 
-- **节点**：用户消息和合并后的 AI Output（同会话树的 `entryIds` 口径），压缩点 / 分支摘要不单独画，父子链跳过它们；跨会话连边优先读会话头的 `parentSession`（路径形态直接读文件，id 形态经会话索引换成文件）。
+- **节点**：用户消息、合并后的 AI Output（同会话树的 `entryIds` 口径），以及 `summary` 类型节点（omp 的 `compaction` 压缩点 / `branch_summary` 分支摘要）。压缩点会把此前同一条分支上的 user / assistant 节点收进摘要，图上只显示带方法、token 数的 summary 节点（之后的新消息继续接在它后面）；分支摘要本身是 summary 节点，不隐藏原分支历史。跨会话连边优先读会话头的 `parentSession`（路径形态直接读文件，id 形态经会话索引换成文件）。
+- **画布编辑（框选 / 删除 / 合并 / 压缩）**：左键拖拽空白画框选线条（穿过矩形即命中，Shift / Ctrl 加选，Shift / Ctrl 点线切换，Ctrl+A 全选，Esc 清选择）；空格 + 左键或中键拖拽平移，滚轮缩放，右键打开画布菜单。菜单始终有「合并选中线条 / 压缩为摘要… / 删除选中线条」，没有选中时禁用；合并至少两条。删除只把选中线条的节点写进 Studio 本地隐藏集（`localStorage` 按项目 cwd 存，`chat-graph-workspace.ts`），不删会话文件；被删节点后面的子分支成为孤立线。合并调用 `mergeChatGraphLines`：后端按视觉 lane 顺序读每条选中线的根→叶父链，共享前缀只留一份，写一份新的线性派生会话文件（`chat_graph_edit.rs`，同边界例外 6）；成功后隐藏源线并刷新图。压缩调用 `compressChatGraphLines`：对每条选中线各写一份派生会话，再起临时 omp 进程执行 `/compact [soft|remote|snapcompact]` 或 `/handoff`（auto 用 `/compact` 默认顺序），omp 自己把 compaction 条目写进派生文件；成功的源线隐藏，新增的派生会话按 summary 节点画在图上；逐条返回结果，失败项清理派生文件并报错；omp 提前跳过（`Already compacted` / `Nothing to compact` 等）时按它显示的通知原文立刻失败，不等压缩超时。工具栏「恢复已移除线条」清空隐藏集，源会话重新出现。
 - **没有用户消息的会话**：侧栏展示的会话（有标题或有首条用户消息）都参与构图，不按“必须有用户节点”过滤。计划审核自动开的构建会话在收到用户输入前没有 user 条目：已有助手文本时按正常的合并 AI Output 节点画；只有思考链 / 工具调用（或刚有开发者审批消息）时，从原始会话文件取最后一条助手活动（思考文本或工具名）造一个 AI Output 节点，因此侧栏会话数、图里曲线数和“计划 → 构建”连边保持一致。
 - **计划 → 构建**：omp 的 “Approve and execute” 会开一个**没有 `parentSession`** 的新会话（`/new` 也不写）。新会话开头的 `mode_change.data.approvedPlanFilePath` 指向它执行的 plan；图里在同一个项目内找启动更早、且 `<会话文件去掉 .jsonl>/local/<plan>` 仍存在这份文件的会话，把新会话画成它的分支（跨任务也成立）。同一份 plan 再次构建出来的会话带着同样的路径，不作为候选。
 - **构建会话的计划书条目**：构建会话的对话列最前面有一条 studio 自己的 `PlanNotice`（`data-role="studio.plan"`），经 `getTaskPlan` 读同一个 `approvedPlanFilePath`，用 Studio 文件条显示 `local://…`（`PathText` 悬停提示里带按当前会话 `local/` 挂载解析出的绝对路径），点 quiet `Button`「打开计划书」在右侧预览；不写 `~/.omp`，也不改 omp 会话。
@@ -99,6 +100,7 @@
 - **回溯到第一条消息之前**：leaf override 的 `leafId` 为 null 时整条会话都不在当前分支上，会话行带 `ProjectChatGraphSession.rewoundToRoot: true`，布局不要把末尾节点兜底点亮。
 - **当前分支**：`SessionTreeNode.entryIds` 里任意一条在叶子上就算这个 AI Output 在当前分支；图里的 `onCurrentBranch` / `current` 因此能看见停在工具调用 / 工具结果上的叶子。
 - **旧 fork 文件**：裁剪前留下的整份复制 fork 仍按上面的共享前缀去重，不会重复画 A→K 前缀，也不会把继承来的废弃分支当成子会话自己的分支。
+- **编辑后的派生会话**：合并 / 压缩产生的是新会话文件（标题带「合并 · …」/「摘要 · …」），原会话仍在侧栏历史和隐藏集里；被选中父链上的消息标签会跟着条目一起复制并重挂到派生文件链尾（omp 的 `label` 条目通常不在消息父链上），会话标题不自动继承（合并是全新会话）。压缩失败时源线不会被隐藏。
 
 ## 已知限制和没测的
 
@@ -109,4 +111,4 @@
 - 运行中（或有未答对话框、在跑的工具/子代理）的任务不能回溯和分叉；分叉按钮置灰，回溯由主进程拒绝。
 - 压缩后 omp 里没有 `omp.user` 卡片的那些消息没有回退图标，只能从面板进。
 - 打在助手消息、工具调用等面板不列的条目上的标签（omp 的 `/tree` 里可以给任何条目打）面板不显示，也不能从面板给这些条目打标签。
-- 界面没有 e2e 覆盖；会话树、裁剪和任务池分叉由 Rust 单测覆盖（`session_tree.rs`、`pool.rs`）。
+- 界面没有 e2e 覆盖；会话树、裁剪、Chat Graph 摘要 / 合并和任务池分叉由 Rust 单测覆盖（`session_tree.rs`、`chat_graph.rs`、`chat_graph_edit.rs`、`pool.rs`），画布隐藏 / 框选 / 摘要布局由前端单测 `test/chat-graph-edit.test.ts` 覆盖。

@@ -1,14 +1,24 @@
-// 项目级 Chat Graph：90vw × 90vh 的曲线画布。宏观看分支曲线，选中分支后在鼠标附近显示轮次刻度；
-// 点击刻度锁定消息卡片，卡片里做分叉、改写提问、就地回退、标签、复制。所有操作仍走既有 IPC，不写 ~/.omp。
+// 项目级 Chat Graph：90vw × 90vh 的曲线画布。宏观看分支曲线，框选多条线后可在右键菜单里删除 / 合并 / 压缩；
+// 点击刻度锁定消息卡片，卡片里做分叉、改写提问、就地回退、标签、复制。删除 / 合并 / 压缩只新建派生会话或改本地画布隐藏集，
+// 不改任何已有会话文件（派生文件边界见 docs/architecture/omp-boundaries.md 例外 6）。
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { ForkMode, ProjectChatGraphNode, ProjectChatGraphView, TaskId } from "../../../../shared/ipc.ts";
 import type {
+  ChatGraphCompressionMode,
+  ChatGraphLineRef,
+  ForkMode,
+  ProjectChatGraphNode,
+  ProjectChatGraphView,
+  TaskId,
+} from "../../../../shared/ipc.ts";
+import type {
+  ProjectChatGraphCurve,
   ProjectChatGraphCurveAdjustment,
   ProjectChatGraphLayout,
   ProjectChatGraphLayoutNode,
 } from "../../../../shared/project-chat-graph-layout.ts";
 import {
   filterProjectGraphComponent,
+  filterProjectGraphHiddenNodes,
   layoutProjectChatGraph,
   projectGraphSessionTitle,
 } from "../../../../shared/project-chat-graph-layout.ts";
@@ -17,7 +27,9 @@ import { Search } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
 import { Button, TextField } from "../../ui/controls.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
-import { reportError } from "../../ui/errors.ts";
+import { explainError, reportError } from "../../ui/errors.ts";
+import { errorDetail } from "../../../../shared/ui/errors.ts";
+import { pushToast } from "../dialogs/toast-store.ts";
 import { appendToDraft } from "../composer/draft-store.ts";
 import { restoredDraftFromSessionText } from "../composer/session-draft.ts";
 import { requestMessageFocus } from "../conversation/focus-message.ts";
@@ -25,6 +37,7 @@ import { branchToNodeAt } from "../conversation/fork-actions.ts";
 import { refreshHistorySessions } from "../sidebar/use-history-sessions.ts";
 import { loadCurveAdjustments, saveCurveAdjustments } from "./chat-graph-adjustments.ts";
 import { closeChatGraph, useChatGraph, type ChatGraphTarget } from "./chat-graph-store.ts";
+import { loadHiddenNodeKeys, saveHiddenNodeKeys } from "./chat-graph-workspace.ts";
 import { ChatGraphCanvas } from "./ChatGraphCanvas.tsx";
 import { setHoveredNode, useHoveredNode } from "./chat-graph-hover.ts";
 import "./chat-graph.css";
@@ -52,7 +65,9 @@ function ChatGraphHint({
       <span className="chat-graph-hint-text">
         {hovered === null
           ? t("tree.chatGraphHint")
-          : `${sessionTitleOf(hovered.sessionId)} · #${hovered.turn} ${hovered.text}`}
+          : hovered.kind === "summary"
+            ? `${sessionTitleOf(hovered.sessionId)} · ${t("tree.roleSummary")} · ${hovered.text}`
+            : `${sessionTitleOf(hovered.sessionId)} · #${hovered.turn} ${hovered.text}`}
       </span>
     </p>
   );
@@ -86,9 +101,11 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [fitToken, setFitToken] = useState(0);
   const [adjustments, setAdjustments] = useState(() => loadCurveAdjustments(target.cwd));
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(() => loadHiddenNodeKeys(target.cwd));
   const [display, setDisplay] = useState(() => ({ width: window.screen.width, height: window.screen.height }));
 
   useEffect(() => {
@@ -146,25 +163,31 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     setQuery("");
     setCollapsed(new Set());
     setHoveredNode(null);
+    setHidden(loadHiddenNodeKeys(target.cwd));
   }, [open, target.cwd, target.sessionId, target.taskId]);
 
+  // 画布线删除 / 合并 / 压缩后隐藏的源线节点只属于 Studio 视图，不删任何会话文件。
+  const workspaceView = useMemo(
+    () => (displayView === null ? null : filterProjectGraphHiddenNodes(displayView, hidden)),
+    [displayView, hidden],
+  );
   const focusedTaskId = target.taskId ?? selectedTaskId;
   const focusSessionId =
-    target.sessionId != null && displayView?.sessions.some((session) => session.id === target.sessionId)
+    target.sessionId != null && workspaceView?.sessions.some((session) => session.id === target.sessionId)
       ? target.sessionId
       : focusedTaskId === null
         ? null
-        : (displayView?.sessions.find((session) => session.taskId === focusedTaskId)?.id ?? null);
+        : (workspaceView?.sessions.find((session) => session.taskId === focusedTaskId)?.id ?? null);
   const currentSessionId = focusSessionId;
   // 默认只看当前会话所在的连通图；勾选“显示全部”才把同一文件夹里其他孤立图也画出来。
   const filteredView = useMemo(
     () =>
-      displayView === null
+      workspaceView === null
         ? null
         : showAll || focusSessionId === null
-          ? displayView
-          : filterProjectGraphComponent(displayView, focusSessionId),
-    [displayView, focusSessionId, showAll],
+          ? workspaceView
+          : filterProjectGraphComponent(workspaceView, focusSessionId),
+    [workspaceView, focusSessionId, showAll],
   );
 
   // 搜索命中藏在收起的分叉点下面时，只把那几个分叉点临时展开；用户随后手动收起的仍然收起。
@@ -245,21 +268,40 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
 
   const run = (
     job: () => Promise<void>,
-    failure: "tree.forkFailed" | "tree.chatGraphOpenFailed" | "tree.branchFailed",
+    failure:
+      | "tree.forkFailed"
+      | "tree.chatGraphOpenFailed"
+      | "tree.branchFailed"
+      | "tree.chatGraphMergeFailed"
+      | "tree.chatGraphCompressFailed",
     label: string | null = null,
+    showDetail = false,
   ) => {
-    if (busy) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setBusyLabel(label);
     job()
-      .catch((reason: unknown) => reportError(t, reason, (detail) => t(failure, { message: detail })))
+      .catch((reason: unknown) => {
+        if (showDetail) {
+          pushToast({
+            level: "error",
+            message: t(failure, { message: explainError(t, reason) }),
+            title: errorDetail(reason),
+          });
+          return;
+        }
+        reportError(t, reason, (detail) => t(failure, { message: detail }));
+      })
       .finally(() => {
+        busyRef.current = false;
         setBusy(false);
         setBusyLabel(null);
       });
   };
 
   const fork = (node: ProjectChatGraphLayoutNode, include: boolean) => {
+    if (node.kind === "summary") return;
     // User 节点只能回到这条消息之前（omp 的 /tree 没有 leaf=user 入口，"包含"会落到 AI 回答上）。
     const mode: ForkMode = node.kind === "user" ? "before-user" : include ? "at-entry" : "before-entry";
     run(
@@ -290,6 +332,10 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
         const task = await window.studio.resumeSession(node.sessionId);
         taskId = task.id;
         await selectTask(taskId);
+      }
+      if (node.kind === "summary") {
+        closeChatGraph();
+        return;
       }
       // AI Output 可能由多段正常文本合并而成；用第一段定位到对应的 TSP 回答卡片。
       const focusText =
@@ -371,6 +417,125 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
     setAdjustments({});
     saveCurveAdjustments(target.cwd, {});
     setFitToken((token) => token + 1);
+  };
+
+  const hideNodeKeys = useCallback(
+    (keys: readonly string[]) => {
+      setHidden((current) => {
+        const next = new Set(current);
+        let changed = false;
+        for (const key of keys) {
+          if (key !== "" && !next.has(key)) {
+            next.add(key);
+            changed = true;
+          }
+        }
+        if (!changed) return current;
+        saveHiddenNodeKeys(target.cwd, next);
+        return next;
+      });
+    },
+    [target.cwd],
+  );
+
+  const restoreHidden = useCallback(() => {
+    setHidden((current) => {
+      if (current.size === 0) return current;
+      saveHiddenNodeKeys(target.cwd, new Set());
+      return new Set();
+    });
+    setHoveredNode(null);
+    setFitToken((token) => token + 1);
+  }, [target.cwd]);
+
+  const curveLeafEntryId = (curve: ProjectChatGraphCurve): string | null => {
+    const lastKey = curve.nodeKeys.at(-1);
+    if (lastKey === undefined || layout === null) return null;
+    return layout.nodes.find((node) => node.nodeKey === lastKey)?.entryId ?? null;
+  };
+
+  const deleteCurves = (curves: readonly ProjectChatGraphCurve[]) => {
+    const keys = curves.flatMap((curve) => curve.nodeKeys);
+    if (keys.length === 0) return;
+    hideNodeKeys(keys);
+    setHoveredNode(null);
+  };
+
+  const mergeCurves = (curves: readonly ProjectChatGraphCurve[]) => {
+    if (curves.length < 2) return;
+    const ordered = [...curves].sort(
+      (a, b) => a.lane - b.lane || a.p0.x - b.p0.x || a.id.localeCompare(b.id),
+    );
+    const prepared = ordered.flatMap((curve) => {
+      const leafEntryId = curveLeafEntryId(curve);
+      if (leafEntryId === null) return [];
+      return [{ curve, line: { sessionId: curve.sessionId, leafEntryId } satisfies ChatGraphLineRef }];
+    });
+    if (prepared.length < 2) return;
+    const lines = prepared.map((entry) => entry.line);
+    const sourceKeys = prepared.flatMap((entry) => entry.curve.nodeKeys);
+    const firstTitle = sessionTitleOf(prepared[0]!.curve.sessionId);
+    run(
+      async () => {
+        await window.studio.mergeChatGraphLines(
+          target.cwd,
+          lines,
+          t("tree.chatGraphMergedTitle", { title: firstTitle }),
+        );
+        hideNodeKeys(sourceKeys);
+        refreshHistorySessions();
+        await load(true);
+      },
+      "tree.chatGraphMergeFailed",
+      t("tree.chatGraphMerging"),
+      true,
+    );
+  };
+
+  const compressCurves = (curves: readonly ProjectChatGraphCurve[], mode: ChatGraphCompressionMode) => {
+    const prepared: { curve: ProjectChatGraphCurve; line: ChatGraphLineRef }[] = [];
+    for (const curve of curves) {
+      const leafEntryId = curveLeafEntryId(curve);
+      if (leafEntryId === null) continue;
+      prepared.push({
+        curve,
+        line: {
+          sessionId: curve.sessionId,
+          leafEntryId,
+          title: t("tree.chatGraphSummaryTitle", { title: sessionTitleOf(curve.sessionId) }),
+        },
+      });
+    }
+    if (prepared.length === 0) return;
+    const lines = prepared.map((entry) => entry.line);
+    const curveByLine = new Map(
+      prepared.map((entry) => [`${entry.line.sessionId}\u0000${entry.line.leafEntryId}`, entry.curve] as const),
+    );
+    run(
+      async () => {
+        const result = await window.studio.compressChatGraphLines(target.cwd, lines, mode);
+        const succeededKeys: string[] = [];
+        const failures: string[] = [];
+        for (const item of result.results) {
+          if (item.ok) {
+            const curve = curveByLine.get(`${item.sessionId}\u0000${item.leafEntryId}`);
+            if (curve !== undefined) succeededKeys.push(...curve.nodeKeys);
+          } else {
+            failures.push(item.error ?? t("tree.chatGraphCompressNone"));
+          }
+        }
+        if (result.results.length === 0) failures.push(t("tree.chatGraphCompressNone"));
+        if (succeededKeys.length > 0) {
+          hideNodeKeys(succeededKeys);
+          refreshHistorySessions();
+          await load(true);
+        }
+        if (failures.length > 0) throw new Error(failures.join("; "));
+      },
+      "tree.chatGraphCompressFailed",
+      t("tree.chatGraphCompressing"),
+      true,
+    );
   };
 
   // 头部轮次计数按全部节点算，不受收起 / 搜索影响。
@@ -460,6 +625,11 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
           >
             {t("tree.chatGraphExpandAll")}
           </Button>
+          {hidden.size > 0 && (
+            <Button variant="quiet" size="sm" testId="chat-graph-restore-hidden" onClick={restoreHidden}>
+              {t("tree.chatGraphRestoreHidden")}
+            </Button>
+          )}
         </div>
         {error !== null ? (
           <div className="chat-graph-note" role="alert" data-testid="chat-graph-error">
@@ -471,9 +641,14 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
         ) : filteredView === null ? (
           <p className="chat-graph-note">{t("tree.chatGraphLoading")}</p>
         ) : layout === null || layout.curves.length === 0 ? (
-          <p className="chat-graph-note" data-testid="chat-graph-empty">
-            {t("tree.chatGraphEmpty")}
-          </p>
+          <div className="chat-graph-note" data-testid="chat-graph-empty">
+            <span>{hidden.size > 0 ? t("tree.chatGraphAllHidden") : t("tree.chatGraphEmpty")}</span>
+            {hidden.size > 0 && (
+              <Button variant="quiet" size="sm" testId="chat-graph-empty-restore" onClick={restoreHidden}>
+                {t("tree.chatGraphRestoreHidden")}
+              </Button>
+            )}
+          </div>
         ) : (
           <ChatGraphCanvas
             layout={layout}
@@ -484,6 +659,7 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
             fitToken={fitToken}
             adjustments={adjustments}
             sessionTitleOf={sessionTitleOf}
+            hiddenCount={hidden.size}
             onAdjust={adjust}
             onAdjustCommit={commitAdjustments}
             onFork={fork}
@@ -491,6 +667,10 @@ function ChatGraphDialog({ target, open, onExited }: { target: ChatGraphTarget; 
             onBranch={branch}
             onLabel={label}
             onToggleCollapse={toggleCollapse}
+            onDeleteCurves={deleteCurves}
+            onMergeCurves={mergeCurves}
+            onCompressCurves={compressCurves}
+            onRestoreHidden={restoreHidden}
           />
         )}
         <ChatGraphHint matched={matched} skipped={view?.skippedSessions ?? 0} sessionTitleOf={sessionTitleOf} />

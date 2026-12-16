@@ -2936,6 +2936,13 @@ impl TspRunner {
         self.commands().handoff()
     }
 
+    /// Chat Graph 压缩派生会话时用：直接发 omp 的压缩命令（临时进程不进任务表）。
+    pub fn compact_command(self: &Arc<Self>, text: &str) -> Result<(), String> {
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        self.commands().compact_command(text)
+    }
+
     pub fn submit_queued_messages(self: &Arc<Self>) -> Result<(), String> {
         // 先拿队列锁和自己的占用，再数占用：>1 表示除了自己还有别的界面操作在占输入框（和 TS 的 #exclusive 内判定一致）。
         let _guard = self.ui_lock.lock();

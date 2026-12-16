@@ -20,6 +20,7 @@ import { peekTspDocument, peekTspNode } from "./tsp-store.ts";
 import { showTspMenu, type TspMenuEntry } from "./menu-store.ts";
 import { contextEntries } from "./nodes/menu-model.ts";
 import { openToolRunContaining } from "./ToolRun.tsx";
+import { jobToolCardId } from "./fleet-receipt-model.ts";
 import { watchOutside } from "./outside-actions.ts";
 import { isRecord } from "../../../../shared/type-guards.ts";
 import { splitPathSelector, type PathSelector } from "../../../../shared/path-links.ts";
@@ -194,6 +195,7 @@ export function showAnswerCopyMenu(
 }
 
 const FLEET_THREAD_ACTION = /^(?:tray|fleet)\.thread=(.+)$/;
+const TRAY_OPEN_ACTION = /^tray\.open=(.+)$/;
 
 function fleetThreadRef(act: string): string | null {
   const ref = FLEET_THREAD_ACTION.exec(act)?.[1] ?? "";
@@ -276,6 +278,56 @@ function scrollFleetNodeIntoView(sf: string, id: string): boolean {
   return false;
 }
 
+/**
+ * 后台命令收据的「查看命令输出」：直接在 Studio 文档里找到 `Job <ref>` 对应的原工具卡（不再依赖 omp 的 tray 会话），
+ * 展开它所在收起的连续工具组、展开折叠的卡片并滚到可见处。被压缩掉时返回 false，由调用方提示用户。
+ */
+export function showFleetJobOutput(
+  taskId: TspContext["taskId"],
+  sf: string,
+  ref: string,
+  lookup?: { summary?: string; nodeId?: string },
+): Promise<boolean> {
+  const surface = peekTspDocument(taskId)?.surfaces.get(sf);
+  const cardId = surface === undefined ? null : jobToolCardId(surface, ref, lookup);
+  if (cardId === null) return Promise.resolve(false);
+  const tryReveal = (): boolean => {
+    openToolRunContaining(taskId, sf, cardId);
+    const scope = document.querySelector<HTMLElement>(`.tsp-surface[data-sf="${CSS.escape(sf)}"]`) ?? document;
+    let element: HTMLElement | null = null;
+    for (const candidate of scope.querySelectorAll<HTMLElement>(`[data-id="${CSS.escape(cardId)}"]`)) {
+      if (candidate.getClientRects().length > 0) {
+        element = candidate;
+        break;
+      }
+    }
+    if (element === null) return false;
+    if (element.classList.contains("collapsed")) {
+      element.querySelector<HTMLElement>(":scope > .tsp-tool-head")?.click();
+    }
+    element.scrollIntoView({ block: "center", behavior: "smooth" });
+    return true;
+  };
+  if (tryReveal()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let attempts = 0;
+    const deadline = Date.now() + 1500;
+    const tick = (): void => {
+      if (tryReveal()) {
+        resolve(true);
+        return;
+      }
+      attempts += 1;
+      if (Date.now() >= deadline) {
+        resolve(false);
+        return;
+      }
+      window.setTimeout(tick, attempts < 12 ? 40 : 100);
+    };
+    window.setTimeout(tick, 0);
+  });
+}
+
 /** 后台任务收据 / 提及点击 Show 后，omp 会把原来的工具卡或线程展开；展开块可能离收据很远或在收起的分组里，滚过去让操作有回应。 */
 function revealFleetThread(
   taskId: TspContext["taskId"],
@@ -332,6 +384,12 @@ export function runAction(act: string, node: DocNode, ctx: TspContext, own?: Own
       // hud 里 `👥` 胶囊（omp.hud.seg）的点击 = 打开 omp 的 Agent Hub：studio 改开右栏的子代理面板（spec §4.28），不把动作发给 omp。
       if (isHubOpenAction(act)) {
         openAgentsPanel(ctx.taskId);
+        return;
+      }
+      // 收据 / 子代理线程上的 View / Open（tray.open=<agent>）：omp 只在声明了 tray 的宿主里处理它，Studio 改开右栏子代理面板。
+      const agentRef = TRAY_OPEN_ACTION.exec(act)?.[1] ?? "";
+      if (agentRef !== "" && agentRef !== "done") {
+        openAgentsPanel(ctx.taskId, agentRef);
         return;
       }
       const threadRef = fleetThreadRef(act);

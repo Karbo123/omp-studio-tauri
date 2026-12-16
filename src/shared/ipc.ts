@@ -736,15 +736,24 @@ export interface ProjectChatGraphSession {
   lastTurn: "completed" | "error" | "aborted" | "interrupted" | "pending" | null;
 }
 
-/** 图上的一条消息轮次：User Input 或合并后的 AI Output。 */
+export type ProjectChatGraphNodeKind = "user" | "assistant" | "summary";
+
+/** 图上的一条消息轮次：User Input、合并后的 AI Output，或压缩 / 分支摘要。 */
 export interface ProjectChatGraphNode {
   /** `${sessionId}:${entryId}`；同一份会话被复制出的分叉里条目 id 相同，靠会话 id 区分。 */
   nodeKey: string;
   sessionId: string;
   taskId: TaskId | null;
   entryId: string;
-  /** `user`：用户消息；`assistant`：合并后的 AI Output。 */
-  kind: "user" | "assistant";
+  /** `user`：用户消息；`assistant`：合并后的 AI Output；`summary`：压缩点 / 分支摘要。 */
+  kind: ProjectChatGraphNodeKind;
+  /** summary 的来源：`compaction`（压缩点）或 `branch_summary`（被放弃分支摘要）。 */
+  summarySource?: "compaction" | "branch_summary";
+  /** 压缩方式（soft / remote / snapcompact / handoff 等，omp 写在 compaction 条目里时才有）。 */
+  compactionMethod?: string;
+  /** 压缩前后的 token 数（omp 提供时才有）。 */
+  tokensBefore?: number;
+  tokensAfter?: number;
   /** 这条消息在会话文件里的时间戳（毫秒）；没有为 null。 */
   timestamp: number | null;
   /** 预览文字（第一行、最多 200 字符），做摘要和悬停提示。 */
@@ -787,6 +796,36 @@ export interface ProjectChatGraphView {
   skippedSessions: number;
   /** 当前选中任务所在会话：布局把它放在 lane 0（没有选中任务时为 null / 缺省）。 */
   currentSessionId?: string | null;
+}
+
+/** Chat Graph 画布上选中的一条线：终点是曲线上最后一个节点的会话条目 id。 */
+export interface ChatGraphLineRef {
+  sessionId: string;
+  leafEntryId: string;
+  /** 派生会话（合并 / 摘要）的标题；不传沿用源会话标题。 */
+  title?: string;
+}
+
+/** Chat Graph 合并 / 压缩新建的派生会话（只新增文件，不改源会话）。 */
+export interface ChatGraphCreatedSession {
+  sessionId: string;
+  file: string;
+  title: string;
+}
+
+/** omp 支持的 Chat Graph 压缩方式：auto = `/compact` 默认顺序，handoff = `/handoff`。 */
+export type ChatGraphCompressionMode = "auto" | "soft" | "remote" | "snapcompact" | "handoff";
+
+export interface ChatGraphCompressLineResult {
+  sessionId: string;
+  leafEntryId: string;
+  ok: boolean;
+  created?: ChatGraphCreatedSession;
+  error?: string;
+}
+
+export interface ChatGraphCompressResult {
+  results: ChatGraphCompressLineResult[];
 }
 
 // ───────── 等你确认的门 ─────────
@@ -1733,6 +1772,24 @@ export interface StudioInvokeApi {
    */
   getProjectChatGraph(projectCwd: string): Promise<ProjectChatGraphView>;
   /**
+   * Chat Graph 合并：把选中的每条线（从根到终点）连成一条新的线性派生会话；共享前缀只保留一份。
+   * 只新建会话文件，不改任何源会话。
+   */
+  mergeChatGraphLines(
+    projectCwd: string,
+    lines: ChatGraphLineRef[],
+    title: string | null,
+  ): Promise<ChatGraphCreatedSession>;
+  /**
+   * Chat Graph 压缩：为每条选中的线新建派生会话，再用临时 omp 进程执行对应压缩命令（soft / remote / snapcompact / handoff）。
+   * 每条线返回一条结果；失败项会清掉派生文件，成功的派生会话带 summary 节点。
+   */
+  compressChatGraphLines(
+    projectCwd: string,
+    lines: ChatGraphLineRef[],
+    mode: ChatGraphCompressionMode,
+  ): Promise<ChatGraphCompressResult>;
+  /**
    * 从一条纯历史会话（还没挂在任务上）分叉：先把会话恢复成一个任务，再用 `forkTask` 分叉；新会话头自动写入 `parentSession`。
    * `entryId` 是图上的用户节点，null 表示当前分支最后一条用户消息；`mode` 同 forkTask。
    */
@@ -2310,6 +2367,8 @@ export const invokeNames = {
   saveWorkflowSettings: true,
   forkTask: true,
   getProjectChatGraph: true,
+  mergeChatGraphLines: true,
+  compressChatGraphLines: true,
   forkSession: true,
   branchTask: true,
   labelTreeEntry: true,

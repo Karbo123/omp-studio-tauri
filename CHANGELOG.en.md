@@ -8,6 +8,28 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.20] - 2026-12-16
+
+### Added
+
+- The session graph now supports canvas editing: drag with the left mouse button to marquee-select multiple lines (Shift / Ctrl adds, Ctrl+A selects all, Esc clears), then right-click to delete, merge or compress the selected lines; those menu actions are disabled when nothing is selected.
+- Merging joins the selected branches in order into one new conversation (a shared prefix is kept once and message labels are preserved); compressing to a summary supports omp's auto, Soft, Remote, Snapcompact and Handoff methods, and the result appears on the graph as a Summary node and card (method, tokens before / after); failed lines stay visible with the reason.
+- Deleting lines hides them only from this project's graph canvas; they can be restored from the toolbar or the empty state in one click, and no existing session file is modified. The hidden set is saved per project.
+- The Dynamic Workflow execution graph now uses orthogonal, circuit-style routing with shared buses, solid junction dots, and gaps at crossings, and picks horizontal or vertical orientation from the canvas dimensions; workflow and sidebar tag / picker hues follow the active theme accent.
+
+### Fixed
+
+- Natural-language control now handles more conversational phrasing, such as “请你把我们的模型修改为…” / “把模型的推理强度改为高”, as well as spoken model descriptions such as “the DeepSeek with suffix 1017”.
+- Workflow trigger words now match when adjacent to CJK characters (for example “用 workflow 分析”), while still excluding slash commands, paths and ASCII identifier fragments; the semantic trigger description is stricter and no longer fires on simple logic or tasks without parallel branches or delegation.
+- Background task receipts now distinguish a background command from a subagent: they show localized status, elapsed time, exit code and job ID, label the line as Purpose / Result, scroll to and expand the original command output card, open the right-hand subagent panel, or ask the main session to re-run a failed command, with feedback on every click.
+- The `/jobs` overlay and Picker / Prefs panels now use Studio icon buttons and localized labels; keyboard shortcut hints no longer sit inside button text, and cancelling a job uses a stop icon.
+- The queued-message tray is more compact: 32px rows, smaller image chips and action buttons, docked directly above the composer, showing at most three messages by default with an expand / collapse footer; dragging only applies to visible rows of the same kind.
+
+### Changed
+
+- In the sidebar's Semantic view, New folder moved to the left of the view dropdown and is shown only in that view.
+- The single README demo GIF was re-recorded at about 101 seconds, adding sidebar multi-select batch actions and session-graph marquee / context editing / compression-method menu / delete-restore while keeping the sidebar and tabs, core conversation, Dynamic Workflow and session graph scenes.
+
 ## [0.13.19] - 2026-12-15
 
 ### Fixed
