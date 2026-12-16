@@ -32,6 +32,29 @@ export function generateCodeReviewWorkflow() {
     { title: 'Verify' },
     { title: 'Report' },
   ],
+  graph: {
+    nodes: [
+      { id: 'finder-a', label: 'Line-level correctness', phase: 'Find', kind: 'work' },
+      { id: 'finder-b', label: 'Removed behavior', phase: 'Find', kind: 'work' },
+      { id: 'finder-c', label: 'Cross-file call sites', phase: 'Find', kind: 'work' },
+      { id: 'finder-d', label: 'Reuse', phase: 'Find', kind: 'work' },
+      { id: 'finder-e', label: 'Simplification', phase: 'Find', kind: 'work' },
+      { id: 'finder-f', label: 'Efficiency', phase: 'Find', kind: 'work' },
+      { id: 'finder-g', label: 'Abstraction altitude', phase: 'Find', kind: 'work' },
+      { id: 'verify', label: 'Verify findings', phase: 'Verify', kind: 'work' },
+      { id: 'synthesis', label: 'Write report', phase: 'Report', kind: 'work' },
+    ],
+    edges: [
+      { from: 'finder-a', to: 'verify' },
+      { from: 'finder-b', to: 'verify' },
+      { from: 'finder-c', to: 'verify' },
+      { from: 'finder-d', to: 'verify' },
+      { from: 'finder-e', to: 'verify' },
+      { from: 'finder-f', to: 'verify' },
+      { from: 'finder-g', to: 'verify' },
+      { from: 'verify', to: 'synthesis' },
+    ],
+  },
 }
 
 const MAX_DIFF_CHARS = ${MAX_DIFF_CHARS}
@@ -77,41 +100,41 @@ const finders = await parallel([
     'null/nil dereferences, wrong variable used, swallowed errors. For each candidate name the exact file, ' +
     'line number, a one-line summary, and the concrete failure scenario. Return ONLY issues you can justify ' +
     'with a line in the diff.' + base,
-    { label: 'A-line-scan', tier: 'medium', schema: candidateSchema }
+    { label: 'A-line-scan', graph: 'finder-a', tier: 'medium', schema: candidateSchema }
   ),
   () => agent(
     'You are a removed-behavior auditor. For every deleted line or block in the diff: name the invariant ' +
     'or contract it enforced, then find where (or prove) that contract is re-established elsewhere. ' +
     'Report only gaps where the invariant is NOT re-established.' + base,
-    { label: 'B-removed-behavior', tier: 'medium', schema: candidateSchema }
+    { label: 'B-removed-behavior', graph: 'finder-b', tier: 'medium', schema: candidateSchema }
   ),
   () => agent(
     'You are a cross-file call-site tracer. For each function/method whose signature or behavior changed ' +
     'in the diff: grep the codebase for callers, then check whether each call site is still correct after ' +
     'the change. Report only call sites that are now broken or need updating.' + base,
-    { label: 'C-cross-file-tracer', tier: 'medium', schema: candidateSchema }
+    { label: 'C-cross-file-tracer', graph: 'finder-c', tier: 'medium', schema: candidateSchema }
   ),
   () => agent(
     'You are a reuse finder. Identify new code in the diff that duplicates existing helpers, utilities, ' +
     'or patterns already present in the codebase. Propose the existing symbol that should be used instead.' + base,
-    { label: 'D-reuse', tier: 'small', schema: candidateSchema }
+    { label: 'D-reuse', graph: 'finder-d', tier: 'small', schema: candidateSchema }
   ),
   () => agent(
     'You are a simplification finder. Look for: redundant state that could be derived, copy-paste ' +
     'variation that could be a shared function, and dead code introduced by the diff.' + base,
-    { label: 'E-simplification', tier: 'small', schema: candidateSchema }
+    { label: 'E-simplification', graph: 'finder-e', tier: 'small', schema: candidateSchema }
   ),
   () => agent(
     'You are an efficiency finder. Identify: redundant I/O or network calls, sequential work that could ' +
     'be parallel, and blocking operations on the startup or hot path introduced by the diff.' + base,
-    { label: 'F-efficiency', tier: 'small', schema: candidateSchema }
+    { label: 'F-efficiency', graph: 'finder-f', tier: 'small', schema: candidateSchema }
   ),
   () => agent(
     'You are an altitude reviewer. Assess whether the change is made at the RIGHT abstraction level. ' +
     'Look for: bandaids on shared infrastructure that should be fixed at the root, fixes in the wrong ' +
     'layer (e.g. compensating in the UI for a data model problem), or the change solving a symptom ' +
     'rather than the cause.' + base,
-    { label: 'G-altitude', tier: 'big', schema: candidateSchema }
+    { label: 'G-altitude', graph: 'finder-g', tier: 'big', schema: candidateSchema }
   ),
 ])
 
@@ -148,6 +171,7 @@ const verdicts = allCandidates.length > 0
         'Failure scenario: ' + c.failure_scenario + diffBlock,
         {
           label: 'verify-' + (i + 1),
+          graph: 'verify',
           schema: {
             type: 'object',
             properties: { verdict: { type: 'string', enum: ['CONFIRMED', 'PLAUSIBLE', 'REFUTED'] }, reason: { type: 'string' } },
@@ -174,7 +198,7 @@ const synthesis = await agent(
   '1 sentence per finding with file, line, and the failure scenario. Note the total found vs shown. ' +
   'Correctness issues (A/B/C) come first, then cleanup (D/E/F), then altitude (G).\\n\\n' +
   'FINDINGS JSON:\\n' + JSON.stringify(top, null, 2),
-  { label: 'synthesis', tier: 'big' }
+  { label: 'synthesis', graph: 'synthesis', tier: 'big' }
 )
 
 return { total: allCandidates.length, surviving: surviving.length, findings: top, report: synthesis, diffTruncated }`;

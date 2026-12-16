@@ -2,6 +2,10 @@ export const meta = {
   name: "validated_gate",
   description: "Use validator feedback to steer bounded structured attempts through gate()",
   phases: [{ title: "Validate" }],
+  graph: {
+    nodes: [{ id: "validate", label: "Validated attempt", phase: "Validate", kind: "work" }],
+    edges: [],
+  },
 };
 
 // ADAPT: replace the task, structured fields, and task-owned acceptance policy.
@@ -27,6 +31,7 @@ const outcome = await gate(
       `${task}${feedback ? ` Address this validator feedback: ${feedback}` : ""}`,
       {
         label: `gate-attempt:${attempt + 1}`,
+        graph: "validate",
         schema: resultSchema,
       },
     );

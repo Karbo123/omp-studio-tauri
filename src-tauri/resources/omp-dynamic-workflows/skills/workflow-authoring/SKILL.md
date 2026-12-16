@@ -23,7 +23,7 @@ Read only what the task needs:
 ## Invariants
 
 - Start with literal `export const meta = { name, description }`; declare phases as an array of used `{ title }` objects and enter each named phase.
-- When control flow branches or loops, declare `meta.graph` (agent nodes; `kind: "decision"` for a verdict agent; edges carry `label` and `kind: "loop"` for back edges) and tag each call with `graph: "node-id"`. Studio renders this graph; without it, Studio can only show a phase overview.
+- Every workflow must declare literal `meta.graph` (non-empty nodes; `kind: "decision"` for a verdict agent; edges carry `label` and `kind: "loop"` for back edges) and bind every `agent()` and agent-spawning helper call with `graph: "node-id"` matching a declared node id. Studio renders this graph; missing, unknown, or unused graph bindings fail with `Workflow graph mismatch` so fix the script and call the workflow again.
 - Call `agent()` at least once, give every call a short unique `label`, and return plain JSON data explicitly.
 - Pair ordered results with stable work IDs before filtering. When one agent consumes another's selected result, include both its stable ID and actual data in the downstream prompt. Treat recoverable `null` as missing coverage and report it.
 - Bound fan-out, loops, retries, agents, and concurrency to the task. Treat invocation-level token and time caps as opt-in user constraints, not defaults.

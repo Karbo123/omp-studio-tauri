@@ -5,7 +5,7 @@ import { ModelGenerationError, WorkflowError, WorkflowErrorCode } from "./errors
 import { parseWorkflowScript, runWorkflow } from "./workflow.js";
 /** Re-exported scenario groups and authoring operations used by the optional comprehension CLI. */
 export { ComprehensionSuite, ComprehensionTaskKind } from "./enums.js";
-const ENVELOPE = "Return one complete plain-JavaScript workflow. It must start with export const meta, call agent() at least once, use unique labels, and explicitly return JSON-serializable data. Do not use imports.";
+const ENVELOPE = "Return one complete plain-JavaScript workflow. It must start with export const meta including a meta.graph declaration of every agent node and edge, bind every agent() and helper call with a graph: \"node-id\" matching meta.graph.nodes, call agent() at least once, use unique labels, and explicitly return JSON-serializable data. Do not use imports.";
 /** Stable quick, core, and coverage scenarios available to provider and replay runs. */
 export const COMPREHENSION_SCENARIOS = [
     {
@@ -288,7 +288,7 @@ export async function runComprehensionScenario(options) {
         const result = await runWorkflow(generation.workflow, {
             persistLogs: false,
             args: { work: [{ id: "alpha" }, { id: "beta" }], phaseBudget: 100 },
-            loadSavedWorkflow: () => `export const meta = { name: "comprehension_child", description: "deterministic child" }\nconst value = await agent("child:" + args.id, { label: "child:" + args.id })\nreturn { id: args.id, value }`,
+            loadSavedWorkflow: () => `export const meta = { name: "comprehension_child", description: "deterministic child", graph: { nodes: [{ id: "child", label: "Child", kind: "work" }], edges: [] } }\nconst value = await agent("child:" + args.id, { label: "child:" + args.id, graph: "child" })\nreturn { id: args.id, value }`,
             onRuntimeEvent: (event) => events.push({ ...event, index: timelineIndex++ }),
             onAgentStart: ({ label, phase, prompt }) => {
                 calls.push({

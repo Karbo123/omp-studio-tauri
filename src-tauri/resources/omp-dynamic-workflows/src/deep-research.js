@@ -19,6 +19,19 @@ export function generateDeepResearchWorkflow() {
     { title: 'Verify' },
     { title: 'Report' },
   ],
+  graph: {
+    nodes: [
+      { id: 'plan', label: 'Plan queries', phase: 'Queries', kind: 'work' },
+      { id: 'gather', label: 'Gather sources', phase: 'Gather', kind: 'work' },
+      { id: 'verify', label: 'Verify claims', phase: 'Verify', kind: 'work' },
+      { id: 'report', label: 'Write report', phase: 'Report', kind: 'work' },
+    ],
+    edges: [
+      { from: 'plan', to: 'gather' },
+      { from: 'gather', to: 'verify' },
+      { from: 'verify', to: 'report' },
+    ],
+  },
 }
 
 const question = (args && args.question) || ''
@@ -29,7 +42,7 @@ phase('Queries')
 const plan = await agent(
   'You are planning web research for this question:\\n' + question +
   '\\n\\nProduce ' + angles + ' diverse, specific search queries that together cover the question from different angles.',
-  { label: 'plan queries', schema: { type: 'object', properties: { queries: { type: 'array', items: { type: 'string' } } }, required: ['queries'] } }
+  { label: 'plan queries', graph: 'plan', schema: { type: 'object', properties: { queries: { type: 'array', items: { type: 'string' } } }, required: ['queries'] } }
 )
 // The planner agent() can return null (e.g. a subagent that died on a terminal
 // provider error) or omit a usable queries array. Mirror the null-tolerance the
@@ -45,7 +58,7 @@ const gathered = await parallel(queries.map((q, i) => () =>
     '\\n\\nSteps: (1) call web_search with the query; (2) web_fetch the 2 most relevant result URLs; ' +
     '(3) extract concrete, verifiable factual claims, each tagged with the exact source URL it came from. ' +
     'Do NOT invent sources or claims — report only what the fetched pages actually say.',
-    { label: 'research ' + (i + 1), schema: { type: 'object', properties: { sources: { type: 'array', items: { type: 'object', properties: { url: { type: 'string' }, claims: { type: 'array', items: { type: 'string' } } }, required: ['url', 'claims'] } } }, required: ['sources'] } }
+    { label: 'research ' + (i + 1), graph: 'gather', schema: { type: 'object', properties: { sources: { type: 'array', items: { type: 'object', properties: { url: { type: 'string' }, claims: { type: 'array', items: { type: 'string' } } }, required: ['url', 'claims'] } } }, required: ['sources'] } }
   )
 ))
 const allSources = gathered.filter(Boolean).flatMap((g) => (g && g.sources) || [])
@@ -55,7 +68,7 @@ const verdict = await agent(
   'Cross-check these research sources. Group claims that assert the same fact across different source URLs. ' +
   'Keep a claim only if it is supported by at least ' + minSupport + ' distinct source URLs OR by one clearly authoritative source. ' +
   'Discard claims found in a single weak source or that conflict with others.\\n\\nSOURCES JSON:\\n' + JSON.stringify(allSources),
-  { label: 'cross-check', schema: { type: 'object', properties: { supported: { type: 'array', items: { type: 'object', properties: { claim: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['claim', 'sources'] } }, discarded: { type: 'array', items: { type: 'string' } } }, required: ['supported'] } }
+  { label: 'cross-check', graph: 'verify', schema: { type: 'object', properties: { supported: { type: 'array', items: { type: 'object', properties: { claim: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['claim', 'sources'] } }, discarded: { type: 'array', items: { type: 'string' } } }, required: ['supported'] } }
 )
 
 phase('Report')
@@ -63,7 +76,7 @@ const report = await agent(
   'Write a concise, well-structured research report that answers the question using ONLY the supported claims below. ' +
   'Cite source URLs inline next to each claim. If the evidence is thin, say so explicitly.\\n\\n' +
   'QUESTION: ' + question + '\\n\\nSUPPORTED CLAIMS JSON:\\n' + JSON.stringify((verdict && verdict.supported) || []),
-  { label: 'write report' }
+  { label: 'write report', graph: 'report' }
 )
 
 return { question, queries, supported: (verdict && verdict.supported) || [], report }`;
@@ -88,8 +101,15 @@ export function generateCodebaseAuditWorkflow(scope, checks) {
             .replace(/[^a-z0-9]+/g, "-")
             .replace(/^-+|-+$/g, "")
             .slice(0, 20) || `check-${i + 1}`;
-        return `  () => agent(${JSON.stringify(`Audit ${check} across: `)} + scope, { label: ${JSON.stringify(label)} }),`;
+        const nodeId = `check-${i + 1}`;
+        return `  () => agent(${JSON.stringify(`Audit ${check} across: `)} + scope, { label: ${JSON.stringify(label)}, graph: ${JSON.stringify(nodeId)} }),`;
     })
+        .join("\n");
+    const checkGraphNodes = checks
+        .map((check, i) => `      { id: ${JSON.stringify(`check-${i + 1}`)}, label: ${JSON.stringify(check)}, phase: 'Individual Checks', kind: 'work' },`)
+        .join("\n");
+    const checkGraphEdges = checks
+        .map((_check, i) => `      { from: ${JSON.stringify(`check-${i + 1}`)}, to: 'validator' },`)
         .join("\n");
     return `export const meta = {
   name: 'codebase_audit',
@@ -99,6 +119,17 @@ export function generateCodebaseAuditWorkflow(scope, checks) {
     { title: 'Cross-Validation' },
     { title: 'Report' },
   ],
+  graph: {
+    nodes: [
+${checkGraphNodes}
+      { id: 'validator', label: 'Cross-validate findings', phase: 'Cross-Validation', kind: 'work' },
+      { id: 'report-writer', label: 'Write audit report', phase: 'Report', kind: 'work' },
+    ],
+    edges: [
+${checkGraphEdges}
+      { from: 'validator', to: 'report-writer' },
+    ],
+  },
 };
 
 phase('Individual Checks');
@@ -111,13 +142,13 @@ phase('Cross-Validation');
 const validated = await agent(
   'Cross-validate these audit findings. Remove false positives and confirm real issues:\\n' +
   JSON.stringify(findings),
-  { label: 'validator' }
+  { label: 'validator', graph: 'validator' }
 );
 
 phase('Report');
 const report = await agent(
   'Generate a prioritized audit report with actionable recommendations:\\n' + validated,
-  { label: 'report-writer' }
+  { label: 'report-writer', graph: 'report-writer' }
 );
 
 return { findings, validated, report };`;

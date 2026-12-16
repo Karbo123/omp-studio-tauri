@@ -2,6 +2,10 @@ export const meta = {
   name: "structured_output",
   description: "Validate agent output with a plain JSON Schema before JavaScript consumes fields",
   phases: [{ title: "Extract" }],
+  graph: {
+    nodes: [{ id: "extract", label: "Extract structured output", phase: "Extract", kind: "work" }],
+    edges: [],
+  },
 };
 
 // ADAPT: validate and bound work, then keep the schema as small as downstream JavaScript needs.
@@ -23,6 +27,7 @@ for (let index = 0; index < work.length; index++) {
   const id = String(item.id);
   const result = await agent(`Summarize this item: ${JSON.stringify(item)}`, {
     label: `structured:${index}:${id}`,
+    graph: "extract",
     schema: outputSchema,
   });
   if (result === null) {

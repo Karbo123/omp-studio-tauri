@@ -2,6 +2,13 @@ export const meta = {
   name: "classify_and_act",
   description: "Classify bounded work before routing each item to an appropriate actor",
   phases: [{ title: "Classify" }, { title: "Act" }],
+  graph: {
+    nodes: [
+      { id: "classify", label: "Classify items", phase: "Classify", kind: "work" },
+      { id: "act", label: "Act on items", phase: "Act", kind: "work" },
+    ],
+    edges: [{ from: "classify", to: "act" }],
+  },
 };
 
 // ADAPT: validate and bound items, categories, prompts, and schemas for the task.
@@ -32,6 +39,7 @@ const classifications = await parallel(
   items.map((item, index) => () =>
     agent(`Classify this item as ${categories.join(", ")}.\n\n${JSON.stringify(item)}`, {
       label: `classify:${index}:${String(item.id)}`,
+      graph: "classify",
       schema: classificationSchema,
     }),
   ),
@@ -49,7 +57,7 @@ const actions = await parallel(
   routed.map(({ item, classification }, index) => () =>
     agent(
       `${instructionsByCategory[classification.category]}\n\n${JSON.stringify(item)}`,
-      { label: `act:${index}:${String(item.id)}`, schema: actionSchema },
+      { label: `act:${index}:${String(item.id)}`, graph: "act", schema: actionSchema },
     ),
   ),
 );

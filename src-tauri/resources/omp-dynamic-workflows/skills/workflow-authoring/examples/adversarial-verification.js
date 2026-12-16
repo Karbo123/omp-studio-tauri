@@ -2,6 +2,13 @@ export const meta = {
   name: "adversarial_verification",
   description: "Produce claims and challenge them in separate skeptical contexts",
   phases: [{ title: "Produce" }, { title: "Verify" }],
+  graph: {
+    nodes: [
+      { id: "produce", label: "Produce claims", phase: "Produce", kind: "work" },
+      { id: "verify", label: "Verify claims", phase: "Verify", kind: "work" },
+    ],
+    edges: [{ from: "produce", to: "verify" }],
+  },
 };
 
 // ADAPT: validate and bound topics; define the evidence standard and schemas.
@@ -27,6 +34,7 @@ const productions = await parallel(
   topics.map((topic, index) => () =>
     agent(`Develop a claim and cite its evidence.\n\n${JSON.stringify(topic)}`, {
       label: `produce:${index}:${String(topic.id)}`,
+      graph: "produce",
       schema: productionSchema,
     }),
   ),
@@ -44,7 +52,7 @@ const verdicts = await parallel(
   reviewable.map(({ topic, production }, index) => () =>
     agent(
       `Act as a skeptic. Try to refute this production under the rubric.\nRubric: ${rubric}\nProduction: ${JSON.stringify(production)}`,
-      { label: `skeptic:${index}:${String(topic.id)}`, schema: verdictSchema },
+      { label: `skeptic:${index}:${String(topic.id)}`, graph: "verify", schema: verdictSchema },
     ),
   ),
 );

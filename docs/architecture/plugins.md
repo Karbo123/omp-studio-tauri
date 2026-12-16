@@ -22,6 +22,8 @@
 
 工作流逻辑图（`meta.graph` 的节点/边）由 `src/shared/workflow-graph-layout.ts` 计算纯几何：每个节点只有一个居中的输出/输入锚点，不再按边数拆成一排端口；同源扇出共用一条干线 + 一条横向总线再垂直落到各目标中心，同目标扇入从各源直线落到共享横向总线再汇入单干线；分叉/汇合点只在三向以上连接处画实心节点，两条线真正交叉时在干线一侧开槽。回路、回边和跨层边仍走外侧独立车道。布局方向默认由 `chooseWorkflowGraphDirection` 按实测画布尺寸比较纵向/横向布局的适配渲染面积自动选择；点面板的切换按钮后固定为该 run 的手动方向，换任务或换 run 回到自动。
 
+`meta.graph` 现在是硬契约：`parseWorkflowScript` 要求声明非空 nodes/edges，静态检查每个 `agent()` / 生成子代理的 helper（`verify`、`judgePanel`、`completenessCheck`）必须带 `graph: "<node-id>"` 且命中已声明节点，并拒绝声明了却没有 agent 引用的节点；无法静态判断的动态参数在运行期由 `agent()` 校验并记录实际使用的节点，结束时再核对覆盖。运行期不匹配（缺失、未知节点、动态分支里未使用的声明节点）写入共享运行的 `graphMismatch`，即使脚本 `try/catch` 吞掉抛错，整次运行仍以 `Workflow graph mismatch`（`SCRIPT_VALIDATION_ERROR`）失败；后台运行的失败消息会作为触发下一轮的用户可见消息退回给模型，同步工具调用则直接返回错误，模型据此修改脚本并重新调用 workflow。
+
 `workflowsAvailable` 先看 `StudioSettings.dynamicWorkflowEnabled`，关闭时直接返回 `false`；再按 omp 加载器同样的规则检查 `<plugins>/package.json` 是否声明了该插件（文件不存在或解析失败时按加载器行为退回只看锁文件），避免锁文件里还留着 `enabled=true`、加载器实际跳过插件时界面误报可用。前端 `WorkflowsToggle` 也直接读设置做门控，不等 IPC；`workflows-store` 在开关变化时清掉按任务的可用性缓存并重新查询，避免“设置已关闭但图标还在”的滞后。
 `ipc/plugin-handlers.ts` 用 `runOmpCommand`（和用量查询同一个，args 数组、不走 shell）跑：用户范围在 `userData/service/`，项目范围在项目目录（见下）。
 

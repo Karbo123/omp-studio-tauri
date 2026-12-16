@@ -67,8 +67,9 @@ const DETERMINISM_PRELUDE = [
 ].join("\n");
 export async function runWorkflow(script, options = {}) {
     const started = Date.now();
-    const { meta, body } = parseWorkflowScript(script);
-    const graphNodeIds = new Set(meta.graph?.nodes.map((node) => node.id) ?? []);
+    const { meta, body, graphRefs } = parseWorkflowScript(script);
+    const graphNodeIds = new Set(meta.graph.nodes.map((node) => node.id));
+    const executedGraphIds = new Set();
     // Per-phase model routing from meta.phases[].model, with meta.model as the default.
     const routingConfig = parseModelRoutingFromMeta(meta.phases, meta.model);
     const maxAgents = options.maxAgents ?? MAX_AGENTS_PER_RUN;
@@ -129,6 +130,7 @@ export async function runWorkflow(script, options = {}) {
         nestedCallSeq: 0,
         runFatalController: new AbortController(),
         inFlight: new Set(),
+        graphMismatch: null,
     };
     const limiter = shared.limiter;
     // This frame created `shared` fresh (rather than inheriting a parent
@@ -196,6 +198,12 @@ export async function runWorkflow(script, options = {}) {
             throw new WorkflowError("workflow aborted", WorkflowErrorCode.WORKFLOW_ABORTED, { recoverable: true });
         }
     };
+    const failGraph = (message) => {
+        const error = graphValidationError(message);
+        if (!shared.graphMismatch)
+            shared.graphMismatch = error;
+        throw error;
+    };
     const agent = (prompt, agentOptions = {}) => {
         // Track every call (awaited or not) so the top-level run can drain
         // outstanding calls before completing (see SharedRuntime.inFlight and the
@@ -211,6 +219,20 @@ export async function runWorkflow(script, options = {}) {
     };
     const agentImpl = async (prompt, agentOptions = {}) => {
         throwIfAborted();
+        if (shared.graphMismatch)
+            throw shared.graphMismatch;
+        if (agentOptions === null || typeof agentOptions !== "object") {
+            failGraph('agent() options must be an object with graph: "<node-id>" naming a node declared in meta.graph.');
+        }
+        const rawGraphId = agentOptions.graph;
+        if (typeof rawGraphId !== "string" || rawGraphId.trim() === "") {
+            failGraph(`agent "${agentOptions.label?.trim() || "unnamed"}" is missing graph: "<node-id>"; every agent() call must reference a node declared in meta.graph (declared nodes: ${[...graphNodeIds].join(", ")}).`);
+        }
+        const graphId = rawGraphId.trim();
+        if (!graphNodeIds.has(graphId)) {
+            failGraph(`agent "${agentOptions.label?.trim() || graphId}" references graph node "${graphId}" which is not declared in meta.graph (declared nodes: ${[...graphNodeIds].join(", ")}).`);
+        }
+        executedGraphIds.add(graphId);
         // Capture the enclosing parallel()/pipeline() fan-out's cancellation batch
         // (if any) synchronously, while the ALS context of the caller is still
         // active — i.e. before suspending on the limiter below. The limiter body
@@ -230,10 +252,6 @@ export async function runWorkflow(script, options = {}) {
             });
         }
         const assignedPhase = agentOptions.phase ?? state.currentPhase;
-        const graphId = agentOptions.graph?.trim() || undefined;
-        if (graphId && meta.graph && !graphNodeIds.has(graphId)) {
-            log(`agent "${agentOptions.label?.trim() ?? graphId}" graph id "${graphId}" is not declared in meta.graph`);
-        }
         // Presentation-facing id: raw for this (top-level) frame's own graph,
         // frame-scoped for a nested frame's agents — see scopedGraphId().
         const eventGraphId = scopedGraphId(graphId);
@@ -680,13 +698,23 @@ export async function runWorkflow(script, options = {}) {
         properties: { real: { type: "boolean" }, reason: { type: "string" } },
         required: ["real"],
     };
+    const requireHelperGraph = (helperName, opts) => {
+        if (shared.graphMismatch)
+            throw shared.graphMismatch;
+        const graph = opts && typeof opts === "object" ? opts.graph : undefined;
+        if (typeof graph !== "string" || graph.trim() === "") {
+            failGraph(`${helperName}() requires options.graph naming a node declared in meta.graph (declared nodes: ${[...graphNodeIds].join(", ")}).`);
+        }
+        return graph.trim();
+    };
     const verify = async (item, opts = {}) => {
         options.onRuntimeEvent?.({ type: "quality", stage: "start", helper: "verify" });
+        const graph = requireHelperGraph("verify", opts);
         const reviewers = Math.max(1, opts.reviewers ?? 2);
         const threshold = opts.threshold ?? 0.5;
         const lenses = opts.lens ? (Array.isArray(opts.lens) ? opts.lens : [opts.lens]) : [];
         const claim = typeof item === "string" ? item : JSON.stringify(item);
-        const votes = (await parallel(Array.from({ length: reviewers }, (_v, i) => () => agent(`Adversarially review whether the following is REAL/correct. Try to refute it; default to real=false if unsure.${lenses.length ? ` Focus lens: ${lenses[i % lenses.length]}.` : ""}\n\n${claim}`, { label: `verify ${i + 1}`, schema: VERIFY_SCHEMA })))).filter(Boolean);
+        const votes = (await parallel(Array.from({ length: reviewers }, (_v, i) => () => agent(`Adversarially review whether the following is REAL/correct. Try to refute it; default to real=false if unsure.${lenses.length ? ` Focus lens: ${lenses[i % lenses.length]}.` : ""}\n\n${claim}`, { label: `verify ${i + 1}`, graph, schema: VERIFY_SCHEMA })))).filter(Boolean);
         const realCount = votes.filter((v) => v?.real).length;
         const verdict = {
             real: votes.length > 0 && realCount / votes.length >= threshold,
@@ -704,12 +732,14 @@ export async function runWorkflow(script, options = {}) {
     };
     const judgePanel = async (attempts, opts = {}) => {
         options.onRuntimeEvent?.({ type: "quality", stage: "start", helper: "judgePanel" });
+        const graph = requireHelperGraph("judgePanel", opts);
         const judges = Math.max(1, opts.judges ?? 3);
         const rubric = opts.rubric ?? "overall quality and correctness";
         const scored = (await parallel((Array.isArray(attempts) ? attempts : []).map((att, idx) => async () => {
             const text = typeof att === "string" ? att : JSON.stringify(att);
             const js = (await parallel(Array.from({ length: judges }, (_v, j) => () => agent(`Score this candidate from 0 to 1 on: ${rubric}. Reply with the score.\n\nCandidate:\n${text}`, {
                 label: `judge ${idx + 1}.${j + 1}`,
+                graph,
                 schema: JUDGE_SCHEMA,
             })))).filter(Boolean);
             const score = js.length ? js.reduce((s, v) => s + (Number(v?.score) || 0), 0) / js.length : 0;
@@ -762,9 +792,10 @@ export async function runWorkflow(script, options = {}) {
         properties: { complete: { type: "boolean" }, missing: { type: "array", items: { type: "string" } } },
         required: ["complete"],
     };
-    const completenessCheck = async (taskArgs, results) => {
+    const completenessCheck = async (taskArgs, results, opts = {}) => {
         options.onRuntimeEvent?.({ type: "quality", stage: "start", helper: "completenessCheck" });
-        const verdict = await agent(`Given the task and the results gathered so far, list what is still MISSING (modalities not covered, claims unverified, gaps). Be specific and concise.\n\nTask:\n${JSON.stringify(taskArgs)}\n\nResults so far:\n${JSON.stringify(results).slice(0, 4000)}`, { label: "completeness critic", schema: COMPLETENESS_SCHEMA });
+        const graph = requireHelperGraph("completenessCheck", opts);
+        const verdict = await agent(`Given the task and the results gathered so far, list what is still MISSING (modalities not covered, claims unverified, gaps). Be specific and concise.\n\nTask:\n${JSON.stringify(taskArgs)}\n\nResults so far:\n${JSON.stringify(results).slice(0, 4000)}`, { label: "completeness critic", graph, schema: COMPLETENESS_SCHEMA });
         options.onRuntimeEvent?.({ type: "quality", stage: "end", helper: "completenessCheck" });
         return verdict;
     };
@@ -876,6 +907,11 @@ export async function runWorkflow(script, options = {}) {
     const wrapped = `${DETERMINISM_PRELUDE}\n(async () => {\n${body}\n})()`;
     try {
         const result = await new vm.Script(wrapped, { filename: `${meta.name || "workflow"}.js` }).runInContext(context);
+        const coverageMismatch = graphCoverageMismatch(graphRefs, executedGraphIds, meta);
+        if (coverageMismatch)
+            failGraph(coverageMismatch);
+        if (shared.graphMismatch)
+            throw shared.graphMismatch;
         // Persist logs
         const logFile = logger.persist();
         if (logFile) {
@@ -991,10 +1027,146 @@ export function parseWorkflowScript(script) {
         });
     const meta = evaluateLiteral(declarator.init, "meta");
     validateMeta(meta);
+    const graphRefs = validateGraphBindings(ast, meta, script);
     return {
         meta,
         body: script.slice(0, first.start) + script.slice(first.end),
+        graphRefs,
     };
+}
+function graphValidationError(message) {
+    return new WorkflowError(`Workflow graph mismatch: ${message} Fix the script and call workflow again.`, WorkflowErrorCode.SCRIPT_VALIDATION_ERROR, { recoverable: false });
+}
+function lineOfOffset(script, offset) {
+    let line = 1;
+    for (let i = 0; i < offset && i < script.length; i++) {
+        if (script.charCodeAt(i) === 10)
+            line++;
+    }
+    return line;
+}
+function staticStringLiteral(node) {
+    if (!node)
+        return null;
+    if (node.type === "Literal" && typeof node.value === "string")
+        return node.value;
+    if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+        return node.quasis.map((quasi) => quasi.value.cooked ?? quasi.value.raw).join("");
+    }
+    return null;
+}
+function validateGraphBindings(ast, meta, script) {
+    const declaredIds = new Set(meta.graph.nodes.map((node) => node.id));
+    const referencedIds = new Set();
+    let hasDynamicBindings = false;
+    const declaredText = [...declaredIds].join(", ");
+    const where = (node) => `line ${lineOfOffset(script, node.start ?? 0)}`;
+    const inspectOptions = (callName, options, node) => {
+        if (!options) {
+            throw graphValidationError(`${callName} at ${where(node)} must pass options with graph: "<node-id>" naming a node declared in meta.graph (declared nodes: ${declaredText}).`);
+        }
+        if (options.type === "SpreadElement") {
+            hasDynamicBindings = true;
+            return;
+        }
+        if (options.type !== "ObjectExpression") {
+            if (options.type === "Literal" && (options.value === null || typeof options.value !== "object")) {
+                throw graphValidationError(`${callName} at ${where(node)} must pass an options object with graph: "<node-id>" naming a node declared in meta.graph (declared nodes: ${declaredText}).`);
+            }
+            hasDynamicBindings = true;
+            return;
+        }
+        let graphProp = null;
+        let hasSpread = false;
+        for (const prop of options.properties) {
+            if (prop.type === "SpreadElement") {
+                hasSpread = true;
+                continue;
+            }
+            if (prop.type !== "Property")
+                continue;
+            const key = prop.key;
+            const isGraphKey = (!prop.computed && ((key.type === "Identifier" && key.name === "graph") || (key.type === "Literal" && key.value === "graph"))) ||
+                (prop.computed && key.type === "Literal" && key.value === "graph");
+            if (isGraphKey)
+                graphProp = prop;
+        }
+        if (!graphProp) {
+            if (hasSpread) {
+                hasDynamicBindings = true;
+                return;
+            }
+            throw graphValidationError(`${callName} at ${where(node)} is missing graph: "<node-id>"; every agent() call must reference a node declared in meta.graph (declared nodes: ${declaredText}).`);
+        }
+        const literal = staticStringLiteral(graphProp.value);
+        if (literal === null) {
+            const valueNode = graphProp.value;
+            if (valueNode?.type === "Literal" || (valueNode?.type === "TemplateLiteral" && valueNode.expressions.length === 0)) {
+                throw graphValidationError(`${callName} at ${where(node)} has a non-string graph value; use a node id declared in meta.graph (declared nodes: ${declaredText}).`);
+            }
+            hasDynamicBindings = true;
+            return;
+        }
+        const id = literal.trim();
+        if (!id) {
+            throw graphValidationError(`${callName} at ${where(node)} has an empty graph node id (declared nodes: ${declaredText}).`);
+        }
+        if (!declaredIds.has(id)) {
+            throw graphValidationError(`${callName} at ${where(node)} references graph node "${id}" which is not declared in meta.graph (declared nodes: ${declaredText}).`);
+        }
+        referencedIds.add(id);
+    };
+    const visit = (node) => {
+        if (!node || typeof node !== "object")
+            return;
+        if (Array.isArray(node)) {
+            for (const item of node)
+                visit(item);
+            return;
+        }
+        if (node.type === "CallExpression" && node.callee?.type === "Identifier") {
+            const name = node.callee.name;
+            if (name === "agent") {
+                if (node.arguments.some((arg) => arg?.type === "SpreadElement")) {
+                    hasDynamicBindings = true;
+                }
+                else {
+                    inspectOptions("agent() call", node.arguments[1], node);
+                }
+            }
+            else if (name === "verify" || name === "judgePanel" || name === "completenessCheck") {
+                const optionsIndex = name === "completenessCheck" ? 2 : 1;
+                if (node.arguments.some((arg) => arg?.type === "SpreadElement")) {
+                    hasDynamicBindings = true;
+                }
+                else {
+                    inspectOptions(`${name}() call`, node.arguments[optionsIndex], node);
+                }
+            }
+        }
+        for (const [key, value] of Object.entries(node)) {
+            if (key === "start" || key === "end" || key === "loc")
+                continue;
+            if (value && typeof value === "object")
+                visit(value);
+        }
+    };
+    visit(ast);
+    if (!hasDynamicBindings) {
+        const unused = [...declaredIds].filter((id) => !referencedIds.has(id));
+        if (unused.length > 0) {
+            throw graphValidationError(`meta.graph declares node(s) ${unused.map((id) => JSON.stringify(id)).join(", ")} that are not referenced by any agent() call (referenced nodes: ${[...referencedIds].join(", ") || "none"}). Bind every declared node to an agent() call or remove it from meta.graph.`);
+        }
+    }
+    return { referencedNodeIds: [...referencedIds], hasDynamicBindings };
+}
+function graphCoverageMismatch(graphRefs, executedGraphIds, meta) {
+    const covered = new Set([...(graphRefs.referencedNodeIds ?? []), ...executedGraphIds]);
+    const unused = meta.graph.nodes.map((node) => node.id).filter((id) => !covered.has(id));
+    if (unused.length > 0) {
+        return `meta.graph declares node(s) ${unused.map((id) => JSON.stringify(id)).join(", ")} but no agent() call used them in this run. Bind each declared node to an agent() call or remove it from meta.graph.`;
+    }
+    return null;
 }
 function evaluateLiteral(node, path) {
     switch (node.type) {
@@ -1066,8 +1238,10 @@ function validateMeta(meta) {
             }
         }
     }
-    if (value.graph !== undefined)
-        validateGraph(value.graph);
+    if (value.graph === undefined) {
+        throw graphValidationError("meta.graph is required: declare nodes and edges for the workflow and set graph: \"<node-id>\" on every agent() call.");
+    }
+    validateGraph(value.graph);
 }
 function validateGraph(graph) {
     if (!graph || typeof graph !== "object")

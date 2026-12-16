@@ -2,6 +2,13 @@ export const meta = {
   name: "pairwise_tournament",
   description: "Create bounded contenders and choose among them through pairwise judgments",
   phases: [{ title: "Compete" }, { title: "Judge" }],
+  graph: {
+    nodes: [
+      { id: "compete", label: "Create contenders", phase: "Compete", kind: "work" },
+      { id: "judge", label: "Judge matches", phase: "Judge", kind: "work" },
+    ],
+    edges: [{ from: "compete", to: "judge" }],
+  },
 };
 
 // ADAPT: choose the task, pairwise rubric, schemas, and a suitable contender bound.
@@ -26,6 +33,7 @@ const attempts = await parallel(
   Array.from({ length: contenderCount }, (_, index) => () =>
     agent(`${task}\nAttempt a distinct approach as contender ${index + 1}.`, {
       label: `contender:${index + 1}`,
+      graph: "compete",
       schema: contenderSchema,
     }),
   ),
@@ -58,7 +66,7 @@ while (round.length > 1) {
         ? Promise.resolve({ winnerIndex: 0, reason: "bye" })
         : agent(
             `Choose index 0 or 1 under this rubric: ${rubric}\nCandidate 0: ${JSON.stringify(left.attempt)}\nCandidate 1: ${JSON.stringify(right.attempt)}`,
-            { label: `judge:${roundNumber}:${match}`, schema: judgeSchema },
+            { label: `judge:${roundNumber}:${match}`, graph: "judge", schema: judgeSchema },
           ),
     ),
   );

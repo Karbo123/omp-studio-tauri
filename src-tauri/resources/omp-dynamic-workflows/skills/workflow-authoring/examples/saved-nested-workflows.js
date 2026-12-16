@@ -2,6 +2,10 @@ export const meta = {
   name: "saved_nested_workflows",
   description: "Run bounded jobs sequentially through one context-supplied installed workflow",
   phases: [{ title: "Prepare" }, { title: "Run saved workflow" }],
+  graph: {
+    nodes: [{ id: "prepare", label: "Prepare nested jobs", phase: "Prepare", kind: "work" }],
+    edges: [],
+  },
 };
 
 // ADAPT: accept only a saved workflow name supplied in context; never guess an installed name.
@@ -17,6 +21,7 @@ const preparationSchema = {
 phase("Prepare");
 const preparation = await agent(`Check ${jobs.length} bounded nested jobs for readiness.`, {
   label: "prepare-nested-jobs",
+  graph: "prepare",
   schema: preparationSchema,
 });
 const preparationMissing = preparation === null;

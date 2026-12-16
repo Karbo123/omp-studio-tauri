@@ -2,6 +2,13 @@ export const meta = {
   name: "fan_out_and_synthesize",
   description: "Run bounded independent work, retain a complete coverage ledger, then synthesize",
   phases: [{ title: "Fan out" }, { title: "Synthesize" }],
+  graph: {
+    nodes: [
+      { id: "fan-out", label: "Fan out work", phase: "Fan out", kind: "work" },
+      { id: "synthesize", label: "Synthesize results", phase: "Synthesize", kind: "work" },
+    ],
+    edges: [{ from: "fan-out", to: "synthesize" }],
+  },
 };
 
 // ADAPT: validate and bound args.work for the task before invoking this workflow.
@@ -13,7 +20,7 @@ const fanOutResults = await parallel(
     agent(
       `Complete this independent work unit. Return only evidence relevant to it.\n\n${JSON.stringify(unit)}`,
       // INVARIANT: index plus a stable task-owned id keeps labels unique.
-      { label: `fanout:${index}:${String(unit.id)}` },
+      { label: `fanout:${index}:${String(unit.id)}`, graph: "fan-out" },
     ),
   ),
 );
@@ -30,6 +37,7 @@ const synthesis = await agent(
   `Synthesize the complete fan-out ledger below. Distinguish covered work from failed/missing coverage; do not invent results.\n\n${JSON.stringify(ledger)}`,
   {
     label: "synthesize-complete-set",
+    graph: "synthesize",
     // ADAPT: keep the schema small and aligned with downstream field access.
     schema: {
       type: "object",

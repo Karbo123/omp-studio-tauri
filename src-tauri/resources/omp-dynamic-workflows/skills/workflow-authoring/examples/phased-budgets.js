@@ -2,6 +2,13 @@ export const meta = {
   name: "phased_budgets",
   description: "Bound noisy work with named phase budgets and report shared token spending truthfully",
   phases: [{ title: "Explore" }, { title: "Deliver" }],
+  graph: {
+    nodes: [
+      { id: "explore", label: "Explore work items", phase: "Explore", kind: "work" },
+      { id: "deliver", label: "Deliver results", phase: "Deliver", kind: "work" },
+    ],
+    edges: [{ from: "explore", to: "deliver" }],
+  },
 };
 
 // ADAPT: validate the work and choose phase budgets, prompts, and schemas; add invocation-level tokenBudget only when the user explicitly requests a cap.
@@ -26,6 +33,7 @@ for (let index = 0; index < work.length; index++) {
   try {
     const result = await agent(`Explore this bounded work item: ${JSON.stringify(item)}`, {
       label: `explore:${index}:${id}`,
+      graph: "explore",
       schema: resultSchema,
     });
     if (result === null) exploreMissing.push(id);
@@ -52,6 +60,7 @@ const deliverMissing = [];
 for (const item of explored) {
   const result = await agent(`Turn this exploration into a deliverable: ${JSON.stringify(item.result)}`, {
     label: `deliver:${item.index}:${item.id}`,
+    graph: "deliver",
     schema: resultSchema,
   });
   if (result === null) deliverMissing.push(item.id);

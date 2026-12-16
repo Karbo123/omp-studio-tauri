@@ -13,6 +13,7 @@ Every exact fact below is projected from the installed extension's capability co
 - Support: `supported`
 - Signature: `agent(prompt, options?) => Promise<string \| structured value \| null>`
 - Option shape: `agent-options`
+- `graph`: string (required; must match a node id declared in meta.graph)
 - `label`: string (optional; default: derived from phase and call count)
 - `phase`: string (optional; default: current phase)
 - `schema`: plain JSON Schema (optional)
@@ -30,6 +31,7 @@ Every exact fact below is projected from the installed extension's capability co
 - Constraint: an explicit model, agentType model, tier, or phase model that resolves to an unavailable model throws MODEL_NOT_FOUND naming the source (e.g. the tier and what it resolved to) instead of falling back
 - Constraint: only the implicit default medium tier (no explicit model, tier, agentType, or phase model requested) degrades to the session default when unavailable, logging a one-time run-visible warning instead of throwing
 - Constraint: worktree isolation is best-effort; failure logs that isolation was ignored and continues without an isolated working directory
+- Constraint: every agent() call must set graph to a node id declared in meta.graph; missing or unknown graph bindings fail the run with Workflow graph mismatch
 
 <a id="parallel"></a>
 ## parallel
@@ -67,11 +69,13 @@ Every exact fact below is projected from the installed extension's capability co
 
 - Classification: `runtime-global`
 - Support: `supported`
-- Signature: `verify(item: unknown, options?: { reviewers?: number; threshold?: number; lens?: string \| string[] }) => Promise<{ real: boolean; realCount: number; total: number; votes: Array<{ real: boolean; reason?: string }> }>`
+- Signature: `verify(item: unknown, options: { reviewers?: number; threshold?: number; lens?: string \| string[]; graph: string }) => Promise<{ real: boolean; realCount: number; total: number; votes: Array<{ real: boolean; reason?: string }> }>`
 - Option shape: `verify-options`
+- `graph`: string (required; must match a node id declared in meta.graph)
 - `reviewers`: number (optional; default: 2; authors should provide a finite integer; runtime clamps below 1)
 - `threshold`: number (optional; default: 0.5)
 - `lens`: string | string[] (optional)
+- Constraint: requires options.graph naming a declared meta.graph node; reviewer agent calls bind to it
 - Constraint: reviewer failures are omitted; successful votes form the denominator in realCount / total
 - Constraint: threshold comparison is inclusive and real is false when no reviewer succeeds
 - Constraint: multiple lenses cycle across reviewers
@@ -81,10 +85,12 @@ Every exact fact below is projected from the installed extension's capability co
 
 - Classification: `runtime-global`
 - Support: `supported`
-- Signature: `judgePanel(attempts: unknown[], options?: { judges?: number; rubric?: string }) => Promise<{ index: number; attempt: unknown; score: number; judgments: Array<{ score: number; reason?: string }> } \| undefined>`
+- Signature: `judgePanel(attempts: unknown[], options: { judges?: number; rubric?: string; graph: string }) => Promise<{ index: number; attempt: unknown; score: number; judgments: Array<{ score: number; reason?: string }> } \| undefined>`
 - Option shape: `judge-panel-options`
+- `graph`: string (required; must match a node id declared in meta.graph)
 - `judges`: number (optional; default: 3; authors should provide a finite integer; runtime clamps below 1)
 - `rubric`: string (optional; default: "overall quality and correctness")
+- Constraint: requires options.graph naming a declared meta.graph node; judge agent calls bind to it
 - Constraint: failed judgments are omitted and each candidate score averages successful judgments only
 - Constraint: a candidate with no successful judgments scores 0
 - Constraint: highest mean score wins with stable input index as the tie-break; empty input returns undefined
@@ -110,7 +116,10 @@ Every exact fact below is projected from the installed extension's capability co
 
 - Classification: `runtime-global`
 - Support: `supported`
-- Signature: `completenessCheck(taskArgs: unknown, results: unknown) => Promise<{ complete: boolean; missing?: string[] } \| null>`
+- Signature: `completenessCheck(taskArgs: unknown, results: unknown, options: { graph: string }) => Promise<{ complete: boolean; missing?: string[] } \| null>`
+- Option shape: `completeness-check-options`
+- `graph`: string (required; must match a node id declared in meta.graph)
+- Constraint: requires options.graph naming a declared meta.graph node; the critic agent call binds to it
 - Constraint: only the first 4,000 characters of serialized result evidence are sent to the critic
 - Constraint: missing is optional and recoverable critic failure returns null
 - Constraint: large evidence sets must be chunked or summarized before relying on the advisory verdict
@@ -302,9 +311,11 @@ Every exact fact below is projected from the installed extension's capability co
 
 - Classification: `script-contract`
 - Support: `supported`
-- Signature: `export const meta = { name: string, description: string, phases?: Array<{ title: string; detail?: string; model?: string }>, model?: string, graph?: { nodes: Array<{ id: string; label?: string; kind?: "work" | "decision"; phase?: string }>; edges: Array<{ from: string; to: string; label?: string; kind?: "flow" | "loop" }> } }`
+- Signature: `export const meta = { name: string, description: string, phases?: Array<{ title: string; detail?: string; model?: string }>, model?: string, graph: { nodes: Array<{ id: string; label?: string; kind?: "work" \| "decision"; phase?: string }>; edges: Array<{ from: string; to: string; label?: string; kind?: "flow" \| "loop" }> } }`
 - Constraint: must be the first statement
 - Constraint: name and description must be nonblank strings
+- Constraint: meta.graph is required with non-empty nodes and declared edges; every agent() call must bind graph to a declared node id
+- Constraint: every declared meta.graph node must be referenced by an agent() call; unused nodes are rejected
 - Constraint: metadata must use literal values; expressions such as string concatenation and template interpolation are rejected
 - Constraint: the meta declaration is the only legal export because the remaining body executes inside an async function
 

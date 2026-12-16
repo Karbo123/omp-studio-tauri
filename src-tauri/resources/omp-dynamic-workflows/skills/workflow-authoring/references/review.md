@@ -5,6 +5,8 @@ Review author-visible behavior, not formatting preferences. When behavior depend
 ## Envelope and contract
 
 - Is literal `export const meta` the first statement, with a short unique name and useful description?
+- Does `meta.graph` declare every agent node and edge, and does every `agent()`/helper call set `graph` to a declared node id?
+- Is every declared `meta.graph` node bound to an agent call, with no unused nodes?
 - Are only used phases declared, and does each named phase begin at the intended boundary?
 - Does the script call at least one agent and explicitly return JSON-serializable data?
 - Are imports and nondeterministic APIs absent?

@@ -4,7 +4,7 @@ Use this page for routine scripts. Open the generated capability index only when
 
 ## Script envelope
 
-Start with the only legal export: `export const meta = { name, description, phases?: [{ title, detail?, model? }] }`. Values are nonblank literals; declare only used phases and call `phase()` before each phase's work. The remaining body already runs inside an async function: write helpers as ordinary declarations; `export default` and other exports are invalid. Return the result explicitly.
+Start with the only legal export: `export const meta = { name, description, phases?: [{ title, detail?, model? }], graph: { nodes, edges } }`. Values are nonblank literals; declare only used phases and call `phase()` before each phase's work. `meta.graph` is required: nodes declare every agent (`kind: "work"` or `"decision"`), edges declare transitions (`from`, `to`, optional `label`/`kind`), and every declared node must be bound to an `agent()` call. The remaining body already runs inside an async function: write helpers as ordinary declarations; `export default` and other exports are invalid. Return the result explicitly.
 
 The runtime supplies `agent`, `parallel`, `pipeline`, `workflow`, quality/control helpers, `phase`, `log`, `args`, `cwd`, restricted `process.cwd()`, and `budget`. Imports, `require()`, filesystem modules, `Date.now()`, `Math.random()`, and no-argument `new Date()` are unavailable. The Node VM realm is implementation substrate, not a security boundary or public API.
 
@@ -16,7 +16,7 @@ The runtime supplies `agent`, `parallel`, `pipeline`, `workflow`, quality/contro
 
 ## Data and failure
 
-Call `agent(prompt, { label, graph?, schema? })`; it returns text, a schema-validated value, or recoverable `null`. Set `graph` to the `meta.graph` node id when the script declares one. Nonrecoverable limit, validation, and budget failures throw. Record each intended work ID before filtering. A `null` means missing coverage, never a negative finding.
+Call `agent(prompt, { label, graph, schema? })`; it returns text, a schema-validated value, or recoverable `null`. `graph` is required: set it to the declared `meta.graph` node id; missing, unknown, or unused node bindings fail with `Workflow graph mismatch` so fix the script and call the workflow again. Nonrecoverable limit, validation, and budget failures throw. Record each intended work ID before filtering. A `null` means missing coverage, never a negative finding.
 
 When JavaScript reads fields, pass a small plain JSON Schema. Schema noncompliance after repair throws and bypasses agent retries. Catch it only to return an explicit incomplete outcome without reading missing fields. Return objects, arrays, strings, numbers, booleans, and `null`—not functions, promises, cycles, `BigInt`, or runtime handles.
 

@@ -2,6 +2,10 @@ export const meta = {
   name: "defensive_json_parsing",
   description: "Parse agent() text output as JSON defensively when schema isn't used, flagging unparseable results instead of reading undefined fields",
   phases: [{ title: "Extract" }],
+  graph: {
+    nodes: [{ id: "extract", label: "Extract JSON verdicts", phase: "Extract", kind: "work" }],
+    edges: [],
+  },
 };
 
 // Asking a model to "return STRICT JSON" in the prompt does not change what
@@ -43,7 +47,7 @@ for (let index = 0; index < work.length; index++) {
   const id = String(item.id);
   const result = await agent(
     `Review this item and return STRICT JSON only, no prose: {"verdict": "pass" | "fail", "reason": string}. Item: ${JSON.stringify(item)}`,
-    { label: `defensive:${index}:${id}` },
+    { label: `defensive:${index}:${id}`, graph: "extract" },
   );
   if (result === null) {
     missing.push(id);

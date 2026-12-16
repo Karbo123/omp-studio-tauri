@@ -2,6 +2,10 @@ export const meta = {
   name: "loop_until_done",
   description: "Discover unknown-cardinality findings until repeated successful rounds are dry",
   phases: [{ title: "Discover" }],
+  graph: {
+    nodes: [{ id: "discover", label: "Discover findings", phase: "Discover", kind: "work" }],
+    edges: [],
+  },
 };
 
 // ADAPT: choose the target, stable identity field, schema, dry-round rule, and maximum bound.
@@ -33,7 +37,7 @@ while (roundsRun < maxRounds && dryRounds < consecutiveDry) {
   const roundNumber = roundsRun + 1;
   const response = await agent(
     `Find ${target}. Return only findings not represented by these stable IDs: ${JSON.stringify([...knownIds])}`,
-    { label: `discover:${roundNumber}`, schema: roundSchema },
+    { label: `discover:${roundNumber}`, graph: "discover", schema: roundSchema },
   );
   roundsRun++;
   if (response === null) {

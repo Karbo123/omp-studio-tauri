@@ -7,11 +7,11 @@ export const WORKFLOW_COMPREHENSION_SCENARIO_IDS = COMPREHENSION_SCENARIOS.map((
 export const WORKFLOW_AUTHORING_FROZEN_FILES = [
     {
         path: "skills/workflow-authoring/SKILL.md",
-        sha256: "997f4fde4e4e25653d354e66b47c772910337138f2669363604f867a2fe52ff2",
+        sha256: "2651c6a61816816bacc6088d978d3f26a9b9b6e599ca72afecdd3cd29332ac98",
     },
     {
         path: "skills/workflow-authoring/references/runtime.md",
-        sha256: "13b710424bc262a3951e9ad8f7387cdf4d630b89f27c07bbcbc6b47c37e24242",
+        sha256: "91e3fe78b3922c6dcc35ab1d9e46c1919321617423f0d560ab6e8900b19a3aca",
     },
     {
         path: "skills/workflow-authoring/references/helpers.md",
@@ -19,7 +19,7 @@ export const WORKFLOW_AUTHORING_FROZEN_FILES = [
     },
     {
         path: "skills/workflow-authoring/references/specialized-helpers.md",
-        sha256: "7597c94bbacea885697fb2d05a96ed9ec39403ca6d3a94547bf8ce5e233b2c76",
+        sha256: "6a41b47243cb39b78e14e4488a7f9b4a29960b55f34540e1957174663e7a8655",
     },
     {
         path: "skills/workflow-authoring/references/lifecycle.md",
@@ -39,7 +39,7 @@ export const WORKFLOW_AUTHORING_FROZEN_FILES = [
     },
     {
         path: "skills/workflow-authoring/references/review.md",
-        sha256: "2bd97acb87a8f6e9514892cdf5c431305b3d8952ba9761c1c203c217b08c9e7d",
+        sha256: "349e321f8e07cb5379c8e3dea4496ead6b45e612a86668b1af2a5855b7dd0b5f",
     },
     {
         path: "skills/workflow-authoring/references/debugging.md",
@@ -47,15 +47,15 @@ export const WORKFLOW_AUTHORING_FROZEN_FILES = [
     },
     {
         path: "skills/workflow-authoring/examples/classify-and-act.js",
-        sha256: "23d0d9f37ee8648cd29ca526b0b23cf55bd3ac57efd02e1b93e227bcd0c18603",
+        sha256: "e82b20b0cd7a1549dd2e586aa058a17b58a0244f979376ec07458b595747ad5c",
     },
     {
         path: "skills/workflow-authoring/examples/tournament.js",
-        sha256: "3a90bd3055c5e38e13fd8d7447173fc2e6a141fbc33b9bcc8a84723b7ab9d2e6",
+        sha256: "a96275ec3bc604debc3e6001fa503e94e6bfeaffdae53b46cafbb2bbdb887237",
     },
     {
         path: "skills/workflow-authoring/examples/validated-gate.js",
-        sha256: "1cb4b3941ae61ebd1e12ada899f7d04678fe858a307c7fabc408603a4b9ba889",
+        sha256: "8e2995365ce3088c7b1a02239cffa551a95e363a82b385595462f1d973a2e024",
     },
 ];
 const RUNTIME_PATH = "skills/workflow-authoring/references/runtime.md";
@@ -109,7 +109,7 @@ const FROZEN_GUIDANCE_BY_CAPABILITY = {
     "workflow.runtime.completenessCheck": [
         {
             path: SPECIALIZED_HELPERS_PATH,
-            requiredText: "`completenessCheck(args, results)` | Returns `{ complete, missing? }` or recoverable `null`. The critic sees only the first 4,000 serialized characters, so chunk or summarize larger evidence. Treat the verdict as advisory.",
+            requiredText: "`completenessCheck(args, results, { graph: string })` | `graph` is required and names the declared `meta.graph` node the critic agent binds to. Returns `{ complete, missing? }` or recoverable `null`. The critic sees only the first 4,000 serialized characters, so chunk or summarize larger evidence. Treat the verdict as advisory.",
         },
     ],
     "workflow.runtime.gate": [

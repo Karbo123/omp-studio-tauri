@@ -2,6 +2,10 @@ export const meta = {
   name: "bounded_semantic_retry",
   description: "Separate recoverable transport retries from a visible bounded semantic attempt ledger",
   phases: [{ title: "Attempt" }],
+  graph: {
+    nodes: [{ id: "attempt", label: "Semantic attempt", phase: "Attempt", kind: "work" }],
+    edges: [],
+  },
 };
 
 // ADAPT: define task-owned acceptance, prompts, bounds, and structured result fields.
@@ -28,6 +32,7 @@ for (let attempt = 1; attempt <= maxSemanticAttempts; attempt++) {
     `Produce an acceptable answer.${feedback ? ` Address this prior feedback: ${feedback}` : ""}`,
     {
       label: `semantic-attempt:${attempt}`,
+      graph: "attempt",
       schema: resultSchema,
       // Runtime retries repeat this same logical call after recoverable execution failures.
       retries: transportRetries,

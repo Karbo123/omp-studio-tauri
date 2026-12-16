@@ -19,6 +19,17 @@ export function generateAdversarialReviewWorkflow() {
     { title: 'Refute' },
     { title: 'Consensus' },
   ],
+  graph: {
+    nodes: [
+      { id: 'investigate', label: 'Investigate findings', phase: 'Investigate', kind: 'work' },
+      { id: 'refute', label: 'Refute findings', phase: 'Refute', kind: 'work' },
+      { id: 'consensus', label: 'Consensus report', phase: 'Consensus', kind: 'work' },
+    ],
+    edges: [
+      { from: 'investigate', to: 'refute' },
+      { from: 'refute', to: 'consensus' },
+    ],
+  },
 }
 
 const task = (args && args.task) || ''
@@ -28,7 +39,7 @@ const threshold = (args && args.threshold) || 0.5
 phase('Investigate')
 const investigation = await agent(
   'Investigate the following and list concrete, individually-checkable findings:\\n' + task,
-  { label: 'investigate', schema: { type: 'object', properties: { findings: { type: 'array', items: { type: 'string' } } }, required: ['findings'] } }
+  { label: 'investigate', graph: 'investigate', schema: { type: 'object', properties: { findings: { type: 'array', items: { type: 'string' } } }, required: ['findings'] } }
 )
 const findings = investigation.findings || []
 
@@ -39,7 +50,7 @@ const judged = await parallel(findings.map((f, i) => () =>
       'You are a skeptical reviewer. Try to REFUTE this finding for the task below. ' +
       'Default to real=false when uncertain. Investigate with the available tools if needed.\\n\\n' +
       'TASK: ' + task + '\\nFINDING: ' + f,
-      { label: 'refute ' + (i + 1) + '.' + (r + 1), schema: { type: 'object', properties: { real: { type: 'boolean' }, reason: { type: 'string' } }, required: ['real'] } }
+      { label: 'refute ' + (i + 1) + '.' + (r + 1), graph: 'refute', schema: { type: 'object', properties: { real: { type: 'boolean' }, reason: { type: 'string' } }, required: ['real'] } }
     )
   )).then((votes) => {
     const valid = votes.filter(Boolean)
@@ -56,7 +67,7 @@ const report = await agent(
   'Write a final review report. Include ONLY the findings that survived adversarial review (listed below), ' +
   'each with a short justification. Note how many were discarded.\\n\\n' +
   'SURVIVING FINDINGS JSON:\\n' + JSON.stringify(survivors),
-  { label: 'consensus' }
+  { label: 'consensus', graph: 'consensus' }
 )
 
 return { total: findings.length, survivors, report }`;
@@ -77,8 +88,14 @@ export function generateMultiPerspectiveWorkflow(topic, perspectives) {
             .replace(/[^a-z0-9]+/g, "-")
             .replace(/^-+|-+$/g, "")
             .slice(0, 20) || `perspective-${i + 1}`;
-        return `  () => agent(${JSON.stringify(`Analyze from ${p} perspective: `)} + topic, { label: ${JSON.stringify(label)} }),`;
+        return `  () => agent(${JSON.stringify(`Analyze from ${p} perspective: `)} + topic, { label: ${JSON.stringify(label)}, graph: ${JSON.stringify(`perspective-${i + 1}`)} }),`;
     })
+        .join("\n");
+    const perspectiveGraphNodes = perspectives
+        .map((p, i) => `      { id: ${JSON.stringify(`perspective-${i + 1}`)}, label: ${JSON.stringify(`Perspective: ${p}`)}, phase: 'Perspective Analysis', kind: 'work' },`)
+        .join("\n");
+    const perspectiveGraphEdges = perspectives
+        .map((_p, i) => `      { from: ${JSON.stringify(`perspective-${i + 1}`)}, to: 'synthesizer' },`)
         .join("\n");
     return `export const meta = {
   name: 'multi_perspective_analysis',
@@ -87,6 +104,15 @@ export function generateMultiPerspectiveWorkflow(topic, perspectives) {
     { title: 'Perspective Analysis' },
     { title: 'Synthesis' },
   ],
+  graph: {
+    nodes: [
+${perspectiveGraphNodes}
+      { id: 'synthesizer', label: 'Synthesize perspectives', phase: 'Synthesis', kind: 'work' },
+    ],
+    edges: [
+${perspectiveGraphEdges}
+    ],
+  },
 };
 
 phase('Perspective Analysis');
@@ -100,7 +126,7 @@ const synthesis = await agent(
   'Synthesize these different perspectives into a balanced analysis:\\n' +
   'Analyses: ' + JSON.stringify(analyses) + '\\n' +
   'Topic: ' + topic,
-  { label: 'synthesizer' }
+  { label: 'synthesizer', graph: 'synthesizer' }
 );
 
 return { analyses, synthesis };`;

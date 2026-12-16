@@ -2,6 +2,13 @@ export const meta = {
   name: "generate_and_filter",
   description: "Generate divergent candidates, deterministically deduplicate, then apply a rubric",
   phases: [{ title: "Generate" }, { title: "Filter" }],
+  graph: {
+    nodes: [
+      { id: "generate", label: "Generate candidates", phase: "Generate", kind: "work" },
+      { id: "filter", label: "Filter candidates", phase: "Filter", kind: "work" },
+    ],
+    edges: [{ from: "generate", to: "filter" }],
+  },
 };
 
 // ADAPT: choose the topic, rubric, candidate schema, and a task-appropriate batch bound.
@@ -26,6 +33,7 @@ const batches = await parallel(
   Array.from({ length: batchCount }, (_, index) => () =>
     agent(`Generate divergent candidates for ${topic}. Seek a distinct angle for batch ${index + 1}.`, {
       label: `generate:${index + 1}`,
+      graph: "generate",
       schema: generationSchema,
     }),
   ),
@@ -52,6 +60,7 @@ const verdicts = await parallel(
   candidates.map((candidate, index) => () =>
     agent(`Apply this rubric: ${rubric}\nCandidate: ${candidate}`, {
       label: `filter:${index + 1}`,
+      graph: "filter",
       schema: filterSchema,
     }),
   ),

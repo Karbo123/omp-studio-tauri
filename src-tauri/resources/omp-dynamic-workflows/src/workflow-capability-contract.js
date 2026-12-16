@@ -12,6 +12,7 @@ const option = (name, type, optional, defaultValue = null, constraints = noOptio
 const AGENT_OPTIONS = {
     id: "agent-options",
     options: [
+        option("graph", "string", false, null, ["must match a node id declared in meta.graph"]),
         option("label", "string", true, "derived from phase and call count"),
         option("phase", "string", true, "current phase"),
         option("schema", "plain JSON Schema", true),
@@ -40,6 +41,7 @@ const PHASE_OPTIONS = {
 const VERIFY_OPTIONS = {
     id: "verify-options",
     options: [
+        option("graph", "string", false, null, ["must match a node id declared in meta.graph"]),
         option("reviewers", "number", true, "2", ["authors should provide a finite integer; runtime clamps below 1"]),
         option("threshold", "number", true, "0.5"),
         option("lens", "string | string[]", true),
@@ -48,8 +50,15 @@ const VERIFY_OPTIONS = {
 const JUDGE_PANEL_OPTIONS = {
     id: "judge-panel-options",
     options: [
+        option("graph", "string", false, null, ["must match a node id declared in meta.graph"]),
         option("judges", "number", true, "3", ["authors should provide a finite integer; runtime clamps below 1"]),
         option("rubric", "string", true, '"overall quality and correctness"'),
+    ],
+};
+const COMPLETENESS_CHECK_OPTIONS = {
+    id: "completeness-check-options",
+    options: [
+        option("graph", "string", false, null, ["must match a node id declared in meta.graph"]),
     ],
 };
 const LOOP_UNTIL_DRY_OPTIONS = {
@@ -133,6 +142,7 @@ const capabilities = [
             "an explicit model, agentType model, tier, or phase model that resolves to an unavailable model throws MODEL_NOT_FOUND naming the source (e.g. the tier and what it resolved to) instead of falling back",
             "only the implicit default medium tier (no explicit model, tier, agentType, or phase model requested) degrades to the session default when unavailable, logging a one-time run-visible warning instead of throwing",
             "worktree isolation is best-effort; failure logs that isolation was ignored and continues without an isolated working directory",
+            "every agent() call must set graph to a node id declared in meta.graph; missing or unknown graph bindings fail the run with Workflow graph mismatch",
         ],
         evidence: ["tests/workflow-runtime.test.ts", "tests/agent-registry.test.ts", "tests/structured-output.test.ts"],
     }),
@@ -163,10 +173,11 @@ const capabilities = [
         evidence: ["tests/workflow-saved.test.ts", "tests/shared-store.test.ts"],
     }),
     runtimeGlobal("verify", {
-        signature: "verify(item: unknown, options?: { reviewers?: number; threshold?: number; lens?: string | string[] }) => Promise<{ real: boolean; realCount: number; total: number; votes: Array<{ real: boolean; reason?: string }> }>",
+        signature: "verify(item: unknown, options: { reviewers?: number; threshold?: number; lens?: string | string[]; graph: string }) => Promise<{ real: boolean; realCount: number; total: number; votes: Array<{ real: boolean; reason?: string }> }>",
         discovery: DiscoveryPlacement.WORKFLOW_AUTHORING_SKILL,
         optionShape: "verify-options",
         constraints: [
+            "requires options.graph naming a declared meta.graph node; reviewer agent calls bind to it",
             "reviewer failures are omitted; successful votes form the denominator in realCount / total",
             "threshold comparison is inclusive and real is false when no reviewer succeeds",
             "multiple lenses cycle across reviewers",
@@ -174,10 +185,11 @@ const capabilities = [
         evidence: ["tests/quality-stdlib.test.ts"],
     }),
     runtimeGlobal("judgePanel", {
-        signature: "judgePanel(attempts: unknown[], options?: { judges?: number; rubric?: string }) => Promise<{ index: number; attempt: unknown; score: number; judgments: Array<{ score: number; reason?: string }> } | undefined>",
+        signature: "judgePanel(attempts: unknown[], options: { judges?: number; rubric?: string; graph: string }) => Promise<{ index: number; attempt: unknown; score: number; judgments: Array<{ score: number; reason?: string }> } | undefined>",
         discovery: DiscoveryPlacement.WORKFLOW_AUTHORING_SKILL,
         optionShape: "judge-panel-options",
         constraints: [
+            "requires options.graph naming a declared meta.graph node; judge agent calls bind to it",
             "failed judgments are omitted and each candidate score averages successful judgments only",
             "a candidate with no successful judgments scores 0",
             "highest mean score wins with stable input index as the tie-break; empty input returns undefined",
@@ -197,9 +209,11 @@ const capabilities = [
         evidence: ["tests/quality-stdlib.test.ts"],
     }),
     runtimeGlobal("completenessCheck", {
-        signature: "completenessCheck(taskArgs: unknown, results: unknown) => Promise<{ complete: boolean; missing?: string[] } | null>",
+        signature: "completenessCheck(taskArgs: unknown, results: unknown, options: { graph: string }) => Promise<{ complete: boolean; missing?: string[] } | null>",
         discovery: DiscoveryPlacement.WORKFLOW_AUTHORING_SKILL,
+        optionShape: "completeness-check-options",
         constraints: [
+            "requires options.graph naming a declared meta.graph node; the critic agent call binds to it",
             "only the first 4,000 characters of serialized result evidence are sent to the critic",
             "missing is optional and recoverable critic failure returns null",
             "large evidence sets must be chunked or summarized before relying on the advisory verdict",
@@ -295,11 +309,13 @@ const capabilities = [
         discovery: DiscoveryPlacement.WORKFLOW_AUTHORING_SKILL,
         origin: CapabilityOrigin.PROJECT,
         lifecycle: PRESENT_AT,
-        signature: "export const meta = { name: string, description: string, phases?: Array<{ title: string; detail?: string; model?: string }>, model?: string }",
+        signature: "export const meta = { name: string, description: string, phases?: Array<{ title: string; detail?: string; model?: string }>, model?: string, graph: { nodes: Array<{ id: string; label?: string; kind?: \"work\" | \"decision\"; phase?: string }>; edges: Array<{ from: string; to: string; label?: string; kind?: \"flow\" | \"loop\" }> } }",
         optionShape: null,
         constraints: [
             "must be the first statement",
             "name and description must be nonblank strings",
+            "meta.graph is required with non-empty nodes and declared edges; every agent() call must bind graph to a declared node id",
+            "every declared meta.graph node must be referenced by an agent() call; unused nodes are rejected",
             "metadata must use literal values; expressions such as string concatenation and template interpolation are rejected",
             "the meta declaration is the only legal export because the remaining body executes inside an async function",
         ],
@@ -428,6 +444,7 @@ export const WORKFLOW_CAPABILITY_DEFINITION = {
         PHASE_OPTIONS,
         VERIFY_OPTIONS,
         JUDGE_PANEL_OPTIONS,
+        COMPLETENESS_CHECK_OPTIONS,
         LOOP_UNTIL_DRY_OPTIONS,
         RETRY_OPTIONS,
         GATE_OPTIONS,

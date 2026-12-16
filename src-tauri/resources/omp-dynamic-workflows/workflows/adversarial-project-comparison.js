@@ -9,6 +9,23 @@ export const meta = {
     { title: "Adjudication" },
     { title: "Synthesis" },
   ],
+  graph: {
+    nodes: [
+      { id: "recon", label: "Recon projects", phase: "Recon", kind: "work" },
+      { id: "advocacy", label: "Advocate projects", phase: "Advocacy", kind: "work" },
+      { id: "rebuttal", label: "Cross-rebuttal", phase: "Rebuttal", kind: "work" },
+      { id: "adjudication", label: "Multi-model adjudication", phase: "Adjudication", kind: "work" },
+      { id: "synthesis", label: "Synthesis candidates", phase: "Synthesis", kind: "work" },
+      { id: "judge-panel", label: "Judge synthesis panel", phase: "Synthesis", kind: "work" },
+    ],
+    edges: [
+      { from: "recon", to: "advocacy" },
+      { from: "advocacy", to: "rebuttal" },
+      { from: "rebuttal", to: "adjudication" },
+      { from: "adjudication", to: "synthesis" },
+      { from: "synthesis", to: "judge-panel" },
+    ],
+  },
 };
 
 const input = args && typeof args === "object" ? args : {};
@@ -101,7 +118,7 @@ const recons = await parallel(
           "关注维度:" + dimensions.join("、"),
           "keyFiles 用相对路径,并附一句该文件承担的职责。",
         ].join("\n"),
-        { label: "recon-" + project.id, tier: "big", schema: reconSchema },
+        { label: "recon-" + project.id, graph: "recon", tier: "big", schema: reconSchema },
       ),
   ),
 );
@@ -135,7 +152,7 @@ const advocacyResults = await parallel(
           "输出 Markdown:每个维度一节,含『主张』『证据(文件:符号)』『代价』。",
           "\n=== 双方侦察档案 ===\n" + dossier,
         ].join("\n"),
-        { label: "advocate-" + slot.id, tier: slot.tier },
+        { label: "advocate-" + slot.id, graph: "advocacy", tier: slot.tier },
       ),
   ),
 );
@@ -168,7 +185,7 @@ const rebuttalResults = await parallel(
           "\n=== 对方辩护稿 ===\n" + advocacyText(opponent.id),
           "\n=== 侦察档案 ===\n" + dossier,
         ].join("\n"),
-        { label: "rebut-" + project.id + "-vs-" + opponent.id, tier: "big" },
+        { label: "rebut-" + project.id + "-vs-" + opponent.id, graph: "rebuttal", tier: "big" },
       );
   }),
 );
@@ -208,7 +225,7 @@ const judgeResults = await parallel(
           "不迎合任何一方的措辞;缺证据的主张按低分处理。",
           "\n" + record,
         ].join("\n"),
-        { label: "judge-" + tier, tier: tier, schema: judgeSchema },
+        { label: "judge-" + tier, graph: "adjudication", tier: tier, schema: judgeSchema },
       ),
   ),
 );
@@ -277,8 +294,8 @@ const synthesisPrompt = [
 ].join("\n");
 
 const candidates = await parallel([
-  () => agent(synthesisPrompt, { label: "synthesis-big", tier: "big" }),
-  () => agent(synthesisPrompt, { label: "synthesis-medium", tier: "medium" }),
+  () => agent(synthesisPrompt, { label: "synthesis-big", graph: "synthesis", tier: "big" }),
+  () => agent(synthesisPrompt, { label: "synthesis-medium", graph: "synthesis", tier: "medium" }),
 ]);
 
 const usableCandidates = candidates.filter((text) => typeof text === "string" && text.length > 0);
@@ -290,6 +307,7 @@ if (usableCandidates.length === 1) {
   reportSource = "single";
 } else if (usableCandidates.length > 1) {
   const best = await judgePanel(usableCandidates, {
+    graph: "judge-panel",
     judges: 2,
     rubric: "证据密度、对分歧的忠实呈现、建议的可执行性;禁止奖励空泛措辞",
   });
