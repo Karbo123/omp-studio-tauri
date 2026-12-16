@@ -258,6 +258,7 @@ pub fn dispatch(
         crate::features::files::dispatch,
         crate::features::git::dispatch,
         crate::features::history::dispatch,
+        crate::features::session_management::dispatch,
         crate::features::sidebar_organize::dispatch,
         crate::features::omp_config::dispatch,
         crate::features::terminal::dispatch,

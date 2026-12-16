@@ -13,6 +13,7 @@ pub mod native_input;
 pub mod omp_config;
 pub mod omp_manager;
 pub mod prompt_enhance;
+pub mod session_management;
 pub mod sidebar_organize;
 pub mod stats;
 pub mod tavily;

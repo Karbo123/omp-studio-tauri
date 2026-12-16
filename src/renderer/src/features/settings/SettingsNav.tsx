@@ -3,7 +3,19 @@
 // （SettingsCompactNav，由 SettingsView 渲染）。当前节和搜索词在 ui-store（SettingsView 读同一份）。
 import type { KeyboardEvent } from "react";
 import { useT } from "../../i18n/use-t.ts";
-import { ChevronLeft, Close, Info, KeyIcon, Puzzle, Search, Sliders, TextLines, Users, Wrench } from "../../icons.tsx";
+import {
+  ChatGraph,
+  ChevronLeft,
+  Close,
+  Info,
+  KeyIcon,
+  Puzzle,
+  Search,
+  Sliders,
+  TextLines,
+  Users,
+  Wrench,
+} from "../../icons.tsx";
 import { GearIcon, ModelIcon } from "../sidebar/icons.tsx";
 import {
   setSettingsPage,
@@ -26,6 +38,7 @@ const settingsPages: readonly SettingsPage[] = [
   "tools",
   "context",
   "agents",
+  "sessions",
   "advanced",
   "about",
 ];
@@ -46,6 +59,8 @@ function pageIcon(page: SettingsPage) {
       return <TextLines />;
     case "agents":
       return <Users />;
+    case "sessions":
+      return <ChatGraph />;
     case "advanced":
       return <Sliders />;
     case "about":

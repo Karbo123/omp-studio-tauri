@@ -20,6 +20,7 @@ import { ModelsSection } from "./ModelsSection.tsx";
 import { OmpConfigPane, useOmpConfigLoader } from "./OmpConfigPane.tsx";
 import { PageHeadSlot } from "./PageHeadActions.tsx";
 import { ProvidersSection } from "./ProvidersSection.tsx";
+import { SessionManagementSection } from "./SessionManagementSection.tsx";
 import { onSettingsKeyDown, SettingsCompactNav } from "./SettingsNav.tsx";
 import { ToolsCard } from "./ToolsCard.tsx";
 import "./motion-preference.ts";
@@ -50,6 +51,8 @@ function PageContent({ page }: { page: SettingsPage }) {
       );
     case "agents":
       return <OmpConfigPane view={{ kind: "common", group: "agents" }} />;
+    case "sessions":
+      return <SessionManagementSection />;
     case "extensions":
       return <IntegrationsSection />;
     case "advanced":

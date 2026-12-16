@@ -805,6 +805,18 @@ impl TaskPool {
         Ok(())
     }
 
+    /// 把移出列表的项目恢复到侧栏（只取消 hidden，不动任务和会话）。
+    pub fn restore_project(&self, id: &str) -> Result<(), String> {
+        self.registry.lock().set_project_hidden(id, false)?;
+        Ok(())
+    }
+
+    /// 恢复为历史会话 / 删除回溯旧版本之后，从任务记录里清掉这个旧文件的引用。
+    /// 返回是否真的改过任务记录。
+    pub fn forget_left_session_file(&self, file: &str) -> Result<bool, String> {
+        self.registry.lock().forget_left_session_file(file)
+    }
+
     pub fn list_tasks(&self) -> Vec<Value> {
         self.runners
             .lock()

@@ -1,0 +1,163 @@
+/* 设置 → 会话管理：概览数字、位置、隐藏/孤立分区、附属记录说明。
+   只用 Studio 的 tokens；列表行、徽标、按钮、确认框都复用 ui/controls。 */
+
+.smg-notice {
+  margin-top: var(--space-3);
+}
+
+.smg-loading {
+  margin-top: var(--space-3);
+}
+
+.smg-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: var(--space-4) var(--space-6);
+  margin-top: var(--space-3);
+  padding: var(--space-1) 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.smg-stat {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.smg-stat-label {
+  overflow: hidden;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smg-stat-value {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xl);
+  line-height: 1.15;
+  font-weight: var(--fw-strong);
+  letter-spacing: var(--ls-tight);
+  color: var(--text);
+}
+
+.smg-stat-detail {
+  overflow: hidden;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smg-skipped {
+  margin: var(--space-2) 0 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+}
+
+.smg-location {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  min-width: 0;
+  margin-top: var(--space-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+}
+
+.smg-location > span {
+  flex: none;
+}
+
+.smg-location > code {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--fs-code-sm);
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smg-empty-text {
+  margin: var(--space-3) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+}
+
+.smg-project + .smg-project {
+  margin-top: var(--space-2);
+}
+
+/* 隐藏项目下面的会话行：在项目行名称列下面缩进，表示归属。 */
+.smg-sublist {
+  padding-left: calc(28px + var(--space-3));
+}
+
+.smg-sublist > .ui-list-row:last-child {
+  border-bottom: 0;
+}
+
+.smg-aux-list {
+  display: grid;
+  margin-top: var(--space-3);
+}
+
+.smg-aux-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+  padding: var(--space-2-5) 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.smg-aux-row:last-child {
+  border-bottom: 0;
+}
+
+.smg-aux-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--text-2);
+  background: var(--bg-active);
+  border-radius: var(--radius-md);
+}
+
+.smg-aux-main {
+  min-width: 0;
+}
+
+.smg-aux-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5) var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.smg-aux-title {
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+
+.smg-aux-size {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.smg-aux-desc {
+  margin: 2px 0 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-3);
+}

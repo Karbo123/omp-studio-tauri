@@ -490,6 +490,7 @@ impl TaskRegistry {
             .map(|task| {
                 json!({
                     "id": task.id,
+                    "title": task.title,
                     "projectId": task.project_id,
                     "sessionFile": task.session_file,
                     "archived": task.archived,
@@ -497,6 +498,34 @@ impl TaskRegistry {
                 })
             })
             .collect()
+    }
+
+    /// 把某个旧会话文件从所有任务的 `leftSessionFiles` 里拿掉（恢复为历史会话或删除旧版本之后）。
+    /// 返回是否真的改过；路径比较用 `path_key`（大小写、斜杠方向不敏感）。
+    pub fn forget_left_session_file(&self, file: &str) -> Result<bool, String> {
+        let key = path_key(file);
+        let mut data = self.data.lock();
+        let mut changed = false;
+        for task in &mut data.tasks {
+            let Some(left) = &task.left_session_files else {
+                continue;
+            };
+            let next: Vec<String> = left
+                .iter()
+                .filter(|candidate| path_key(candidate) != key)
+                .cloned()
+                .collect();
+            if next.len() == left.len() {
+                continue;
+            }
+            task.left_session_files = if next.is_empty() { None } else { Some(next) };
+            changed = true;
+        }
+        drop(data);
+        if changed {
+            self.save()?;
+        }
+        Ok(changed)
     }
 }
 
@@ -545,6 +574,52 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("tasks.json");
         (TaskRegistry::load(file.clone()).unwrap(), dir)
+    }
+
+    #[test]
+    fn forget_left_session_file_removes_only_matching_entries() {
+        let (registry, dir) = temp_registry();
+        let project = registry.add_project(&dir.to_string_lossy()).unwrap();
+        let task = registry
+            .add_task(
+                serde_json::json!({
+                    "projectId": project.id,
+                    "title": "task",
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .unwrap();
+        registry
+            .update_task(
+                &task.id,
+                json!({ "leftSessionFiles": ["C:\\sessions\\one.jsonl", "C:\\sessions\\two.jsonl"] }),
+            )
+            .unwrap();
+        assert!(registry
+            .forget_left_session_file("c:/sessions/ONE.jsonl")
+            .unwrap());
+        assert_eq!(
+            registry
+                .find_task(&task.id)
+                .unwrap()
+                .left_session_files
+                .as_deref(),
+            Some(["C:\\sessions\\two.jsonl".to_string()].as_slice())
+        );
+        assert!(!registry
+            .forget_left_session_file("C:\\sessions\\absent.jsonl")
+            .unwrap());
+        assert!(registry
+            .forget_left_session_file("C:/sessions/TWO.jsonl")
+            .unwrap());
+        assert!(registry
+            .find_task(&task.id)
+            .unwrap()
+            .left_session_files
+            .is_none());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

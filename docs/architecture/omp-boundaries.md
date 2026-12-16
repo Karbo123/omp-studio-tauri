@@ -37,6 +37,8 @@ omp-studio 和终端版 omp、别人装的 omp 共用一台机器和一份 `~/.o
 
 **Chat Graph 精确删除例外（仓库所有者 2026-12-16 要求）**：删除画布上选中的分支时，studio 可以在**独立于 omp 进程**的情况下原子重写已有会话文件：只保留未选中线条的父链和共享前缀，移除选中线条独占的条目；没有剩余线条时仍经 omp `/delete` 删除整份文件。若该会话正被空闲任务进程打开，先通过 `pool.pause_session_file_owner_for_rewrite` 关闭进程、写完后 `restart_task` 重新加载；运行中 / 等待确认 / 执行工作流则拒绝精确裁剪。写入前必须校验选中/保留 leaf 都在文件中、保留结构引用不指向被删条目；任何不确定情况返回错误且不写盘。
 
+**设置 → 会话管理 · 孤立附属目录清理例外（仓库所有者 2026-12-17 要求）**：只有和主会话文件同名、但主会话文件已经不存在（旁边没有 `<stem>.jsonl`）的附属目录，才允许由 Studio 移到系统回收站（`trash` crate，`src-tauri/src/features/session_management.rs`）。渲染进程只传快照里的 `<bucket>/<目录>` key；后端校验两个分量都不含路径分隔符 / 盘符 / `..`、目录存在且旁边没有同名 `.jsonl`，否则拒绝。现有主会话的附属目录不直接删改；删除主会话仍经 omp `/delete` 由 omp 一并清理。原因：这些孤立目录没有任何会话 / 任务 / Chat Graph 引用，却会占用大量磁盘（实测 18 个目录约 368 MB）；移到回收站可还原。
+
 ## 协议
 
 - **协议类型不手写**：`npm run omp:update-wire -- <omp 版本>` 从官方 tag 拷贝 RPC 和 TSP 的类型，不装 `@oh-my-pi/pi-coding-agent` npm 包（oxlint 拦这个 import）。生成类型：`src/shared/omp-wire/rpc-wire.generated.ts`、`src/shared/tsp/tsp.generated.ts`（连同它引用的 `shell-viz.generated.ts`、`shell-trace.generated.ts`、`rich-text.generated.ts`），当前对应 omp 19.4.4。新拷一个文件时同时加进 `.prettierignore` 和 `.oxlintrc.json` 的 `ignorePatterns`（原样保留，方便和上游比对）。换了 TSP 类型要看 `tsp-session.ts` 的 `UNSUPPORTED_KINDS`：新种类默认进 hello 的 `kinds`，omp 就会改发它，没写组件前要排除。

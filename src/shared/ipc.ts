@@ -1000,6 +1000,93 @@ export interface SessionSummary {
   pinned: boolean;
 }
 
+/** 设置 → 会话管理：主会话在侧栏里的用途 / 为什么没显示。 */
+export type ManagedSessionKind = "task" | "history" | "archived" | "hidden-project" | "left" | "empty";
+/** 会话旁边同名目录里的附属记录类型。 */
+export type ManagedAuxiliaryKind = "subagent" | "changes" | "local" | "blobs" | "btw" | "other";
+
+export interface ManagedAuxiliaryCategory {
+  kind: ManagedAuxiliaryKind;
+  fileCount: number;
+  bytes: number;
+}
+
+export interface ManagedSession {
+  sessionId: string;
+  title: string | null;
+  cwd: string;
+  /** 只用于展示 / 悬停提示；所有操作仍由主进程按 sessionId 重新定位文件。 */
+  sessionFile: string;
+  modifiedAt: number;
+  sizeBytes: number;
+  kind: ManagedSessionKind;
+  /** 当前挂着的任务已归档（即使所在项目被移出列表也保留这个标记）。 */
+  archived: boolean;
+  /** 当前挂在哪个任务上（含归档；回溯旧版本为 null，见 leftTaskId）。 */
+  taskId: TaskId | null;
+  taskTitle: string | null;
+  /** 回溯旧版本属于哪个任务。 */
+  leftTaskId: TaskId | null;
+  leftTaskTitle: string | null;
+  projectId: ProjectId | null;
+  projectName: string | null;
+  projectPath: string | null;
+  projectHidden: boolean;
+  /** 同名的会话附属目录汇总（子代理记录、local、blobs、btw、changes、其他）。 */
+  auxiliaryFileCount: number;
+  auxiliaryBytes: number;
+  canDelete: boolean;
+  canRestoreProject: boolean;
+  canRestoreHistory: boolean;
+}
+
+export interface ManagedHiddenProject {
+  projectId: ProjectId;
+  name: string;
+  path: string;
+  sessionCount: number;
+  bytes: number;
+}
+
+/** 没有主会话文件的附属目录；artifactKey 是主进程给的不透明 key（`<bucket>/<目录>`），命令不接收路径。 */
+export interface ManagedOrphanArtifact {
+  artifactKey: string;
+  name: string;
+  modifiedAt: number;
+  fileCount: number;
+  bytes: number;
+  categories: ManagedAuxiliaryCategory[];
+}
+
+export interface SessionStorageSummary {
+  mainCount: number;
+  mainBytes: number;
+  attachedAuxFileCount: number;
+  attachedAuxBytes: number;
+  orphanDirCount: number;
+  orphanAuxFileCount: number;
+  orphanAuxBytes: number;
+  totalBytes: number;
+  skippedCount: number;
+}
+
+/** 设置 → 会话管理页的只读盘点（getSessionStorageSnapshot）；操作逐个调用下面的命令。 */
+export interface SessionStorageSnapshot {
+  sessionsDir: string;
+  scannedAt: number;
+  summary: SessionStorageSummary;
+  hiddenProjects: ManagedHiddenProject[];
+  sessions: ManagedSession[];
+  attachedAuxiliary: ManagedAuxiliaryCategory[];
+  orphanArtifacts: ManagedOrphanArtifact[];
+}
+
+export interface TrashOrphanResult {
+  trashed: number;
+  bytes: number;
+  failures: { artifactKey: string; message: string }[];
+}
+
 interface TaskSessionRef {
   sessionId: string;
   sessionFile: string;
@@ -1607,6 +1694,18 @@ export interface StudioInvokeApi {
   archiveSession(sessionId: string): Promise<void>;
   /** 删除一条历史会话（已归档的、终端里开的；挂在任务上的按任务删），同 deleteTask。别的 omp 正开着这个会话时拒绝。 */
   deleteSession(sessionId: string): Promise<void>;
+  // 会话管理（设置页）：盘点 omp 会话目录里的主会话、回溯旧版本、隐藏项目、空壳会话和附属记录。
+  getSessionStorageSnapshot(): Promise<SessionStorageSnapshot>;
+  /** 在系统文件管理器里打开 omp 的会话目录（主进程按自己的路径算，渲染进程不传路径）。 */
+  openSessionsFolder(): Promise<void>;
+  /** 恢复被"移出列表"的项目：只取消 hidden，不丢任务和会话。 */
+  restoreSessionProject(projectId: ProjectId): Promise<void>;
+  /** 把一个回溯旧版本（leftSessionFiles）恢复正常历史会话（从任务的隐藏列表里拿掉，不动文件）。 */
+  restoreLeftSession(sessionId: string): Promise<void>;
+  /** 删除设置页里列出的一条主会话：任务会话走 deleteTask、历史/回溯旧版/空壳走 omp `/delete`，并清掉残留 left 引用。 */
+  deleteManagedSession(sessionId: string): Promise<void>;
+  /** 把没有主会话文件的孤立附属目录移到系统回收站（可还原），只收快照里的 artifactKey。 */
+  trashOrphanSessionArtifacts(artifactKeys: string[]): Promise<TrashOrphanResult>;
   // 侧栏整理（userData/sidebar-organize.json）：语义文件夹归属和标签；变更接口都返回最新完整快照。
   getSidebarOrganize(): Promise<SidebarOrganize>;
   /** 新建语义文件夹；parentId 为 null 是顶层。 */
@@ -2330,6 +2429,12 @@ export const invokeNames = {
   ensureSessionProject: true,
   archiveSession: true,
   deleteSession: true,
+  getSessionStorageSnapshot: true,
+  openSessionsFolder: true,
+  restoreSessionProject: true,
+  restoreLeftSession: true,
+  deleteManagedSession: true,
+  trashOrphanSessionArtifacts: true,
   getSidebarOrganize: true,
   createSemanticFolder: true,
   renameSemanticFolder: true,

@@ -13,6 +13,7 @@ export type SettingsSection =
   | "tools"
   | "context"
   | "agents"
+  | "sessions"
   | "extensions"
   | "advanced"
   | "about"
