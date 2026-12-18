@@ -12,7 +12,7 @@ use super::composer::{
     compaction_in_progress, derive_composer_info, find_composer_editor, find_composer_editor_any,
     find_composer_targets, find_message_target, find_picker, has_blocking_panel,
     has_queued_messages, pending_image_count, status_note_occurrences, status_toast_texts,
-    ComposerInfo, MessageTarget, ACTION_CYCLE_THINKING, ACTION_PICK_MODEL,
+    ComposerInfo, MessageTarget, Picker, ACTION_CYCLE_THINKING, ACTION_PICK_MODEL,
     TSP_COMPOSER_UNAVAILABLE,
 };
 use super::document::{
@@ -22,6 +22,9 @@ use super::session::TspSession;
 
 /// 切模型、切思考强度时等 omp 响应的上限：选择器（要读模型目录）打开、确认提示出现。
 pub const PICKER_TIMEOUT_MS: u64 = 8_000;
+/// 模型目录刚更新时，运行中的 omp 进程还会用旧快照画选择器第一帧，目录刷新是打开后异步完成的；
+/// 第一帧没有目标模型时再等刷新后的帧，避免第一次切换误报不可用。
+const PICKER_CATALOG_WAIT_MS: u64 = 5_000;
 pub const CONFIRM_TIMEOUT_MS: u64 = 5_000;
 pub const ESC_KEY: &str = "\x1b";
 /// `run_quiet_command` 观察 toast 的时长；到点没有 toast 就算成功。
@@ -121,15 +124,30 @@ impl TspCommands {
         session.send_event(
             json!({ "ev": "action", "sf": targets.sf, "id": model, "act": ACTION_PICK_MODEL }),
         );
-        let picker = session.wait_for(
+        let opened = session.wait_for(
             find_picker,
             Duration::from_millis(PICKER_TIMEOUT_MS),
             "omp's model picker did not open in time",
         )?;
-        if !picker.items.iter().any(|item| item == &id) {
-            session.send_keys(ESC_KEY.to_string());
-            return Err(format!("model {id} is not available in omp"));
-        }
+        let picker = match ensure_model_picker(&id, opened, || {
+            let wanted = id.clone();
+            session
+                .wait_for(
+                    move |document| {
+                        find_picker(document)
+                            .filter(|picker| picker.items.iter().any(|item| item == &wanted))
+                    },
+                    Duration::from_millis(PICKER_CATALOG_WAIT_MS),
+                    "omp's model picker did not list the requested model in time",
+                )
+                .ok()
+        }) {
+            Ok(picker) => picker,
+            Err(error) => {
+                session.send_keys(ESC_KEY.to_string());
+                return Err(error);
+            }
+        };
         let previous_choice = self.host.chosen_key();
         self.host
             .set_chosen_key(Some((provider.to_string(), model_id.to_string())));
@@ -2197,6 +2215,47 @@ mod tests {
     }
 
     #[test]
+    fn waits_for_picker_catalog_refresh_before_accepting_model() {
+        let open = replay_lines(PICKER, 17);
+        let stale = find_picker(&open).expect("picker");
+        let target = "newprovider/new-model";
+        assert!(!stale.items.iter().any(|item| item == target));
+        let mut refreshed = stale.clone();
+        refreshed.id = "p2".to_string();
+        refreshed.items.push(target.to_string());
+        let mut waits = 0;
+        let resolved = ensure_model_picker(target, stale, || {
+            waits += 1;
+            Some(refreshed.clone())
+        })
+        .expect("refreshed picker");
+        assert_eq!(waits, 1);
+        assert_eq!(resolved.id, "p2");
+    }
+
+    #[test]
+    fn reports_model_unavailable_when_picker_never_lists_it() {
+        let open = replay_lines(PICKER, 17);
+        let stale = find_picker(&open).expect("picker");
+        let error =
+            ensure_model_picker("newprovider/missing", stale.clone(), || Some(stale.clone()))
+                .expect_err("still unavailable");
+        assert_eq!(error, "model newprovider/missing is not available in omp");
+    }
+
+    #[test]
+    fn accepts_picker_immediately_when_model_is_already_listed() {
+        let open = replay_lines(PICKER, 17);
+        let picker = find_picker(&open).expect("picker");
+        let target = picker.items[0].clone();
+        let resolved = ensure_model_picker(&target, picker.clone(), || {
+            panic!("refresh must not be waited for when the first frame has the model")
+        })
+        .expect("first frame");
+        assert_eq!(resolved, picker);
+    }
+
+    #[test]
     fn skips_ambient_toasts() {
         let document = replay(PICKER);
         let fresh = fresh_toast_texts(&document, &[]).expect("toast");
@@ -2225,6 +2284,21 @@ mod tests {
         );
         assert_eq!(entry_label("plain title"), "plain title");
     }
+}
+
+/// 选中的选择器必须是已经列出目标模型的那一帧。第一帧没有目标模型时，等 omp 的异步目录刷新；
+/// 刷新后仍没有才判定模型不可用。
+fn ensure_model_picker(
+    id: &str,
+    initial: Picker,
+    wait_refresh: impl FnOnce() -> Option<Picker>,
+) -> Result<Picker, String> {
+    if initial.items.iter().any(|item| item == id) {
+        return Ok(initial);
+    }
+    wait_refresh()
+        .filter(|picker| picker.items.iter().any(|item| item == id))
+        .ok_or_else(|| format!("model {id} is not available in omp"))
 }
 
 fn goal_paused(text: &str) -> bool {
