@@ -1,7 +1,7 @@
 // 项目级 Chat Graph：把一个文件夹下所有未归档会话拼成一张跨会话的分叉图
 // （对应 Electron 版 src/main/history/project-chat-graph.ts）。
 // 每个节点是一条用户消息轮次（用户提问 + 它后面的工具调用和 AI 回答，直到下一条用户消息之前）；压缩点 / 分支摘要是树里的
-// 分隔节点，不单独画，它们所属的轮次仍然是最靠近的那条用户消息。跨会话连边优先读会话头的 `parentSession`；
+// 分隔节点，画成 summary 节点，压缩之前的 user / AI 节点也照常保留（和会话树、对话区的"压缩前历史"一致）。跨会话连边优先读会话头的 `parentSession`；
 // 计划审核的 “Approve and execute” 会开一个没有 `parentSession` 的新会话，此时按新会话里的 `approvedPlanFilePath`
 // 找到同项目里仍保存着这份 plan 文件的会话（plan 源会话）并把新会话画成它的分支。
 // 没有 user 消息的会话也参与（例如构建会话在收到用户输入前只有思考链 / 工具调用）：有助手文本按正常 AI Output 画，
@@ -258,45 +258,15 @@ fn built_session(
                 .push(entry.id.clone());
         }
     }
-    // 压缩点把此前这条分支上的消息都收进摘要：图上只保留概要节点（以及压缩后新产生的消息），
-    // 不再同时画压缩前的 user / AI 节点；更早的压缩 / 分支摘要也被新摘要取代。
-    let index_by_id: HashMap<&str, usize> = tree
-        .iter()
-        .enumerate()
-        .map(|(index, node)| (node.entry_id.as_str(), index))
-        .collect();
-    let mut hidden_by_compaction: HashSet<String> = HashSet::new();
-    for node in &tree {
-        if node.kind != "compaction" {
-            continue;
-        }
-        let mut current = node.parent.clone();
-        let mut seen: HashSet<String> = HashSet::new();
-        while let Some(parent_id) = current {
-            if !seen.insert(parent_id.clone()) {
-                break;
-            }
-            let Some(&parent_index) = index_by_id.get(parent_id.as_str()) else {
-                break;
-            };
-            let parent_node = &tree[parent_index];
-            if matches!(
-                parent_node.kind.as_str(),
-                "user" | "assistant" | "compaction" | "branch_summary"
-            ) {
-                hidden_by_compaction.insert(parent_id.clone());
-            }
-            current = parent_node.parent.clone();
-        }
-    }
+    // 压缩点只在原位置多画一个 summary 节点，压缩之前的 user / AI 节点全部保留：
+    // 会话树里能看到多少条节点，会话图里就有多少条（和对话区的"压缩前历史"同口径）。
     let mut displayed: Vec<usize> = Vec::new();
     let mut displayed_by_id: HashMap<String, usize> = HashMap::new();
     for (index, node) in tree.iter().enumerate() {
         if !matches!(
             node.kind.as_str(),
             "user" | "assistant" | "compaction" | "branch_summary"
-        ) || hidden_by_compaction.contains(&node.entry_id)
-        {
+        ) {
             continue;
         }
         displayed.push(index);
@@ -1542,7 +1512,7 @@ mod tests {
     }
 
     #[test]
-    fn compacted_session_is_drawn_as_a_summary_node_only() {
+    fn compacted_session_keeps_pre_compaction_history_and_summary_node() {
         let (dir, bucket) = temp_sessions();
         let compacted = include_str!("../../../../fixtures/omp-session/compacted.jsonl");
         std::fs::write(bucket.join("2026-10-21T18-31-34-200Z_s1.jsonl"), compacted).unwrap();
@@ -1550,17 +1520,23 @@ mod tests {
         let graph =
             build_project_chat_graph("C:/work/project", &scan.sessions, &[], &HashMap::new());
         let nodes = graph["nodes"].as_array().unwrap();
-        assert_eq!(nodes.len(), 1);
-        let node = &nodes[0];
-        assert_eq!(node["kind"], "summary");
+        let kinds: Vec<&str> = nodes
+            .iter()
+            .map(|node| node["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["user", "assistant", "user", "assistant", "summary"]);
+        let node = &nodes[4];
         assert_eq!(node["summarySource"], "compaction");
         assert_eq!(node["compactionMethod"], "soft");
         assert_eq!(node["tokensBefore"], 8934.0);
         assert!(node["text"].as_str().unwrap().contains("BETA"));
         assert!(node["fullText"].as_str().unwrap().contains("Goal"));
-        assert_eq!(node["parentEntryId"], Value::Null);
+        assert_eq!(node["parentEntryId"], nodes[3]["entryId"]);
         assert_eq!(node["current"], true);
-        assert!(graph["edges"].as_array().unwrap().is_empty());
+        let edges = graph["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 4);
+        assert_eq!(nodes[0]["parentEntryId"], Value::Null);
+        assert_eq!(nodes[2]["parentEntryId"], nodes[1]["entryId"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
