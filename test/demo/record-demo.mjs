@@ -6,8 +6,10 @@
 //                                             几条短问答）、三个真实文件夹的合成会话、语义文件夹、彩色标签和四个打开的标签。
 //   node test/demo/record-demo.mjs record   — 启动 release，一条连续长镜头（真 omp、真模型 + 本地看板页面）：
 //                                             路径/语义/标签/最近视图与新建文件夹、跨文件夹拖拽、贴标签、上下文面板、
-//                                             真问一条 → 拉起 workflow → 设置页改主题 → 切到看板交互稿用浏览器面板看预览 →
-//                                             切多个标签回主会话看 workflow 完成；不盖标题卡、不切分镜。
+//                                             真问一条 → 拉起 workflow（含发送确认与等待队列）→ 设置页改主题 →
+//                                             切到看板交互稿用浏览器面板看预览 → 切多个标签回主会话看 workflow 完成 →
+//                                             打开内置 PDF 阅读器看缩略图 / 搜索 / 旋转 / 展开到顶栏标签再收回；
+//                                             不盖标题卡、不切分镜。
 //   node test/demo/record-demo.mjs encode   — 用 ffmpeg ≥ 4.3（FFMPEG 环境变量，或 PATH 上的 ffmpeg）把一条连续时间轴
 //                                             合成 docs/demo/demo-story.gif（两遍调色板）；浏览器面板的原生子 WebView 用
 //                                             CDP 单独截帧后按槽位合成进主画面。
@@ -686,6 +688,58 @@ function syntheticSessionFile({ id, title, cwd, at, question, answer }) {
   return `${lines.join("\n")}\n`;
 }
 
+/** 内置 PDF 阅读器演示用的最小多页 PDF（每页几行英文 + 目录项，pdf.js 可直接渲染 / 搜索）。 */
+function escapePdfText(text) {
+  return text.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)");
+}
+
+function makePdf(pages) {
+  const n = pages.length;
+  const pageIds = pages.map((_, index) => 3 + index);
+  const contentIds = pages.map((_, index) => 3 + n + index);
+  const fontId = 3 + 2 * n;
+  const outlinesId = fontId + 1;
+  const outlineIds = pages.map((_, index) => outlinesId + 1 + index);
+  const maxId = outlinesId + n;
+  const objects = new Array(maxId + 1).fill("");
+  objects[1] = `<< /Type /Catalog /Pages 2 0 R /Outlines ${outlinesId} 0 R >>`;
+  objects[2] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${n} >>`;
+  for (let index = 0; index < n; index += 1) {
+    const lines = pages[index].split("\n");
+    const commands = lines
+      .map((line, lineIndex) => `${lineIndex === 0 ? "" : "0 -34 Td "}(${escapePdfText(line)}) Tj`)
+      .join(" ");
+    const stream = `BT /F1 22 Tf 72 760 Td ${commands} ET`;
+    objects[pageIds[index]] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${contentIds[index]} 0 R >>`;
+    objects[contentIds[index]] = `<< /Length ${Buffer.byteLength(stream, "utf8")} >>\nstream\n${stream}\nendstream`;
+  }
+  objects[fontId] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+  objects[outlinesId] = `<< /Type /Outlines /First ${outlineIds[0]} 0 R /Last ${outlineIds[n - 1]} 0 R /Count ${n} >>`;
+  for (let index = 0; index < n; index += 1) {
+    const parts = [
+      `/Title (${index === 0 ? "Board review" : index === 1 ? "Interaction states" : "Release checklist"})`,
+      `/Parent ${outlinesId} 0 R`,
+      `/Dest [${pageIds[index]} 0 R /Fit]`,
+      index > 0 ? `/Prev ${outlineIds[index - 1]} 0 R` : "",
+      index < n - 1 ? `/Next ${outlineIds[index + 1]} 0 R` : "",
+    ].filter(Boolean);
+    objects[outlineIds[index]] = `<< ${parts.join(" ")} >>`;
+  }
+  let pdf = "%PDF-1.4\n";
+  const offsets = new Array(maxId + 1).fill(0);
+  for (let id = 1; id <= maxId; id += 1) {
+    offsets[id] = Buffer.byteLength(pdf, "utf8");
+    pdf += `${id} 0 obj\n${objects[id]}\nendobj\n`;
+  }
+  const xref = Buffer.byteLength(pdf, "utf8");
+  pdf += `xref\n0 ${maxId + 1}\n0000000000 65535 f \n`;
+  for (let id = 1; id <= maxId; id += 1) {
+    pdf += `${String(offsets[id]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${maxId + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf, "utf8");
+}
+
 const PROJECT_FILES = {
   "package.json": `{
   "name": "task-board",
@@ -892,6 +946,14 @@ async function phaseSeed() {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, text);
     }
+    fs.writeFileSync(
+      path.join(projectPath, "board-review.pdf"),
+      makePdf([
+        "Board review\nTask board interaction draft",
+        "Interaction states\nDrag, drop and tag filters",
+        "Release checklist\nSmoke, workflow and PDF preview",
+      ]),
+    );
     console.log(`[demo] project files in ${projectPath}`);
     // 项目级覆盖：主任务开 keyword 触发（workflow / 工作流）；关掉 web console 通知，录屏里不出现临时 URL。
     writeProjectWorkflowSettings(
@@ -1674,6 +1736,35 @@ async function phaseRecord() {
         await sleep(900);
       }
 
+      // 3b) 工作流仍在后台运行：发送新消息弹出确认框 → 选“否”进入等待队列 → 展示队列卡片后移除。
+      const workflowStillRunning = await evaluate(`window.studio.listTasks().then((tasks) => {
+        const task = tasks.find((item) => item.id === ${JSON.stringify(mainTaskId)});
+        return Boolean(task?.workflows?.some((run) => run.status === "running" || run.status === "pending"));
+      })`);
+      if (workflowStillRunning) {
+        await typePrompt("等工作流结束后，把结论整理成三条发布要点", { delayMs: 24 });
+        const confirmQueue = await waitFor('[data-testid="workflow-send-confirm-queue"]', 8_000);
+        if (confirmQueue) {
+          await sleep(900);
+          await hoverPoint(confirmQueue);
+          await sleep(550);
+          await clickPoint(confirmQueue);
+          await sleep(900);
+          const deferredRow = await waitFor('[data-testid="deferred-queue-item"]', 5_000);
+          if (deferredRow) {
+            await hoverPoint(deferredRow);
+            await sleep(1100);
+            const removeDeferred = await waitFor('[data-testid="deferred-queue-remove"]', 3_000);
+            if (removeDeferred) {
+              await clickPoint(removeDeferred);
+              await sleep(700);
+            }
+          }
+        }
+      } else {
+        console.log("[demo] WARN: workflow finished before the send-confirm scene; skipped");
+      }
+
       // 4) 设置页：模型角色与思考档位 → 通用外观切到 tokyo-night 主题 → 返回会话。
       await clickSelector(".sb-settings");
       await sleep(900);
@@ -1833,8 +1924,79 @@ async function phaseRecord() {
           await sleep(850);
         }
       }
-      await scrollTranscript("bottom");
-      await sleep(900);
+      // 7) 内置 PDF 阅读器：打开演示项目里的 board-review.pdf，看缩略图 / 搜索 / 旋转 / 展开到顶栏标签再收回。
+      await evaluate(`(() => {
+        const section = document.querySelector('[data-testid="sidebar-files"]');
+        if (section && !section.hasAttribute("data-open")) {
+          section.querySelector('[data-testid="sidebar-files-toggle"]')?.click();
+        }
+        return true;
+      })()`);
+      const pdfRow = await waitForText('[data-testid="file-tree-row"]', "board-review.pdf", 8_000);
+      if (pdfRow) {
+        await clickPoint(pdfRow);
+        await waitFor('[data-testid="pdf-page-total"]', 15_000);
+        await waitFor('[data-testid="pdf-viewer"] .page canvas', 20_000);
+        await sleep(1100);
+        const thumbsTab = await waitFor('[data-testid="pdf-sidebar-thumbs"]', 4_000);
+        if (thumbsTab) {
+          await hoverPoint(thumbsTab);
+          await sleep(350);
+          await clickPoint(thumbsTab);
+          await sleep(700);
+          const secondThumb = await waitFor('.pdf-thumb:nth-child(2)', 4_000);
+          if (secondThumb) {
+            await hoverPoint(secondThumb);
+            await sleep(300);
+            await clickPoint(secondThumb);
+            await sleep(950);
+          }
+        }
+        const searchToggle = await waitFor('[data-testid="pdf-search-toggle"]', 4_000);
+        if (searchToggle) {
+          await clickPoint(searchToggle);
+          await sleep(500);
+          const searchInput = await waitFor('[data-testid="pdf-search-input"]', 4_000);
+          if (searchInput) {
+            await clickPoint(searchInput);
+            await typeSlow("checklist", 46);
+            await sleep(1100);
+            const closeSearch = await waitFor('[data-testid="pdf-search-close"]', 3_000);
+            if (closeSearch) {
+              await clickPoint(closeSearch);
+              await sleep(500);
+            }
+          }
+        }
+        const rotate = await waitFor('[data-testid="pdf-rotate"]', 4_000);
+        if (rotate) {
+          await hoverPoint(rotate);
+          await sleep(350);
+          await clickPoint(rotate);
+          await sleep(750);
+          await clickPoint(rotate);
+          await sleep(650);
+        }
+        const expand = await waitFor('[data-testid="pdf-viewer"] [data-testid="pdf-expand"]', 4_000);
+        if (expand) {
+          await hoverPoint(expand);
+          await sleep(350);
+          await clickPoint(expand);
+          await waitFor('[data-testid="expanded-preview"]', 12_000);
+          await waitFor('[data-testid="task-tab-pdf"]', 6_000);
+          await sleep(1900);
+          const collapse = await waitFor('[data-testid="expanded-preview"] [data-testid="pdf-expand"]', 4_000);
+          if (collapse) {
+            await hoverPoint(collapse);
+            await sleep(350);
+            await clickPoint(collapse);
+            await waitFor('[data-testid="file-preview"]', 10_000);
+            await sleep(1000);
+          }
+        }
+      }
+      await parkPointer();
+      await sleep(600);
       const cursorEnd = await evaluate("({ x: innerWidth * 0.55, y: innerHeight * 0.82 })");
       await moveCursor(cursorEnd.x, cursorEnd.y);
       await sleep(850);
@@ -2040,7 +2202,10 @@ async function phaseEncode() {
   ]);
   const mainCount = videoFrames(ffmpeg, mainMkv);
   console.log(`[demo] main video: ${mainCount} frames (expected ${outFrames.length})`);
-  if (mainCount !== outFrames.length) throw new Error(`main video frame count mismatch: ${mainCount} != ${outFrames.length}`);
+  // concat 的最后一帧重复与 fps 取整在某些 ffmpeg 版本上会多出 1 帧（约 83ms），允许 ±1 但拒绝真正的不同步。
+  if (mainCount < outFrames.length || mainCount > outFrames.length + 1) {
+    throw new Error(`main video frame count mismatch: ${mainCount} != ${outFrames.length}`);
+  }
 
   let finalMkv = mainMkv;
   if (firstChild !== -1 && timeline.overlay) {
@@ -2081,7 +2246,7 @@ async function phaseEncode() {
     console.log(
       `[demo] child video: ${childCount} frames at ${x},${y} ${width}x${height} (overlay ${firstChild}-${lastChild})`,
     );
-    if (childCount !== childFiles.length) {
+    if (childCount < childFiles.length || childCount > childFiles.length + 1) {
       throw new Error(`child video frame count mismatch: ${childCount} != ${childFiles.length}`);
     }
     const start = firstChild / GIF_FPS;

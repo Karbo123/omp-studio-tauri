@@ -18,6 +18,21 @@ Rust 实现：`src-tauri/src/features/files.rs`（命令）、`src-tauri/src/pre
 
 图片读取不返回内容：位图给主进程登记的 `previewUrl(token)` 地址，`<img>` 从协议按流读文件；svg 给 data URL。协议只认登记过的 token，取图时再核对实际路径和大小，见 [security.md](security.md)「文件预览的位图」。
 
+## 内置 PDF 阅读器
+
+`PreviewFile.kind = "pdf"`：`files.rs` 对 `.pdf` 不再按二进制拒绝，上限 100 MB（`PREVIEW_PDF_MAX_BYTES`）；`preview_at` 把实际路径登记进 `previews.rs` 的文档表（最多 64 条，同样只存路径），返回 `pdfUrl` 和 `modifiedAt`（Unix 毫秒）。协议每次请求现读现关、不持有文件句柄，所以阅读器开着时覆盖 / 重命名文件不会被锁；取文件时重新核对路径、普通文件和大小。PDF 响应带 `Content-Type: application/pdf`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`，并且只对应用来源回 CORS（含 `OPTIONS`），见 [security.md](security.md)「文件预览的 PDF」。
+
+渲染进程的阅读器是 `features/file-preview/PdfViewer.tsx`，由 `PreviewPage` 用 `React.lazy` 动态引入（pdf.js、worker、样式和 `cmaps` / `standard_fonts` 只在打开 PDF 时加载；`vite.config.ts` 的 `pdfjsAssets` 插件在开发时从 node_modules 提供这些静态文件、构建时拷贝到 `dist/pdfjs-assets/`）。底层用 pdf.js 的 `PDFViewer` 负责连续滚动、文本层、标注外链和全文搜索；Studio 自己的 UI 包括：工具栏（侧栏开关、页码跳转、缩放 / 适应宽度 / 适应整页 / 旋转、搜索）、缩略图与目录侧栏、密码输入、Ctrl+滚轮缩放、`←/→` 翻页和 `Ctrl+F` 搜索。PDF 里的外链拦截后交 `openExternal`，不让 WebView 导航。
+
+**新版检测**：`previewFileVersion(target, path, fromLink)` 只读磁盘元数据（大小 + 修改时间），不读内容、不分配 token；它按打开时的同一目标 / 根 / 链接规则解析路径（目录外链接按任务 ID 校验后检查该绝对路径）。阅读器在新 `pdfUrl` 加载完成后每 1.2 秒（以及窗口重新聚焦 / 页面可见时）检查一次；大小或修改时间变化时在正文上方显示「PDF 有更新版本」，文件被移走则显示缺失提示，用户点「重新加载」后 `PreviewPage` 重新走 `readPreviewFile` / `readLinkedPreviewFile` 拿到新 `pdfUrl`（新 token）与新基线，阅读器保留当前页码、缩放和旋转。不自动刷新，避免打断阅读；加载失败或密码错误在浮层里提示（密码用 `onPassword` 回调，错误重试）。
+
+**头部与展开查看**：PDF 页面不画第二条文件名栏（`PreviewPage` 的 `.file-preview-bar` 对 PDF 隐藏，文件名只在顶部预览标签页里；加载中同样不先闪一条栏）。「用默认应用打开」「在资源管理器中显示」两个按钮移到 PDF 工具栏最右端（与之前相同的 IPC 和可见条件），旁边新增展开按钮：
+
+- 停靠右栏时按展开：`expanded-preview-store.ts` 记下当前预览面板键和当前预览标签 id，`App` 把右侧预览面板收起，主区域渲染 `ExpandedPreview`（复用同一份 `PreviewPage` / PDF 阅读器代码；TSPView 设为 parked，保留对话 DOM 与滚动位置）。
+- 顶栏 `TaskTabs` 在任务标签旁增加一个同级的 PDF 标签（文件图标 + 文件名 + 收起 ×，激活态使用和任务标签相同的选中描边）；点会话标签、草稿标签、切换任务、进设置、关闭预览标签或按 `Ctrl+W` 都会自动收起回右侧预览。
+- 再按展开按钮（或顶栏 PDF 标签的 ×、Esc）回落为右栏停靠视图。切换时 `PdfViewer` 按预览标签 id 在内存里记住页码、缩放、旋转、侧栏状态（最多 40 个），回来时恢复；文件内容仍重新通过 IPC 读取（元数据）并由协议按需拉取字节。
+- 工具栏紧凑布局（按钮 24px、分组间距收紧，旋转状态改由旋转按钮高亮与提示表示）保证默认右栏宽度下所有按钮保持一行。
+
 ## 文件链接直接预览
 
 主窗口的显式文件预览入口调用 `readLinkedPreviewFile(taskId, path)`，直接预览链接指向的本机文件，包括任务工作区以外的文件；不显示授权或文件选择框（所有者定，2026-11-16）。这个接口允许主窗口请求读取目录外的单个本机文件，主进程不把渲染进程的调用视为可验证的用户点击。
@@ -38,4 +53,4 @@ Rust 实现：`src-tauri/src/features/files.rs`（命令）、`src-tauri/src/pre
 
 `showFileContextMenu` 按目标目录解析本机路径。右键本身不读取内容；用户选菜单项后，复制完整路径，或用 `showItemInFolder` 在系统文件管理器中定位文件/目录，不执行默认关联程序，也不枚举或预览目录内容。
 
-验证覆盖 `test/file-preview-actions.test.ts`、`test/workspace-dirs-roots.test.ts`、`test/task-file-path.test.ts` 和文件面板/预览的 e2e。原生菜单弹出及 Explorer 在 e2e 中替换为受控实现，保留真实 IPC、文件读取、菜单回调和剪贴板。
+验证覆盖 `test/file-preview-actions.test.ts`、`test/workspace-dirs-roots.test.ts`、`test/task-file-path.test.ts` 和文件面板/预览的 e2e。原生菜单弹出及 Explorer 在 e2e 中替换为受控实现，保留真实 IPC、文件读取、菜单回调和剪贴板。PDF 阅读器的真实应用验收在 `test/parity/pdf-viewer-smoke.mjs`（隔离 userData、release exe、CDP：渲染 / 去掉 PDF 文件名栏并把打开与显示文件夹按钮移进工具栏 / 缩略图 / 目录 / 搜索 / 旋转 / 展开到主区域与顶栏 PDF 标签 / 收回并保留页码 / 点会话标签退出展开 / 不锁文件覆盖 / 新版提示与重新加载 / 移走与移回提示）。

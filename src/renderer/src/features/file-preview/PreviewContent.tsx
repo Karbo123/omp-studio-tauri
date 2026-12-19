@@ -160,6 +160,9 @@ export function PreviewContent({
 }: ContentProps) {
   const t = useT();
   switch (file.kind) {
+    case "pdf":
+      // PDF 由 PreviewPage 交给内置阅读器（PdfViewer）；这里只保证联合类型穷尽。
+      return null;
     case "missing":
       return <p className="file-preview-note">{t("preview.missing")}</p>;
     case "binary":

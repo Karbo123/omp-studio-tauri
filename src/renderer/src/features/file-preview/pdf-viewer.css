@@ -1,0 +1,409 @@
+/* 内置 PDF 阅读器：pdf.js 的页面 / 文本层样式来自 pdf_viewer.css，这里只补 Studio 风格的工具栏、侧栏和浮层。 */
+
+.studio-pdf {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--bg-sunken);
+}
+.studio-pdf:focus {
+  outline: none;
+}
+
+/* ───────── 工具栏 ───────── */
+.pdf-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0;
+  padding: 3px var(--space-1);
+  background: var(--bg-app);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.pdf-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+/* 工具栏按钮用 24px 的紧凑图标键、分隔线旁边不留空：右栏默认宽度下所有按钮排得进一行（圆角仍是 Studio 的圆角）。
+   极窄时仍允许换行，不至于把按钮挤出面板。 */
+.pdf-toolbar .ui-icon-btn {
+  --btn-h: var(--control-h-xs);
+}
+.pdf-toolbar-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 1px;
+  background: var(--border-subtle);
+}
+.pdf-toolbar-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.pdf-page-nav {
+  gap: 1px;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+.pdf-page-input {
+  width: 2.8em;
+  height: 22px;
+  padding: 0 2px;
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  text-align: center;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  outline: none;
+}
+.pdf-page-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.pdf-page-input:disabled {
+  color: var(--text-3);
+}
+.pdf-page-total {
+  padding: 0 2px 0 1px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pdf-zoom-value {
+  min-width: 3.2em;
+  height: 22px;
+  padding: 0 3px;
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+.pdf-zoom-value:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.pdf-zoom-value:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.pdf-zoom-value:disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+
+/* ───────── 搜索栏 ───────── */
+.pdf-searchbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 5px var(--space-2);
+  color: var(--text-3);
+  background: var(--bg-app);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.pdf-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 var(--space-2);
+  font: inherit;
+  font-size: var(--fs-xs);
+  color: var(--text);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  outline: none;
+}
+.pdf-search-input::placeholder {
+  color: var(--text-3);
+}
+.pdf-search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.pdf-search-count {
+  flex: none;
+  min-width: 4.2em;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* ───────── 更新提示 ───────── */
+.pdf-update-banner {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 5px var(--space-3);
+  font-size: var(--fs-xs);
+  color: var(--text);
+  background: var(--accent-soft);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border-subtle));
+}
+.pdf-update-banner[data-missing="true"] {
+  background: var(--st-waiting-soft);
+  border-bottom-color: color-mix(in srgb, var(--st-waiting) 40%, var(--border-subtle));
+}
+.pdf-update-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ───────── 正文：侧栏 + 滚动区 ───────── */
+.pdf-workspace {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.pdf-sidebar {
+  flex: none;
+  width: 140px;
+  padding: 8px;
+  overflow: auto;
+  background: var(--bg-app);
+  border-right: 1px solid var(--border-subtle);
+}
+.pdf-thumb-list {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.pdf-thumb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  padding: 4px;
+  color: var(--text-3);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.pdf-thumb:hover {
+  background: var(--bg-hover);
+}
+.pdf-thumb[data-active="true"] {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.pdf-thumb:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.pdf-thumb-canvas-wrap {
+  display: flex;
+  width: 108px;
+  min-height: 40px;
+  overflow: hidden;
+  background: #fff;
+  border-radius: 3px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.18);
+}
+.pdf-thumb-canvas-wrap canvas {
+  display: block;
+}
+.pdf-thumb-num {
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.pdf-outline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.pdf-outline-group {
+  display: flex;
+  flex-direction: column;
+}
+.pdf-outline-item {
+  display: block;
+  width: 100%;
+  padding: 5px 6px;
+  overflow: hidden;
+  font: inherit;
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+  color: var(--text-2);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+.pdf-outline-item:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.pdf-outline-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.pdf-sidebar-empty {
+  margin: 0;
+  padding: var(--space-3) var(--space-1);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.pdf-main {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+/* pdf.js 的 PDFViewer 构造时要求滚动容器是绝对定位（它用 clientWidth / clientHeight 计算页宽）。 */
+.pdf-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  background: var(--bg-sunken);
+  outline: none;
+}
+.pdf-scroll:focus-visible {
+  outline: none;
+}
+/* pdf.js 的页面尺寸、canvas、文本层和标注层由 pdf_viewer.css 定位；这里只调整纸张外观。 */
+.studio-pdf .pdfViewer {
+  --scale-factor: 1;
+  --page-bg-color: #fff;
+  --pdfViewer-padding-bottom: 14px;
+  --viewer-container-height: 0;
+  min-width: min-content;
+  padding: 12px 12px 4px;
+  background: transparent;
+}
+.studio-pdf .pdfViewer.removePageBorders .page {
+  margin: 0 auto 12px;
+  overflow: hidden;
+  background-color: #fff;
+  border: 0;
+  border-radius: 6px;
+  /* 用阴影画 1px 描边，不改变 pdf.js 设定的页面尺寸和文本层坐标。 */
+  box-shadow:
+    0 0 0 1px var(--border-subtle),
+    0 1px 2px rgb(0 0 0 / 0.1),
+    0 6px 18px rgb(0 0 0 / 0.12);
+}
+.studio-pdf .pdfViewer.removePageBorders .page:last-child {
+  margin-bottom: 0;
+}
+.studio-pdf .textLayer ::selection {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.studio-pdf .textLayer .highlight {
+  --highlight-bg-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  --highlight-selected-bg-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.studio-pdf .annotationLayer .linkAnnotation:not(.hasBorder) > a:hover {
+  opacity: 1;
+  background-color: color-mix(in srgb, var(--accent) 20%, transparent);
+  box-shadow: none;
+}
+
+/* ───────── 浮层：加载 / 错误 / 密码 ───────── */
+.pdf-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  text-align: center;
+  background: color-mix(in srgb, var(--bg-sunken) 78%, transparent);
+}
+.pdf-spinner {
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: pdf-spin 0.8s linear infinite;
+}
+@keyframes pdf-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pdf-spinner {
+    animation-duration: 1.8s;
+  }
+}
+.pdf-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: min(320px, 100%);
+  padding: var(--space-4);
+  text-align: left;
+  background: var(--bg-overlay);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-2);
+}
+.pdf-card-title {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+.pdf-card-error {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--st-error);
+}
+.pdf-card-input {
+  height: var(--control-h-md);
+  padding: 0 var(--space-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  outline: none;
+}
+.pdf-card-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.pdf-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}

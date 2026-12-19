@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -12,6 +12,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
+use crate::previews::PREVIEW_PDF_MAX_BYTES;
 use crate::state::AppState;
 use crate::tasks::pool::TaskPool;
 use base64::Engine as _;
@@ -36,6 +37,7 @@ pub fn dispatch(
         "listProjectFiles" => list_project_files(state, &args[0], &args[1]),
         "readPreviewFile" => read_preview_file(state, &args[0], &args[1]),
         "readLinkedPreviewFile" => read_linked_preview_file(state, &args[0], &args[1]),
+        "previewFileVersion" => preview_file_version(state, &args[0], &args[1], args.get(2)),
         "readLinkedImage" => read_linked_image(state, &args[0], &args[1]),
         "readDroppedImages" => read_dropped_images(&arg(args, 0)),
         "adoptClipboardFiles" => adopt_clipboard_files(app, state),
@@ -759,6 +761,30 @@ fn missing_preview(path: &str) -> Value {
     json!({ "kind": "missing", "path": path, "size": 0, "canOpen": false })
 }
 
+fn modified_millis(info: &std::fs::Metadata) -> Value {
+    info.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+        .map(Value::from)
+        .unwrap_or(Value::Null)
+}
+
+fn missing_version() -> Value {
+    json!({ "exists": false, "size": 0, "modifiedAt": null })
+}
+
+fn file_version(file: &Path) -> Value {
+    match std::fs::metadata(file) {
+        Ok(info) if info.is_file() => json!({
+            "exists": true,
+            "size": info.len(),
+            "modifiedAt": modified_millis(&info),
+        }),
+        _ => missing_version(),
+    }
+}
+
 fn preview_at(state: &AppState, cwd: &Path, input: &str) -> Result<Value, String> {
     let rel = to_relative(cwd, input)?;
     // 词法校验先于磁盘访问：越界直接抛错，不泄露文件是否存在。
@@ -821,6 +847,22 @@ fn preview_at(state: &AppState, cwd: &Path, input: &str) -> Result<Value, String
             "imageUrl": format!("data:{mime};base64,{encoded}"),
         }));
     }
+    if ext == "pdf" {
+        if info.len() > PREVIEW_PDF_MAX_BYTES {
+            return Ok(
+                json!({ "kind": "too_large", "path": rel, "size": info.len(), "canOpen": can_open }),
+            );
+        }
+        let token = state.previews.register_pdf(real.clone());
+        return Ok(json!({
+            "kind": "pdf",
+            "path": rel,
+            "size": info.len(),
+            "canOpen": can_open,
+            "pdfUrl": preview_url(&token),
+            "modifiedAt": modified_millis(&info),
+        }));
+    }
     if info.len() > PREVIEW_TEXT_MAX_BYTES {
         return Ok(
             json!({ "kind": "too_large", "path": rel, "size": info.len(), "canOpen": can_open }),
@@ -845,6 +887,71 @@ fn preview_at(state: &AppState, cwd: &Path, input: &str) -> Result<Value, String
         "canOpen": can_open,
         "text": text,
     }))
+}
+
+fn preview_file_version(
+    state: &AppState,
+    target: &Value,
+    path: &Value,
+    from_link: Option<&Value>,
+) -> Result<Value, String> {
+    let input = string_arg(path, "path", 2048)?;
+    let linked = from_link.and_then(Value::as_bool).unwrap_or(false);
+    if linked {
+        if !target_is_task(target) {
+            return Err("linked preview requires a task target".into());
+        }
+        let roots = task_roots(state, target.get("taskId").unwrap_or(&Value::Null))?;
+        // path 是 readLinkedPreviewFile 返回的已解析绝对路径；不再解码 `%`（文件名本身可能带字面 `%20`）。
+        assert_local_path(&input)?;
+        if has_drive_relative(&input) {
+            return Err("file preview only supports local absolute paths".into());
+        }
+        let cwd = Path::new(&roots[0]);
+        let file = if Path::new(&input).is_absolute() {
+            PathBuf::from(&input)
+        } else {
+            cwd.join(&input)
+        };
+        return Ok(file_version(&file));
+    }
+    let cwd = target_cwd(state, target)?;
+    if Path::new(&input).is_absolute() {
+        if !target_is_task(target) {
+            return Err("path must be relative to the task directory".into());
+        }
+        let roots = task_roots(state, target.get("taskId").unwrap_or(&Value::Null))?;
+        let Some(root) = roots
+            .iter()
+            .find(|root| is_inside(Path::new(root), Path::new(&input)))
+        else {
+            return Err("path escapes the task directory".into());
+        };
+        let root = Path::new(root);
+        let rel = to_relative(root, &input)?;
+        let lexical = resolve_inside(root, &rel)?;
+        let Ok(real) = std::fs::canonicalize(&lexical) else {
+            return Ok(missing_version());
+        };
+        let real_root = std::fs::canonicalize(root)
+            .map_err(|_| "path escapes the task directory".to_string())?;
+        if !is_inside(&real_root, &real) {
+            return Err("path escapes the task directory".into());
+        }
+        return Ok(file_version(&real));
+    }
+    let rel = to_relative(Path::new(&cwd), &input)?;
+    let lexical = resolve_inside(Path::new(&cwd), &rel)?;
+    let Ok(real) = std::fs::canonicalize(&lexical) else {
+        return Ok(missing_version());
+    };
+    let Ok(real_root) = std::fs::canonicalize(&cwd) else {
+        return Ok(missing_version());
+    };
+    if !is_inside(&real_root, &real) {
+        return Err("path escapes the task directory".into());
+    }
+    Ok(file_version(&real))
 }
 
 fn read_preview_file(state: &AppState, target: &Value, rel_path: &Value) -> Result<Value, String> {
@@ -1378,11 +1485,14 @@ fn previewable(file: &Path, size: u64) -> bool {
     if image_mime(&ext).is_some() {
         return size <= PREVIEW_IMAGE_MAX_BYTES;
     }
+    if ext == "pdf" {
+        return size <= PREVIEW_PDF_MAX_BYTES;
+    }
     if size > PREVIEW_TEXT_MAX_BYTES {
         return false;
     }
     const BINARY: &[&str] = &[
-        "pdf", "docx", "xlsx", "pptx", "zip", "gz", "tar", "7z", "rar", "exe", "dll", "bin",
+        "docx", "xlsx", "pptx", "zip", "gz", "tar", "7z", "rar", "exe", "dll", "bin",
         "woff", "woff2", "ttf", "otf", "mp3", "mp4", "mov", "avi", "mkv", "wasm", "class", "jar",
         "pyc",
     ];
@@ -1721,7 +1831,8 @@ mod tests {
 
     #[test]
     fn previewable_rejects_binary_extensions() {
-        assert!(!previewable(Path::new("a.pdf"), 10));
+        assert!(previewable(Path::new("a.pdf"), 10));
+        assert!(!previewable(Path::new("a.pdf"), PREVIEW_PDF_MAX_BYTES + 1));
         assert!(!previewable(
             Path::new("a.png"),
             PREVIEW_IMAGE_MAX_BYTES + 1

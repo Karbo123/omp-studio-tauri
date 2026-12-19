@@ -8,6 +8,18 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.24] - 2026-12-20
+
+### Added
+
+- File preview now includes a built-in PDF reader (up to 100 MB): continuous scroll, thumbnails, outline, full-text search, zoom / fit width / fit page / rotate, page jump and password entry; Open with Default App and Reveal in Explorer moved into the PDF toolbar, and the reader can expand into a full-width top-level tab while preserving page, zoom and rotation when collapsed back.
+- The PDF reader holds no file lock, so overwriting or renaming the file while it is open does not conflict; when a newer version appears on disk or the file disappears, a banner above the page appears and Reload loads the new version.
+- Sending a message while a workflow is running now asks first: the default Yes sends immediately; No queues the message to be sent in order after the workflow and all earlier work finish. The waiting queue supports numbering, send now, edit (including images), remove and drag reordering.
+
+### Changed
+
+- The single README demo GIF was re-recorded to add the built-in PDF reader and the running-workflow send confirmation / waiting queue scenes while keeping the sidebar organization, core conversation, Dynamic Workflow, multi-tab and browser-panel story.
+
 ## [0.13.23] - 2026-12-17
 
 ### Fixed

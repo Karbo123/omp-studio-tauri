@@ -12,6 +12,12 @@ export const composer = {
   stop: "Stop",
   stopping: "Stopping…",
   queueSubmitFailed: "Queue delivery is not confirmed; check the task's progress",
+  workflowRunningTitle: "A workflow is running",
+  workflowRunningBody:
+    "Send this message now? Choose No to queue it and send it after the workflow and earlier work finish.",
+  workflowSendYes: "Yes",
+  workflowSendNo: "No",
+  workflowQueued: "Queued; it will be sent after the workflow and earlier work finish",
   sendKeys: "Enter to steer, Ctrl+Enter for later",
   sendKeysSwapped: "Enter for later, Ctrl+Enter to steer",
   "history.label": "Input history",

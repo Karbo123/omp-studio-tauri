@@ -1,8 +1,53 @@
+import fs from "node:fs";
 import path from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 
 const root = import.meta.dirname;
+
+/**
+ * PDF.js 的 CMap 和标准字体是运行时按目录名取的静态文件，不能交给打包器重命名：
+ * 开发时从 node_modules 直接提供，构建时原样拷到 dist/pdfjs-assets/（只有打开 PDF 才会请求）。
+ */
+function pdfjsAssets(): Plugin {
+  const pdfRoot = path.join(root, "node_modules", "pdfjs-dist");
+  const dirs = ["cmaps", "standard_fonts"];
+  const mime = (file: string): string => {
+    if (file.endsWith(".bcmap")) return "application/octet-stream";
+    if (file.endsWith(".pfb")) return "application/x-font-type1";
+    if (file.endsWith(".ttf")) return "font/ttf";
+    return "application/octet-stream";
+  };
+  return {
+    name: "pdfjs-assets",
+    configureServer(server) {
+      server.middlewares.use("/pdfjs-assets", (request, response, next) => {
+        const raw = decodeURIComponent((request.url ?? "").split("?")[0] ?? "");
+        const file = path.resolve(pdfRoot, raw.replace(/^\/+/, ""));
+        const allowed = dirs.some((dir) => file.startsWith(path.join(pdfRoot, dir) + path.sep));
+        if (!allowed) {
+          next();
+          return;
+        }
+        fs.readFile(file, (error, data) => {
+          if (error) {
+            response.statusCode = 404;
+            response.end();
+            return;
+          }
+          response.setHeader("Content-Type", mime(file));
+          response.end(data);
+        });
+      });
+    },
+    writeBundle(options) {
+      const outDir = options.dir ? path.resolve(root, options.dir) : path.join(root, "dist");
+      for (const dir of dirs) {
+        fs.cpSync(path.join(pdfRoot, dir), path.join(outDir, "pdfjs-assets", dir), { recursive: true });
+      }
+    },
+  };
+}
 
 /** KaTeX 的 CSS 同时声明 WOFF2 / WOFF / TTF；WebView2 支持 WOFF2，只保留 WOFF2。 */
 function woff2OnlyKatexFonts(): Plugin {
@@ -33,7 +78,7 @@ function woff2OnlyKatexFonts(): Plugin {
 
 export default defineConfig({
   root: path.join(root, "src", "renderer"),
-  plugins: [react(), woff2OnlyKatexFonts()],
+  plugins: [react(), woff2OnlyKatexFonts(), pdfjsAssets()],
   clearScreen: false,
   server: {
     port: 1420,

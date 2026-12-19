@@ -58,6 +58,10 @@ const TAKE_EDITOR_TIMEOUT_MS: u64 = 3_000;
 const QUEUE_RESTORE_MS: u64 = 3_000;
 /// 主进程操作排队消息时，每次发 omp 的取回键到它把消息放进输入框的上限。
 const QUEUE_DEQUEUE_MS: u64 = 3_000;
+/// 工作流刚结束、omp 可能马上把结果送回会话并开一轮：等一小会儿再发等待工作流的消息，避免抢在结果那一轮前面。
+const DEFERRED_PROMPT_SETTLE_MS: u64 = 700;
+/// 发出一条等待工作流的消息后，等它真的开一轮（或被处理）的上限；超过就允许继续处理下一条。
+const DEFERRED_TURN_WAIT_MS: u64 = 3_000;
 /// 旁路提问选了别的模型时，问完换回前的宽限：刚发出去、状态还没变成 running 的一小段（免得提前换回，把提问换成旧模型）。
 const BTW_RESTORE_GRACE_MS: u64 = 1_500;
 /// 旁路提问卡死时等换回的上限：超过就放弃（真换回会把还在跑的提问打断），下次提问时兜底。
@@ -498,6 +502,13 @@ pub struct TspRunner {
     /// 面板给旁路提问选的模型换上去之后、问完要换回的存档（一次提问一份）。
     btw_restore: Mutex<Option<BtwModelRestore>>,
     btw_restore_seq: AtomicU64,
+    /// 工作流运行时用户选择“否”留下的待发送消息（TaskState.deferredPrompts）。
+    deferred_prompts: Mutex<Vec<DeferredPrompt>>,
+    deferred_seq: AtomicU64,
+    /// 已经安排了一次延迟检查（避免每个 TSP 帧都起线程）。
+    deferred_flush_scheduled: AtomicBool,
+    /// 发出去一条等待工作流的消息后，等工作流结果那一轮开始/结束（或者超时），再发下一条。
+    deferred_pending_turn: Mutex<Option<DeferredPendingTurn>>,
     /// 界面操作对 omp 输入框的占用（自己读 / 写输入框时通用回填让开）。
     editor_claims: AtomicUsize,
     /// 通用回填正在取走 omp 输入框里的文字（取走 → 清空确认之间不重复触发）。
@@ -525,6 +536,21 @@ struct NewTaskDefaultResolved {
 struct QueuedFollowUpImage {
     key: String,
     draft: Value,
+}
+
+#[derive(Clone, Debug)]
+struct DeferredPrompt {
+    id: String,
+    /// 发给 omp 的文字（文件槽已换成路径；图片位置保留 `[Image #n]` 标记）。
+    text: String,
+    images: Vec<(String, String)>,
+    created_at: i64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DeferredPendingTurn {
+    since: Instant,
+    previous_turn_end: Option<i64>,
 }
 
 /// 主进程操作排队消息时取回的一条：原文稿（文字 + 图片占位/图片）和它在原队列里的位置（失败时按原顺序放回）。
@@ -748,6 +774,10 @@ impl TspRunner {
             queued_follow_up_images: Mutex::new(Vec::new()),
             queue_edit_pending: Mutex::new(None),
             queue_batch_hold: Mutex::new(QueueBatchHold::default()),
+            deferred_prompts: Mutex::new(Vec::new()),
+            deferred_seq: AtomicU64::new(0),
+            deferred_flush_scheduled: AtomicBool::new(false),
+            deferred_pending_turn: Mutex::new(None),
             last_active: AtomicI64::new(last_active),
             run_started_at: AtomicI64::new(0),
             stop_requested: AtomicBool::new(false),
@@ -838,6 +868,7 @@ impl TspRunner {
                             break;
                         }
                         runner.sync_workflows();
+                        runner.maybe_schedule_deferred_flush();
                     }
                 })
             {
@@ -1096,6 +1127,43 @@ impl TspRunner {
             "revivedSubagents": self.revival.running_json(),
             "agentStartedAt": self.agent_started_at.lock().clone(),
             "workflows": self.workflows.lock().clone(),
+            "deferredPrompts": self.deferred_prompt_views(),
+        })
+    }
+
+    pub fn clear_deferred_prompts(&self) {
+        let had = {
+            let mut prompts = self.deferred_prompts.lock();
+            let had = !prompts.is_empty();
+            prompts.clear();
+            *self.deferred_pending_turn.lock() = None;
+            had
+        };
+        if had {
+            self.publish();
+        }
+    }
+
+    fn deferred_prompt_views(&self) -> Vec<Value> {
+        self.deferred_prompts
+            .lock()
+            .iter()
+            .map(|prompt| {
+                json!({
+                    "id": prompt.id,
+                    "text": prompt.text,
+                    "imageCount": prompt.images.len(),
+                    "createdAt": prompt.created_at,
+                })
+            })
+            .collect()
+    }
+
+    fn has_running_workflows(&self) -> bool {
+        self.workflows.lock().iter().any(|run| {
+            run.get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| status == "running" || status == "pending")
         })
     }
 
@@ -1545,6 +1613,8 @@ impl TspRunner {
                 self.id
             ),
         }
+        self.deferred_prompts.lock().clear();
+        *self.deferred_pending_turn.lock() = None;
         let session = self.session.lock().take();
         if let Some(session) = session {
             session.close(Duration::from_secs(5));
@@ -1754,6 +1824,7 @@ impl TspRunner {
         self.prune_queued_follow_up_images(doc);
         self.sync_editor_prefill(doc);
         self.sync_workflows();
+        self.maybe_schedule_deferred_flush();
     }
 
     fn sync_agent_starts(&self, doc: &TspDocument) {
@@ -2342,6 +2413,227 @@ impl TspRunner {
         };
         session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": wire }));
         Ok(())
+    }
+
+    /// 工作流运行时用户选择“否”：把消息留在主进程，等工作流和前面的工作都结束后再发。
+    pub fn defer_prompt(
+        self: &Arc<Self>,
+        text: String,
+        images: Vec<(String, String)>,
+    ) -> Result<String, String> {
+        if text.trim().is_empty() && images.is_empty() {
+            return Err("消息不能为空".into());
+        }
+        let sequence = self.deferred_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let id = format!("deferred-{sequence}");
+        self.deferred_prompts.lock().push(DeferredPrompt {
+            id: id.clone(),
+            text,
+            images,
+            created_at: now_ms(),
+        });
+        self.publish();
+        self.maybe_schedule_deferred_flush();
+        Ok(id)
+    }
+
+    /// 从等待工作流的队列里取出指定条目放进草稿（完整文字 + 图片）；移除失败时原队列不动。
+    pub fn edit_deferred_prompt(&self, item_id: &str) -> Result<Value, String> {
+        let mut prompts = self.deferred_prompts.lock();
+        let Some(index) = prompts.iter().position(|prompt| prompt.id == item_id) else {
+            return Err("这条待发送消息已经不在了".into());
+        };
+        let prompt = prompts.remove(index);
+        drop(prompts);
+        self.publish();
+        let images: Vec<Value> = prompt
+            .images
+            .iter()
+            .map(|(mime, data)| json!({ "mimeType": mime, "data": data }))
+            .collect();
+        let mut draft = json!({ "text": prompt.text });
+        if !images.is_empty() {
+            draft["images"] = Value::Array(images);
+        }
+        Ok(draft)
+    }
+
+    pub fn remove_deferred_prompt(&self, item_id: &str) -> Result<(), String> {
+        let removed = {
+            let mut prompts = self.deferred_prompts.lock();
+            let Some(index) = prompts.iter().position(|prompt| prompt.id == item_id) else {
+                return Err("这条待发送消息已经不在了".into());
+            };
+            prompts.remove(index)
+        };
+        let _ = removed;
+        self.publish();
+        Ok(())
+    }
+
+    pub fn reorder_deferred_prompts(&self, item_ids: &[String]) -> Result<(), String> {
+        let mut prompts = self.deferred_prompts.lock();
+        if item_ids.len() != prompts.len() {
+            return Err("待发送消息列表变了，请再试一次".into());
+        }
+        let mut reordered = Vec::with_capacity(prompts.len());
+        for id in item_ids {
+            let Some(index) = prompts.iter().position(|prompt| &prompt.id == id) else {
+                return Err("待发送消息列表变了，请再试一次".into());
+            };
+            if reordered
+                .iter()
+                .any(|prompt: &DeferredPrompt| &prompt.id == id)
+            {
+                return Err("待发送消息列表里有重复条目".into());
+            }
+            reordered.push(prompts[index].clone());
+        }
+        *prompts = reordered;
+        drop(prompts);
+        self.publish();
+        Ok(())
+    }
+
+    /// 立即发送某条等待工作流的消息：不管工作流是否还在跑，发出去并让后续正常流转。
+    pub fn send_deferred_prompt_now(self: &Arc<Self>, item_id: &str) -> Result<(), String> {
+        let (index, prompt) = {
+            let mut prompts = self.deferred_prompts.lock();
+            let Some(index) = prompts.iter().position(|prompt| prompt.id == item_id) else {
+                return Err("这条待发送消息已经不在了".into());
+            };
+            (index, prompts.remove(index))
+        };
+        let result = if prompt.images.is_empty() {
+            self.send_prompt(prompt.text.clone(), "steer")
+        } else {
+            self.send_prompt_images(prompt.text.clone(), prompt.images.clone(), "steer")
+        };
+        if let Err(error) = result {
+            let mut prompts = self.deferred_prompts.lock();
+            let at = index.min(prompts.len());
+            prompts.insert(at, prompt);
+            drop(prompts);
+            self.publish();
+            return Err(error);
+        }
+        self.publish();
+        Ok(())
+    }
+
+    /// 工作流和前面的工作都结束了吗？刚发出去的一条要等它那一轮开始/结束（或超时）后才处理下一条。
+    fn deferred_prompts_ready(&self) -> bool {
+        let machine = self.machine.lock().clone();
+        let last_turn_end = machine
+            .last_turn
+            .as_ref()
+            .and_then(|turn| turn.get("endedAt"))
+            .and_then(Value::as_i64);
+        {
+            let mut pending = self.deferred_pending_turn.lock();
+            if let Some(previous) = *pending {
+                if machine.working
+                    || last_turn_end != previous.previous_turn_end
+                    || previous.since.elapsed() > Duration::from_millis(DEFERRED_TURN_WAIT_MS)
+                {
+                    *pending = None;
+                } else {
+                    return false;
+                }
+            }
+        }
+        machine.status == "idle"
+            && !machine.working
+            && machine.dialogs.is_empty()
+            && self.has_process()
+            && !self.has_running_workflows()
+            // 还要等之前的工具 / 子代理 / 旁路提问都收尾（restartable 的口径就是任务此刻真正空闲）。
+            && self.restartable()
+    }
+
+    fn maybe_schedule_deferred_flush(self: &Arc<Self>) {
+        if self.disposed.load(Ordering::SeqCst) || self.deferred_prompts.lock().is_empty() {
+            return;
+        }
+        if self.deferred_flush_scheduled.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let result = std::thread::Builder::new()
+            .name("deferred-prompt".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(DEFERRED_PROMPT_SETTLE_MS));
+                let Some(runner) = weak.upgrade() else {
+                    return;
+                };
+                runner
+                    .deferred_flush_scheduled
+                    .store(false, Ordering::SeqCst);
+                runner.flush_deferred_prompt_if_ready();
+            });
+        if let Err(error) = result {
+            self.deferred_flush_scheduled.store(false, Ordering::SeqCst);
+            log::warn!("scheduling deferred prompt flush failed: {error}");
+        }
+    }
+
+    fn flush_deferred_prompt_if_ready(self: &Arc<Self>) {
+        if self.disposed.load(Ordering::SeqCst) || !self.deferred_prompts_ready() {
+            return;
+        }
+        let generation = self.generation.load(Ordering::SeqCst);
+        let prompt = {
+            let mut prompts = self.deferred_prompts.lock();
+            if prompts.is_empty() {
+                return;
+            }
+            prompts.remove(0)
+        };
+        // 取出来之后任务正好被关掉（标签页关闭 / 归档）：close() 已经清空队列，别再重新拉起进程。
+        if self.disposed.load(Ordering::SeqCst)
+            || self.generation.load(Ordering::SeqCst) != generation
+            || self.session.lock().is_none()
+        {
+            return;
+        }
+        let previous_turn_end = self
+            .machine
+            .lock()
+            .last_turn
+            .as_ref()
+            .and_then(|turn| turn.get("endedAt"))
+            .and_then(Value::as_i64);
+        *self.deferred_pending_turn.lock() = Some(DeferredPendingTurn {
+            since: Instant::now(),
+            previous_turn_end,
+        });
+        let result = if prompt.images.is_empty() {
+            self.send_prompt(prompt.text.clone(), "steer")
+        } else {
+            self.send_prompt_images(prompt.text.clone(), prompt.images.clone(), "steer")
+        };
+        if let Err(error) = result {
+            *self.deferred_pending_turn.lock() = None;
+            if self.generation.load(Ordering::SeqCst) == generation {
+                self.deferred_prompts.lock().insert(0, prompt);
+                self.publish();
+            }
+            log::warn!("task {} sending deferred prompt failed: {error}", self.id);
+            return;
+        }
+        self.publish();
+        if !self.deferred_prompts.lock().is_empty() {
+            // 正常情况下这一轮开始 / 结束的 TSP 帧会重新安排；没有帧时也保证下一条最终被检查到。
+            let weak = Arc::downgrade(self);
+            let _ = std::thread::Builder::new()
+                .name("deferred-prompt-wake".into())
+                .spawn(move || {
+                    std::thread::sleep(Duration::from_millis(DEFERRED_TURN_WAIT_MS + 50));
+                    if let Some(runner) = weak.upgrade() {
+                        runner.maybe_schedule_deferred_flush();
+                    }
+                });
+        }
     }
 
     pub fn send_prompt_images(
@@ -5562,6 +5854,71 @@ mod runtime_tests {
         assert_eq!(restored["text"], "为什么 如题");
         let untouched = TspRunner::strip_restored_follow_up_marker(json!({ "text": "=>foo" }));
         assert_eq!(untouched["text"], "=>foo");
+    }
+
+    #[test]
+    fn deferred_prompts_support_reorder_edit_and_remove() {
+        let runner = make_runner(None);
+        let first = runner.defer_prompt("first".into(), Vec::new()).unwrap();
+        let second = runner
+            .defer_prompt(
+                "second [Image #1]".into(),
+                vec![("image/png".into(), "AAAA".into())],
+            )
+            .unwrap();
+        let state = runner.state_json();
+        let prompts = state["deferredPrompts"].as_array().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[0]["id"], json!(first));
+        assert_eq!(prompts[0]["imageCount"], json!(0));
+        assert_eq!(prompts[1]["id"], json!(second));
+        assert_eq!(prompts[1]["imageCount"], json!(1));
+
+        // 重排必须包含当前全部条目；重复 / 缺失 / 过期 id 都拒绝，原顺序不动。
+        assert!(runner
+            .reorder_deferred_prompts(&[first.clone(), first.clone()])
+            .is_err());
+        assert!(runner.reorder_deferred_prompts(&[first.clone()]).is_err());
+        assert!(runner
+            .reorder_deferred_prompts(&[first.clone(), "missing".into()])
+            .is_err());
+        runner
+            .reorder_deferred_prompts(&[second.clone(), first.clone()])
+            .unwrap();
+        let state = runner.state_json();
+        assert_eq!(state["deferredPrompts"][0]["id"], json!(second));
+
+        let draft = runner.edit_deferred_prompt(&second).unwrap();
+        assert_eq!(draft["text"], json!("second [Image #1]"));
+        assert_eq!(draft["images"][0]["mimeType"], json!("image/png"));
+        assert_eq!(draft["images"][0]["data"], json!("AAAA"));
+        let remaining = runner.state_json();
+        assert_eq!(remaining["deferredPrompts"].as_array().unwrap().len(), 1);
+        assert_eq!(remaining["deferredPrompts"][0]["id"], json!(first));
+
+        runner.remove_deferred_prompt(&first).unwrap();
+        assert!(runner.state_json()["deferredPrompts"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(runner.remove_deferred_prompt(&first).is_err());
+        assert!(runner.edit_deferred_prompt(&first).is_err());
+        runner.dispose();
+    }
+
+    #[test]
+    fn deferred_prompts_gate_on_running_workflows() {
+        let runner = make_runner(None);
+        assert!(!runner.has_running_workflows());
+        *runner.workflows.lock() = vec![json!({ "runId": "r1", "status": "pending" })];
+        assert!(runner.has_running_workflows());
+        *runner.workflows.lock() = vec![json!({ "runId": "r1", "status": "running" })];
+        assert!(runner.has_running_workflows());
+        for status in ["completed", "failed", "aborted", "paused"] {
+            *runner.workflows.lock() = vec![json!({ "runId": "r1", "status": status })];
+            assert!(!runner.has_running_workflows(), "{status}");
+        }
+        runner.dispose();
     }
 
     #[test]

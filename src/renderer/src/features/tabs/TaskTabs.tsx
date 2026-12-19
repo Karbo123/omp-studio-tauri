@@ -22,14 +22,23 @@ import { IconButton } from "../../ui/controls.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
 import { WipeText } from "../../ui/WipeText.tsx";
+import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
 import { restartBlockedKey, restartSession } from "../../app/restart-session.ts";
 import { useShellValue } from "../../app/shell-store.ts";
 import { startDraft } from "../empty/index.ts";
 import { useHiddenTasks } from "../sidebar/archive-store.ts";
 import { StatusDot } from "../sidebar/StatusDot.tsx";
+import { collapseExpandedPreview, useExpandedPreview } from "../file-preview/expanded-preview-store.ts";
+import { usePreviewPanel } from "../file-preview/preview-store.ts";
+import { useDraftTerminalKey } from "../terminal/index.ts";
 import { closeTaskTab, closeTaskTabs, moveTaskTab, setTaskColor, tabsToClose, useTaskTabsSync } from "./tabs-store.tsx";
 import { TaskColorBar } from "./TaskColorBar.tsx";
 import "./tabs.css";
+
+function tabFileName(path: string): string {
+  const parts = path.split(/[\\/]/).filter((part) => part !== "");
+  return parts[parts.length - 1] ?? path;
+}
 
 const colorIds = Array.from({ length: limits.taskColorCount }, (_, index) => index + 1);
 
@@ -75,6 +84,22 @@ export function TaskTabs() {
   useTaskTabsSync();
   const view = useMainView();
   const selected = useSelectedTaskId();
+  const draftKey = useDraftTerminalKey();
+  const terminalKey = selected ?? draftKey;
+  const panel = usePreviewPanel();
+  const expandedPreview = useExpandedPreview();
+  // 预览标签展开到主区域时，顶栏多一个和任务标签同级的 PDF 标签，显示当前展开的文件。
+  const expandedFile =
+    view === "conversation" &&
+    expandedPreview !== null &&
+    panel !== null &&
+    panel.key === terminalKey &&
+    panel.key === expandedPreview.key &&
+    panel.active === expandedPreview.tabId
+      ? (panel.tabs.find((tab) => tab.id === expandedPreview.tabId) ?? null)
+      : null;
+  const pdfExpanded = expandedFile?.kind === "file" ? expandedFile : null;
+  const conversationVisible = view === "conversation" && pdfExpanded === null;
   const openTabs = useShellValue("openTabs");
   const tasks = useTasksState();
   const hidden = useHiddenTasks();
@@ -110,10 +135,10 @@ export function TaskTabs() {
   const shown = openTabs
     .map((id) => tasks.byId[id])
     .filter((task): task is TaskState => task !== undefined && !hidden.has(task.id));
-  const active = view === "conversation" ? selected : undefined;
+  const active = conversationVisible ? selected : undefined;
   const draft = selected === null;
 
-  const tabOrder = shown.map((task) => task.id).join(",");
+  const tabOrder = `${shown.map((task) => task.id).join(",")}|${draft ? "draft" : ""}|${pdfExpanded ? `pdf:${pdfExpanded.id}` : ""}`;
 
   useLayoutEffect(() => {
     const stripElement = strip.current;
@@ -125,14 +150,26 @@ export function TaskTabs() {
   }, [active, tabOrder]);
 
   const open = (id: TaskId) => selectTask(id).catch((error: unknown) => reportError(t, error));
-  const ids: (TaskId | null)[] = [...shown.map((task) => task.id), ...(draft ? [null] : [])];
+  type TabTarget = TaskId | null | "pdf";
+  const ids: TabTarget[] = [
+    ...shown.map((task) => task.id),
+    ...(draft ? [null] : []),
+    ...(pdfExpanded ? (["pdf"] as const) : []),
+  ];
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const id = ids[index] ?? null;
-    if (event.key === "Delete" && id !== null) {
-      event.preventDefault();
-      closeTaskTab(t, id);
-      return;
+    if (event.key === "Delete") {
+      if (id === "pdf") {
+        event.preventDefault();
+        collapseExpandedPreview();
+        return;
+      }
+      if (id !== null) {
+        event.preventDefault();
+        closeTaskTab(t, id);
+        return;
+      }
     }
     const last = ids.length - 1;
     const to =
@@ -149,7 +186,7 @@ export function TaskTabs() {
     event.preventDefault();
     const target = ids[to] ?? null;
     if (target === null) showView("conversation");
-    else void open(target);
+    else if (target !== "pdf") void open(target);
     strip.current?.querySelectorAll<HTMLElement>('[role="tab"]')[to]?.focus();
   };
 
@@ -312,17 +349,45 @@ export function TaskTabs() {
           );
         })}
         {draft && (
-          <div className="task-tab" data-active={view === "conversation" || undefined} data-testid="task-tab-draft">
+          <div className="task-tab" data-active={conversationVisible || undefined} data-testid="task-tab-draft">
             <button
               type="button"
               role="tab"
               className="task-tab-main"
-              aria-selected={view === "conversation"}
-              tabIndex={0}
+              aria-selected={conversationVisible}
+              tabIndex={pdfExpanded ? -1 : 0}
               onClick={() => showView("conversation")}
-              onKeyDown={(event) => onKeyDown(event, ids.length - 1)}
+              onKeyDown={(event) => onKeyDown(event, draft && pdfExpanded ? ids.length - 2 : ids.length - 1)}
             >
               <span className="task-tab-name">{t("menu.newTask")}</span>
+            </button>
+          </div>
+        )}
+        {pdfExpanded && (
+          <div className="task-tab" data-active data-pdf data-testid="task-tab-pdf">
+            <button
+              type="button"
+              role="tab"
+              className="task-tab-main"
+              aria-selected
+              tabIndex={0}
+              title={pdfExpanded.path}
+              onClick={() => undefined}
+              onKeyDown={(event) => onKeyDown(event, ids.length - 1)}
+            >
+              <FileTypeIcon name={tabFileName(pdfExpanded.path)} size={14} />
+              <WipeText className="task-tab-name" text={tabFileName(pdfExpanded.path)} />
+            </button>
+            <button
+              type="button"
+              className="task-tab-action task-tab-close"
+              tabIndex={-1}
+              aria-label={t("preview.pdfCollapse")}
+              title={t("preview.pdfCollapse")}
+              data-testid="task-tab-pdf-close"
+              onClick={collapseExpandedPreview}
+            >
+              <Close size={12} />
             </button>
           </div>
         )}

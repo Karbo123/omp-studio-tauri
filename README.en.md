@@ -21,23 +21,24 @@
 > [!IMPORTANT]
 > **Ported from official omp-studio [`v0.13.4`](https://github.com/DawnJson/omp-studio/releases/tag/v0.13.4) (`f679973a370`, 2026-12-08).**
 > Based on official `d735985f` (36 commits after v0.13.4, the snapshot just before v0.13.5); renderer and contract additions made by this port are recorded in `test/parity/allowlist.json`.
-> This repository's `0.13.23` is its own release sequence, not an official version number. Official is at `0.14.1`; those later releases are not synced yet.
+> This repository's `0.13.24` is its own release sequence, not an official version number. Official is at `0.14.1`; those later releases are not synced yet.
 
 omp-studio is the desktop app for [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi). Each task launches a real omp process; the window only renders the node tree it emits over TSP. Logins, settings and session files keep using `~/.omp` and the official desktop app's userData formats. This repository keeps the same React UI and `window.studio` contract, and replaces the Electron/Node main process with Rust + Tauri 2 + WebView2.
 
 ## Demo
 
 <div align="center">
-  <img src="docs/demo/demo-story.gif" width="960" alt="omp-studio demo: semantic folders and colorful tags, context panel, core conversation, Dynamic Workflow and subagents, Tokyo Night theme, multi-tabs and the browser panel">
+  <img src="docs/demo/demo-story.gif" width="960" alt="omp-studio demo: semantic folders and colorful tags, context panel, core conversation, Dynamic Workflow and subagents, running-workflow send confirmation and waiting queue, Tokyo Night theme, multi-tabs, browser panel and built-in PDF reader">
 </div>
 
-One continuous take (about 99 seconds; the GIF plays in a loop automatically):
+One continuous take (about 128 seconds; the GIF plays in a loop automatically):
 
 - **Workspace and sidebar organization**: opens straight into a real workspace — the Path view groups sessions by real folders with colorful tag chips; switch to Semantic, create a “本周迭代” folder on the spot, drag “看板交互稿” into it from another folder, then right-click to add a “视觉走查” tag; filter by that new tag in the Tags view and glance at Recent.
 - **Context and core conversation**: open the context panel to inspect usage, breakdown and the auto-compact threshold; ask for “the next three-step plan” and watch the real model stream its answer.
-- **Dynamic Workflow and subagents**: one sentence — run workflow's multi-perspective mode for a lightweight review — starts a five-node parallel execution graph; the panel shows live progress and every subagent's transcript. Leave it running in the background and come back to find it completed with a four-perspective conclusion.
+- **Dynamic Workflow and subagents**: one sentence — run workflow's multi-perspective mode for a lightweight review — starts a five-node parallel execution graph; the panel shows live progress and every subagent's transcript. Sending a new message while the workflow runs in the background opens the confirmation dialog; choosing No puts it into the waiting-workflow queue. Leave it running in the background and come back to find it completed with a four-perspective conclusion.
 - **Settings and theme**: open Settings to inspect model roles and thinking level, then switch General → Appearance to the Tokyo Night theme — the whole window, sidebar and conversation backdrop re-skin together.
 - **Multi-tabs and browser panel**: several task tabs stay open in the top bar; switch to “看板交互稿” and let it open the local kanban preview in Studio's browser panel — the real page renders in the right column and scrolls through its three columns; hop past “接口文档校对” and “回归测试清单”, then return to the main session to accept the finished workflow.
+- **Built-in PDF reader**: open `board-review.pdf` in the demo project, browse thumbnails, run full-text search and rotate, then expand it into a full-width top-level PDF tab and collapse it back into the right preview — with no file lock and an update banner when the file changes on disk.
 
 ## Why this port
 
@@ -56,7 +57,7 @@ One continuous take (about 99 seconds; the GIF plays in a loop automatically):
 | Port baseline | Official omp-studio **v0.13.4**, commit `f679973a370` (2026-12-08) |
 | Current reference snapshot | Official `d735985f` (36 commits after v0.13.4, 2026-12-12; just before v0.13.5) |
 | Official current release | `0.14.1` (as of 2026-12-13, not synced) |
-| This repository | `0.13.23` (independent release sequence) |
+| This repository | `0.13.24` (independent release sequence) |
 | Runtime | Rust + Tauri 2 + WebView2 (official: Electron + Node) |
 | Artifacts | NSIS installer + portable exe + signed updater feed |
 
@@ -74,11 +75,11 @@ One continuous take (about 99 seconds; the GIF plays in a loop automatically):
 
 | Area | Capabilities |
 |---|---|
-| Tasks & TSP | Multiple tasks, real PTY, TSP node tree, omp `:::` blocks (callouts / folds / tabs / columns / steps / stats / tree), pause/resume, plan/build, fork/branch, goals, BTW, queued messages (numbering / removal / drag reorder / send now), per-session auto-compact threshold, fold rails with unfold animation, collapsible wait cards, animated thinking icon, background task completion receipts, natural-language Studio commands (user-explicit instructions only) |
+| Tasks & TSP | Multiple tasks, real PTY, TSP node tree, omp `:::` blocks (callouts / folds / tabs / columns / steps / stats / tree), pause/resume, plan/build, fork/branch, goals, BTW, queued messages (numbering / removal / drag reorder / send now), running-workflow send confirmation and waiting queue (No: send one by one after the workflow and prior work finish; send now / edit / remove / drag reorder), per-session auto-compact threshold, fold rails with unfold animation, collapsible wait cards, animated thinking icon, background task completion receipts, natural-language Studio commands (user-explicit instructions only) |
 | Sessions | History search, session graph canvas editing (marquee / precise branch or whole-session delete / merge / compress to summary), context details, pre-compaction history, drafts, export and share, user-message image chips and fork attachment restoration, sidebar path/semantic/tag/recent grouping and flattening, multi-select batches, list refresh and drag reorder, hashed colorful tag shapes, Settings → Sessions (global sessions / hidden projects / rewind old versions / orphaned auxiliary folders / auxiliary records) |
 | Models | Model picker, provider login, custom models, thinking/effort, usage and quotas |
 | Extensions | Subagents, Dynamic Workflow (orthogonal graph, CJK trigger words and semantic trigger judgment), todos, skills, MCP, plugins |
-| Tools | Multi-tab Studio-styled built-in terminal, browser panel, file preview, Git/worktree, review comments |
+| Tools | Multi-tab Studio-styled built-in terminal, browser panel, file preview (built-in PDF reader: continuous scroll / thumbnails / outline / search / rotate / password / expand to a top tab / no file lock / update notice and reload), Git/worktree, review comments |
 | Interaction | Unified menu icons, middle-click tab close, full-height conversation rail and right scrollbar reaching the composer bottom, always-visible user-message actions, readable Git status labels, Studio-styled callouts and tag shapes |
 | Desktop | Tray, notifications, window state, themes/backdrop/glass, pet, auto-update |
 
@@ -171,7 +172,7 @@ node test/parity/audit.mjs
 - **The browser panel's in-frame Esc/CDP injection is Windows-only**; other platforms have no equivalent native relay.
 - **The portable exe does not auto-update.**
 - Third-party OAuth, production NSIS installation and real model requests have only been verified in limited environments; see [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md) for evidence and platform boundaries.
-- `0.13.23` is this repository's own release sequence, not the official omp-studio version.
+- `0.13.24` is this repository's own release sequence, not the official omp-studio version.
 
 ## Documentation
 

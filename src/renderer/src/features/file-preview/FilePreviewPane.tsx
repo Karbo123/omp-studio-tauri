@@ -11,6 +11,7 @@ import type { ExitProps } from "../../ui/presence.ts";
 import { useHeld } from "../composer/use-held.ts";
 import { baseName } from "./PreviewContent.tsx";
 import { PreviewPage } from "./PreviewPage.tsx";
+import { collapseExpandedPreview } from "./expanded-preview-store.ts";
 import { filesTarget } from "./files-target.ts";
 import {
   closeFilePreview,
@@ -127,6 +128,42 @@ export function FilePreviewPane({ exitProps }: { exitProps: ExitProps }) {
           line={tab.kind === "file" ? tab.line : undefined}
           endLine={tab.kind === "file" ? tab.endLine : undefined}
           column={tab.kind === "file" ? tab.column : undefined}
+        />
+      )}
+    </section>
+  );
+}
+
+/** 预览标签展开到主区域时的视图：占满主区（顶部是任务标签条里的 PDF 标签，不是右栏的预览标签条）。
+ * Esc 收回右侧预览面板；PDF 搜索框先处理自己的 Esc，不会误收。 */
+export function ExpandedPreview({ panel, tab }: { panel: PreviewPanel; tab: PreviewTab }) {
+  const t = useT();
+  const target = useMemo(() => filesTarget(panel.key), [panel.key]);
+  const tabRoot = tab.kind === "file" ? tab.root : undefined;
+  const previewTarget = useMemo(() => withRoot(target, tabRoot), [target, tabRoot]);
+  return (
+    <section
+      className="expanded-preview"
+      data-testid="expanded-preview"
+      aria-label={t("preview.title")}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        collapseExpandedPreview();
+      }}
+    >
+      {tab.kind === "file" && (
+        <PreviewPage
+          target={previewTarget}
+          path={tab.path}
+          snippet={null}
+          fromLink={tab.fromLink}
+          line={tab.line}
+          endLine={tab.endLine}
+          column={tab.column}
+          expanded
         />
       )}
     </section>

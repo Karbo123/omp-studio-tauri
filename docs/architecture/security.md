@@ -39,6 +39,16 @@ omp 把回答里单独一行的 `<iframe src>` 发成 TSP `web` 节点（[tsp-mi
 - 地址不由渲染进程放手：最多 256 条，超过时丢最早的；主窗口重载或关闭时和网页一起清掉。
 - 单测 `test/preview-protocol.test.ts` 守着字节和响应头、未登记 / 清掉的 token、登记后换目录链接、变大超限、条数上限。
 
+## 文件预览的 PDF
+
+PDF 的内置阅读器（pdf.js）需要跨源 `fetch` `studio-preview` 协议里的字节，这是位图 / 网页之外唯一的 CORS 例外（仓库所有者 2026-12-18 要求内置 PDF 阅读器）：
+
+- 只有 `readPreviewFile` / `readLinkedPreviewFile` 校验通过且分类为 PDF（≤ 100 MB）的实际路径才能登记成文档 token（最多 64 条，同样主窗口重载 / 关闭时清掉）；token 不暴露路径，未登记 / 子路径 / 非 GET/OPTIONS 一律 404。
+- 每次 `GET` 现读现关（不锁文件）；响应头 `Content-Type: application/pdf`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'`，并且只在请求 `Origin` 是应用自己的来源（`http://tauri.localhost`、`https://tauri.localhost`、`tauri://localhost`、`http://localhost:1420`、`http://127.0.0.1:1420`）时返回精确的 `Access-Control-Allow-Origin`；其它来源不拿到 CORS 头，读不到字节。`OPTIONS` 只对已登记文档回 204 和允许头。
+- 读取时重新核对实际路径（`canonicalize` 与登记时相同）、仍是普通文件、不超上限；变大、变链接、删除都 404。
+- PDF 是不可信内容：pdf.js 在 worker 中解析（`isEvalSupported: false`），只画到 canvas / 文本层，不执行 PDF 里的脚本；渲染进程动态加载 worker 和 CMap / 标准字体（`dist/pdfjs-assets/` 只读静态资源，不从网络加载）。PDF 的外链不进 WebView 导航，统一交主进程 `openExternal`。
+- `previewFileVersion` 只回 `exists / size / modifiedAt` 元数据，不读内容；目录外链接按任务 ID 校验后只检查已打开的那个绝对路径，不做目录枚举。
+
 ## preload 和 IPC
 
 - preload 只暴露一个函数做一件事（如 `sendPrompt(taskId, text)`），不暴露 `ipcRenderer`，不暴露"执行任意命令""读写任意路径"。

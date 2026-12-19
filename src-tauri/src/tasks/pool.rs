@@ -1100,6 +1100,32 @@ impl TaskPool {
             .send_prompt_images(text.to_string(), images.to_vec(), when_busy)
     }
 
+    pub fn defer_prompt(
+        &self,
+        id: &str,
+        text: &str,
+        images: &[(String, String)],
+    ) -> Result<String, String> {
+        self.runner(id)?
+            .defer_prompt(text.to_string(), images.to_vec())
+    }
+
+    pub fn edit_deferred_prompt(&self, id: &str, item_id: &str) -> Result<Value, String> {
+        self.runner(id)?.edit_deferred_prompt(item_id)
+    }
+
+    pub fn remove_deferred_prompt(&self, id: &str, item_id: &str) -> Result<(), String> {
+        self.runner(id)?.remove_deferred_prompt(item_id)
+    }
+
+    pub fn reorder_deferred_prompts(&self, id: &str, item_ids: &[String]) -> Result<(), String> {
+        self.runner(id)?.reorder_deferred_prompts(item_ids)
+    }
+
+    pub fn send_deferred_prompt_now(&self, id: &str, item_id: &str) -> Result<(), String> {
+        self.runner(id)?.send_deferred_prompt_now(item_id)
+    }
+
     pub fn stop_task(&self, id: &str) -> Result<Value, String> {
         Ok(self.runner(id)?.stop())
     }
@@ -1129,6 +1155,7 @@ impl TaskPool {
     pub fn close_task(&self, id: &str) -> Result<(), String> {
         let runner = self.runner(id)?;
         if !runner.has_process_or_starting() {
+            runner.clear_deferred_prompts();
             return Ok(());
         }
         runner.close();

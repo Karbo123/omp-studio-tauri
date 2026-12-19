@@ -23,6 +23,9 @@ const browserPanel = lazyView(() =>
 const filePreviewPane = lazyView(() =>
   import("../features/file-preview/FilePreviewPane.tsx").then((module) => module.FilePreviewPane),
 );
+const expandedPreview = lazyView(() =>
+  import("../features/file-preview/FilePreviewPane.tsx").then((module) => module.ExpandedPreview),
+);
 const reviewHost = lazyView(() => import("../features/review/ReviewHost.tsx").then((module) => module.ReviewHost));
 const gitDialogHost = lazyView(() => import("../features/git/GitDialogs.tsx").then((module) => module.GitDialogHost));
 const sessionInfoHost = lazyView(() =>
@@ -59,6 +62,7 @@ export const AgentsPanel = agentsPanel.View;
 export const WorkflowsPanel = workflowsPanel.View;
 export const BrowserPanel = browserPanel.View;
 export const FilePreviewPane = filePreviewPane.View;
+export const ExpandedPreview = expandedPreview.View;
 
 export function ReviewHost() {
   const mounted = useLatched(useReviewTaskId() !== null);

@@ -39,7 +39,11 @@
 
 排队区紧凑布局（所有者定，2026-12-16）：外框 4px 内边距、行间距 1px，每行 32px（28px 按钮 + 上下各 2px 留白），动作按钮用 `--fs-xs` 字号；图片芯片压成 24px 高（18px 缩略图 + `#N`，像素尺寸只在正文图片芯片里显示），多图不再把单行撑高。队列默认最多显示前三条，超过时底部出现一条 24px 高的 quiet 按钮「还有 N 条待发送」/「收起」（`data-testid="tsp-queue-toggle"`，`aria-expanded`；展开后全部显示并受 dock 最大高度滚动约束）；拖拽期间的 pending 快照按同一可见条数渲染，避免重排时行数跳动。有排队消息时过程区滚动区撑满剩余高度（`.tsp-surface:has(> .tsp-dock .tsp-col.tsp-queue) > .tsp-scroller`），排队卡片始终贴在 Composer 上方，dock 下边距收为 `--space-2`（8px）。
 
-### 立即处理现有队列
+### 运行中的工作流：发送确认与等待队列
+
+- `TaskState.workflows` 里有 `running` / `pending` 的 workflow 时，在输入框发送普通消息会先弹 `WorkflowSendDialog`：默认焦点在“是”（立即发送，和原来的发送路径一样）；点“否”把消息交给主进程的等待队列，等工作流和前面的工作都结束后自动发送；Esc / 点遮罩是取消并保留草稿。studio 接管的斜杠命令和自然语言命令不弹这个确认。
+- 等待队列（`Composer` 上方的 `DeferredQueue.tsx`，复用 omp 排队区的 `tsp-queue` 卡片样式）显示序号 `#N`、“等待工作流”标签、单行正文和“立即 / 编辑 / 移除”；至少两条时可拖拽重排（pointer 事件，和 omp 排队区一致），默认最多显示三条。IPC：`deferPrompt` / `editDeferredPrompt` / `removeDeferredPrompt` / `reorderDeferredPrompts` / `sendDeferredPromptNow`，状态在 `TspRunner.deferred_prompts`，随 `TaskState.deferredPrompts` 发布；关任务（`TspRunner::close`）时清空，和 omp 自己的内存队列一致。“编辑”返回 `RestoredDraft`（保留图片附件），“立即”跳过等待直接发送。
+- 自动发送条件在 `TspRunner.deferred_prompts_ready`：任务 `idle`、没有对话 / 问题 / 审批、进程活着、没有 `running` / `pending` 的 workflow，且没有在跑的工具 / 子代理 / 旁路提问（`restartable()` 的口径）。工作流刚结束先等 `DEFERRED_PROMPT_SETTLE_MS`（700ms），避免抢在 workflow-result 触发的续轮前面；发出一条后记录 `deferred_pending_turn`，等下一轮开始或 `lastTurn.endedAt` 变化（或 `DEFERRED_TURN_WAIT_MS` 超时）再处理下一条，保证队列按顺序逐条发送。
 
 运行中有队列、studio 和 omp 的输入框都是空的时候，Enter 经 `submitQueuedMessages` 向 omp 主输入框发 `action submit`，等同终端版空输入框再按一次 Enter：omp 中断当前轮，把队列交给下一次请求。空 `send` 会被 omp 忽略，所以用 `submit`；队列文字始终由 omp 持有，studio 不取回、不重发。主进程按任务合并连按，提交期间的 `sendPrompt` 等它结束；队列显示撤掉算确认，超时只报错、不重试。提问、审批、全屏面板、聚焦子代理、omp 输入框有字或图片时不提交（`shared/tsp/queue-submit.ts`）。omp 文档没写这个行为，依据是 omp 源码和实测：**18.22.0**（2026-11-16）+ 本地持有 SSE 的假模型，原请求被断开，排队消息在下一次主请求里只出现一次（`test/e2e/queue-submit.e2e.ts`）。
 

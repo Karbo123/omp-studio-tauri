@@ -1,7 +1,18 @@
 // 文件面板的"预览"页：一条工具栏（文件名、路径、预览/源码、缩放、打开、在文件夹中显示）+ 正文。
 // 文件链接直接只读预览本机文件，文件树按选定根读取；路径、类型和大小仍由主进程校验。
 // 回答里代码块的片段（snippet.ts）不读盘：直接换成同样的 PreviewFile，走同一条渲染路径。
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import type { PreviewFile, ProjectFilesTarget } from "../../../../shared/ipc.ts";
 import { errorDetail } from "../../../../shared/ui/errors.ts";
 import { useT } from "../../i18n/use-t.ts";
@@ -11,8 +22,32 @@ import { Button, Checkbox, IconButton, Segmented } from "../../ui/controls.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { FileTypeIcon } from "../../ui/FileTypeIcon.tsx";
 import { baseName, extension, PreviewContent } from "./PreviewContent.tsx";
+import { collapseExpandedPreview, expandPreview } from "./expanded-preview-store.ts";
 import { usePreviewPanel } from "./preview-store.ts";
 import { snippetExtension, snippetFile, snippetLabel, type Snippet } from "./snippet.ts";
+
+// pdf.js 阅读器（连同它的 worker / 样式）单独成块，只有打开 PDF 才下载。
+const PdfViewer = lazy(() => import("./PdfViewer.tsx").then((module) => ({ default: module.PdfViewer })));
+
+/** PDF 阅读器是懒加载的第三方视图：渲染 / 模块加载出错时只替换预览正文，不让整个应用白屏。 */
+class PdfErrorBoundary extends Component<
+  { children: ReactNode; fallback: (message: string) => ReactNode },
+  { error: string | null }
+> {
+  override state: { error: string | null } = { error: null };
+
+  static getDerivedStateFromError(error: unknown): { error: string } {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+
+  override componentDidCatch(error: unknown): void {
+    console.error("PDF viewer failed", error);
+  }
+
+  override render(): ReactNode {
+    return this.state.error === null ? this.props.children : this.props.fallback(this.state.error);
+  }
+}
 
 type Load = { state: "loading" } | { state: "error"; message: string } | { state: "done"; file: PreviewFile };
 
@@ -46,6 +81,7 @@ export function PreviewPage({
   line,
   endLine,
   column,
+  expanded = false,
 }: {
   target: ProjectFilesTarget;
   path: string | null;
@@ -54,12 +90,17 @@ export function PreviewPage({
   line?: number | undefined;
   endLine?: number | undefined;
   column?: number | undefined;
+  /** 正在主区域的展开标签页里显示（停靠右栏时为 false）。 */
+  expanded?: boolean | undefined;
 }) {
   const t = useT();
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [source, setSource] = useState(() => line !== undefined && sourceSwitchable(path, snippet));
   const [scripts, setScripts] = useState(false);
   const [zoom, setZoom] = useState<number | "fit">("fit");
+  const [reloadingPdf, setReloadingPdf] = useState(false);
+  // 每次重新读取（换文件、PDF 点“重新加载”）递增；过期的读取结果不写回界面。
+  const loadSeq = useRef(0);
   // 图片以外的内容（文本、Markdown、源码、网页）整体缩放；换文件不复位，面板开着时一直沿用。
   const [textZoom, setTextZoom] = useState(1);
   const imageRef = useRef<HTMLImageElement | null>(null);
@@ -87,7 +128,9 @@ export function PreviewPage({
 
   useEffect(() => {
     let cancelled = false;
+    const seq = ++loadSeq.current;
     setLoad({ state: "loading" });
+    setReloadingPdf(false);
     setScripts(false);
     setZoom("fit");
     if (path === null) return;
@@ -97,16 +140,39 @@ export function PreviewPage({
         : window.studio.readPreviewFile(target, path);
     read.then(
       (file) => {
-        if (!cancelled) setLoad({ state: "done", file });
+        if (!cancelled && loadSeq.current === seq) setLoad({ state: "done", file });
       },
       (error: unknown) => {
-        if (!cancelled) setLoad({ state: "error", message: errorDetail(error) });
+        if (!cancelled && loadSeq.current === seq) setLoad({ state: "error", message: errorDetail(error) });
       },
     );
     return () => {
       cancelled = true;
     };
   }, [target, path, snippet, fromLink]);
+
+  // PDF 的“重新加载”：重新读文件拿新 pdfUrl（新 token）和新的 size / modifiedAt；失败保留旧页面并提示错误。
+  const reloadPdf = () => {
+    if (path === null || reloadingPdf) return;
+    const seq = ++loadSeq.current;
+    setReloadingPdf(true);
+    const read =
+      fromLink && target.kind === "task"
+        ? window.studio.readLinkedPreviewFile(target.taskId, path)
+        : window.studio.readPreviewFile(target, path);
+    read.then(
+      (next) => {
+        if (loadSeq.current !== seq) return;
+        setReloadingPdf(false);
+        setLoad({ state: "done", file: next });
+      },
+      (error: unknown) => {
+        if (loadSeq.current !== seq) return;
+        setReloadingPdf(false);
+        reportError(t, error);
+      },
+    );
+  };
 
   // 带行号的 Markdown / HTML / SVG / Mermaid 直接进源码视图；同一链接再点一次（focusSeq 变化）也切回源码。
   useEffect(() => {
@@ -124,6 +190,10 @@ export function PreviewPage({
   const toggleable = isMarkdown || isMermaid || isSvg || file?.kind === "html";
   const imageView = file?.kind === "image" && !source;
   const textView = file?.kind === "text" || file?.kind === "html" || (file?.kind === "image" && source);
+  const pdfView = file?.kind === "pdf" && !source;
+  // PDF 的工具栏自带打开 / 在文件夹中显示 / 展开按钮：加载 .pdf 时不再画第二条文件名栏，避免三行叠在一起。
+  const pdfPath = snippet === null && extension(path ?? file?.path ?? "") === "pdf";
+  const hideBar = pdfPath && (file === null || pdfView);
 
   // Ctrl+滚轮缩放（整页缩放锁在字号档位上，见主进程 main-window.ts）。React 的 onWheel 是 passive，拦不住，只能自己挂。
   useEffect(() => {
@@ -185,9 +255,20 @@ export function PreviewPage({
     const root = file.root ?? (target.kind === "task" ? target.root : undefined);
     window.studio[action](taskId, file.path, root).catch((error: unknown) => reportError(t, error));
   };
+  const openAction = taskId !== null && file?.canOpen ? () => run("openTaskFile") : null;
+  const revealAction = taskId !== null && file !== null && file.kind !== "missing" ? () => run("revealTaskFile") : null;
+  const pdfViewKey = activeTab?.kind === "file" ? `tab:${activeTab.id}` : `path:${filePath}`;
+  const toggleExpanded = () => {
+    if (expanded) {
+      collapseExpandedPreview();
+      return;
+    }
+    if (panel !== null && activeTab?.kind === "file") expandPreview(panel.key, activeTab.id);
+  };
 
   return (
     <div className="file-preview-page">
+      {!hideBar && (
       <div className="file-preview-bar">
         {/* 片段没有文件名，按它的语言（扩展名）取图标 */}
         <FileTypeIcon name={snippet === null ? name : `snippet.${ext}`} size={14} />
@@ -253,6 +334,7 @@ export function PreviewPage({
           )}
         </span>
       </div>
+      )}
       <div
         ref={body}
         className="file-preview-body ui-scroll-fade"
@@ -265,24 +347,49 @@ export function PreviewPage({
             {t("preview.readFailed", { message: load.message })}
           </p>
         )}
-        {file && (
-          <PreviewContent
-            file={file}
-            ext={ext}
-            name={name}
-            source={source}
-            scripts={scripts}
-            zoom={zoom}
-            imageRef={imageRef}
-            isMarkdown={isMarkdown}
-            isMermaid={isMermaid}
-            focusLine={line}
-            focusEndLine={endLine}
-            focusColumn={column}
-            focusSeq={focusSeq}
-            onExternal={taskId === null ? null : () => run(file.canOpen ? "openTaskFile" : "revealTaskFile")}
-          />
-        )}
+        {file &&
+          (file.kind === "pdf" && !source ? (
+            <PdfErrorBoundary
+              key={file.pdfUrl ?? "pdf"}
+              fallback={(message) => (
+                <p className="file-preview-note" role="alert">
+                  {t("preview.pdfLoadFailed", { message })}
+                </p>
+              )}
+            >
+              <Suspense fallback={<p className="file-preview-note">{t("preview.pdfLoading")}</p>}>
+                <PdfViewer
+                  file={file}
+                  target={target}
+                  fromLink={fromLink}
+                  reloading={reloadingPdf}
+                  onReload={reloadPdf}
+                  viewKey={pdfViewKey}
+                  expanded={expanded}
+                  onToggleExpanded={toggleExpanded}
+                  onOpen={openAction}
+                  onReveal={revealAction}
+                />
+              </Suspense>
+            </PdfErrorBoundary>
+          ) : (
+            <PreviewContent
+              file={file}
+              ext={ext}
+              name={name}
+              source={source}
+              scripts={scripts}
+              zoom={zoom}
+              imageRef={imageRef}
+              isMarkdown={isMarkdown}
+              isMermaid={isMermaid}
+              focusLine={line}
+              focusEndLine={endLine}
+              focusColumn={column}
+              focusSeq={focusSeq}
+              onExternal={taskId === null ? null : () => run(file.canOpen ? "openTaskFile" : "revealTaskFile")}
+            />
+          ))}
       </div>
     </div>
   );

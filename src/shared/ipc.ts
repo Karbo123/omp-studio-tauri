@@ -162,7 +162,7 @@ export interface DirListing {
 
 /** 文件预览结果：文件树读取用相对根目录的路径，显式文件链接预览用绝对路径。 */
 export interface PreviewFile {
-  kind: "text" | "image" | "html" | "binary" | "too_large" | "missing";
+  kind: "text" | "image" | "html" | "pdf" | "binary" | "too_large" | "missing";
   path: string;
   /** 绝对链接自动匹配到的额外工作区根；后续打开/显示文件时沿用。 */
   root?: number;
@@ -176,8 +176,21 @@ export interface PreviewFile {
    * 地址主窗口重载前有效，条数有上限）；svg 是 data URL（源码视图从它还原原文）。
    */
   imageUrl?: string;
+  /**
+   * pdf 才有，内置 PDF 阅读器加载的地址（studio-preview 协议返回文件字节，支持 CORS 给阅读器跨源 fetch，
+   * 不锁文件、不占内存；每次重新读取生成新 token）。modifiedAt 是文件的修改时间（Unix 毫秒，取不到为 null）。
+   */
+  pdfUrl?: string;
+  modifiedAt?: number | null;
   /** 能否用系统默认应用直接打开（同 openTaskFile 的白名单）；否则只能在文件夹中显示。 */
   canOpen: boolean;
+}
+
+/** 预览文件当前在磁盘上的版本（PDF 阅读器检测新版用；只读元数据，不读取内容、不分配预览 token）。 */
+export interface PreviewFileVersion {
+  exists: boolean;
+  size: number;
+  modifiedAt: number | null;
 }
 
 // ───────── 应用和设置 ─────────
@@ -537,6 +550,20 @@ export interface TaskState {
    * run record（按 sessionId 过滤）；没有为空数组。
    */
   workflows: readonly WorkflowRunView[];
+  /**
+   * 有工作流运行时用户选择“否”留下的消息队列：工作流和前面的工作都结束后由主进程依次发送。
+   * 预览只带文字和图片张数；编辑时 editDeferredPrompt 返回完整草稿（含图片）。
+   */
+  deferredPrompts: readonly DeferredPromptView[];
+}
+
+/** 等待工作流结束再发送的一条消息（主进程保存，重启 / 关任务时丢弃，和 omp 自己的队列一样）。 */
+export interface DeferredPromptView {
+  id: string;
+  /** 发给 omp 的文字（文件占位符已换成路径，图片位置是 `[Image #n]` 标记）。 */
+  text: string;
+  imageCount: number;
+  createdAt: number;
 }
 
 /** omp 的自动压缩（上下文圆环上的刻度和构成浮层里的说明）。百分数都是占上下文窗口的比例（0–100）。 */
@@ -1624,6 +1651,16 @@ export interface StudioInvokeApi {
   resizeTsp(taskId: TaskId, cols: number): Promise<void>;
   /** 应答到达（消息被 omp 接收）即 resolve，不等这一轮跑完。 */
   sendPrompt(taskId: TaskId, input: PromptInput): Promise<void>;
+  /** 工作流运行中选择“否”：存入主进程的待发送队列，等工作流和前面的工作都结束后再自动发送。 */
+  deferPrompt(taskId: TaskId, input: PromptInput): Promise<void>;
+  /** 取出等待工作流的一条消息放进输入框（从队列移除，保留图片）。 */
+  editDeferredPrompt(taskId: TaskId, itemId: string): Promise<RestoredDraft>;
+  /** 移除等待工作流的一条消息。 */
+  removeDeferredPrompt(taskId: TaskId, itemId: string): Promise<void>;
+  /** 按 itemIds 给出的顺序重排等待工作流的消息队列（必须包含当前全部条目）。 */
+  reorderDeferredPrompts(taskId: TaskId, itemIds: string[]): Promise<void>;
+  /** 立即发送等待工作流队列里指定的一条消息（不等待工作流结束）。 */
+  sendDeferredPromptNow(taskId: TaskId, itemId: string): Promise<void>;
   /** 中断当前轮并处理 omp 已有队列；不取回、不重新发送消息。 */
   submitQueuedMessages(taskId: TaskId): Promise<void>;
   /** 立即发送 omp 队列里指定的一条消息：中断当前轮，只把这一条交给下一个请求，其余按原顺序继续排队。 */
@@ -1801,11 +1838,17 @@ export interface StudioInvokeApi {
   openTaskFolder(taskId: TaskId): Promise<void>;
   /**
    * 读根目录（任务工作目录，或草稿的项目目录）里的文件供右侧预览：relPath 相对根目录（落在根内的绝对路径会换算），越界 reject。
-   * 文本 > 2 MB、图片 > 20 MB 返回 too_large；文件不存在返回 missing（不 reject）。位图不读内容，给 `imageUrl`（见 PreviewFile）。
+   * 文本 > 2 MB、图片 > 20 MB、PDF > 100 MB 返回 too_large；文件不存在返回 missing（不 reject）。位图和 PDF 不读内容，给
+   * `imageUrl` / `pdfUrl`（见 PreviewFile）。
    */
   readPreviewFile(target: ProjectFilesTarget, relPath: string): Promise<PreviewFile>;
   /** 显式文件链接直接预览本机文件，不弹选择或授权；目录外只读，不改变文件树及自动图片的工作区限制。 */
   readLinkedPreviewFile(taskId: TaskId, path: string): Promise<PreviewFile>;
+  /**
+   * 查看已预览文件在磁盘上的当前大小和修改时间（不读内容），供 PDF 阅读器提示「有更新版本」。
+   * target / path 用打开时的同一组参数；fromLink 对应用 readLinkedPreviewFile 打开的链接（path 是返回的绝对路径）。
+   */
+  previewFileVersion(target: ProjectFilesTarget, path: string, fromLink?: boolean): Promise<PreviewFileVersion>;
   /** 分叉 / 回溯带回来的 `[IMG]` 占位：读本地图片字节让输入框恢复附件；相对路径按任务工作目录解析，读不到或不支持返回 null。 */
   readLinkedImage(taskId: TaskId, path: string): Promise<LinkedImageBytes | null>;
   /** Resolve prose path candidates against the task cwd/workspace roots without reading file contents. */
@@ -2409,6 +2452,11 @@ export const invokeNames = {
   sendTspKeys: true,
   resizeTsp: true,
   sendPrompt: true,
+  deferPrompt: true,
+  editDeferredPrompt: true,
+  removeDeferredPrompt: true,
+  reorderDeferredPrompts: true,
+  sendDeferredPromptNow: true,
   submitQueuedMessages: true,
   submitQueuedMessageNow: true,
   editQueuedMessage: true,
@@ -2475,6 +2523,7 @@ export const invokeNames = {
   openTaskFolder: true,
   readPreviewFile: true,
   readLinkedPreviewFile: true,
+  previewFileVersion: true,
   readLinkedImage: true,
   resolvePathLinks: true,
   openPathWithSystem: true,

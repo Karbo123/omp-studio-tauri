@@ -228,6 +228,21 @@
   flex-direction: column;
   min-height: 0;
 }
+/* 右侧预览标签展开到主区域时占满主区纸面（顶部标签在顶栏任务标签条里） */
+.expanded-preview {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-app);
+  animation: view-in var(--dur-base) var(--ease-out);
+}
+.expanded-preview:focus {
+  outline: none;
+}
 .file-preview-bar {
   display: flex;
   flex: none;

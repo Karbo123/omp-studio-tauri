@@ -21,7 +21,12 @@ import { ChatGraphHost } from "../features/chat-graph/ChatGraphDialog.tsx";
 import { releaseTspDocument, TspView, ZoomHost } from "../features/tsp/index.ts";
 import { NoticeLayer } from "../features/dialogs/index.ts";
 import { DropOverlay, EmptyState, startDraft } from "../features/empty/index.ts";
-import { focusSidebarFiles, usePreviewPanel } from "../features/file-preview/index.ts";
+import {
+  collapseExpandedPreview,
+  focusSidebarFiles,
+  useExpandedPreview,
+  usePreviewPanel,
+} from "../features/file-preview/index.ts";
 import { closeAgentsPanel, useAgentsPanel } from "../features/agents/index.ts";
 import { closeWorkflowsPanel, useWorkflowsPanel } from "../features/workflows/index.ts";
 import { closeBrowserPanel, openBrowserPanel, toggleBrowserPanel, useBrowserPanel } from "../features/browser/index.ts";
@@ -36,6 +41,7 @@ import {
   AgentsPanel,
   BrowserPanel,
   CommandPalette,
+  ExpandedPreview,
   FilePreviewPane,
   WorkflowsPanel,
   GitDialogHost,
@@ -147,6 +153,22 @@ export function App() {
   const agentsPanel = useAgentsPanel();
   const workflowsPanel = useWorkflowsPanel();
   const browserPanel = useBrowserPanel();
+  const expandedPreview = useExpandedPreview();
+  // 预览标签展开到主区域：只对当前任务 / 草稿、当前打开的预览面板和当前预览标签有效。
+  const expandedTab =
+    expandedPreview !== null &&
+    panel !== null &&
+    panel.key === terminalKey &&
+    panel.key === expandedPreview.key &&
+    panel.active === expandedPreview.tabId
+      ? (panel.tabs.find((tab) => tab.id === expandedPreview.tabId) ?? null)
+      : null;
+  const expandedActive =
+    view === "conversation" && expandedTab !== null && panel !== null ? { panel, tab: expandedTab } : null;
+  const expandedValid = expandedPreview !== null && expandedActive !== null;
+  useEffect(() => {
+    if (expandedPreview !== null && !expandedValid) collapseExpandedPreview();
+  }, [expandedPreview, expandedValid]);
   // Workflow、子代理、浏览器、预览共用右栏，同时只开一个。
   useEffect(() => {
     if (panel === null) return;
@@ -172,7 +194,7 @@ export function App() {
   // 右栏现在该画哪个面板（预览优先：打开预览面板的那一帧另外两个还没收起，只画预览面板）。关了之后沿用最后一个，放完 panel-out
   // 再卸载：打开有滑入、关闭有滑出（2026-11-11 仓库所有者：开有动画关没有的情况要杜绝）；换成另一个面板时新的直接滑入。
   const rightPanel: ((exit: ExitProps) => ReactNode) | null =
-    view !== "conversation"
+    view !== "conversation" || expandedActive !== null
       ? null
       : panel?.key === terminalKey
         ? (exit) => <FilePreviewPane key={`files:${panel.key}`} exitProps={exit} />
@@ -468,7 +490,8 @@ export function App() {
     },
     cycleTab: (delta) => cycleTaskTab(t, delta),
     closeTab: () => {
-      if (taskId !== null && view === "conversation") closeTaskTab(t, taskId);
+      if (expandedActive !== null) collapseExpandedPreview();
+      else if (taskId !== null && view === "conversation") closeTaskTab(t, taskId);
     },
     cycleTurn: (delta) => emitStudioCommand(delta === 1 ? "nextTurn" : "prevTurn"),
     cycleRegion: focusRegion,
@@ -559,11 +582,17 @@ export function App() {
               返回那一帧卡 100ms 以上。 */}
           {kept.map((id) => (
             <Activity key={`tsp:${id}`} mode={id === taskId ? "visible" : "hidden"}>
-              <TspView taskId={id} parked={view !== "conversation"} active={view === "conversation" && id === taskId} />
+              <TspView
+                taskId={id}
+                parked={view !== "conversation" || expandedActive !== null}
+                active={view === "conversation" && expandedActive === null && id === taskId}
+              />
             </Activity>
           ))}
           {view === "settings" ? (
             <SettingsView compactNav={narrow || !sidebarShown} />
+          ) : expandedActive !== null ? (
+            <ExpandedPreview panel={expandedActive.panel} tab={expandedActive.tab} />
           ) : taskId === null ? (
             <>
               <EmptyState />

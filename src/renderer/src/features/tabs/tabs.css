@@ -136,6 +136,10 @@
   color: var(--text);
   background: transparent;
 }
+/* 展开的 PDF 标签只有关闭按钮，没有重开会话按钮：悬停遮罩只按一个按钮的宽度算 */
+.task-tab[data-pdf] {
+  --tab-actions-w: var(--control-h-xs);
+}
 
 /* 选中标签：完整圆角矩形描边，四条边同色同粗；不填底色，只靠轮廓区分。
    描边颜色用 --selection-ring（和侧栏选中行同一档透明度，见 app.css）。 */
@@ -254,6 +258,9 @@
 }
 .task-tab[data-active] {
   --tab-actions-w: calc(2 * var(--control-h-xs));
+}
+.task-tab[data-pdf][data-active] {
+  --tab-actions-w: var(--control-h-xs);
 }
 .task-tab:hover:has(.task-tab-action):not(:has(.task-tab-editing)) .task-tab-main {
   mask-image: linear-gradient(

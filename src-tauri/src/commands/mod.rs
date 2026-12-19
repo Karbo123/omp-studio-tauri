@@ -37,6 +37,20 @@ fn queued_item_id(value: &Value) -> Result<String, String> {
     Ok(id)
 }
 
+fn queued_item_ids(value: &Value) -> Result<Vec<String>, String> {
+    let list = value
+        .as_array()
+        .ok_or_else(|| "itemIds 必须是数组".to_string())?;
+    if list.is_empty() || list.len() > 1000 {
+        return Err("itemIds 必须是 1-1000 个条目".into());
+    }
+    let mut ids = Vec::with_capacity(list.len());
+    for item in list {
+        ids.push(queued_item_id(item)?);
+    }
+    Ok(ids)
+}
+
 /// 渲染进程能发给 omp 的 TSP 事件（和 src/main/ipc/validate.ts 的 TSP_RENDERER_EVENTS 一致；
 /// `ack` / `error` / `gone` 由会话自己发）。
 const TSP_RENDERER_EVENTS: [&str; 16] = [
@@ -425,6 +439,41 @@ pub fn dispatch(
             }
             Ok(Value::Null)
         }
+        "deferPrompt" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let input = validate_prompt_input(&at(args, 1))?;
+            let paths = if input.file_ids.is_empty() {
+                Vec::new()
+            } else {
+                state.composer_files.resolve(&input.file_ids)?
+            };
+            let body = crate::composer_files::fill_file_slots(&input.text, &paths);
+            pool(state)?.defer_prompt(&task_id, &body, &input.images)?;
+            Ok(Value::Null)
+        }
+        "editDeferredPrompt" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let item_id = queued_item_id(&at(args, 1))?;
+            pool(state)?.edit_deferred_prompt(&task_id, &item_id)
+        }
+        "removeDeferredPrompt" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let item_id = queued_item_id(&at(args, 1))?;
+            pool(state)?.remove_deferred_prompt(&task_id, &item_id)?;
+            Ok(Value::Null)
+        }
+        "reorderDeferredPrompts" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let ids = queued_item_ids(&at(args, 1))?;
+            pool(state)?.reorder_deferred_prompts(&task_id, &ids)?;
+            Ok(Value::Null)
+        }
+        "sendDeferredPromptNow" => {
+            let task_id = arg::task_id(&at(args, 0))?;
+            let item_id = queued_item_id(&at(args, 1))?;
+            pool(state)?.send_deferred_prompt_now(&task_id, &item_id)?;
+            Ok(Value::Null)
+        }
         "enhancePrompt" => {
             let target = at(args, 0);
             let text = at(args, 1);
@@ -702,17 +751,7 @@ pub fn dispatch(
         }
         "reorderQueuedMessages" => {
             let task_id = arg::task_id(&at(args, 0))?;
-            let ids_value = at(args, 1);
-            let list = ids_value
-                .as_array()
-                .ok_or_else(|| "itemIds 必须是数组".to_string())?;
-            if list.is_empty() || list.len() > 1000 {
-                return Err("itemIds 必须是 1-1000 个条目".into());
-            }
-            let mut ids = Vec::with_capacity(list.len());
-            for item in list {
-                ids.push(queued_item_id(item)?);
-            }
+            let ids = queued_item_ids(&at(args, 1))?;
             pool(state)?.reorder_queued_messages(&task_id, &ids)?;
             Ok(Value::Null)
         }

@@ -12,6 +12,32 @@
   /* 底下是状态行（自己一档 --control-h-xs 的行高），只留一点边：矮窗口里状态行不多占对话区的高度 */
   padding-bottom: var(--space-1);
 }
+/* 等待工作流的待发送队列：和 omp 排队区同款卡片（tsp.css 的 .tsp-queue），贴在输入区上方。 */
+.deferred-queue {
+  margin-bottom: var(--space-2);
+}
+.deferred-queue-text {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.deferred-image-ref {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  margin: 0 2px;
+  padding: 0 5px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  background: var(--bg-active);
+  border-radius: var(--radius-xs);
+}
 /* 空状态里概览比窗口高时会滚到输入框后面：让内容从它后面淡出，而不是被切断。
    任务里的输入框不画（2026-11-10 仓库所有者：输入框和上面的用时、待办行直接放在背景上，不要一条底色）；
    对话在输入框上方的淡出由过程区滚动区自己的遮罩做（tsp.css .tsp-scroller）。 */

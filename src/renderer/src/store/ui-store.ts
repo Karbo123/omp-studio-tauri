@@ -1,6 +1,7 @@
 // 跨功能的界面状态：当前选中的任务、主区域显示什么、命令面板开关。
 // 选中任务时调 openTask（需要时拉起 omp 并恢复会话）。
 import type { TaskId } from "../../../shared/ipc.ts";
+import { collapseExpandedPreview } from "../features/file-preview/expanded-preview-store.ts";
 import { createStore, useStoreValue } from "./create-store.ts";
 
 export type MainView = "conversation" | "settings";
@@ -44,11 +45,13 @@ const uiStore = createStore<UiState>({
 
 /** 切到某个任务并回到对话视图。openTask 失败时 reject（任务自己的 error 状态由 taskState 事件带来），选中状态保留。 */
 export async function selectTask(taskId: TaskId): Promise<void> {
+  collapseExpandedPreview();
   uiStore.set({ ...uiStore.get(), selectedTaskId: taskId, view: "conversation" });
   await window.studio.openTask(taskId);
 }
 
 export function clearSelection(): void {
+  collapseExpandedPreview();
   uiStore.set({ ...uiStore.get(), selectedTaskId: null });
 }
 
@@ -59,6 +62,7 @@ export function getSelectedTaskId(): TaskId | null {
 
 /** 进设置页（从对话来、或带了要定位的节）时回到那一节并清掉搜索；已在设置页里再调就保持原样。 */
 export function showView(view: MainView, options: { section?: SettingsSection } = {}): void {
+  collapseExpandedPreview();
   const state = uiStore.get();
   const section = view === "settings" ? (options.section ?? null) : null;
   const enteringSettings = view === "settings" && (state.view !== "settings" || section !== null);

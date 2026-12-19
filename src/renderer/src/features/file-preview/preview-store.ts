@@ -4,6 +4,7 @@
 import type { TaskId, TerminalKey } from "../../../../shared/ipc.ts";
 import type { PreviewKind } from "../../markdown/code-preview.ts";
 import { createStore, useStoreValue } from "../../store/create-store.ts";
+import { collapseExpandedPreview, getExpandedPreview } from "./expanded-preview-store.ts";
 import { activateTab, addTab, removeTab, type TabList } from "./preview-tabs.ts";
 import type { Snippet } from "./snippet.ts";
 
@@ -69,6 +70,8 @@ function sameTab(tab: PreviewTab, next: NewTab): boolean {
 }
 
 function setTabs(key: TerminalKey, tabs: TabList<PreviewTab> | null, open: TerminalKey | null): void {
+  // 预览标签或面板变了：主区域里的展开视图先收回，退出展开后停在最新的预览标签上。
+  collapseExpandedPreview();
   const byKey = new Map(store.get().byKey);
   if (tabs === null) byKey.delete(key);
   else byKey.set(key, tabs);
@@ -163,6 +166,7 @@ export function closePreviewTab(id: number): void {
 export function closeFilePreview(): void {
   const state = store.get();
   if (state.open === null) return;
+  collapseExpandedPreview();
   store.set({ ...state, open: null });
   const target = returnFocus;
   returnFocus = null;
@@ -191,6 +195,7 @@ if (typeof window !== "undefined" && "studio" in window) {
     const state = store.get();
     const key = taskId as string as TerminalKey;
     if (!state.byKey.has(key) && state.open !== key) return;
+    if (getExpandedPreview()?.key === key) collapseExpandedPreview();
     const byKey = new Map(state.byKey);
     byKey.delete(key);
     store.set({ open: state.open === key ? null : state.open, byKey });

@@ -4,7 +4,10 @@ import type { TaskId } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { useOmpStatus, useSettings, useTask } from "../../store/index.ts";
 import { onComposerText, onStudioCommand, refreshSlashCommands, useSlashCommands } from "../palette/index.ts";
-import { sendDraft, stopAndRestore, type Delivery } from "./actions.ts";
+import { sendDraft, stopAndRestore, type Delivery, type WorkflowSendChoice } from "./actions.ts";
+import { DeferredQueue } from "./DeferredQueue.tsx";
+import { WorkflowSendDialog } from "./WorkflowSendDialog.tsx";
+import { hasRunningWorkflow } from "../../../../shared/workflows.ts";
 import { describeError, reportError } from "../../ui/errors.ts";
 import { ApprovalChip } from "./ApprovalChip.tsx";
 import { SessionTogglesMenu } from "../session-toggles/SessionTogglesMenu.tsx";
@@ -123,6 +126,21 @@ export function Composer({ taskId, fromDraft = false }: { taskId: TaskId; fromDr
   const shownNotice = slashNotice?.text === draft.text.trim() ? slashNotice : null;
   // 提示收起的动画期间内容不能先消失。
   const heldNotice = useHeld(shownNotice);
+  // 工作流运行中发送消息的确认框：默认焦点在“是”；“否”交给 sendDraft 加入等待队列。
+  const workflowResolverRef = useRef<((choice: WorkflowSendChoice) => void) | null>(null);
+  const [workflowConfirm, setWorkflowConfirm] = useState(0);
+  const askWorkflowSend = (): Promise<WorkflowSendChoice> =>
+    new Promise((resolve) => {
+      workflowResolverRef.current?.("cancel");
+      workflowResolverRef.current = resolve;
+      setWorkflowConfirm((value) => value + 1);
+    });
+  const settleWorkflowSend = (choice: WorkflowSendChoice) => {
+    const resolve = workflowResolverRef.current;
+    workflowResolverRef.current = null;
+    setWorkflowConfirm(0);
+    resolve?.(choice);
+  };
   const allowSend = (): boolean => {
     const text = getDraft(taskId).text.trim();
     const guard = decideSlashSend(text, commands);
@@ -131,10 +149,14 @@ export function Composer({ taskId, fromDraft = false }: { taskId: TaskId; fromDr
     return false;
   };
   const sendNow = (whenBusy: Delivery) => {
-    if (task !== null) recordHistory(task.projectId, historyText(getDraft(taskId)));
     resetHistoryCursor(taskId);
     setSlashNotice(null);
-    void sendDraft(taskId, whenBusy, t);
+    void sendDraft(taskId, whenBusy, t, {
+      confirmWorkflow: hasRunningWorkflow(task?.workflows) ? askWorkflowSend : undefined,
+      onSubmitted: () => {
+        if (task !== null) recordHistory(task.projectId, historyText(getDraft(taskId)));
+      },
+    });
   };
 
   // 输入历史 = 会话里的用户消息 + 这个项目发过的（history-store.ts，studio 自己持久化）；↑ 翻看和 Ctrl+R 搜索用同一份。
@@ -334,6 +356,7 @@ export function Composer({ taskId, fromDraft = false }: { taskId: TaskId; fromDr
       : task.thinkingLevel;
   return (
     <div className="composer-stack" data-testid="composer-stack" data-from-draft={fromDraft ? "" : undefined}>
+      <DeferredQueue taskId={taskId} prompts={task.deferredPrompts} />
       <Reveal open={shownNotice !== null}>
         {heldNotice && (
           <div className="suggest" role="status" data-testid="slash-guard">
@@ -463,6 +486,9 @@ export function Composer({ taskId, fromDraft = false }: { taskId: TaskId; fromDr
         </div>
       </div>
       <TaskStatusLine task={task} />
+      {workflowConfirm > 0 && (
+        <WorkflowSendDialog key={workflowConfirm} onDecide={settleWorkflowSend} />
+      )}
     </div>
   );
 }

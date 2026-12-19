@@ -11,6 +11,12 @@ export const composer = {
   stop: "停止",
   stopping: "正在停止…",
   queueSubmitFailed: "尚未确认队列处理结果，请查看任务进度",
+  workflowRunningTitle: "有工作流正在运行",
+  workflowRunningBody:
+    "确定现在就发送这条消息吗？选择“否”会把消息加入待发送队列，等工作流和前面的工作都结束后再发送。",
+  workflowSendYes: "是",
+  workflowSendNo: "否",
+  workflowQueued: "已加入待发送队列，等工作流和前面的工作结束后发送",
   sendKeys: "Enter 插话，Ctrl+Enter 稍后",
   sendKeysSwapped: "Enter 稍后，Ctrl+Enter 插话",
   "history.label": "输入历史",
