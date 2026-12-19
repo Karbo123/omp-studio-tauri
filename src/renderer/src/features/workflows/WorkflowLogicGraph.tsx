@@ -3,15 +3,17 @@
 // labelled true/false branches and dashed loop back-edges.
 import {
   BaseEdge,
+  EdgeLabelRenderer,
   Handle,
   MarkerType,
   Position,
+  useStore,
   type Edge,
   type EdgeProps,
   type Node,
   type NodeProps,
 } from "@xyflow/react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useState } from "react";
 import type {
   WorkflowAgentStatus,
   WorkflowAgentView,
@@ -24,6 +26,7 @@ import { formatCount } from "../composer/usage-format.ts";
 import {
   chooseWorkflowGraphDirection,
   layoutWorkflowGraph,
+  WORKFLOW_EDGE_LABEL_MIN_ZOOM,
   type WorkflowGraphDirection,
   type WorkflowGraphViewportSize,
 } from "../../../../shared/workflow-graph-layout.ts";
@@ -106,10 +109,21 @@ const nodeTypes = { logic: LogicBox };
 
 type Layout = ReturnType<typeof layoutWorkflowGraph>;
 type LogicEdge = Edge<NonNullable<ReturnType<Layout["edges"]["get"]>>, "logic">;
-function RoutedEdge({ data, style, markerEnd }: EdgeProps<LogicEdge>) {
+type EdgeFocus = { pinnedEdge: string | null; togglePinnedEdge: (id: string) => void };
+const EdgeFocusContext = createContext<EdgeFocus | null>(null);
+
+function RoutedEdge({ id, data, style, markerEnd }: EdgeProps<LogicEdge>) {
   const maskId = useId();
+  const zoom = useStore((state) => state.transform[2]);
+  const focus = useContext(EdgeFocusContext);
+  const [hovered, setHovered] = useState(false);
   if (data === undefined) return null;
   const { path, loop, label, gaps, junctions } = data;
+  const stroke = loop ? LOOP_STROKE : EDGE_STROKE;
+  const collapsed = zoom < WORKFLOW_EDGE_LABEL_MIN_ZOOM;
+  const pinned = focus?.pinnedEdge === id;
+  const inlineVisible = label !== null && !collapsed;
+  const tooltipVisible = collapsed && label !== null && (hovered || pinned);
   return (
     <>
       {gaps && (
@@ -135,16 +149,76 @@ function RoutedEdge({ data, style, markerEnd }: EdgeProps<LogicEdge>) {
           cx={x}
           cy={y}
           r={3}
-          fill={loop ? LOOP_STROKE : EDGE_STROKE}
+          fill={stroke}
           pointerEvents="none"
         />
       ))}
-      {label && (
-        <foreignObject x={label.x} y={label.y} width={label.width} height={label.height}>
-          <div className="workflows-edge-label" title={label.text}>
-            <span>{label.text}</span>
-          </div>
-        </foreignObject>
+      {label !== null && (
+        <>
+          <path
+            d={path}
+            fill="none"
+            stroke="transparent"
+            strokeWidth={14}
+            vectorEffect="non-scaling-stroke"
+            className="workflows-edge-hit"
+            style={{ pointerEvents: "stroke" }}
+            onPointerEnter={() => setHovered(true)}
+            onPointerLeave={() => setHovered(false)}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (collapsed) focus?.togglePinnedEdge(id);
+            }}
+          />
+          {label.leader !== null && (
+            <line
+              className="workflows-edge-leader"
+              data-visible={inlineVisible ? "true" : "false"}
+              x1={label.leader.x1}
+              y1={label.leader.y1}
+              x2={label.leader.x2}
+              y2={label.leader.y2}
+              stroke={stroke}
+              strokeWidth={1}
+              strokeLinecap="round"
+              pointerEvents="none"
+            />
+          )}
+          <foreignObject
+            x={label.x}
+            y={label.y}
+            width={label.width}
+            height={label.height}
+            className="workflows-edge-label-fo"
+            style={{ pointerEvents: "none" }}
+          >
+            <div
+              className="workflows-edge-label"
+              data-visible={inlineVisible ? "true" : "false"}
+              data-testid="workflows-edge-label"
+              title={label.text}
+            >
+              <span>{label.text}</span>
+            </div>
+          </foreignObject>
+          {tooltipVisible && (
+            <EdgeLabelRenderer>
+              <div
+                className="workflows-edge-tooltip"
+                data-testid="workflows-edge-tooltip"
+                style={{
+                  position: "absolute",
+                  transform: `translate(${label.x + label.width / 2}px, ${label.y + label.height / 2}px) scale(${1 / zoom}) translate(-50%, -50%)`,
+                  transformOrigin: "0 0",
+                  pointerEvents: "none",
+                  zIndex: 1001,
+                }}
+              >
+                <span>{label.text}</span>
+              </div>
+            </EdgeLabelRenderer>
+          )}
+        </>
       )}
     </>
   );
@@ -280,6 +354,16 @@ export function WorkflowLogicGraph({
   const t = useT();
   const loopLabel = t("workflows.graphLoop");
   const [viewport, setViewport] = useState<WorkflowGraphViewportSize | null>(null);
+  const [pinnedEdge, setPinnedEdge] = useState<string | null>(null);
+  const edgeFocus = useMemo(
+    () => ({
+      pinnedEdge,
+      togglePinnedEdge: (edgeId: string) => {
+        setPinnedEdge((current) => (current === edgeId ? null : edgeId));
+      },
+    }),
+    [pinnedEdge],
+  );
   const verticalLayout = useMemo(() => layoutWorkflowGraph(graph, "vertical", loopLabel), [graph, loopLabel]);
   const horizontalLayout = useMemo(() => layoutWorkflowGraph(graph, "horizontal", loopLabel), [graph, loopLabel]);
   const autoDirection = useMemo(
@@ -301,40 +385,43 @@ export function WorkflowLogicGraph({
   );
   const edges = useMemo(() => graphEdges(graph, layout, direction === "vertical"), [graph, layout, direction]);
   return (
-    <WorkflowGraphViewport
-      bounds={layout.bounds}
-      direction={direction}
-      onViewportSize={setViewport}
-      nodes={nodes}
-      edges={edges}
-      nodeTypes={nodeTypes}
-      edgeTypes={edgeTypes}
-      onNodeClick={(_event, node) => {
-        if (node.data.agentId !== null) onSelectAgent(node.data.agentId);
-      }}
-      legend={
-        <div className="workflows-logic-legend">
-          <span>
-            <i className="workflows-logic-swatch" data-kind="work" aria-hidden="true" />
-            {t("workflows.graphLegendAgent")}
-          </span>
-          <span>
-            <i className="workflows-logic-swatch" data-kind="decision" aria-hidden="true" />
-            {t("workflows.graphDecision")}
-          </span>
-          <span>
-            <i className="workflows-logic-swatch" data-kind="loop" aria-hidden="true" />
-            {loopLabel}
-          </span>
-        </div>
-      }
-      note={
-        unmapped > 0 && (
-          <div className="workflows-logic-note" data-testid="workflows-graph-unmapped">
-            {t("workflows.graphUnmapped", { count: unmapped })}
+    <EdgeFocusContext.Provider value={edgeFocus}>
+      <WorkflowGraphViewport
+        bounds={layout.bounds}
+        direction={direction}
+        onViewportSize={setViewport}
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
+        onNodeClick={(_event, node) => {
+          if (node.data.agentId !== null) onSelectAgent(node.data.agentId);
+        }}
+        onPaneClick={() => setPinnedEdge(null)}
+        legend={
+          <div className="workflows-logic-legend">
+            <span>
+              <i className="workflows-logic-swatch" data-kind="work" aria-hidden="true" />
+              {t("workflows.graphLegendAgent")}
+            </span>
+            <span>
+              <i className="workflows-logic-swatch" data-kind="decision" aria-hidden="true" />
+              {t("workflows.graphDecision")}
+            </span>
+            <span>
+              <i className="workflows-logic-swatch" data-kind="loop" aria-hidden="true" />
+              {loopLabel}
+            </span>
           </div>
-        )
-      }
-    />
+        }
+        note={
+          unmapped > 0 && (
+            <div className="workflows-logic-note" data-testid="workflows-graph-unmapped">
+              {t("workflows.graphUnmapped", { count: unmapped })}
+            </div>
+          )
+        }
+      />
+    </EdgeFocusContext.Provider>
   );
 }

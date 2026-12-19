@@ -108,6 +108,35 @@ function straightSegments(commands: PathCommand[]): { horizontal: boolean; from:
   return out;
 }
 
+function rectHitsRect(a: WorkflowGraphRect, b: WorkflowGraphRect, pad = 0): boolean {
+  return (
+    a.x < b.x + b.width + pad &&
+    a.x + a.width + pad > b.x &&
+    a.y < b.y + b.height + pad &&
+    a.y + a.height + pad > b.y
+  );
+}
+
+function rectDistanceToSegment(rect: WorkflowGraphRect, segment: { horizontal: boolean; from: { x: number; y: number }; to: { x: number; y: number } }): number {
+  if (segment.horizontal) {
+    const minX = Math.min(segment.from.x, segment.to.x);
+    const maxX = Math.max(segment.from.x, segment.to.x);
+    const dx = rect.x + rect.width < minX ? minX - (rect.x + rect.width) : rect.x > maxX ? rect.x - maxX : 0;
+    const dy = segment.from.y < rect.y ? rect.y - segment.from.y : segment.from.y > rect.y + rect.height ? segment.from.y - (rect.y + rect.height) : 0;
+    return Math.hypot(dx, dy);
+  }
+  const minY = Math.min(segment.from.y, segment.to.y);
+  const maxY = Math.max(segment.from.y, segment.to.y);
+  const dx = segment.from.x < rect.x ? rect.x - segment.from.x : segment.from.x > rect.x + rect.width ? segment.from.x - (rect.x + rect.width) : 0;
+  const dy = rect.y + rect.height < minY ? minY - (rect.y + rect.height) : rect.y > maxY ? rect.y - maxY : 0;
+  return Math.hypot(dx, dy);
+}
+
+function labelDistanceToEdge(label: WorkflowGraphRect, path: string): number {
+  const segments = straightSegments(parsePath(path));
+  return Math.min(...segments.map((segment) => rectDistanceToSegment(label, segment)));
+}
+
 function uniqueJunctions(layout: ReturnType<typeof layoutWorkflowGraph>): { x: number; y: number }[] {
   const points = new Map<string, { x: number; y: number }>();
   for (const edge of layout.edges.values()) {
@@ -222,6 +251,82 @@ describe("workflow graph layout", () => {
       expect(layout.edges.get("e4")?.label?.text).toBe("again");
       expect(layout.edges.get("e5")?.loop).toBe(true);
       expect(layout.edges.get("e5")?.label?.text).toBe("loop");
+    }
+  });
+
+  it("keeps edge labels attached to their own route without moving nodes or wires", () => {
+    const nodes: WorkflowGraphNodeView[] = [
+      { id: "geometry", label: "Geometry residual and arity refinements", kind: "work", phase: "Explore" },
+      { id: "intrinsic", label: "Intrinsic and neighbor geometry prediction", kind: "work", phase: "Explore" },
+      { id: "fixed", label: "Small-signature topology coding", kind: "work", phase: "Explore" },
+      { id: "sparse", label: "High-dimensional sparse topology coding", kind: "work", phase: "Explore" },
+      { id: "verify", label: "Verify evidence and synthesize report", kind: "decision", phase: "Review" },
+    ];
+    const labels = [
+      ["geometry", "geometry evidence"],
+      ["intrinsic", "intrinsic geometry evidence"],
+      ["fixed", "fixed topology evidence"],
+      ["sparse", "sparse topology evidence"],
+    ] as const;
+    const labeled: WorkflowGraphView = {
+      nodes,
+      edges: labels.map(([from, label]) => ({
+        id: `${from}-verify`,
+        from,
+        to: "verify",
+        label,
+        kind: "flow" as const,
+      })),
+    };
+    const plain: WorkflowGraphView = {
+      nodes,
+      edges: labeled.edges.map((edge) => ({ ...edge, label: null })),
+    };
+    for (const direction of ["horizontal", "vertical"] as const) {
+      const base = layoutWorkflowGraph(plain, direction, "loop");
+      const layout = layoutWorkflowGraph(labeled, direction, "loop");
+      for (const [id, rect] of base.positions) expect(layout.positions.get(id)).toEqual(rect);
+      const routed = [...layout.edges.values()];
+      for (const [id, edge] of base.edges) {
+        expect(layout.edges.get(id)?.path).toBe(edge.path);
+        expect(layout.edges.get(id)?.junctions).toEqual(edge.junctions);
+      }
+      const labelRects = routed.flatMap((edge) => (edge.label === null ? [] : [edge.label]));
+      expect(labelRects).toHaveLength(4);
+      for (const edge of routed) {
+        const label = edge.label!;
+        expect(label.text).toBeTruthy();
+        // Long evidence labels keep their full layout width instead of being
+        // clipped at the old 120px cap that produced ambiguous "…" chips.
+        if (label.text === "intrinsic geometry evidence") expect(label.width).toBeGreaterThan(120);
+        else expect(label.width).toBeGreaterThan(0);
+        expect(label.x).toBeGreaterThanOrEqual(layout.bounds.x);
+        expect(label.y).toBeGreaterThanOrEqual(layout.bounds.y);
+        expect(label.x + label.width).toBeLessThanOrEqual(layout.bounds.x + layout.bounds.width);
+        expect(label.y + label.height).toBeLessThanOrEqual(layout.bounds.y + layout.bounds.height);
+        // The chip either sits on its own line or is tethered to it by a short leader.
+        expect(labelDistanceToEdge(label, edge.path)).toBeLessThanOrEqual(34);
+        if (label.leader !== null) {
+          const endpoints = straightSegments(parsePath(edge.path));
+          const leaderOnRoute = endpoints.some(
+            (segment) =>
+              rectDistanceToSegment(
+                {
+                  x: Math.min(label.leader!.x1, label.leader!.x2) - 1,
+                  y: Math.min(label.leader!.y1, label.leader!.y2) - 1,
+                  width: Math.abs(label.leader!.x1 - label.leader!.x2) + 2,
+                  height: Math.abs(label.leader!.y1 - label.leader!.y2) + 2,
+                },
+                segment,
+              ) === 0,
+          );
+          expect(leaderOnRoute).toBe(true);
+        }
+      }
+      for (const [id, label] of labelRects.entries()) {
+        for (const node of layout.positions.values()) expect(rectHitsRect(label, node)).toBe(false);
+        for (const other of labelRects.slice(id + 1)) expect(rectHitsRect(label, other)).toBe(false);
+      }
     }
   });
 

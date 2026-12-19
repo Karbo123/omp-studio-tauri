@@ -95,7 +95,7 @@ export function WorkflowGraphViewport<N extends Node, E extends Edge>({
   onViewportSize,
   ...flow
 }: ViewportProps &
-  Pick<ReactFlowProps<N, E>, "nodes" | "edges" | "nodeTypes" | "edgeTypes" | "onNodeClick"> & {
+  Pick<ReactFlowProps<N, E>, "nodes" | "edges" | "nodeTypes" | "edgeTypes" | "onNodeClick" | "onPaneClick"> & {
     note?: ReactNode;
   }) {
   return (

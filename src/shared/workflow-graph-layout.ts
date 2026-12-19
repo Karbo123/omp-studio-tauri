@@ -13,6 +13,8 @@ export type WorkflowGraphViewportSize = { width: number; height: number };
 export type WorkflowGraphRect = { x: number; y: number; width: number; height: number };
 
 export const WORKFLOW_GRAPH_VIEWPORT_PADDING = 16;
+/** Below this React Flow zoom the logic graph labels collapse to hover / click. */
+export const WORKFLOW_EDGE_LABEL_MIN_ZOOM = 0.75;
 
 const NODE_WIDTH = 184;
 const NODE_HEIGHT = 54;
@@ -29,14 +31,13 @@ const LANE_GAP = 18;
 
 const LABEL_HEIGHT = 18;
 const LABEL_MIN_WIDTH = 36;
-const LABEL_MAX_WIDTH = 120;
-const LABEL_OFFSET = ROUTE_RADIUS + 6;
-const LABEL_STROKE_PAD = ROUTE_RADIUS + 2;
-const LABEL_NODE_PAD = 4;
+const LABEL_MAX_WIDTH = 176;
+const LABEL_STROKE_PAD = 3;
+const LABEL_NODE_PAD = 3;
 const LABEL_GAP = 6;
+const LABEL_END_GAP = LABEL_STROKE_PAD + 1;
 const LABEL_FRACTIONS = [0.5, 0.35, 0.65, 0.2, 0.8] as const;
-const LABEL_DISTANCES = [LABEL_OFFSET, LABEL_OFFSET + 28, LABEL_OFFSET + 56] as const;
-const LABEL_FIELD_SHIFTS = [0, -20, 20] as const;
+const LABEL_OFFSETS = [4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80] as const;
 const BOUNDS_PAD = 12;
 
 type GapTrackRole = "exit" | "outBus" | "mid" | "inBus" | "entry";
@@ -53,7 +54,16 @@ type GapTrack =
   | { role: "outBus"; node: number }
   | { role: "inBus"; node: number };
 type RankEdge = { from: number; to: number };
-type RoutedLabel = { text: string; x: number; y: number; width: number; height: number };
+type LabelLeader = { x1: number; y1: number; x2: number; y2: number };
+type RoutedLabel = {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Short tether from the label to its own route segment when the chip sits beside the line. */
+  leader: LabelLeader | null;
+};
 type CrossingGaps = { points: Point[]; bounds: Rect };
 type EdgeLayout = {
   path: string;
@@ -69,7 +79,6 @@ type RoutedEdge = {
   points: Point[];
   path: string;
   label: RoutedLabel | null;
-  laneAnchor: Point | null;
   junctions: Point[];
 };
 type RouteSegment = Segment & { route: RoutedEdge };
@@ -312,52 +321,191 @@ function labelWidth(text: string): number {
   return Math.min(LABEL_MAX_WIDTH, Math.max(LABEL_MIN_WIDTH, Math.ceil(width + 14)));
 }
 
+function collinearSameLine(a: RouteSegment, b: RouteSegment): boolean {
+  const aHorizontal = Math.abs(a.a.y - a.b.y) < 0.75;
+  const bHorizontal = Math.abs(b.a.y - b.b.y) < 0.75;
+  if (aHorizontal !== bHorizontal) return false;
+  return aHorizontal ? Math.abs(a.a.y - b.a.y) < 0.75 : Math.abs(a.a.x - b.a.x) < 0.75;
+}
 
-function labelCandidates(points: readonly Point[], width: number, height: number): Rect[] {
-  const candidates: Rect[] = [];
+function segmentOverlapLength(a: RouteSegment, b: RouteSegment): number {
+  const aHorizontal = Math.abs(a.a.y - a.b.y) < 0.75;
+  const bHorizontal = Math.abs(b.a.y - b.b.y) < 0.75;
+  if (aHorizontal !== bHorizontal) return 0;
+  if (aHorizontal) {
+    if (Math.abs(a.a.y - b.a.y) >= 0.75) return 0;
+    const lo = Math.max(Math.min(a.a.x, a.b.x), Math.min(b.a.x, b.b.x));
+    const hi = Math.min(Math.max(a.a.x, a.b.x), Math.max(b.a.x, b.b.x));
+    return Math.max(0, hi - lo);
+  }
+  if (Math.abs(a.a.x - b.a.x) >= 0.75) return 0;
+  const lo = Math.max(Math.min(a.a.y, a.b.y), Math.min(b.a.y, b.b.y));
+  const hi = Math.min(Math.max(a.a.y, a.b.y), Math.max(b.a.y, b.b.y));
+  return Math.max(0, hi - lo);
+}
+
+type LabelAnchor = {
+  segment: RouteSegment;
+  /** True when the shared trunk is on the start side: the chip may only extend past the target end. */
+  blockedStart: boolean;
+  /** True when the shared trunk is on the end side: the chip may only extend past the source end. */
+  blockedEnd: boolean;
+};
+
+function routeLabelAnchors(route: RoutedEdge, segments: readonly RouteSegment[]): LabelAnchor[] {
+  const own = segments.filter((segment) => segment.route === route);
+  const sharedLine = (segment: RouteSegment): boolean =>
+    segments.some((other) => other.route !== route && collinearSameLine(segment, other));
+  const overlapsOther = (segment: RouteSegment): boolean =>
+    segments.some((other) => other.route !== route && segmentOverlapLength(segment, other) > 0.5);
+  const anchors: (LabelAnchor & { exclusive: boolean })[] = own.map((segment, index) => ({
+    segment,
+    blockedStart: index > 0 && sharedLine(own[index - 1]!),
+    blockedEnd: index + 1 < own.length && sharedLine(own[index + 1]!),
+    exclusive: !overlapsOther(segment),
+  }));
+  const exclusive = anchors.filter((anchor) => anchor.exclusive);
+  return exclusive.length > 0 ? exclusive : anchors;
+}
+
+function segmentLabelCandidates(
+  anchor: LabelAnchor,
+  width: number,
+  height: number,
+): { rect: Rect; overlay: boolean }[] {
+  const { a, b } = anchor.segment;
+  const horizontal = Math.abs(a.y - b.y) < 0.75 && Math.abs(a.x - b.x) >= 0.75;
+  const vertical = Math.abs(a.x - b.x) < 0.75 && Math.abs(a.y - b.y) >= 0.75;
+  if (!horizontal && !vertical) return [];
+  const minAlong = horizontal ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
+  const maxAlong = horizontal ? Math.max(a.x, b.x) : Math.max(a.y, b.y);
+  const alongSize = horizontal ? width : height;
+  const aAlong = horizontal ? a.x : a.y;
+  const bAlong = horizontal ? b.x : b.y;
+  const forward = bAlong >= aAlong;
+  let lower = -Infinity;
+  let upper = Infinity;
+  if (anchor.blockedStart) {
+    if (forward) lower = Math.max(lower, aAlong + LABEL_END_GAP);
+    else upper = Math.min(upper, aAlong - LABEL_END_GAP - alongSize);
+  }
+  if (anchor.blockedEnd) {
+    if (forward) upper = Math.min(upper, bAlong - LABEL_END_GAP - alongSize);
+    else lower = Math.max(lower, bAlong + LABEL_END_GAP);
+  }
+  const starts: number[] = [];
+  const pushStart = (start: number): void => {
+    if (start < lower - 0.001 || start > upper + 0.001) return;
+    if (!starts.includes(start)) starts.push(start);
+  };
+  for (const fraction of LABEL_FRACTIONS) {
+    pushStart(minAlong + (maxAlong - minAlong) * fraction - alongSize / 2);
+  }
+  pushStart(minAlong + LABEL_END_GAP);
+  pushStart(maxAlong - LABEL_END_GAP - alongSize);
+  if (starts.length === 0) return [];
+
+  const candidates: { rect: Rect; overlay: boolean }[] = [];
   const seen = new Set<string>();
-  const add = (rect: Rect): void => {
+  const add = (rect: Rect, overlay: boolean): void => {
     const key = `${rect.x},${rect.y},${rect.width},${rect.height}`;
     if (seen.has(key)) return;
     seen.add(key);
-    candidates.push(rect);
+    candidates.push({ rect, overlay });
   };
-  for (let index = 0; index < points.length - 1; index += 1) {
-    const a = points[index];
-    const b = points[index + 1];
-    if (a === undefined || b === undefined) continue;
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const horizontal = Math.abs(dy) < 0.75 && Math.abs(dx) >= 0.75;
-    const vertical = Math.abs(dx) < 0.75 && Math.abs(dy) >= 0.75;
-    if (!horizontal && !vertical) continue;
-    for (const fraction of LABEL_FRACTIONS) {
-      const x = a.x + dx * fraction;
-      const y = a.y + dy * fraction;
-      for (const distance of LABEL_DISTANCES) {
-        if (horizontal) {
-          add({ x: x - width / 2, y: y - distance - height, width, height });
-          add({ x: x - width / 2, y: y + distance, width, height });
-        } else {
-          add({ x: x - distance - width, y: y - height / 2, width, height });
-          add({ x: x + distance, y: y - height / 2, width, height });
-        }
+  if (horizontal) {
+    const y = a.y;
+    for (const start of starts) add({ x: start, y: y - height / 2, width, height }, true);
+    for (const offset of LABEL_OFFSETS) {
+      for (const start of starts) {
+        add({ x: start, y: y + offset, width, height }, false);
+        add({ x: start, y: y - offset - height, width, height }, false);
+      }
+    }
+  } else {
+    const x = a.x;
+    for (const start of starts) add({ x: x - width / 2, y: start, width, height }, true);
+    for (const offset of LABEL_OFFSETS) {
+      for (const start of starts) {
+        add({ x: x - offset - width, y: start, width, height }, false);
+        add({ x: x + offset, y: start, width, height }, false);
       }
     }
   }
   return candidates;
 }
 
-function labelHits(
+function rectToSegmentDistance(rect: Rect, segment: RouteSegment): number {
+  const { a, b } = segment;
+  if (Math.abs(a.y - b.y) < 0.75) {
+    const minX = Math.min(a.x, b.x);
+    const maxX = Math.max(a.x, b.x);
+    const dx = rect.x + rect.width < minX ? minX - (rect.x + rect.width) : rect.x > maxX ? rect.x - maxX : 0;
+    const dy = a.y < rect.y ? rect.y - a.y : a.y > rect.y + rect.height ? a.y - (rect.y + rect.height) : 0;
+    return Math.hypot(dx, dy);
+  }
+  const minY = Math.min(a.y, b.y);
+  const maxY = Math.max(a.y, b.y);
+  const dx = a.x < rect.x ? rect.x - a.x : a.x > rect.x + rect.width ? a.x - (rect.x + rect.width) : 0;
+  const dy = rect.y + rect.height < minY ? minY - (rect.y + rect.height) : rect.y > maxY ? rect.y - maxY : 0;
+  return Math.hypot(dx, dy);
+}
+
+function labelPenalty(
   rect: Rect,
-  nodes: readonly Rect[],
-  segments: readonly Segment[],
+  route: RoutedEdge,
+  anchorSegment: RouteSegment,
+  nodeRects: readonly Rect[],
+  segments: readonly RouteSegment[],
   placed: readonly RoutedLabel[],
-): boolean {
-  for (const node of nodes) if (rectsOverlap(rect, node, LABEL_NODE_PAD)) return true;
-  for (const segment of segments) if (segmentHitsRect(segment.a, segment.b, rect, LABEL_STROKE_PAD)) return true;
-  for (const label of placed) if (rectsOverlap(rect, label, LABEL_GAP)) return true;
-  return false;
+): number {
+  let penalty = 0;
+  for (const node of nodeRects) {
+    if (rectsOverlap(rect, node, LABEL_NODE_PAD)) penalty += 1000;
+  }
+  for (const segment of segments) {
+    if (segment.route === route && segment === anchorSegment) continue;
+    if (segmentHitsRect(segment.a, segment.b, rect, LABEL_STROKE_PAD)) penalty += 100;
+  }
+  for (const label of placed) {
+    if (rectsOverlap(rect, label, LABEL_GAP)) penalty += 500;
+  }
+  return penalty;
+}
+
+function labelLeader(rect: Rect, segment: RouteSegment): LabelLeader | null {
+  const { a, b } = segment;
+  if (Math.abs(a.y - b.y) < 0.75) {
+    const minX = Math.min(a.x, b.x);
+    const maxX = Math.max(a.x, b.x);
+    const y = a.y;
+    const overlapLo = Math.max(minX, rect.x);
+    const overlapHi = Math.min(maxX, rect.x + rect.width);
+    if (overlapLo <= overlapHi && rect.y <= y && y <= rect.y + rect.height) return null;
+    const anchorX =
+      overlapLo <= overlapHi
+        ? (overlapLo + overlapHi) / 2
+        : Math.min(maxX, Math.max(minX, rect.x + rect.width / 2));
+    const attachY = y < rect.y ? rect.y : y > rect.y + rect.height ? rect.y + rect.height : y;
+    if (Math.abs(attachY - y) < 0.75) return null;
+    return { x1: anchorX, y1: y, x2: anchorX, y2: attachY };
+  }
+  if (Math.abs(a.x - b.x) < 0.75) {
+    const minY = Math.min(a.y, b.y);
+    const maxY = Math.max(a.y, b.y);
+    const x = a.x;
+    const overlapLo = Math.max(minY, rect.y);
+    const overlapHi = Math.min(maxY, rect.y + rect.height);
+    if (overlapLo <= overlapHi && rect.x <= x && x <= rect.x + rect.width) return null;
+    const anchorY =
+      overlapLo <= overlapHi
+        ? (overlapLo + overlapHi) / 2
+        : Math.min(maxY, Math.max(minY, rect.y + rect.height / 2));
+    const attachX = x < rect.x ? rect.x : x > rect.x + rect.width ? rect.x + rect.width : x;
+    if (Math.abs(attachX - x) < 0.75) return null;
+    return { x1: x, y1: anchorY, x2: attachX, y2: anchorY };
+  }
+  return null;
 }
 
 /** Barycenter sweeps keep edges between adjacent ranks short without changing the declared node set. */
@@ -636,7 +784,6 @@ export function layoutWorkflowGraph(
     const sourceCross = centerCross(from);
     const targetCross = centerCross(to);
     const points: MainCross[] = [];
-    let laneAnchor: Point | null = null;
     if (toRank === fromRank + 1) {
       const outs = adjOut[from]?.length ?? 0;
       const ins = adjIn[to]?.length ?? 0;
@@ -675,7 +822,6 @@ export function layoutWorkflowGraph(
         { main: entry, cross: targetCross },
         { main: targetMain, cross: targetCross },
       );
-      laneAnchor = toPoint(direction, (exit + entry) / 2, lane);
     }
     const simplified = simplifyPolyline(points.map((point) => toPoint(direction, point.main, point.cross)));
     if (simplified.length === 0) continue;
@@ -686,7 +832,6 @@ export function layoutWorkflowGraph(
       points: simplified,
       path: roundedPolyline(simplified),
       label: null,
-      laneAnchor,
       junctions: [],
     });
   }
@@ -705,63 +850,45 @@ export function layoutWorkflowGraph(
     }
   }
 
-  let routeMinX = Infinity;
-  let routeMinY = Infinity;
-  let routeMaxX = -Infinity;
-  let routeMaxY = -Infinity;
-  for (const rect of nodeRects) {
-    routeMinX = Math.min(routeMinX, rect.x);
-    routeMinY = Math.min(routeMinY, rect.y);
-    routeMaxX = Math.max(routeMaxX, rect.x + rect.width);
-    routeMaxY = Math.max(routeMaxY, rect.y + rect.height);
-  }
-  for (const segment of segments) {
-    routeMinX = Math.min(routeMinX, segment.a.x, segment.b.x);
-    routeMinY = Math.min(routeMinY, segment.a.y, segment.b.y);
-    routeMaxX = Math.max(routeMaxX, segment.a.x, segment.b.x);
-    routeMaxY = Math.max(routeMaxY, segment.a.y, segment.b.y);
-  }
-  const routeMinMain = direction === "vertical" ? routeMinY : routeMinX;
-  const routeMaxCross = direction === "vertical" ? routeMaxX : routeMaxY;
-  const labelFieldCross = routeMaxCross + LABEL_STROKE_PAD + LABEL_GAP;
-  let fallbackMain = routeMinMain;
-
   const placed: RoutedLabel[] = [];
   for (const route of routed) {
     const text = route.edge.label ?? (route.loop ? loopLabel : null);
     if (text === null) continue;
     const width = labelWidth(text);
     const height = LABEL_HEIGHT;
-    const candidates = labelCandidates(route.points, width, height);
-    const anchor = route.laneAnchor;
-    if (anchor !== null) {
-      for (const shift of LABEL_FIELD_SHIFTS) {
-        candidates.push(
-          direction === "vertical"
-            ? { x: labelFieldCross, y: anchor.y - height / 2 + shift, width, height }
-            : { x: anchor.x - width / 2 + shift, y: labelFieldCross, width, height },
-        );
+    const anchors = routeLabelAnchors(route, segments);
+    let best: { rect: Rect; anchor: LabelAnchor | null; penalty: number; score: number } | null = null;
+    for (const anchor of anchors) {
+      for (const candidate of segmentLabelCandidates(anchor, width, height)) {
+        const penalty = labelPenalty(candidate.rect, route, anchor.segment, nodeRects, segments, placed);
+        const score = rectToSegmentDistance(candidate.rect, anchor.segment);
+        if (
+          best === null ||
+          penalty < best.penalty ||
+          (penalty === best.penalty && score < best.score)
+        ) {
+          best = { rect: candidate.rect, anchor, penalty, score };
+        }
       }
     }
-    let rect: Rect | null = null;
-    for (const candidate of candidates) {
-      if (labelHits(candidate, nodeRects, segments, placed)) continue;
-      rect = candidate;
-      break;
+    if (best === null) {
+      const point = route.points[0] ?? { x: 0, y: 0 };
+      best = {
+        rect: { x: point.x - width / 2, y: point.y - height / 2, width, height },
+        anchor: anchors[0] ?? null,
+        penalty: 0,
+        score: 0,
+      };
     }
-    const placeFallback = (): Rect => {
-      const step = (direction === "vertical" ? height : width) + LABEL_GAP;
-      for (;;) {
-        const candidate =
-          direction === "vertical"
-            ? { x: labelFieldCross, y: fallbackMain, width, height }
-            : { x: fallbackMain, y: labelFieldCross, width, height };
-        fallbackMain += step;
-        if (!labelHits(candidate, nodeRects, segments, placed)) return candidate;
-      }
+    const leader = best.anchor === null ? null : labelLeader(best.rect, best.anchor.segment);
+    const label: RoutedLabel = {
+      text,
+      x: best.rect.x,
+      y: best.rect.y,
+      width: best.rect.width,
+      height: best.rect.height,
+      leader,
     };
-    const chosen = rect ?? placeFallback();
-    const label = { text, x: chosen.x, y: chosen.y, width: chosen.width, height: chosen.height };
     route.label = label;
     placed.push(label);
   }

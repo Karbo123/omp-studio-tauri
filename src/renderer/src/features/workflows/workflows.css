@@ -490,6 +490,10 @@
   overflow-wrap: anywhere;
 }
 
+.workflows-edge-label-fo {
+  pointer-events: none;
+}
+
 .workflows-edge-label {
   box-sizing: border-box;
   display: flex;
@@ -509,9 +513,55 @@
   background: var(--bg-raised);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-control);
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.workflows-edge-label[data-visible="false"] {
+  visibility: hidden;
+  opacity: 0;
 }
 
 .workflows-edge-label > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workflows-edge-leader {
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.workflows-edge-leader[data-visible="false"] {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.workflows-edge-hit {
+  cursor: pointer;
+}
+
+.workflows-edge-tooltip {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  width: max-content;
+  max-width: 320px;
+  padding: var(--space-1) var(--space-2);
+  overflow: hidden;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-xs);
+  color: var(--text);
+  white-space: nowrap;
+  background: var(--bg-overlay);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-2);
+}
+
+.workflows-edge-tooltip > span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
