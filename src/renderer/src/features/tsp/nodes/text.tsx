@@ -620,6 +620,7 @@ export function Rows(props: NodeProps) {
   return (
     <div
       {...nodeDomProps(props, "tsp-rows")}
+      data-extension={keyboard ? "" : undefined}
       onClick={
         keyboard
           ? (event) => {

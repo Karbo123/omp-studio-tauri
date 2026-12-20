@@ -1573,6 +1573,64 @@ button.tsp-sh-fold:focus-visible {
 .tsp-rows {
   overflow-x: auto;
 }
+
+/* 扩展自绘界面（ctx.ui.custom，比如 /workflows 的终端式 TUI）：不画成普通文本流，而是套用内置终端面板
+ * 的那一档黑框终端外观——--bg-tool 屏幕底、等宽网格、圆角描边和聚焦边框；键盘输入由 Rows 里的
+ * TerminalInput 收（点终端把焦点拿回来），视觉上要让人知道这是可操作的终端而不是静态文本。 */
+.tsp-rows[data-extension] {
+  padding: var(--space-3) var(--space-4);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(120% 80% at 50% -10%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 58%),
+    var(--bg-tool);
+  box-shadow: var(--shadow-1);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  line-height: var(--lh-code);
+  font-variant-ligatures: none;
+  cursor: text;
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+.tsp-rows[data-extension]:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-subtle));
+}
+.tsp-rows[data-extension] .tsp-ansi-lines {
+  width: max-content;
+  min-width: 100%;
+}
+.tsp-rows[data-extension] .tsp-ansi-line {
+  min-height: var(--lh-code);
+}
+.tspi-overlay:has(.tsp-rows[data-extension]) .tspi-ov-card {
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-tool);
+  box-shadow: var(--shadow-modal), var(--shadow-1);
+}
+.tspi-overlay:has(.tsp-rows[data-extension]) .tspi-ov-head {
+  background: var(--bg-raised);
+  box-shadow: inset 0 -1px 0 var(--border-subtle);
+}
+.tspi-overlay:has(.tsp-rows[data-extension]) .tspi-ov-body {
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.tspi-overlay:has(.tsp-rows[data-extension]) .tsp-rows[data-extension] {
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.tspi-overlay:has(.tsp-rows[data-extension]:focus-within) .tspi-ov-card {
+  box-shadow: var(--shadow-modal), 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--border));
+}
 .tsp-ansi .b {
   font-weight: var(--fw-strong);
 }
