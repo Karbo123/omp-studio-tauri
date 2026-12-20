@@ -1578,14 +1578,12 @@ button.tsp-sh-fold:focus-visible {
  * 的那一档黑框终端外观——--bg-tool 屏幕底、等宽网格、圆角描边和聚焦边框；键盘输入由 Rows 里的
  * TerminalInput 收（点终端把焦点拿回来），视觉上要让人知道这是可操作的终端而不是静态文本。 */
 .tsp-rows[data-extension] {
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-2) var(--space-2-5);
   overflow: auto;
   overscroll-behavior: contain;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  background:
-    radial-gradient(120% 80% at 50% -10%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 58%),
-    var(--bg-tool);
+  background: var(--bg-tool);
   box-shadow: var(--shadow-1);
   color: var(--text);
   font-family: var(--font-mono);
@@ -1602,8 +1600,17 @@ button.tsp-sh-fold:focus-visible {
   width: max-content;
   min-width: 100%;
 }
+/* 终端每行是一个 20px 高的字符格带：span 的 inline 背景只盖字体的 content 区，行距会露出底色，行与行之间的
+ * 背景色就断开了。把行做成 flex、每段撑满行高，ANSI 背景才能连成整块（和真实终端一样，不留段落缝）。 */
 .tsp-rows[data-extension] .tsp-ansi-line {
+  display: flex;
+  align-items: stretch;
   min-height: var(--lh-code);
+}
+.tsp-rows[data-extension] .tsp-ansi-line > span,
+.tsp-rows[data-extension] .tsp-ansi-line > a {
+  flex: none;
+  line-height: var(--lh-code);
 }
 .tspi-overlay:has(.tsp-rows[data-extension]) .tspi-ov-card {
   overflow: hidden;
