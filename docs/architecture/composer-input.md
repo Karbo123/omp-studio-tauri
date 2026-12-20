@@ -39,6 +39,8 @@
 
 排队区紧凑布局（所有者定，2026-12-16）：外框 4px 内边距、行间距 1px，每行 32px（28px 按钮 + 上下各 2px 留白），动作按钮用 `--fs-xs` 字号；图片芯片压成 24px 高（18px 缩略图 + `#N`，像素尺寸只在正文图片芯片里显示），多图不再把单行撑高。队列默认最多显示前三条，超过时底部出现一条 24px 高的 quiet 按钮「还有 N 条待发送」/「收起」（`data-testid="tsp-queue-toggle"`，`aria-expanded`；展开后全部显示并受 dock 最大高度滚动约束）；拖拽期间的 pending 快照按同一可见条数渲染，避免重排时行数跳动。有排队消息时过程区滚动区撑满剩余高度（`.tsp-surface:has(> .tsp-dock .tsp-col.tsp-queue) > .tsp-scroller`），排队卡片始终贴在 Composer 上方，dock 下边距收为 `--space-2`（8px）。
 
+**发送串行与交付确认**：文本消息和带图消息一样，发送前拿任务的 `ui_lock` + `claim_editor`（`TspRunner::send_prompt` / `send_prompt_core`）；等待队列的自动发送无论有没有模型快照都走同一把锁，`await_composer` 在内部模型选择器（`TaskState.modelSwitching`）或旁路提问驱动期间等待。拿到 `submit_gate` 后重新读一次输入框目标，避免等锁期间目标被面板 / 审批换掉。普通聊天消息（不是 `/` `!` `$` 开头、且当前不在审批里）发出后，主进程等文档里出现新的 `omp.user` 卡片或排队条目才返回成功；5 秒内等不到就报错，`sendDraft` 会把草稿放回输入框，不再出现"输入框清空但消息没发出去"。斜杠 / shell 命令不按这个口径等。
+
 ### 运行中的工作流：发送确认与等待队列
 
 - `TaskState.workflows` 里有 `running` / `pending` 的 workflow 时，在输入框发送普通消息会先弹 `WorkflowSendDialog`：默认焦点在“是”（立即发送，和原来的发送路径一样）；点“否”把消息交给主进程的等待队列，等工作流和前面的工作都结束后自动发送；Esc / 点遮罩是取消并保留草稿。studio 接管的斜杠命令和自然语言命令不弹这个确认。

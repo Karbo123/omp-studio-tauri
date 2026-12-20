@@ -11,9 +11,9 @@ use serde_json::{json, Value};
 use super::composer::{
     compaction_in_progress, derive_composer_info, find_composer_editor, find_composer_editor_any,
     find_composer_targets, find_message_target, find_picker, has_blocking_panel,
-    has_queued_messages, pending_image_count, status_note_occurrences, status_toast_texts,
-    ComposerInfo, MessageTarget, Picker, ACTION_CYCLE_THINKING, ACTION_PICK_MODEL,
-    TSP_COMPOSER_UNAVAILABLE,
+    has_queued_messages, message_delivery_observed, pending_image_count, status_note_occurrences,
+    status_toast_texts, user_message_count, ComposerInfo, MessageTarget, Picker,
+    ACTION_CYCLE_THINKING, ACTION_PICK_MODEL, TSP_COMPOSER_UNAVAILABLE,
 };
 use super::document::{
     find_node, live_surfaces, plain_text, tree_nodes, DocNode, DocSurface, TspDocument,
@@ -71,6 +71,8 @@ pub trait TspCommandsHost: Send + Sync {
     /// 刚在选择器里选的模型（读 / 写）。
     fn chosen_key(&self) -> Option<(String, String)>;
     fn set_chosen_key(&self, key: Option<(String, String)>);
+    /// 正在由 Studio 驱动 omp 的模型选择器（切模型）：期间界面隐藏这个内部浮层，不让用户看到它一闪而过。
+    fn set_model_switching(&self, _switching: bool) {}
     /// 按当前文档重读输入框卡片。
     fn sync_composer(&self);
     /// `/slow` 确认之后：记下状态并发布。
@@ -120,17 +122,32 @@ impl TspCommands {
         let model = targets
             .model
             .ok_or_else(|| "omp's model switcher is not available".to_string())?;
+        self.host.set_model_switching(true);
+        let result =
+            self.set_model_with_picker(provider, model_id, &id, &targets.sf, &session, &model);
+        self.host.set_model_switching(false);
+        result
+    }
+
+    fn set_model_with_picker(
+        &self,
+        provider: &str,
+        model_id: &str,
+        id: &str,
+        sf: &str,
+        session: &TspSession,
+        model: &str,
+    ) -> Result<(), String> {
         let name_before = self.host.composer_info().and_then(|info| info.model_name);
-        session.send_event(
-            json!({ "ev": "action", "sf": targets.sf, "id": model, "act": ACTION_PICK_MODEL }),
-        );
+        session
+            .send_event(json!({ "ev": "action", "sf": sf, "id": model, "act": ACTION_PICK_MODEL }));
         let opened = session.wait_for(
             find_picker,
             Duration::from_millis(PICKER_TIMEOUT_MS),
             "omp's model picker did not open in time",
         )?;
-        let picker = match ensure_model_picker(&id, opened, || {
-            let wanted = id.clone();
+        let picker = match ensure_model_picker(id, opened, || {
+            let wanted = id.to_string();
             session
                 .wait_for(
                     move |document| {
@@ -144,7 +161,7 @@ impl TspCommands {
         }) {
             Ok(picker) => picker,
             Err(error) => {
-                session.send_keys(ESC_KEY.to_string());
+                close_model_picker(session);
                 return Err(error);
             }
         };
@@ -215,7 +232,7 @@ impl TspCommands {
                     .probe(|document| find_picker(document).is_some())
                     .unwrap_or(false)
                 {
-                    session.send_keys(ESC_KEY.to_string());
+                    close_model_picker(session);
                 }
                 Err(error)
             }
@@ -2374,6 +2391,29 @@ mod tests {
         );
     }
 
+    const HUB_STEER: &str = include_str!("../../../fixtures/tsp/hub-steer.jsonl");
+
+    #[test]
+    fn sent_message_is_counted_for_delivery_confirmation() {
+        let before = replay_lines(HUB_STEER, 168);
+        let after = replay_lines(HUB_STEER, 171);
+        let queued_before = super::super::queue::queue_items(&before).len();
+        assert!(
+            user_message_count(&after) > user_message_count(&before),
+            "the user message card added by send must increase the count"
+        );
+        assert!(!message_delivery_observed(
+            &before,
+            user_message_count(&before),
+            queued_before
+        ));
+        assert!(message_delivery_observed(
+            &after,
+            user_message_count(&before),
+            queued_before
+        ));
+    }
+
     #[test]
     fn skips_ambient_toasts() {
         let document = replay(PICKER);
@@ -2403,6 +2443,16 @@ mod tests {
         );
         assert_eq!(entry_label("plain title"), "plain title");
     }
+}
+
+/// 把 omp 的模型选择器关掉，并等它真的从文档里消失：调用方随后会放开隐藏标记，不能让它闪出来。
+fn close_model_picker(session: &TspSession) {
+    session.send_keys(ESC_KEY.to_string());
+    let _ = session.wait_for(
+        |document| find_picker(document).is_none().then_some(()),
+        Duration::from_millis(1_500),
+        "omp did not close the model picker",
+    );
 }
 
 /// 选中的选择器必须是已经列出目标模型的那一帧。第一帧没有目标模型时，等 omp 的异步目录刷新；
@@ -2958,9 +3008,23 @@ impl TspCommands {
             .host
             .session()
             .ok_or_else(|| "the omp process exited".to_string())?;
+        let (users_before, queued_before) = session.probe(|doc| {
+            (
+                user_message_count(doc),
+                super::queue::queue_items(doc).len(),
+            )
+        })?;
         session.send_event(json!({ "ev": "send", "sf": sf, "id": composer_id, "text": text }));
-        let _ = session.wait_for(|_| Some(()), Duration::from_millis(300), "echo wait");
-        self.exit_focus(&session)?;
+        // 之前这里只等了一个立刻返回的假条件就退出聚焦；omp 还没来得及处理 send 时会被 Esc 带走。
+        // 等文档里真的出现新的用户消息或排队条目，才算这条插话已经交付。
+        let accepted = session.wait_for(
+            move |doc| message_delivery_observed(doc, users_before, queued_before).then_some(()),
+            Duration::from_millis(CONFIRM_TIMEOUT_MS),
+            "omp did not accept the message for the subagent",
+        );
+        let exit = self.exit_focus(&session);
+        accepted?;
+        exit?;
         Ok(())
     }
 

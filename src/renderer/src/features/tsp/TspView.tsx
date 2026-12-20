@@ -218,8 +218,13 @@ const NO_IDS: readonly string[] = [];
 function Layer({ taskId, sf, ctx }: { taskId: TaskId; sf: string; ctx: TspContext }) {
   const node = useTspNode(taskId, sf, "layer");
   const driving = useTspDrive(taskId) !== null;
+  const modelSwitching = useTaskValue(taskId, (task) => task?.modelSwitching === true) ?? false;
+  const layerCtx = useMemo(
+    () => (modelSwitching ? { ...ctx, hideModelPicker: true } : ctx),
+    [ctx, modelSwitching],
+  );
   if (node === null || driving) return null;
-  return <TspChildren node={node} ctx={ctx} />;
+  return <TspChildren node={node} ctx={layerCtx} />;
 }
 
 /** dock：没有可显示的子节点（全是 hidden 或空 col）时整块收起（data-blank），免得留一条空的间距。 */

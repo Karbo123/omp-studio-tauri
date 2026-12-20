@@ -13,6 +13,8 @@ export interface TspContext {
   send(event: TspEvent): void;
   /** 按键字节原样写进伪终端（xterm 序列，见 keys.ts）。 */
   keys(data: string): void;
+  /** Studio 正在后台驱动 omp 的模型选择器切模型：layer 里的 picker 不画出来，免得闪现。 */
+  hideModelPicker?: boolean;
 }
 
 export interface NodeProps {

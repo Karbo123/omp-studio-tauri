@@ -467,6 +467,8 @@ export interface TaskState {
   createdAt: number;
   updatedAt: number;
   model: ModelOption | null;
+  /** 主进程正在用 omp 自己的模型选择器内部切换模型；期间界面不显示 omp 的选择器浮层。 */
+  modelSwitching: boolean;
   thinkingLevel: TaskThinkingLevel | null;
   /**
    * 当前模型能选的思考强度（模型目录的 thinkingEfforts 加 auto、off；切强度时实际转过的一圈优先），随模型变化。

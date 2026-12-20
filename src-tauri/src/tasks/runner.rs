@@ -14,7 +14,8 @@ use crate::tsp::commands::{TspCommands, TspCommandsHost};
 use crate::tsp::composer::{
     catalog_thinking_levels, clear_editor_event, find_composer_editor_any, find_message_target,
     foreign_editor_text, has_queued_follow_up_messages, merge_composer_info,
-    to_task_thinking_level, ComposerEditor, ComposerInfo, MessageTarget, TSP_COMPOSER_UNAVAILABLE,
+    message_delivery_observed, to_task_thinking_level, user_message_count, ComposerEditor,
+    ComposerInfo, MessageTarget, TSP_COMPOSER_UNAVAILABLE,
 };
 use crate::tsp::document::{DocBlob, DocumentSnapshot, TspDocument};
 use crate::tsp::goal::{GoalCompletionTracker, GOAL_COMPLETE_SETTLE_MS};
@@ -465,6 +466,8 @@ pub struct TspRunner {
     goal_completion: Arc<GoalCompletionTracker>,
     /// 刚在选择器里选的模型：目录里有重名的显示名时以它为准。
     chosen_key: Mutex<Option<(String, String)>>,
+    /// 正在用 omp 的模型选择器内部切模型：期间界面隐藏那个选择器浮层。
+    model_switching: AtomicBool,
     /// 切思考强度时实际转过一圈看到的档位（`provider/model-id` → 档位）。
     observed_levels: Mutex<HashMap<String, Vec<String>>>,
     /// `/slow` 的状态：omp 没有状态节点，按 toast 记；一开始未知，当关。
@@ -830,6 +833,7 @@ impl TspRunner {
             goal_fallback: Mutex::new(String::new()),
             goal_completion: Arc::new(GoalCompletionTracker::new()),
             chosen_key: Mutex::new(None),
+            model_switching: AtomicBool::new(false),
             observed_levels: Mutex::new(HashMap::new()),
             slow_enabled: AtomicBool::new(false),
             session_title: Mutex::new(None),
@@ -1119,6 +1123,7 @@ impl TspRunner {
             "createdAt": record.created_at,
             "updatedAt": self.last_active.load(Ordering::SeqCst),
             "model": model.unwrap_or(Value::Null),
+            "modelSwitching": self.model_switching.load(Ordering::SeqCst),
             "thinkingLevel": thinking_level,
             "thinkingLevels": thinking_levels,
             "contextUsage": context_usage.unwrap_or(Value::Null),
@@ -1783,18 +1788,25 @@ impl TspRunner {
         }
         let file = self.current_session_file();
         let runs = self.host.workflow_runs(&self.cwd(), file.as_deref());
-        let mut stored = self.workflows.lock();
-        if *stored != runs {
-            *stored = runs;
-            drop(stored);
+        let changed = {
+            let mut stored = self.workflows.lock();
+            if *stored == runs {
+                false
+            } else {
+                *stored = runs;
+                true
+            }
+        };
+        if changed {
             self.publish();
         }
+        // 必须先放掉 workflows 锁：reconcile_workflow_adoptions 里的 restartable() 也要读它。
         self.reconcile_workflow_adoptions();
     }
 
     /// 把自己名下已消失旧 owner 的活动 workflow run 接管过来（通过插件的 `/workflows adopt`）。
     fn reconcile_workflow_adoptions(self: &Arc<Self>) {
-        if !self.has_process() || self.disposed.load(Ordering::SeqCst) {
+        if !self.has_process() || self.disposed.load(Ordering::SeqCst) || !self.restartable() {
             return;
         }
         let pending = self.host.pending_workflow_adoptions(&self.id);
@@ -2521,6 +2533,14 @@ impl TspRunner {
     }
 
     pub fn send_prompt(self: &Arc<Self>, text: String, when_busy: &str) -> Result<(), String> {
+        if self.session_missing() {
+            self.clear_session_file()?;
+        }
+        self.start()?;
+        // 文本发送和带图发送一样，必须和切模型、旁路提问、队列操作、等待队列自动发送串在同一把 ui_lock 里：
+        // 否则会撞上后台切模型打开的模型选择器 / 正在驱动的输入框，omp 丢掉 send，而界面已经清空了草稿。
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
         self.send_prompt_core(&text, &[], when_busy)
     }
 
@@ -2543,6 +2563,8 @@ impl TspRunner {
         let target = self.await_composer(&session, true)?;
         // 等前一次 /submit 落定，避免队列操作和紧接着的发送交错。
         let _submit = self.submit_gate.lock();
+        // 等锁期间输入框目标可能已经换掉（面板、审批、模型选择器）：拿到 submit 锁后重新读一次。
+        let target = self.await_composer(&session, true)?;
         self.set_provisional_title(text);
         let at = now_ms();
         self.touch(at);
@@ -2554,8 +2576,36 @@ impl TspRunner {
             } else {
                 text.to_string()
             };
+            // 普通聊天消息发送后必须能在文档里看到新用户消息卡片或新排队条目，才认为 omp 真的接受了。
+            // 斜杠命令 / shell 命令的界面变化不一定是用户卡片，app 自己处理它们时不按这个口径等。
+            let directive = text.trim_start().starts_with(['/', '!', '$']);
+            let confirmation = if directive {
+                None
+            } else {
+                Some(session.probe(|document| {
+                    let approval = matches!(
+                        find_message_target(document),
+                        MessageTarget::Ready { approval: true, .. }
+                    );
+                    (
+                        approval,
+                        user_message_count(document),
+                        queue_items(document).len(),
+                    )
+                })?)
+            };
             session
                 .send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": wire }));
+            if let Some((false, users_before, queued_before)) = confirmation {
+                session.wait_for(
+                    move |document| {
+                        message_delivery_observed(document, users_before, queued_before)
+                            .then_some(())
+                    },
+                    Duration::from_millis(CONFIRM_TIMEOUT_MS),
+                    "omp did not accept the message; it was not sent",
+                )?;
+            }
             Ok(())
         } else {
             let follow_up = when_busy == "followUp" && self.working();
@@ -2696,15 +2746,16 @@ impl TspRunner {
             .thinking_level
             .as_deref()
             .is_some_and(|level| !level.is_empty());
-        if !has_model && !has_thinking && prompt.images.is_empty() {
-            return self.send_prompt_core(&prompt.text, &[], when_busy);
-        }
         if self.session_missing() {
             self.clear_session_file()?;
         }
         self.start()?;
+        // 没有模型快照的快速路径也必须拿 ui_lock：等待队列的自动发送可能和用户的新消息同一个时刻发出。
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
+        if !has_model && !has_thinking && prompt.images.is_empty() {
+            return self.send_prompt_core(&prompt.text, &[], when_busy);
+        }
         if let Some(model) = &prompt.model {
             let current = self
                 .chosen_key
@@ -3092,9 +3143,11 @@ impl TspRunner {
         let deadline = Instant::now() + Duration::from_millis(COMPOSER_TIMEOUT_MS);
         loop {
             let driving = self.btw_driving.load(Ordering::SeqCst);
+            let switching = self.model_switching.load(Ordering::SeqCst);
             let state = session.probe(move |document| {
-                // 后台驱动旁路提问期间不往主会话发别的消息（聚焦模式下会变成对那个子代理的插话）。
-                if driving {
+                // 后台驱动旁路提问 / 内部模型选择器开着时，omp 不会接受主输入框的 send 或命令：
+                // 等它结束再拿输入框，避免把消息丢在隐藏的选择器后面。
+                if driving || switching {
                     return None;
                 }
                 match find_message_target(document) {
@@ -3453,8 +3506,15 @@ impl TspRunner {
         if !valid(from_session_id) {
             return Err("invalid workflow owner session id".into());
         }
+        // 后台接管绝不能占着 ui_lock 干等：发送消息 / 切模型都排在它后面。忙的任务下一轮 watcher 会重试。
+        if !self.has_process() || !self.restartable() {
+            return Err("the task is busy; workflow adoption will be retried".into());
+        }
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
+        if !self.restartable() {
+            return Err("the task became busy; workflow adoption will be retried".into());
+        }
         self.commands().run_notice_command(
             &format!("/workflows adopt {run_id} {from_session_id}"),
             |text: &str| text.starts_with("Adopted "),
@@ -4147,6 +4207,17 @@ impl TspCommandsHost for RunnerCommands {
 
     fn set_chosen_key(&self, key: Option<(String, String)>) {
         *self.runner.chosen_key.lock() = key;
+    }
+
+    fn set_model_switching(&self, switching: bool) {
+        if self
+            .runner
+            .model_switching
+            .swap(switching, Ordering::SeqCst)
+            != switching
+        {
+            self.runner.publish();
+        }
     }
 
     fn sync_composer(&self) {
@@ -6345,6 +6416,19 @@ mod runtime_tests {
             runner.current_model_key(),
             Some(("chosen".into(), "model".into()))
         );
+    }
+
+    #[test]
+    fn model_switching_flag_is_exposed_in_task_state() {
+        let runner = make_runner(None);
+        let commands = RunnerCommands {
+            runner: Arc::clone(&runner),
+        };
+        assert_eq!(runner.state_json()["modelSwitching"], json!(false));
+        commands.set_model_switching(true);
+        assert_eq!(runner.state_json()["modelSwitching"], json!(true));
+        commands.set_model_switching(false);
+        assert_eq!(runner.state_json()["modelSwitching"], json!(false));
     }
 
     #[test]

@@ -660,6 +660,31 @@ impl EditorClaims {
     }
 }
 
+/// 活文档里的用户消息卡片数量（跨 active surface）：主对话和聚焦的子代理会话都会增加它。
+/// 发送确认用它判断 omp 是否真的接受了这条消息，而不是只在排队区 / 输入框里消失。
+pub fn user_message_count(doc: &TspDocument) -> usize {
+    live_surfaces(doc)
+        .into_iter()
+        .map(|surface| {
+            surface
+                .nodes
+                .values()
+                .filter(|node| node.role() == Some("omp.user"))
+                .count()
+        })
+        .sum()
+}
+
+/// 发送一条聊天消息后，文档里出现新的用户消息卡片或排队条目：omp 真的接受了这条消息。
+/// 发送确认和子代理插话共用同一个口径，避免"输入框清空但消息丢掉"。
+pub fn message_delivery_observed(
+    doc: &TspDocument,
+    users_before: usize,
+    queued_before: usize,
+) -> bool {
+    user_message_count(doc) > users_before || super::queue::queue_items(doc).len() > queued_before
+}
+
 /// omp 的排队区里现在有没有等着发的消息（dock 下 role `omp.queue.item`）。
 pub fn has_queued_messages(doc: &TspDocument) -> bool {
     for surface in live_surfaces(doc) {

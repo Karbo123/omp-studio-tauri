@@ -87,7 +87,7 @@ studio 把 omp 的编辑器藏了、用自己的输入框，所以 Hub 开着时
 
 ### 实测：退出聚焦（真实 omp，一次性探针，未存为 fixture）
 
-`hub-steer` 的录制里用户用 Esc 键退出聚焦，键不进录制。另用真实 omp 跑了 `activate Beta` → 聚焦行出现 → `send` → omp 回显 → 对聚焦行里的退出按钮（`omp.composer.exit`）发 `{ev:"action", sf, id:"j.focus/exit", act:"focus:Main"}`：聚焦行消失，toast "Returned to main session"，两个子代理仍是 `running`，输入框恢复成 `sendable`（`findMessageTarget` 为 ready）。所以退出聚焦用这个 action（不是中断子代理的键）；它不灵时再退到 Esc。`send` 后回显：`omp.user` / `omp.queue` 节点个数增加（`hub-steer` 帧 168 / 170），等不到不算失败（软等待）。
+`hub-steer` 的录制里用户用 Esc 键退出聚焦，键不进录制。另用真实 omp 跑了 `activate Beta` → 聚焦行出现 → `send` → omp 回显 → 对聚焦行里的退出按钮（`omp.composer.exit`）发 `{ev:"action", sf, id:"j.focus/exit", act:"focus:Main"}`：聚焦行消失，toast "Returned to main session"，两个子代理仍是 `running`，输入框恢复成 `sendable`（`findMessageTarget` 为 ready）。所以退出聚焦用这个 action（不是中断子代理的键）；它不灵时再退到 Esc。`send` 后回显：`omp.user` / `omp.queue` 节点个数增加（`hub-steer` 帧 168 / 171）；`steer_subagent` 现在把它当成交付确认——等文档里真的出现新的用户消息或排队条目后才退出聚焦，5 秒等不到就报错（`SteerBox` 保留文字），避免旧的"立刻退出聚焦 / 只等假条件"把输入框清空却没送到子代理。
 
 ### 聚焦：进入子代理的对话（omp 18.12.6）
 

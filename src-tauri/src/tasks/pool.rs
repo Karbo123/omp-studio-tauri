@@ -1740,7 +1740,15 @@ impl TaskPool {
 
     pub fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::SeqCst);
-        let mut runners: Vec<Arc<TspRunner>> = self.runners.lock().values().cloned().collect();
+        // 没起过进程的任务不需要走关进程收尾：原来会把所有空闲 runner 都 dispose 一遍（每个还会 publish / emit），
+        // 任务多时退出要等好几秒，Windows 会把窗口标成"未响应"。只收真正的活动进程和临时进程。
+        let mut runners: Vec<Arc<TspRunner>> = self
+            .runners
+            .lock()
+            .values()
+            .filter(|runner| runner.has_process_or_starting())
+            .cloned()
+            .collect();
         runners.extend(std::mem::take(&mut *self.temporary.lock()));
         if runners.is_empty() {
             return;
