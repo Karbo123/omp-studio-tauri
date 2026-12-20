@@ -41,6 +41,7 @@
     "renderer/src/features/omp-setup/OmpSetupView.tsx": "Tauri setup states: script launchers are the only unusable case.",
     "renderer/src/features/omp-setup/omp-setup.css": "Setup view styling for the Tauri states.",
     "renderer/src/features/settings/GeneralSection.tsx": "Port feature: Dynamic Workflow toggle (no Electron equivalent).",
+    "renderer/src/features/settings/use-install-update.tsx": "Owner request: confirm restart-and-install when any task has a running workflow even if the main task is idle; default focus stays on Later.",
     "renderer/src/features/settings/SessionManagementSection.tsx": "Owner request: settings session management page (global session storage, hidden projects, rewind old versions, empty shells, orphan auxiliary folders and auxiliary record purposes).",
     "renderer/src/features/settings/sessions.css": "Owner request: Studio-styled session management settings page.",
     "renderer/src/features/settings/SettingsView.tsx": "Owner request: routes the new sessions settings page.",

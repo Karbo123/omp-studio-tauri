@@ -100,6 +100,19 @@ export function hasRunningWorkflow(
   );
 }
 
+/** 退出 / 重启前需要确认的任务数：主会话在跑、等你确认，或者挂着一个正在运行的工作流（任务本身可能是 idle）。 */
+export function countInterruptibleTasks(
+  tasks: readonly { status: string; workflows?: readonly WorkflowRunView[] | null }[],
+): number {
+  return tasks.filter(
+    (task) =>
+      task.status === "starting" ||
+      task.status === "running" ||
+      task.status === "needs_you" ||
+      hasRunningWorkflow(task.workflows),
+  ).length;
+}
+
 const RUN_STATUSES: Readonly<Record<WorkflowRunStatus, true>> = {
   pending: true,
   running: true,

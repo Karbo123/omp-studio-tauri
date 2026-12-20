@@ -48,7 +48,7 @@ GitHub Releases 可以同时充当 1 和 3，但 `latest.json` 和签名不会�
 1. 改版本号：`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`（`Cargo.lock` 跟着 `cargo check` 更新）。
 2. 提交，打 tag `vX.Y.Z`，推送 tag：`git tag vX.Y.Z && git push origin vX.Y.Z`。
 3. GitHub Actions 的 `Release` 工作流构建 NSIS、签名、生成 `latest.json`，创建/更新 Release；最后上传 feed。
-4. 已装旧版本的应用启动 8 秒后检查，之后手动检查也可以；下载完成显示“重启并安装”。
+4. 已装旧版本的应用启动 8 秒后检查，之后手动检查也可以；下载完成显示“重启并安装”。点击“重启并安装”前，如果还有 `starting` / `running` / `needs_you` 的任务，或者任务挂着 owned 的 `running` / `pending` 工作流（这时主会话可能是 idle），会先弹确认框；默认焦点在“稍后”，确认按钮才会执行 `installUpdate`，避免误触退出中断工作流。
 
 ## 自动化验收
 

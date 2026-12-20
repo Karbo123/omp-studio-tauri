@@ -157,8 +157,9 @@ export const settings = {
   "about.install": "重启并安装",
   "about.failed": "检查更新失败",
   "about.installFailed": "安装更新失败：{message}",
-  "about.installConfirmTitle": "重启会中断 {count} 个正在进行的任务",
-  "about.installConfirmBody": "任务不会丢：重启后可以在侧栏的历史会话里继续它们。",
+  "about.installConfirmTitle": "有 {count} 个正在进行的任务或工作流，仍要重启并安装吗？",
+  "about.installConfirmBody":
+    "正在执行的步骤会被中断。会话历史和已完成的工作流步骤会保留；重启后可从侧栏历史或工作流面板的“恢复运行”继续。默认不退出，按“稍后”取消。",
   "about.installLater": "稍后",
   "about.disabled.notPackaged": "开发版和免安装版不检查更新",
   "about.disabled.noFeed": "这个版本没有配置更新源",

@@ -1,6 +1,7 @@
 // "重启并安装"的唯一实现：侧栏的新版本标签、设置 → 关于、关于对话框三处共用。
-// 有任务在进行（running / needs_you）时先弹确认框，说明重启会中断它们；没有就直接安装。安装失败一律弹 toast（全仓的做法，见 ui/errors.ts）。
+// 有任务或工作流在进行时先弹确认框（默认焦点在“稍后”），说明重启会中断它们；没有就直接安装。安装失败一律弹 toast（全仓的做法，见 ui/errors.ts）。
 import { useState, type ReactNode } from "react";
+import { countInterruptibleTasks } from "../../../../shared/workflows.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { useTasks } from "../../store/index.ts";
 import { ConfirmDialog } from "../../ui/Dialog.tsx";
@@ -20,7 +21,7 @@ export function useInstallUpdate(): InstallUpdate {
   const t = useT();
   const tasks = useTasks();
   const [busy, setBusy] = useState(false);
-  // 确认框用 slot：退出动画没放完又点一次也能立刻开新的（docs/design/spec.md §4.23 Dialog）。值是打开时正在进行的任务数。
+  // 确认框用 slot：退出动画没放完又点一次也能立刻开新的（docs/design/spec.md §4.23 Dialog）。值是打开时正在进行的任务 / 工作流数。
   const { slot, open, closed } = useDialogSlot<number>();
 
   const install = async () => {
@@ -34,7 +35,8 @@ export function useInstallUpdate(): InstallUpdate {
   };
 
   const requestInstall = () => {
-    const inProgress = tasks.filter((task) => task.status === "running" || task.status === "needs_you").length;
+    // 工作流可能在主会话 idle 时继续跑（task.status 仍是 idle），只看 status 会直接退出、丢掉运行中的步骤。
+    const inProgress = countInterruptibleTasks(tasks);
     if (inProgress === 0) void install();
     else open(inProgress);
   };

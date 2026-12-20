@@ -160,11 +160,11 @@ export const settings = {
   "about.failed": "Couldn't check for updates",
   "about.installFailed": "Couldn't install the update: {message}",
   "about.installConfirmTitle": {
-    one: "Restarting will interrupt {count} running task",
-    other: "Restarting will interrupt {count} running tasks",
+    one: "Restart and install while {count} task or workflow is running?",
+    other: "Restart and install while {count} tasks or workflows are running?",
   },
   "about.installConfirmBody":
-    "Nothing is lost. After the restart, pick them up again from the session history in the sidebar.",
+    "The step currently executing will be interrupted. Session history and completed workflow steps are kept; after the restart, continue from the sidebar history or Resume in the workflow panel. Later cancels (the default).",
   "about.installLater": "Later",
   "about.disabled.notPackaged": "Updates are off in development and portable builds",
   "about.disabled.noFeed": "This build has no update source configured",
