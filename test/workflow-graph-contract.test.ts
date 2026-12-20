@@ -1,5 +1,6 @@
 // meta.graph 契约：缺声明、agent 未绑定/绑定未知节点、声明了却没人绑定的节点都必须报错；
 // 运行期发现的不匹配不能被脚本 try/catch 吞掉，要作为失败退回给模型修改。
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -134,5 +135,134 @@ describe("workflow meta.graph contract", () => {
       code: "SCRIPT_VALIDATION_ERROR",
       message: expect.stringContaining("Workflow graph mismatch"),
     });
+  });
+
+  it("uses meta.graph node model and thinkingLevel as per-agent defaults and reports them", async () => {
+    const graph = `{ nodes: [
+      { id: "a", label: "A", model: "local/model", thinkingLevel: "high" },
+      { id: "b", label: "B" }
+    ], edges: [] }`;
+    const seen: Array<{ model?: string; thinkingLevel?: string }> = [];
+    const starts: Array<{ graphId?: string; model?: string; thinkingLevel?: string }> = [];
+    const script = `${META(graph)} const a = await agent("one", { label: "a", graph: "a" }); const b = await agent("two", { label: "b", graph: "b" }); return a + b;`;
+    const result = await runWorkflow(script, {
+      agent: {
+        run: async (_prompt: string, options: { model?: string; thinkingLevel?: string }) => {
+          seen.push(options);
+          return "ok";
+        },
+      },
+      persistLogs: false,
+      mainModel: "local/main",
+      agentRegistry: {},
+      onAgentStart: (event: { graphId?: string; model?: string; thinkingLevel?: string }) => starts.push(event),
+    });
+    expect(result.result).toBe("okok");
+    expect(seen[0]?.model).toBe("local/model");
+    expect(seen[0]?.thinkingLevel).toBe("high");
+    expect(seen[1]?.thinkingLevel).toBeUndefined();
+    expect(starts.find((event) => event.graphId === "a")).toMatchObject({
+      model: "local/model",
+      thinkingLevel: "high",
+    });
+  });
+
+  it("accepts explicit per-agent thinkingLevel and rejects invalid or conflicting values", async () => {
+    const seen: Array<{ model?: string; thinkingLevel?: string }> = [];
+    const script = `${META(ONE_NODE)} return await agent("x", { label: "a", graph: "a", model: "local/other", thinkingLevel: "low" });`;
+    await runWorkflow(script, {
+      agent: {
+        run: async (_prompt: string, options: { model?: string; thinkingLevel?: string }) => {
+          seen.push(options);
+          return "ok";
+        },
+      },
+      persistLogs: false,
+      mainModel: "local/main",
+      agentRegistry: {},
+    });
+    expect(seen[0]?.model).toBe("local/other");
+    expect(seen[0]?.thinkingLevel).toBe("low");
+
+    const nodeWithThinking = `{ nodes: [{ id: "a", label: "A", thinkingLevel: "high" }], edges: [] }`;
+    const conflict = `${META(nodeWithThinking)} return await agent("x", { label: "a", graph: "a", thinkingLevel: "low" });`;
+    await expect(runWithStub(conflict)).rejects.toMatchObject({
+      code: "SCRIPT_VALIDATION_ERROR",
+      message: expect.stringContaining("conflicts with meta.graph node"),
+    });
+    const invalid = `${META(ONE_NODE)} return await agent("x", { label: "a", graph: "a", thinkingLevel: "turbo" });`;
+    await expect(runWithStub(invalid)).rejects.toMatchObject({
+      code: "SCRIPT_VALIDATION_ERROR",
+      message: expect.stringContaining("thinkingLevel must be one of"),
+    });
+  });
+
+  it("keeps an explicit tier above a meta.graph node model default", async () => {
+    const graph = `{ nodes: [{ id: "a", label: "A", model: "local/meta", thinkingLevel: "low" }], edges: [] }`;
+    const seen: Array<{ model?: string; tier?: string; thinkingLevel?: string }> = [];
+    const script = `${META(graph)} return await agent("one", { label: "a", graph: "a", tier: "cheap" });`;
+    const result = await runWorkflow(script, {
+      agent: {
+        run: async (_prompt: string, options: { model?: string; tier?: string; thinkingLevel?: string }) => {
+          seen.push(options);
+          return "ok";
+        },
+      },
+      persistLogs: false,
+      mainModel: "local/main",
+      agentRegistry: {},
+    });
+    expect(result.result).toBe("ok");
+    expect(seen[0]?.model).toBeUndefined();
+    expect(seen[0]?.tier).toBe("cheap");
+    expect(seen[0]?.thinkingLevel).toBe("low");
+  });
+
+  it("replays journal entries hashed before thinkingLevel was added", async () => {
+    const legacyHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          prompt: "one",
+          model: null,
+          tier: null,
+          phase: null,
+          agentType: null,
+          agentDef: null,
+          schema: null,
+        }),
+      )
+      .digest("hex");
+    let ran = false;
+    const result = await runWorkflow(`${META(ONE_NODE)} return await agent("one", { label: "a", graph: "a" });`, {
+      runId: "legacy-run",
+      resumeJournal: new Map([
+        [
+          "legacy-run:0",
+          { index: 0, runId: "legacy-run", hash: legacyHash, result: "from-journal" },
+        ],
+      ]),
+      agent: {
+        run: async () => {
+          ran = true;
+          return "live";
+        },
+      },
+      persistLogs: false,
+      mainModel: "local/main",
+      agentRegistry: {},
+    });
+    expect(ran).toBe(false);
+    expect(result.result).toBe("from-journal");
+  });
+
+  it("validates meta.graph node model and thinkingLevel literals", () => {
+    const badThinking = `${META(`{ nodes: [{ id: "a", label: "A", thinkingLevel: "turbo" }], edges: [] }`)} return 1;`;
+    expect(parseError(badThinking).message).toContain("thinkingLevel must be one of");
+    const badModel = `${META(`{ nodes: [{ id: "a", label: "A", model: "  " }], edges: [] }`)} return 1;`;
+    expect(parseError(badModel).message).toContain("model must be a non-empty string");
+    const suffixConflict = `${META(`{ nodes: [{ id: "a", label: "A", model: "local/model:high", thinkingLevel: "low" }], edges: [] }`)} return 1;`;
+    expect(parseError(suffixConflict).message).toContain("thinkingLevel conflicts with the thinking suffix");
+    const ok = `${META(`{ nodes: [{ id: "a", label: "A", model: "local/model:high", thinkingLevel: "high" }], edges: [] }`)} return await agent("x", { label: "a", graph: "a" });`;
+    expect(() => parseWorkflowScript(ok)).not.toThrow();
   });
 });

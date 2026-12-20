@@ -18,6 +18,7 @@ Every exact fact below is projected from the installed extension's capability co
 - `phase`: string (optional; default: current phase)
 - `schema`: plain JSON Schema (optional)
 - `model`: string (optional; highest-priority exact model selector)
+- `thinkingLevel`: "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" (optional; overrides a :thinking suffix in model; when omitted, uses the graph node thinkingLevel or the model suffix)
 - `tier`: string (optional; configured route name; dynamic reference: model-routes)
 - `isolation`: "worktree" (optional)
 - `agentType`: string (optional; must come from provided context; dynamic reference: agent-types)
@@ -28,6 +29,8 @@ Every exact fact below is projected from the installed extension's capability co
 - Constraint: per-agent retries override invocation retries; retries are floored and clamped to 0..3
 - Constraint: resume replays only the longest unchanged prefix; the first miss and every later call execute live
 - Constraint: selector priority is explicit model > agentType model > tier > phase model > metadata model > implicit medium > session default
+- Constraint: meta.graph nodes may declare model and thinkingLevel as per-agent defaults; display surfaces (graph / run records) show both the model and thinking level
+- Constraint: per-agent thinkingLevel overrides the model selector's :thinking suffix; an invalid or conflicting thinkingLevel fails with Workflow graph mismatch
 - Constraint: an explicit model, agentType model, tier, or phase model that resolves to an unavailable model throws MODEL_NOT_FOUND naming the source (e.g. the tier and what it resolved to) instead of falling back
 - Constraint: only the implicit default medium tier (no explicit model, tier, agentType, or phase model requested) degrades to the session default when unavailable, logging a one-time run-visible warning instead of throwing
 - Constraint: worktree isolation is best-effort; failure logs that isolation was ignored and continues without an isolated working directory

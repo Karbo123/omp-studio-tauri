@@ -60,6 +60,16 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
 }
+.workflows-runbar .workflows-resume {
+  flex: none;
+  height: 24px;
+  padding: 0 var(--space-2);
+  font-size: var(--fs-xs);
+}
+.workflows-runbar .workflows-resume svg {
+  width: 13px;
+  height: 13px;
+}
 
 /* Tabs own the remaining height; the graph tab is a canvas card, the
    sessions tab is a full-height transcript list. */
@@ -351,6 +361,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.workflows-session-thinking {
+  flex: none;
+  color: var(--text-3);
+}
 
 .workflows-session-body {
   display: flex;
@@ -476,9 +490,19 @@
 }
 
 .workflows-logic-model {
+  flex: 1 1 40px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.workflows-logic-thinking {
+  flex: none;
+  padding: 1px 5px;
+  font-weight: var(--fw-medium);
+  color: var(--text-2);
+  line-height: 1.25;
+  background: var(--bg-active);
+  border-radius: var(--radius-xs);
 }
 
 .workflows-logic-note {

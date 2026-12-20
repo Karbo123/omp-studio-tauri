@@ -539,12 +539,23 @@ struct QueuedFollowUpImage {
 }
 
 #[derive(Clone, Debug)]
+struct DeferredPromptModel {
+    provider: String,
+    model_id: String,
+    name: String,
+}
+
+#[derive(Clone, Debug)]
 struct DeferredPrompt {
     id: String,
     /// 发给 omp 的文字（文件槽已换成路径；图片位置保留 `[Image #n]` 标记）。
     text: String,
     images: Vec<(String, String)>,
     created_at: i64,
+    /// 按下发送键时输入框里的模型；None = 不切换，沿用发送时的当前模型。
+    model: Option<DeferredPromptModel>,
+    /// 按下发送键时输入框里的思考档位；None = 不切换。
+    thinking_level: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1154,6 +1165,12 @@ impl TspRunner {
                     "text": prompt.text,
                     "imageCount": prompt.images.len(),
                     "createdAt": prompt.created_at,
+                    "model": prompt.model.as_ref().map(|model| json!({
+                        "provider": model.provider,
+                        "modelId": model.model_id,
+                        "name": model.name,
+                    })),
+                    "thinkingLevel": prompt.thinking_level,
                 })
             })
             .collect()
@@ -2389,6 +2406,16 @@ impl TspRunner {
     }
 
     pub fn send_prompt(self: &Arc<Self>, text: String, when_busy: &str) -> Result<(), String> {
+        self.send_prompt_core(&text, &[], when_busy)
+    }
+
+    /// 发一条消息（文字或文字 + 图片）的核心路径；调用方负责 `ui_lock`（需要时）和 `submit_gate` 顺序。
+    fn send_prompt_core(
+        self: &Arc<Self>,
+        text: &str,
+        images: &[(String, String)],
+        when_busy: &str,
+    ) -> Result<(), String> {
         if self.session_missing() {
             self.clear_session_file()?;
         }
@@ -2401,18 +2428,24 @@ impl TspRunner {
         let target = self.await_composer(&session, true)?;
         // 等前一次 /submit 落定，避免队列操作和紧接着的发送交错。
         let _submit = self.submit_gate.lock();
-        self.set_provisional_title(&text);
+        self.set_provisional_title(text);
         let at = now_ms();
         self.touch(at);
         self.publish();
-        // 运行中的“等这一轮结束再发”用 omp 的 `/queue`；空闲时就是普通的一轮。
-        let wire = if when_busy == "followUp" && self.working() {
-            follow_up_text(&text)
+        if images.is_empty() {
+            // 运行中的“等这一轮结束再发”用 omp 的 `/queue`；空闲时就是普通的一轮。
+            let wire = if when_busy == "followUp" && self.working() {
+                follow_up_text(text)
+            } else {
+                text.to_string()
+            };
+            session
+                .send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": wire }));
+            Ok(())
         } else {
-            text
-        };
-        session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": wire }));
-        Ok(())
+            let follow_up = when_busy == "followUp" && self.working();
+            self.send_images_locked(&session, target, text, images, follow_up)
+        }
     }
 
     /// 工作流运行时用户选择“否”：把消息留在主进程，等工作流和前面的工作都结束后再发。
@@ -2420,17 +2453,26 @@ impl TspRunner {
         self: &Arc<Self>,
         text: String,
         images: Vec<(String, String)>,
+        model: Option<(String, String, String)>,
+        thinking_level: Option<String>,
     ) -> Result<String, String> {
         if text.trim().is_empty() && images.is_empty() {
             return Err("消息不能为空".into());
         }
         let sequence = self.deferred_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let id = format!("deferred-{sequence}");
+        let model = model.map(|(provider, model_id, name)| DeferredPromptModel {
+            provider,
+            model_id,
+            name,
+        });
         self.deferred_prompts.lock().push(DeferredPrompt {
             id: id.clone(),
             text,
             images,
             created_at: now_ms(),
+            model,
+            thinking_level,
         });
         self.publish();
         self.maybe_schedule_deferred_flush();
@@ -2454,6 +2496,16 @@ impl TspRunner {
         let mut draft = json!({ "text": prompt.text });
         if !images.is_empty() {
             draft["images"] = Value::Array(images);
+        }
+        if let Some(model) = &prompt.model {
+            draft["model"] = json!({
+                "provider": model.provider,
+                "modelId": model.model_id,
+                "name": model.name,
+            });
+        }
+        if let Some(level) = &prompt.thinking_level {
+            draft["thinkingLevel"] = json!(level);
         }
         Ok(draft)
     }
@@ -2504,11 +2556,7 @@ impl TspRunner {
             };
             (index, prompts.remove(index))
         };
-        let result = if prompt.images.is_empty() {
-            self.send_prompt(prompt.text.clone(), "steer")
-        } else {
-            self.send_prompt_images(prompt.text.clone(), prompt.images.clone(), "steer")
-        };
+        let result = self.send_deferred_prompt_item(&prompt, "steer");
         if let Err(error) = result {
             let mut prompts = self.deferred_prompts.lock();
             let at = index.min(prompts.len());
@@ -2519,6 +2567,55 @@ impl TspRunner {
         }
         self.publish();
         Ok(())
+    }
+
+    /// 发送一条待发送消息：先把当时记录的模型 / 思考档位切过去，再按普通消息发送。
+    /// 选择与发送放在同一次 `ui_lock` 里，避免用户此刻手动切模型插进中间。
+    fn send_deferred_prompt_item(
+        self: &Arc<Self>,
+        prompt: &DeferredPrompt,
+        when_busy: &str,
+    ) -> Result<(), String> {
+        let has_model = prompt.model.is_some();
+        let has_thinking = prompt
+            .thinking_level
+            .as_deref()
+            .is_some_and(|level| !level.is_empty());
+        if !has_model && !has_thinking && prompt.images.is_empty() {
+            return self.send_prompt_core(&prompt.text, &[], when_busy);
+        }
+        if self.session_missing() {
+            self.clear_session_file()?;
+        }
+        self.start()?;
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        if let Some(model) = &prompt.model {
+            let current = self
+                .chosen_key
+                .lock()
+                .clone()
+                .or_else(|| self.session_model.lock().clone());
+            let already = current.as_ref().is_some_and(|(provider, model_id)| {
+                provider == &model.provider && model_id == &model.model_id
+            });
+            if !already {
+                self.set_model_locked(&model.provider, &model.model_id)?;
+            }
+        }
+        if let Some(level) = prompt.thinking_level.as_deref() {
+            if !level.is_empty() {
+                let current = self
+                    .composer
+                    .lock()
+                    .as_ref()
+                    .and_then(|info| info.effort.clone());
+                if current.as_deref() != Some(level) {
+                    self.set_thinking_level_locked(level)?;
+                }
+            }
+        }
+        self.send_prompt_core(&prompt.text, &prompt.images, when_busy)
     }
 
     /// 工作流和前面的工作都结束了吗？刚发出去的一条要等它那一轮开始/结束（或超时）后才处理下一条。
@@ -2607,11 +2704,7 @@ impl TspRunner {
             since: Instant::now(),
             previous_turn_end,
         });
-        let result = if prompt.images.is_empty() {
-            self.send_prompt(prompt.text.clone(), "steer")
-        } else {
-            self.send_prompt_images(prompt.text.clone(), prompt.images.clone(), "steer")
-        };
+        let result = self.send_deferred_prompt_item(&prompt, "steer");
         if let Err(error) = result {
             *self.deferred_pending_turn.lock() = None;
             if self.generation.load(Ordering::SeqCst) == generation {
@@ -2649,19 +2742,7 @@ impl TspRunner {
         // 粘贴是裸按键：和切模型、回溯这些界面操作一样排队；排到之后重新等输入框，期间通用回填让开。
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
-        let session = self
-            .session
-            .lock()
-            .clone()
-            .ok_or_else(|| "the omp process exited".to_string())?;
-        let target = self.await_composer(&session, true)?;
-        let _submit = self.submit_gate.lock();
-        self.set_provisional_title(&text);
-        let at = now_ms();
-        self.touch(at);
-        self.publish();
-        let follow_up = when_busy == "followUp" && self.working();
-        self.send_images_locked(&session, target, &text, &images, follow_up)
+        self.send_prompt_core(&text, &images, when_busy)
     }
 
     /// 带图片的提交（调用方持有 `ui_lock` / `submit_gate` 和输入框占用）：发文字、贴图、提交；
@@ -2965,47 +3046,49 @@ impl TspRunner {
         if provider.chars().any(char::is_control) || model_id.chars().any(char::is_control) {
             return Err("model key contains control characters".into());
         }
-        let result = {
-            let _guard = self.ui_lock.lock();
-            let _claim = self.claim_editor();
-            self.commands().set_model(provider, model_id)
-        };
-        if result.is_ok() {
-            // 下次 `--resume` 用这个模型：和 Electron 版一样记进任务记录。
-            if let Ok(record) = self.host.persist(
-                &self.id,
-                json!({ "model": { "provider": provider, "modelId": model_id } }),
-            ) {
-                *self.record.lock() = record;
-                self.publish();
-            }
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        self.set_model_locked(provider, model_id)
+    }
+
+    /// 调用方持有 `ui_lock` 和输入框占用：切换 omp 会话模型并写回任务记录。
+    fn set_model_locked(self: &Arc<Self>, provider: &str, model_id: &str) -> Result<(), String> {
+        self.commands().set_model(provider, model_id)?;
+        // 下次 `--resume` 用这个模型：和 Electron 版一样记进任务记录。
+        if let Ok(record) = self.host.persist(
+            &self.id,
+            json!({ "model": { "provider": provider, "modelId": model_id } }),
+        ) {
+            *self.record.lock() = record;
+            self.publish();
         }
-        result
+        Ok(())
     }
 
     pub fn set_thinking_level(self: &Arc<Self>, level: &str) -> Result<(), String> {
-        let result = {
-            let _guard = self.ui_lock.lock();
-            let _claim = self.claim_editor();
-            self.commands().set_thinking_level(level)
-        };
-        if result.is_ok() {
-            // omp 会把档位钳到模型支持的档位：记它实际显示的，下次 `--resume` 用。
-            let effective = self
-                .composer
-                .lock()
-                .as_ref()
-                .and_then(|info| info.effort.clone())
-                .unwrap_or_else(|| level.to_string());
-            if let Ok(record) = self
-                .host
-                .persist(&self.id, json!({ "thinkingLevel": effective }))
-            {
-                *self.record.lock() = record;
-                self.publish();
-            }
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        self.set_thinking_level_locked(level)
+    }
+
+    /// 调用方持有 `ui_lock` 和输入框占用：切换思考档位并写回任务记录。
+    fn set_thinking_level_locked(self: &Arc<Self>, level: &str) -> Result<(), String> {
+        self.commands().set_thinking_level(level)?;
+        // omp 会把档位钳到模型支持的档位：记它实际显示的，下次 `--resume` 用。
+        let effective = self
+            .composer
+            .lock()
+            .as_ref()
+            .and_then(|info| info.effort.clone())
+            .unwrap_or_else(|| level.to_string());
+        if let Ok(record) = self
+            .host
+            .persist(&self.id, json!({ "thinkingLevel": effective }))
+        {
+            *self.record.lock() = record;
+            self.publish();
         }
-        result
+        Ok(())
     }
 
     pub fn set_fast_mode(self: &Arc<Self>, enabled: bool) -> Result<(), String> {
@@ -3233,6 +3316,27 @@ impl TspRunner {
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
         self.commands().compact_command(text)
+    }
+
+    /// 继续一个暂停 / 失败的工作流 run：走插件的 `/workflows resume <id>`，等它确认
+    /// "Resumed …"。已完成的 agent 由插件的 journal 回放，不重新调用模型。
+    pub fn resume_workflow(self: &Arc<Self>, run_id: &str) -> Result<(), String> {
+        let id = run_id.trim();
+        if id.is_empty()
+            || id.len() > 200
+            || !id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        {
+            return Err("invalid workflow run id".into());
+        }
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        self.commands()
+            .run_notice_command(&format!("/workflows resume {id}"), |text: &str| {
+                text.starts_with("Resumed ")
+            })?;
+        Ok(())
     }
 
     pub fn submit_queued_messages(self: &Arc<Self>) -> Result<(), String> {
@@ -5859,11 +5963,19 @@ mod runtime_tests {
     #[test]
     fn deferred_prompts_support_reorder_edit_and_remove() {
         let runner = make_runner(None);
-        let first = runner.defer_prompt("first".into(), Vec::new()).unwrap();
+        let first = runner
+            .defer_prompt("first".into(), Vec::new(), None, None)
+            .unwrap();
         let second = runner
             .defer_prompt(
                 "second [Image #1]".into(),
                 vec![("image/png".into(), "AAAA".into())],
+                Some((
+                    "local".into(),
+                    "deepseek-v4.1-flash".into(),
+                    "DeepSeek Flash".into(),
+                )),
+                Some("high".into()),
             )
             .unwrap();
         let state = runner.state_json();
@@ -5871,8 +5983,14 @@ mod runtime_tests {
         assert_eq!(prompts.len(), 2);
         assert_eq!(prompts[0]["id"], json!(first));
         assert_eq!(prompts[0]["imageCount"], json!(0));
+        assert_eq!(prompts[0]["model"], Value::Null);
+        assert_eq!(prompts[0]["thinkingLevel"], Value::Null);
         assert_eq!(prompts[1]["id"], json!(second));
         assert_eq!(prompts[1]["imageCount"], json!(1));
+        assert_eq!(prompts[1]["model"]["provider"], json!("local"));
+        assert_eq!(prompts[1]["model"]["modelId"], json!("deepseek-v4.1-flash"));
+        assert_eq!(prompts[1]["model"]["name"], json!("DeepSeek Flash"));
+        assert_eq!(prompts[1]["thinkingLevel"], json!("high"));
 
         // 重排必须包含当前全部条目；重复 / 缺失 / 过期 id 都拒绝，原顺序不动。
         assert!(runner
@@ -5892,6 +6010,9 @@ mod runtime_tests {
         assert_eq!(draft["text"], json!("second [Image #1]"));
         assert_eq!(draft["images"][0]["mimeType"], json!("image/png"));
         assert_eq!(draft["images"][0]["data"], json!("AAAA"));
+        assert_eq!(draft["model"]["provider"], json!("local"));
+        assert_eq!(draft["model"]["modelId"], json!("deepseek-v4.1-flash"));
+        assert_eq!(draft["thinkingLevel"], json!("high"));
         let remaining = runner.state_json();
         assert_eq!(remaining["deferredPrompts"].as_array().unwrap().len(), 1);
         assert_eq!(remaining["deferredPrompts"][0]["id"], json!(first));

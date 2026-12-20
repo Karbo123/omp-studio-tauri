@@ -18,8 +18,6 @@ export const tsp = {
   queueRemoveTitle: "Remove this queued message",
   queueSteering: "Steer",
   queueFollowUp: "Later",
-  queueWorkflow: "After workflow",
-  queueWorkflowHint: "Sent automatically after the workflow and current work finish",
   queueIndexTitle: "Queued message #{index}",
   queueReorderHint: "Drag to reorder messages of the same type",
   queueMore: "{count} more queued",

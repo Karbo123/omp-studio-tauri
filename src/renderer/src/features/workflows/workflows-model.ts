@@ -32,6 +32,22 @@ const AGENT_STATUS_KEY: Record<WorkflowAgentStatus, MessageKey> = {
 export const runStatusKey = (status: WorkflowRunStatus): MessageKey => RUN_STATUS_KEY[status];
 export const agentStatusKey = (status: WorkflowAgentStatus): MessageKey => AGENT_STATUS_KEY[status];
 
+const THINKING_LEVEL_KEY: Readonly<Record<string, MessageKey>> = {
+  auto: "thinking.auto",
+  off: "thinking.off",
+  minimal: "thinking.minimal",
+  low: "thinking.low",
+  medium: "thinking.medium",
+  high: "thinking.high",
+  xhigh: "thinking.xhigh",
+  max: "thinking.max",
+};
+
+/** i18n key for a workflow thinking level; null for unknown values (caller shows the raw level). */
+export function workflowThinkingKey(level: string | null | undefined): MessageKey | null {
+  return level === null || level === undefined ? null : (THINKING_LEVEL_KEY[level] ?? null);
+}
+
 export function runDotStatus(status: WorkflowRunStatus): WorkflowDotStatus {
   if (status === "running" || status === "pending") return "running";
   if (status === "failed") return "failed";

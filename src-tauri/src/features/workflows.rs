@@ -37,6 +37,11 @@ pub fn dispatch(
             args.first().unwrap_or(&Value::Null),
             args.get(1).unwrap_or(&Value::Null),
         ),
+        "resumeWorkflow" => resume_workflow(
+            state,
+            args.first().unwrap_or(&Value::Null),
+            args.get(1).unwrap_or(&Value::Null),
+        ),
         _ => return None,
     };
     Some(result)
@@ -60,6 +65,23 @@ fn task_id(value: &Value) -> Result<String, String> {
 
 fn task_cwd(state: &AppState, value: &Value) -> Result<String, String> {
     pool(state)?.task_cwd(&task_id(value)?)
+}
+
+fn resume_workflow(state: &AppState, task: &Value, run_id: &Value) -> Result<Value, String> {
+    let id = task_id(task)?;
+    let run_id = run_id
+        .as_str()
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 200
+                && value
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        })
+        .ok_or_else(|| "runId must contain only letters, digits, '.', '_' or '-'".to_string())?;
+    pool(state)?.runner(&id)?.resume_workflow(run_id)?;
+    Ok(Value::Null)
 }
 
 /// 对齐 Node 的 `path.resolve`：词法解析、不碰磁盘（Windows 上 canonicalize 会加 `\\?\` 前缀，
@@ -774,6 +796,8 @@ mod tests {
                 "id": 1,
                 "label": "a",
                 "status": "bogus",
+                "model": "local/flash",
+                "thinkingLevel": "high",
                 "tokenUsage": { "total": 7 },
                 "history": [
                     { "role": "user", "kind": "text", "text": "hi", "isError": true },
@@ -782,7 +806,7 @@ mod tests {
             }],
             "graph": {
                 "nodes": [
-                    { "id": "n1", "label": "N", "kind": "decision" },
+                    { "id": "n1", "label": "N", "kind": "decision", "model": "local/flash", "thinkingLevel": "high" },
                     { "id": "n1", "label": "dup" }
                 ],
                 "edges": [{ "from": "n1", "to": "n1", "kind": "loop" }]
@@ -792,11 +816,15 @@ mod tests {
         assert_eq!(view["status"], "running");
         assert_eq!(view["phases"], json!(["one"]));
         assert_eq!(view["agents"][0]["status"], "queued");
+        assert_eq!(view["agents"][0]["model"], "local/flash");
+        assert_eq!(view["agents"][0]["thinkingLevel"], "high");
         assert_eq!(view["agents"][0]["tokens"], 7);
         assert_eq!(view["agents"][0]["history"].as_array().unwrap().len(), 1);
         assert_eq!(view["agents"][0]["history"][0]["isError"], true);
         assert_eq!(view["durationMs"], 2500.0);
         assert_eq!(view["graph"]["nodes"].as_array().unwrap().len(), 1);
+        assert_eq!(view["graph"]["nodes"][0]["model"], "local/flash");
+        assert_eq!(view["graph"]["nodes"][0]["thinkingLevel"], "high");
         assert_eq!(view["graph"]["edges"][0]["id"], "n1->n1#0");
     }
 
@@ -1440,6 +1468,7 @@ fn run_view(value: &Value) -> Option<Value> {
                         "prompt": text(agent.get("prompt")).unwrap_or_default(),
                         "status": status,
                         "model": text(agent.get("model")),
+                        "thinkingLevel": text(agent.get("thinkingLevel")),
                         "tokens": tokens.map(number_value).unwrap_or(Value::Null),
                         "startedAt": text(agent.get("startedAt")),
                         "endedAt": text(agent.get("endedAt")),
@@ -1499,6 +1528,8 @@ fn run_view(value: &Value) -> Option<Value> {
                 "label": text(node.get("label")).unwrap_or_else(|| id.clone()),
                 "kind": if node.get("kind").and_then(Value::as_str) == Some("decision") { "decision" } else { "work" },
                 "phase": text(node.get("phase")),
+                "model": text(node.get("model")),
+                "thinkingLevel": text(node.get("thinkingLevel")),
             }));
         }
         if nodes.is_empty() {

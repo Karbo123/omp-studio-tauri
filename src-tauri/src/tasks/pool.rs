@@ -1105,9 +1105,17 @@ impl TaskPool {
         id: &str,
         text: &str,
         images: &[(String, String)],
+        model: Option<(&str, &str, &str)>,
+        thinking_level: Option<&str>,
     ) -> Result<String, String> {
-        self.runner(id)?
-            .defer_prompt(text.to_string(), images.to_vec())
+        self.runner(id)?.defer_prompt(
+            text.to_string(),
+            images.to_vec(),
+            model.map(|(provider, model_id, name)| {
+                (provider.to_string(), model_id.to_string(), name.to_string())
+            }),
+            thinking_level.map(str::to_owned),
+        )
     }
 
     pub fn edit_deferred_prompt(&self, id: &str, item_id: &str) -> Result<Value, String> {

@@ -8,6 +8,7 @@ import { DEFAULT_AGENT_TIMEOUT_MS, MAX_AGENT_RETRIES, MAX_AGENTS_PER_RUN, MAX_CO
 import { warmFrontmatter } from "./omp-lazy.js";
 import { WorkflowError, WorkflowErrorCode, wrapError } from "./errors.js";
 import { createWorkflowLogger } from "./logger.js";
+import { CONFIGURED_THINKING_LEVELS, isConfiguredThinkingLevel, splitModelSpecThinking } from "./model-spec.js";
 import { parseModelRoutingFromMeta, resolveModelForPhase } from "./model-routing.js";
 import { createAgentStoreTools, SharedStore } from "./shared-store.js";
 import { WORKFLOW_CAPABILITY_CONTRACT } from "./workflow-capability-contract.js";
@@ -69,6 +70,7 @@ export async function runWorkflow(script, options = {}) {
     const started = Date.now();
     const { meta, body, graphRefs } = parseWorkflowScript(script);
     const graphNodeIds = new Set(meta.graph.nodes.map((node) => node.id));
+    const graphNodes = new Map(meta.graph.nodes.map((node) => [node.id, node]));
     const executedGraphIds = new Set();
     // Per-phase model routing from meta.phases[].model, with meta.model as the default.
     const routingConfig = parseModelRoutingFromMeta(meta.phases, meta.model);
@@ -233,6 +235,24 @@ export async function runWorkflow(script, options = {}) {
             failGraph(`agent "${agentOptions.label?.trim() || graphId}" references graph node "${graphId}" which is not declared in meta.graph (declared nodes: ${[...graphNodeIds].join(", ")}).`);
         }
         executedGraphIds.add(graphId);
+        const graphNode = graphNodes.get(graphId);
+        const declaredModel = typeof graphNode?.model === "string" && graphNode.model.trim() !== ""
+            ? graphNode.model.trim()
+            : undefined;
+        const declaredThinking = typeof graphNode?.thinkingLevel === "string" && graphNode.thinkingLevel.trim() !== ""
+            ? graphNode.thinkingLevel.trim()
+            : undefined;
+        let callThinking;
+        if (agentOptions.thinkingLevel !== undefined) {
+            if (typeof agentOptions.thinkingLevel !== "string" || !isConfiguredThinkingLevel(agentOptions.thinkingLevel.trim())) {
+                failGraph(`agent "${agentOptions.label?.trim() || graphId}" thinkingLevel must be one of ${CONFIGURED_THINKING_LEVELS.join(", ")} (got ${JSON.stringify(agentOptions.thinkingLevel)}).`);
+            }
+            callThinking = agentOptions.thinkingLevel.trim();
+        }
+        if (callThinking !== undefined && declaredThinking !== undefined && callThinking !== declaredThinking) {
+            failGraph(`agent "${agentOptions.label?.trim() || graphId}" thinkingLevel "${callThinking}" conflicts with meta.graph node "${graphId}" thinkingLevel "${declaredThinking}".`);
+        }
+        const thinkingSpec = callThinking ?? declaredThinking;
         // Capture the enclosing parallel()/pipeline() fan-out's cancellation batch
         // (if any) synchronously, while the ALS context of the caller is still
         // active — i.e. before suspending on the limiter below. The limiter body
@@ -278,20 +298,24 @@ export async function runWorkflow(script, options = {}) {
         if (agentOptions.agentType && !agentDef) {
             log(`unknown agentType "${agentOptions.agentType}"; using default tools/model`);
         }
-        // Model precedence: explicit agentOptions.model > agentType.model > tier > phase model.
+        // Model precedence: explicit agentOptions.model > agentType.model > tier > phase model > meta.graph node model.
         // The "explicit-level" model is opts.model, else the definition's model — either
         // beats tier/phase. When only a tier is set, pass undefined here so the tier (not
-        // the phase model) decides inside WorkflowAgent.run().
+        // the phase model / metadata default) decides inside WorkflowAgent.run().
         const explicitModel = agentOptions.model ?? agentDef?.model;
-        const modelSpec = explicitModel ?? (agentOptions.tier ? undefined : resolveModelForPhase(assignedPhase, routingConfig));
-        // For display in /workflows: the model this agent runs on — its explicit/phase
-        // spec, else the session's main model. The real resolved id overrides this via
-        // onModelResolved once the subagent session is created.
+        const phaseModel = agentOptions.tier ? undefined : resolveModelForPhase(assignedPhase, routingConfig);
+        // A tier is an explicit selector and must beat the node metadata default too
+        // (WorkflowAgent ignores `model` whenever a tier is requested).
+        const modelSpec = explicitModel ?? phaseModel ?? (agentOptions.tier ? undefined : declaredModel);
+        // For display in /workflows: the model / thinking level this agent runs on —
+        // its spec or meta.graph metadata, else the session's main model. Resolved
+        // session values override these via onModelResolved / onThinkingResolved.
         let displayModel = modelSpec ?? options.mainModel;
+        let displayThinking = thinkingSpec ?? (modelSpec ? splitModelSpecThinking(modelSpec).thinkingLevel : undefined) ?? null;
         // Deterministic resume key: assigned at lexical call time, before the limiter,
         // so parallel()/pipeline() fan-out is reproducible for a fixed script.
         const callIndex = state.callSeq++;
-        const callHash = hashAgentCall(prompt, modelSpec, assignedPhase, agentOptions, agentDefinitionKey(agentDef));
+        const callHash = hashAgentCall(prompt, modelSpec, assignedPhase, agentOptions, agentDefinitionKey(agentDef), thinkingSpec);
         // Store delta key: callIndex alone is NOT run-unique. A nested workflow()
         // call (see workflowFn below) shares this run's SharedStore instance but
         // restarts its own callSeq at 0, so a parent agent and a concurrently
@@ -332,6 +356,7 @@ export async function runWorkflow(script, options = {}) {
                 graphId: eventGraphId,
                 prompt,
                 model: displayModel,
+                thinkingLevel: displayThinking,
             });
             options.onAgentEnd?.({
                 id: deltaKey,
@@ -341,6 +366,7 @@ export async function runWorkflow(script, options = {}) {
                 result: cached.result,
                 tokens: 0,
                 model: displayModel,
+                thinkingLevel: displayThinking,
             });
             // Apply this agent's write delta so live agents later in the run see a
             // consistent store. Additive apply preserves parallel-agent writes that
@@ -357,7 +383,7 @@ export async function runWorkflow(script, options = {}) {
             const timeout = agentOptions.timeoutMs !== undefined ? agentOptions.timeoutMs : agentTimeoutMs;
             const retryAttempts = normalizeAgentRetries(agentOptions.retries ?? options.agentRetries ?? 0);
             const maxAttempts = retryAttempts + 1;
-            options.onAgentStart?.({ id: deltaKey, label, phase: assignedPhase, graphId: eventGraphId, prompt, model: displayModel });
+            options.onAgentStart?.({ id: deltaKey, label, phase: assignedPhase, graphId: eventGraphId, prompt, model: displayModel, thinkingLevel: displayThinking });
             // Optional per-agent worktree isolation (deterministic name -> stable resume keys).
             // Precedence: explicit call-site isolation > agentDef isolation.
             // Note: passing { isolation: undefined } falls through ?? to the def's value — there
@@ -431,6 +457,7 @@ export async function runWorkflow(script, options = {}) {
                             signal: agentController.signal,
                             instructions: buildAgentInstructions(assignedPhase, agentOptions, agentDef, resolvedIsolation),
                             model: modelSpec,
+                            thinkingLevel: thinkingSpec,
                             tier: agentOptions.tier,
                             modelRegistry: options.modelRegistry,
                             toolNames: agentDef?.tools,
@@ -443,6 +470,27 @@ export async function runWorkflow(script, options = {}) {
                             cwd: runCwd,
                             onModelResolved: (id) => {
                                 displayModel = id;
+                                options.onAgentModel?.({
+                                    id: deltaKey,
+                                    label,
+                                    phase: assignedPhase,
+                                    graphId: eventGraphId,
+                                    model: displayModel ?? null,
+                                    thinkingLevel: displayThinking ?? null,
+                                });
+                            },
+                            onThinkingResolved: (level) => {
+                                if (level) {
+                                    displayThinking = level;
+                                    options.onAgentModel?.({
+                                        id: deltaKey,
+                                        label,
+                                        phase: assignedPhase,
+                                        graphId: eventGraphId,
+                                        model: displayModel ?? null,
+                                        thinkingLevel: displayThinking,
+                                    });
+                                }
                             },
                             onModelFallback: ({ tier, requestedSpec }) => {
                                 // Untagged agents' implicit default tier degrading to the session
@@ -496,6 +544,7 @@ export async function runWorkflow(script, options = {}) {
                             tokenUsage: usage,
                             worktree: runCwd,
                             model: displayModel,
+                            thinkingLevel: displayThinking,
                         });
                         return result;
                     }
@@ -535,6 +584,7 @@ export async function runWorkflow(script, options = {}) {
                             tokenUsage: usage,
                             worktree: runCwd,
                             model: displayModel,
+                            thinkingLevel: displayThinking,
                             error: workflowError.message,
                             errorCode: workflowError.code,
                             recoverable: workflowError.recoverable,
@@ -1277,6 +1327,21 @@ function validateGraph(graph) {
         if (node.kind !== undefined && node.kind !== "work" && node.kind !== "decision") {
             throw new Error(`meta.graph node "${node.id}" kind must be "work" or "decision"`);
         }
+        if (node.model !== undefined) {
+            if (typeof node.model !== "string" || node.model.trim() === "") {
+                throw new Error(`meta.graph node "${node.id}" model must be a non-empty string`);
+            }
+            const suffix = splitModelSpecThinking(node.model).thinkingLevel;
+            if (typeof node.thinkingLevel === "string" && suffix !== undefined && node.thinkingLevel.trim() !== suffix) {
+                throw new Error(`meta.graph node "${node.id}" thinkingLevel conflicts with the thinking suffix in its model`);
+            }
+        }
+        if (node.thinkingLevel !== undefined) {
+            const level = typeof node.thinkingLevel === "string" ? node.thinkingLevel.trim() : "";
+            if (!isConfiguredThinkingLevel(level)) {
+                throw new Error(`meta.graph node "${node.id}" thinkingLevel must be one of ${CONFIGURED_THINKING_LEVELS.join(", ")}`);
+            }
+        }
     }
     for (const edge of value.edges) {
         if (!edge || typeof edge !== "object")
@@ -1346,7 +1411,10 @@ function hashCheckpoint(promptText, options) {
     });
     return createHash("sha256").update(identity).digest("hex");
 }
-function hashAgentCall(prompt, model, phase, options, agentDefKey) {
+function hashAgentCall(prompt, model, phase, options, agentDefKey, thinkingLevel) {
+    // Keep the pre-thinking-level field order and omit the key when no thinking
+    // level was set: journals written by older versions must keep replaying
+    // instead of re-running every completed agent once after an upgrade.
     const identity = JSON.stringify({
         prompt,
         model: model ?? null,
@@ -1357,6 +1425,7 @@ function hashAgentCall(prompt, model, phase, options, agentDefKey) {
         // this call's cached result on a later resume.
         agentDef: agentDefKey,
         schema: options.schema ?? null,
+        ...(thinkingLevel !== undefined && thinkingLevel !== null ? { thinkingLevel } : {}),
     });
     return createHash("sha256").update(identity).digest("hex");
 }

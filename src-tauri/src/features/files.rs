@@ -1635,15 +1635,55 @@ fn open_path_with_system(input: &Value) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+/// 绝对路径属于哪个任务根（任务目录 / 额外工作区），返回根下标和相对该根的路径。
+fn absolute_task_root(roots: &[String], file: &Path) -> Option<(usize, String)> {
+    roots
+        .iter()
+        .enumerate()
+        .find_map(|(index, root)| relative_inside(Path::new(root), file).map(|rel| (index, rel)))
+}
+
+/// openTaskFile / revealTaskFile 的目标文件：相对路径按任务根解析；
+/// 对话文件链接读出来的是绝对路径（可能属于额外工作区根），同样按实际根校验后接受。
+fn task_file_target(
+    state: &AppState,
+    task_id: &Value,
+    rel_path: &Value,
+    root: Option<&Value>,
+) -> Result<PathBuf, String> {
+    let rel = string_arg(rel_path, "relPath", 1024)?;
+    let roots = task_roots(state, task_id)?;
+    if Path::new(&rel).is_absolute() {
+        if has_unc_prefix(&rel) || has_drive_relative(&rel) {
+            return Err("path must be relative to the task directory".into());
+        }
+        let Some((index, relative)) = absolute_task_root(&roots, Path::new(&rel)) else {
+            return Err("path escapes the task directory".into());
+        };
+        let root = &roots[index];
+        let lexical = resolve_inside(Path::new(root), &relative)?;
+        return real_inside(Path::new(root), &lexical);
+    }
+    let index = root.and_then(Value::as_i64).unwrap_or(0);
+    if index < 0 || index > 64 {
+        return Err(
+            "unknown workspace directory (the list changed; refresh the file panel)".into(),
+        );
+    }
+    let cwd = roots.get(index as usize).ok_or_else(|| {
+        "unknown workspace directory (the list changed; refresh the file panel)".to_string()
+    })?;
+    let lexical = resolve_inside(Path::new(cwd), &rel)?;
+    real_inside(Path::new(cwd), &lexical)
+}
+
 fn open_task_file(
     state: &AppState,
     task_id: &Value,
     rel_path: &Value,
     root: Option<&Value>,
 ) -> Result<Value, String> {
-    let cwd = task_root(state, task_id, root.and_then(Value::as_i64).unwrap_or(0))?;
-    let rel = string_arg(rel_path, "relPath", 1024)?;
-    let file = real_inside(Path::new(&cwd), &resolve_inside(Path::new(&cwd), &rel)?)?;
+    let file = task_file_target(state, task_id, rel_path, root)?;
     if !can_open_directly(&file) {
         return Err("only plain text, code, image and document files are opened directly; reveal them in the folder instead".into());
     }
@@ -1657,9 +1697,7 @@ fn reveal_task_file(
     rel_path: &Value,
     root: Option<&Value>,
 ) -> Result<Value, String> {
-    let cwd = task_root(state, task_id, root.and_then(Value::as_i64).unwrap_or(0))?;
-    let rel = string_arg(rel_path, "relPath", 1024)?;
-    let file = real_inside(Path::new(&cwd), &resolve_inside(Path::new(&cwd), &rel)?)?;
+    let file = task_file_target(state, task_id, rel_path, root)?;
     reveal_in_file_manager(&file);
     Ok(Value::Null)
 }
@@ -1771,6 +1809,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn absolute_task_root_matches_workspace_roots() {
+        let root = std::env::temp_dir().join("omp-studio-task-root");
+        let child = root.join("docs").join("plan.md");
+        let roots = vec![root.to_string_lossy().to_string()];
+        let matched = absolute_task_root(&roots, &child).expect("child belongs to root");
+        assert_eq!(matched.0, 0);
+        assert_eq!(Path::new(&matched.1), Path::new("docs").join("plan.md"));
+        assert!(absolute_task_root(&roots, Path::new("docs/plan.md")).is_none());
+        assert!(absolute_task_root(&roots, &std::env::temp_dir().join("other-place.md")).is_none());
+    }
 
     #[test]
     fn resolve_inside_rejects_escapes() {

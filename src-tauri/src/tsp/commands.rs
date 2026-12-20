@@ -298,6 +298,7 @@ impl TspCommands {
             } else {
                 fast_disabled_toast
             }),
+            false,
         )?;
         self.host.sync_composer();
         Ok(())
@@ -308,6 +309,7 @@ impl TspCommands {
         let text = self.run_slash(
             if enabled { "/slow on" } else { "/slow off" },
             Some(slow_mode_toast),
+            false,
         )?;
         self.host
             .set_slow_enabled(slow_mode_enabled(&text) == Some(true));
@@ -459,10 +461,21 @@ impl TspCommands {
         text: &str,
         success: Option<ToastTest>,
     ) -> Result<String, String> {
-        self.run_slash(text, success)
+        self.run_slash(text, success, false)
     }
 
-    fn run_slash(&self, text: &str, success: Option<ToastTest>) -> Result<String, String> {
+    /// 扩展注册的斜杠命令（`/workflows …`）用 `ctx.ui.notify` 回应：成功是 `omp.notice.info`
+    /// 行、失败是 warning / error 行，不是状态 toast。这里同时看 toast 和 notice 行。
+    pub fn run_notice_command(&self, text: &str, success: ToastTest) -> Result<String, String> {
+        self.run_slash(text, Some(success), true)
+    }
+
+    fn run_slash(
+        &self,
+        text: &str,
+        success: Option<ToastTest>,
+        include_notices: bool,
+    ) -> Result<String, String> {
         self.host.start()?;
         let target = self.host.await_composer()?;
         let session = self
@@ -470,21 +483,21 @@ impl TspCommands {
             .session()
             .ok_or_else(|| "the omp process exited".to_string())?;
         let before = session.probe(status_toast_texts)?;
+        let notices_before: Vec<String> = if include_notices {
+            session
+                .probe(notice_lines)?
+                .into_iter()
+                .map(|(key, _, _)| key)
+                .collect()
+        } else {
+            Vec::new()
+        };
         session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
         let check = {
             let before = before.clone();
+            let notices_before = notices_before.clone();
             move |document: &TspDocument| -> Option<SlashOutcome> {
-                let texts = status_toast_texts(document);
-                if let Some(success) = success {
-                    if let Some(hit) = texts.iter().find(|candidate| success(candidate)) {
-                        return Some(SlashOutcome::Hit(hit.clone()));
-                    }
-                }
-                match fresh_toast_texts(document, &before) {
-                    Some(fresh) if success.is_some() => Some(SlashOutcome::Failed(fresh)),
-                    Some(fresh) => Some(SlashOutcome::Hit(fresh)),
-                    None => None,
-                }
+                slash_outcome(document, &before, &notices_before, include_notices, success)
             }
         };
         match session.wait_for(
@@ -849,6 +862,48 @@ enum SlashOutcome {
     Failed(String),
 }
 
+fn slash_outcome(
+    document: &TspDocument,
+    toasts_before: &[String],
+    notices_before: &[String],
+    include_notices: bool,
+    success: Option<ToastTest>,
+) -> Option<SlashOutcome> {
+    let texts = status_toast_texts(document);
+    if let Some(success) = success {
+        if let Some(hit) = texts.iter().find(|candidate| success(candidate)) {
+            return Some(SlashOutcome::Hit(hit.clone()));
+        }
+    }
+    if let Some(fresh) = fresh_toast_texts(document, toasts_before) {
+        return Some(if success.is_some() {
+            SlashOutcome::Failed(fresh)
+        } else {
+            SlashOutcome::Hit(fresh)
+        });
+    }
+    if include_notices {
+        let Some(success) = success else {
+            return None;
+        };
+        let fresh: Vec<(String, String)> = notice_lines(document)
+            .into_iter()
+            .filter(|(key, _, _)| !notices_before.iter().any(|known| known == key))
+            .map(|(_, role, text)| (role, text))
+            .collect();
+        if let Some((_, text)) = fresh.iter().find(|(_, text)| success(text)) {
+            return Some(SlashOutcome::Hit(text.clone()));
+        }
+        if let Some((_, text)) = fresh
+            .iter()
+            .find(|(role, _)| role == NOTICE_WARNING_ROLE || role == NOTICE_ERROR_ROLE)
+        {
+            return Some(SlashOutcome::Failed(text.clone()));
+        }
+    }
+    None
+}
+
 struct OpenedContext {
     session: Arc<TspSession>,
     shown: OmpContextReport,
@@ -917,6 +972,31 @@ fn notice_text(surface: &DocSurface, node: &DocNode) -> String {
         .filter(|child| child.k == "text")
         .map(plain_text)
         .collect()
+}
+
+/// 文档里所有 `omp.notice.*` 行（`ctx.ui.notify` 的信息 / 警告 / 错误提示）：
+/// `<surface>/<节点 id>` → (role, 文字)。和状态 toast 不是同一类节点。
+fn notice_lines(document: &TspDocument) -> Vec<(String, String, String)> {
+    let mut lines = Vec::new();
+    for surface in live_surfaces(document) {
+        for node in tree_nodes(surface, &surface.id) {
+            if node.k != "row" {
+                continue;
+            }
+            let Some(role) = node.role().filter(|role| role.starts_with("omp.notice.")) else {
+                continue;
+            };
+            let text = notice_text(surface, node);
+            if !text.is_empty() {
+                lines.push((
+                    format!("{}/{}", surface.id, node.id),
+                    role.to_string(),
+                    text,
+                ));
+            }
+        }
+    }
+    lines
 }
 
 /// 文档里所有 omp 错误行（文档顺序）：`<surface>/<节点 id>` → 文字。
@@ -2253,6 +2333,45 @@ mod tests {
         })
         .expect("first frame");
         assert_eq!(resolved, picker);
+    }
+
+    #[test]
+    fn slash_outcome_matches_extension_notice_rows() {
+        let mut document = TspDocument::new();
+        document.apply(&super::super::document::DocMessage::Open(
+            json!({"id":"s:1","mode":"inline","title":"omp","role":"omp.session"}),
+        ));
+        document.apply(&super::super::document::DocMessage::Frame(json!({
+            "sf":"s:1","s":1,
+            "ops":[
+                ["add","main","s:1",null,{"id":"main","k":"col"}],
+                ["add","ok","main",null,{"id":"ok","k":"row","p":{"role":"omp.notice.info"}}],
+                ["add","ok/t","ok",null,{"id":"ok/t","k":"text","p":{"text":"Resumed run-1"}}],
+                ["add","bad","main",null,{"id":"bad","k":"row","p":{"role":"omp.notice.warning"}}],
+                ["add","bad/t","bad",null,{"id":"bad/t","k":"text","p":{"text":"Resume not available for run-2 yet"}}]
+            ]
+        })));
+        let success: ToastTest = |text| text.starts_with("Resumed ");
+        let hit = slash_outcome(&document, &[], &[], true, Some(success));
+        assert!(matches!(hit, Some(SlashOutcome::Hit(text)) if text == "Resumed run-1"));
+        let hit = slash_outcome(
+            &document,
+            &[],
+            &["s:1/bad".to_string()],
+            true,
+            Some(success),
+        );
+        assert!(matches!(hit, Some(SlashOutcome::Hit(text)) if text == "Resumed run-1"));
+        let hit = slash_outcome(&document, &[], &[], false, Some(success));
+        assert!(hit.is_none());
+        document.apply(&super::super::document::DocMessage::Frame(json!({
+            "sf":"s:1","s":2,
+            "ops":[["del","ok"]]
+        })));
+        let failed = slash_outcome(&document, &[], &[], true, Some(success));
+        assert!(
+            matches!(failed, Some(SlashOutcome::Failed(text)) if text == "Resume not available for run-2 yet")
+        );
     }
 
     #[test]

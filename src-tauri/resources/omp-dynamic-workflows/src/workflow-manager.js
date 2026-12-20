@@ -134,7 +134,15 @@ export class WorkflowManager extends EventEmitter {
                     if (!lease)
                         continue;
                     try {
-                        this.persistence.save({ ...p, status: "paused" });
+                        // Mark why it paused so the extension's session_start can
+                        // auto-resume it once (bounded attempts) through resume()'s
+                        // journal replay instead of losing all completed agents.
+                        this.persistence.save({
+                            ...p,
+                            status: "paused",
+                            pauseReason: "interrupted",
+                            interruptedResumeAttempts: (p.interruptedResumeAttempts ?? 0) + 1,
+                        });
                     }
                     finally {
                         this.persistence.releaseRunLease(lease);
@@ -458,6 +466,7 @@ export class WorkflowManager extends EventEmitter {
                         prompt: event.prompt,
                         status: "running",
                         model: event.model,
+                        thinkingLevel: event.thinkingLevel ?? null,
                     };
                     managed.snapshot.agents.push(agentSnapshot);
                     // Index by the call's unique id (never label — see agentsById's doc
@@ -489,6 +498,8 @@ export class WorkflowManager extends EventEmitter {
                             agent.tokenUsage = event.tokenUsage;
                         if (event.model)
                             agent.model = event.model;
+                        if (event.thinkingLevel !== undefined)
+                            agent.thinkingLevel = event.thinkingLevel;
                         // Real per-agent end time — only terminal agents get one; a still-
                         // running agent's entry keeps endedAt undefined.
                         const ts = managed.agentTimestamps.get(agent.id);
@@ -513,6 +524,18 @@ export class WorkflowManager extends EventEmitter {
                     // status is still flushed immediately by the run-end persistRun().
                     this.schedulePersist(managed);
                     this.emitLive(managed, "agentEnd", { runId: managed.runId, ...event });
+                    progress();
+                },
+                onAgentModel: (event) => {
+                    const agent = managed.agentsById.get(event.id);
+                    if (!agent)
+                        return;
+                    if (event.model !== undefined)
+                        agent.model = event.model;
+                    if (event.thinkingLevel !== undefined)
+                        agent.thinkingLevel = event.thinkingLevel;
+                    this.schedulePersist(managed);
+                    this.emitLive(managed, "agentModel", { runId: managed.runId, agentId: agent.id, ...event });
                     progress();
                 },
                 onAgentHistory: (event) => {
@@ -878,8 +901,17 @@ export class WorkflowManager extends EventEmitter {
             agentRetries: managed.agentRetries,
             // Why a usage-limit pause happened, so the navigator / a future cold start
             // can show it and (eventually) re-arm resume after the budget refills.
-            pauseReason: managed.status === "paused" && isProviderUsageLimit(managed.error) ? "usage_limit" : undefined,
+            pauseReason: managed.status === "paused"
+                ? isProviderUsageLimit(managed.error)
+                    ? "usage_limit"
+                    : managed.pauseReason === "interrupted"
+                        ? "interrupted"
+                        : undefined
+                : undefined,
             resetHint: managed.status === "paused" && isProviderUsageLimit(managed.error) ? managed.error.resetHint : undefined,
+            ...(managed.interruptedResumeAttempts !== undefined
+                ? { interruptedResumeAttempts: managed.interruptedResumeAttempts }
+                : {}),
             phases: managed.snapshot.phases,
             currentPhase: managed.snapshot.currentPhase,
             // Real per-agent timestamps only (see agentTimestamps) — never the run's
@@ -1018,6 +1050,9 @@ export class WorkflowManager extends EventEmitter {
             // Carry the original opt-out forward across resumes; it's fixed at
             // run-start and persistRun() re-persists it on every subsequent write.
             autoResume: persisted.autoResume,
+            // Preserve the stale-recovery attempt counter across resume so a
+            // run that crashes repeatedly cannot auto-resume forever.
+            interruptedResumeAttempts: persisted.interruptedResumeAttempts,
             // Restore start-time execution context: the budget the run started with
             // (legacy runs without one resume unbudgeted — never re-apply the current
             // default to a run that predates it) and the toolset tag executeRun

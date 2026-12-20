@@ -16,6 +16,37 @@
 .deferred-queue {
   margin-bottom: var(--space-2);
 }
+/* 待发送消息记住的模型 + 思考档位：和队列里的 Badge 同高、同底色，限宽省略，悬停看完整 id。 */
+.deferred-target {
+  display: inline-flex;
+  gap: var(--space-1);
+  align-items: center;
+  min-width: 0;
+  max-width: 148px;
+  height: 20px;
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+  line-height: 1;
+  white-space: nowrap;
+  background: var(--bg-active);
+  border-radius: var(--radius-md);
+}
+.deferred-target-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.deferred-target-thinking {
+  flex: none;
+  color: var(--text-3);
+}
+.deferred-target-thinking:not(:first-child)::before {
+  margin-right: var(--space-1);
+  content: "·";
+}
 .deferred-queue-text {
   flex: 1 1 0;
   min-width: 0;

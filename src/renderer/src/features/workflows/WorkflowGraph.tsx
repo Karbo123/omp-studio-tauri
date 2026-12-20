@@ -10,7 +10,8 @@ import {
   type WorkflowGraphViewportSize,
 } from "../../../../shared/workflow-graph-layout.ts";
 import { WorkflowGraphViewport } from "./WorkflowGraphViewport.tsx";
-import { agentDotStatus, type WorkflowDotStatus } from "./workflows-model.ts";
+import { agentDotStatus, workflowThinkingKey, type WorkflowDotStatus } from "./workflows-model.ts";
+import { useT } from "../../i18n/use-t.ts";
 
 const AGENT_W = 166;
 const AGENT_H = 48;
@@ -35,6 +36,7 @@ type AgentData = {
   status: WorkflowAgentStatus;
   dot: WorkflowDotStatus;
   model: string | null;
+  thinkingLevel: string | null;
   tokens: number | null;
   selected: boolean;
 };
@@ -70,6 +72,24 @@ function PhaseBox({ data }: NodeProps<PhaseNode>) {
 }
 
 function AgentBox({ data }: NodeProps<AgentNode>) {
+  const t = useT();
+  const thinkingKey = workflowThinkingKey(data.thinkingLevel);
+  const thinkingText =
+    data.thinkingLevel === null
+      ? null
+      : thinkingKey !== null
+        ? t(thinkingKey)
+        : data.thinkingLevel;
+  const modelText =
+    data.model === null
+      ? thinkingText
+      : thinkingText === null
+        ? data.model
+        : `${data.model} · ${thinkingText}`;
+  const modelTitle =
+    data.model !== null && thinkingText !== null
+      ? `${data.model} · ${t("model.thinking")}: ${thinkingText}`
+      : (data.model ?? thinkingText);
   return (
     <div
       className="workflows-flow-agent"
@@ -83,9 +103,9 @@ function AgentBox({ data }: NodeProps<AgentNode>) {
       <span className="workflows-flow-agent-label">
         #{data.agentId} {data.label}
       </span>
-      {data.model !== null && (
-        <span className="workflows-flow-agent-model" title={data.model}>
-          {data.model}
+      {modelText !== null && (
+        <span className="workflows-flow-agent-model" title={modelTitle ?? undefined}>
+          {modelText}
         </span>
       )}
       <span className="workflows-flow-agent-tokens">{data.tokens === null ? "" : formatCount(data.tokens)}</span>
@@ -169,6 +189,7 @@ function buildGraph(
           status: agent.status,
           dot: agentDotStatus(agent.status),
           model: agent.model,
+          thinkingLevel: agent.thinkingLevel ?? null,
           tokens: agent.tokens,
           selected: agent.id === selectedAgent,
         },

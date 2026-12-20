@@ -31,7 +31,7 @@ import {
   type WorkflowGraphViewportSize,
 } from "../../../../shared/workflow-graph-layout.ts";
 import { WorkflowGraphViewport } from "./WorkflowGraphViewport.tsx";
-import { agentDotStatus, agentStatusKey, type WorkflowDotStatus } from "./workflows-model.ts";
+import { agentDotStatus, agentStatusKey, workflowThinkingKey, type WorkflowDotStatus } from "./workflows-model.ts";
 
 const EDGE_STROKE = "var(--text-3)";
 const LOOP_STROKE = "var(--st-waiting-text)";
@@ -48,6 +48,7 @@ type LogicData = {
   count: number;
   agentId: number | null;
   model: string | null;
+  thinkingLevel: string | null;
   tokens: number | null;
   selected: boolean;
 };
@@ -69,8 +70,27 @@ function Anchors() {
 function LogicBox({ data }: NodeProps<LogicNode>) {
   const t = useT();
   const status = data.status === "idle" ? t("workflows.graphNotRun") : t(agentStatusKey(data.status));
-  const title = data.agentId === null ? `${data.label} · ${status}` : `#${data.agentId} ${data.label} · ${status}`;
-  const hasMeta = data.phase !== null || data.count > 1 || data.model !== null || data.tokens !== null;
+  const thinkingKey = workflowThinkingKey(data.thinkingLevel);
+  const thinkingText =
+    data.thinkingLevel === null
+      ? null
+      : thinkingKey !== null
+        ? t(thinkingKey)
+        : data.thinkingLevel;
+  const thinkingTitle = thinkingText === null ? null : `${t("model.thinking")}: ${thinkingText}`;
+  const title = [
+    data.agentId === null ? `${data.label} · ${status}` : `#${data.agentId} ${data.label} · ${status}`,
+    data.model,
+    thinkingTitle,
+  ]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
+  const hasMeta =
+    data.phase !== null ||
+    data.count > 1 ||
+    data.model !== null ||
+    thinkingText !== null ||
+    data.tokens !== null;
   return (
     <div
       className="workflows-logic-node"
@@ -95,6 +115,15 @@ function LogicBox({ data }: NodeProps<LogicNode>) {
             {data.model !== null && (
               <span className="workflows-logic-model" title={data.model}>
                 {data.model}
+              </span>
+            )}
+            {thinkingText !== null && (
+              <span
+                className="workflows-logic-thinking"
+                data-level={data.thinkingLevel ?? undefined}
+                title={thinkingTitle ?? thinkingText}
+              >
+                {thinkingText}
               </span>
             )}
             {data.tokens !== null && <span>{formatCount(data.tokens)}</span>}
@@ -307,7 +336,11 @@ function graphNodes(
         dot: status.dot,
         count: nodeRuns.length,
         agentId: agent?.id ?? null,
-        model: nodeRuns.find((item) => item.model !== null)?.model ?? null,
+        model: nodeRuns.find((item) => item.model !== null)?.model ?? node.model ?? null,
+        thinkingLevel:
+          nodeRuns.find((item) => item.thinkingLevel !== undefined && item.thinkingLevel !== null)?.thinkingLevel ??
+          node.thinkingLevel ??
+          null,
         tokens: nodeRuns.length === 0 ? null : nodeRuns.reduce((sum, item) => sum + (item.tokens ?? 0), 0),
         selected: nodeRuns.some((item) => item.id === selectedAgent),
       },

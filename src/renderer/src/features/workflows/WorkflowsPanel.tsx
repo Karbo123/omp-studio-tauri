@@ -20,7 +20,7 @@ import type {
   WorkflowTriggerSettings,
 } from "../../../../shared/workflows.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { Bolt, Branch, Close, Sliders, Tag, Target, TextLines, Users, WorkflowIcon } from "../../icons.tsx";
+import { Bolt, Branch, Close, Play, Sliders, Tag, Target, TextLines, Users, WorkflowIcon } from "../../icons.tsx";
 import { ModelIcon } from "../sidebar/icons.tsx";
 import { useTaskValue } from "../../store/tasks-store.ts";
 import {
@@ -51,6 +51,7 @@ import {
   runCounts,
   runDotStatus,
   runStatusKey,
+  workflowThinkingKey,
 } from "./workflows-model.ts";
 import { closeWorkflowsPanel, selectWorkflowRun, useWorkflowWebConsole } from "./workflows-store.ts";
 import type { WorkflowGraphDirection } from "../../../../shared/workflow-graph-layout.ts";
@@ -351,6 +352,22 @@ function WorkflowDetail({
   const [selectedAgent, setSelectedAgent] = useState<number | null>(
     () => run.agents.find((agent) => agent.status === "running")?.id ?? run.agents[0]?.id ?? null,
   );
+  const [resuming, setResuming] = useState(false);
+  const resumable = run.status === "paused" || run.status === "failed";
+  useEffect(() => {
+    if (!resumable) setResuming(false);
+  }, [resumable]);
+  const resumeRun = () => {
+    if (resuming) return;
+    setResuming(true);
+    void window.studio.resumeWorkflow(taskId, run.runId).then(
+      () => setResuming(false),
+      (error: unknown) => {
+        setResuming(false);
+        reportErrorNow(error);
+      },
+    );
+  };
   const selected =
     run.agents.find((agent) => agent.id === selectedAgent) ??
     run.agents.find((agent) => agent.status === "running") ??
@@ -411,6 +428,20 @@ function WorkflowDetail({
           {t(runStatusKey(run.status))}
         </span>
         <span className="workflows-run-time">{formatElapsed(elapsed, "seconds")}</span>
+        {resumable && (
+          <Button
+            className="workflows-resume"
+            size="sm"
+            variant="secondary"
+            icon={<Play size={13} />}
+            loading={resuming}
+            title={t("workflows.resumeTitle")}
+            testId="workflows-resume"
+            onClick={resumeRun}
+          >
+            {resuming ? t("workflows.resuming") : t("workflows.resume")}
+          </Button>
+        )}
       </div>
 
       <div className="workflows-stats" data-testid="workflows-stats">
@@ -532,6 +563,14 @@ function WorkflowAgentSession({ taskId, agent }: { taskId: TaskId; agent: Workfl
       </div>
       <div className="workflows-session-meta">
         {agent.model !== null && <span className="workflows-session-model">{agent.model}</span>}
+        {agent.thinkingLevel !== undefined && agent.thinkingLevel !== null && (
+          <span className="workflows-session-thinking">
+            {t("model.thinking")}:{" "}
+            {workflowThinkingKey(agent.thinkingLevel) !== null
+              ? t(workflowThinkingKey(agent.thinkingLevel)!)
+              : agent.thinkingLevel}
+          </span>
+        )}
         {agent.tokens !== null && <span>{formatCount(agent.tokens)} tok</span>}
       </div>
 

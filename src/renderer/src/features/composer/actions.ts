@@ -1,6 +1,6 @@
 // 输入框的几个动作：发送、停止并取回排队消息。Composer 和命令面板的事件都走这里。
 import { reportError } from "../../ui/errors.ts";
-import type { PromptInput, TaskId } from "../../../../shared/ipc.ts";
+import type { DeferPromptInput, ModelKey, PromptInput, TaskId, TaskThinkingLevel } from "../../../../shared/ipc.ts";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import { pushToast } from "../dialogs/index.ts";
 import { requestStickToBottom } from "../conversation/scroll-bus.ts";
@@ -16,11 +16,19 @@ import { executeNaturalCommand, isNaturalCommandError } from "./natural-command-
 export type Delivery = "steer" | "followUp";
 export type WorkflowSendChoice = "send" | "defer" | "cancel";
 
+export interface PromptTargetSnapshot {
+  model: ModelKey;
+  modelName: string;
+  thinkingLevel: TaskThinkingLevel | null;
+}
+
 export interface SendDraftOptions {
   /** 工作流运行中：发送前询问用户；返回 send 立即发送、defer 排队等工作流和前面的工作结束、cancel 保留草稿。 */
   confirmWorkflow?: (() => Promise<WorkflowSendChoice>) | undefined;
   /** 用户确认提交（普通发送或加入等待工作流的队列）时调用一次；此时草稿还没有被清空。 */
   onSubmitted?: (() => void) | undefined;
+  /** 按下发送键时输入框里的模型 / 思考档位，工作流运行中“否”加入队列时一起记住。 */
+  target?: PromptTargetSnapshot | null | undefined;
 }
 
 /**
@@ -101,7 +109,20 @@ export async function sendDraft(
   };
   try {
     if (decision === "defer") {
-      await window.studio.deferPrompt(taskId, input);
+      const queued: DeferPromptInput = {
+        ...input,
+        ...(options.target !== null && options.target !== undefined
+          ? {
+              model: {
+                provider: options.target.model.provider,
+                modelId: options.target.model.modelId,
+                name: options.target.modelName,
+              },
+              ...(options.target.thinkingLevel !== null ? { thinkingLevel: options.target.thinkingLevel } : {}),
+            }
+          : {}),
+      };
+      await window.studio.deferPrompt(taskId, queued);
       pushToast({ message: t("composer.workflowQueued") });
     } else {
       await window.studio.sendPrompt(taskId, input);

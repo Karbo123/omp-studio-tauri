@@ -1,5 +1,6 @@
 import { claimWorkflowRuntime, handoffWorkflowRuntime, pauseStrandedWorkflowRuntime, WORKFLOW_EXTENSION_VERSION, } from "../src/extension-reload.js";
 import { installHostRuntime } from "../src/omp-host.js";
+import { scheduleInterruptedResumes } from "../src/interrupted-resume.js";
 // Imported per module rather than through src/index.js: the barrel re-exports
 // the navigator and other on-demand UI, which would drag them back into omp's
 // blocking extension-load path.
@@ -84,10 +85,13 @@ export default function extension(pi) {
     // re-arms any run that was already paused-on-usage_limit before this process
     // started (cold start), so restarting pi doesn't strand a paused run.
     const usageLimitScheduler = new UsageLimitScheduler(manager);
+    let stopInterruptedResumes;
     /** Web console handle; started a macrotask after session_start when enabled. */
     let webServer;
     pi.on("session_shutdown", () => {
         usageLimitScheduler.dispose();
+        stopInterruptedResumes?.();
+        stopInterruptedResumes = undefined;
         webServer?.stop();
         webServer = undefined;
         // OMP's shutdown event intentionally has no Pi-style reason field. Keep
@@ -142,6 +146,12 @@ export default function extension(pi) {
         catch {
             // sessionManager may be unavailable in some contexts — fall back to global history.
         }
+        // Runs left "running" by a dead process were flipped to paused with
+        // pauseReason "interrupted" by recoverStaleRuns(); auto-resume this
+        // session's runs once the session is ready so completed agents replay
+        // from the journal and only the remainder runs live.
+        stopInterruptedResumes?.();
+        stopInterruptedResumes = scheduleInterruptedResumes(manager);
         // Live "workflows running" panel below the input (focus + enter to open).
         // Pass a live settings loader so /workflows-progress (compact|detailed) takes
         // effect without a restart.

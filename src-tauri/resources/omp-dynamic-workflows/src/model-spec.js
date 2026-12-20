@@ -2,6 +2,8 @@ function modelsAreEqual(a, b) {
     return a.provider === b.provider && a.id === b.id;
 }
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+/** Configured thinking selectors accepted by workflow agents / graph metadata (`auto` + concrete levels). */
+export const CONFIGURED_THINKING_LEVELS = ["auto", ...THINKING_LEVELS];
 const DEFAULT_MODEL_PER_PROVIDER = {
     "amazon-bedrock": "us.anthropic.claude-opus-4-6-v1",
     anthropic: "claude-opus-4-8",
@@ -35,6 +37,9 @@ const DEFAULT_MODEL_PER_PROVIDER = {
 };
 export function isThinkingLevel(value) {
     return THINKING_LEVELS.includes(value);
+}
+export function isConfiguredThinkingLevel(value) {
+    return value === "auto" || isThinkingLevel(value);
 }
 export function formatModelSpecWithThinking(modelSpec, thinkingLevel) {
     return thinkingLevel ? `${modelSpec}:${thinkingLevel}` : modelSpec;

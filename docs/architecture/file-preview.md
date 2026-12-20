@@ -14,7 +14,7 @@ Rust 实现：`src-tauri/src/features/files.rs`（命令）、`src-tauri/src/pre
 
 `files.rs` 按 `ProjectFilesTarget` 查任务、项目或默认文件夹。相对路径和明确指定的额外根只在当前根内解析。任务文件的绝对链接未指定额外根时，在任务目录和已加入的工作区目录中匹配；返回的 `PreviewFile.root` 供后续打开、定位使用。
 
-自动匹配额外根后，界面保留原绝对路径用于打开和定位。主进程只把仍在当前所选根内的绝对路径换为相对路径，再经 `resolve_inside` + `canonicalize` 检查，目录移除、下标重用时不能打开另一目录的同名文件。
+自动匹配额外根后，界面保留原绝对路径用于打开和定位。`openTaskFile` / `revealTaskFile` 也按同一规则解析：相对路径按 `root` 下标取任务根；绝对路径在任务目录和所有已加入工作区根里找归属根，再经 `resolve_inside` + `canonicalize` 检查，目录移除、下标重用时不能打开另一目录的同名文件。此前两个命令只接受相对路径，导致从对话链接打开的内部文件（返回绝对路径）点“用默认应用打开 / 在文件夹中显示”报错。
 
 图片读取不返回内容：位图给主进程登记的 `previewUrl(token)` 地址，`<img>` 从协议按流读文件；svg 给 data URL。协议只认登记过的 token，取图时再核对实际路径和大小，见 [security.md](security.md)「文件预览的位图」。
 

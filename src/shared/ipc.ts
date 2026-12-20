@@ -557,6 +557,13 @@ export interface TaskState {
   deferredPrompts: readonly DeferredPromptView[];
 }
 
+/** 待发送消息按下发送键时的模型快照：模型 id 用于发送时切换，name 只用于队列里显示。 */
+export interface DeferredPromptModel {
+  provider: string;
+  modelId: string;
+  name: string;
+}
+
 /** 等待工作流结束再发送的一条消息（主进程保存，重启 / 关任务时丢弃，和 omp 自己的队列一样）。 */
 export interface DeferredPromptView {
   id: string;
@@ -564,6 +571,10 @@ export interface DeferredPromptView {
   text: string;
   imageCount: number;
   createdAt: number;
+  /** 按下发送键时输入框里的模型；旧数据为 null。 */
+  model: DeferredPromptModel | null;
+  /** 按下发送键时输入框里的思考档位；null = 没记录（沿用发送时的当前档位）。 */
+  thinkingLevel: TaskThinkingLevel | null;
 }
 
 /** omp 的自动压缩（上下文圆环上的刻度和构成浮层里的说明）。百分数都是占上下文窗口的比例（0–100）。 */
@@ -640,10 +651,19 @@ export interface PromptInput {
   whenBusy: "steer" | "followUp";
 }
 
+/** 加入待发送队列的输入：在普通 PromptInput 上带上按下发送键时的模型 / 思考档位快照。 */
+export interface DeferPromptInput extends PromptInput {
+  model?: DeferredPromptModel;
+  thinkingLevel?: TaskThinkingLevel | null;
+}
+
 /** 放回输入框的一条消息：`text` 里用 `[Image #k]` 标出 `images[k-1]` 的位置。 */
 export interface RestoredDraft {
   text: string;
   images?: PromptImage[];
+  /** 从待发送队列取回时一并带回当时的模型 / 思考档位快照（没有时不带）。 */
+  model?: DeferredPromptModel;
+  thinkingLevel?: TaskThinkingLevel | null;
 }
 
 /** abort_and_restore_queue 撤回的排队消息，放回输入框。 */
@@ -1652,7 +1672,7 @@ export interface StudioInvokeApi {
   /** 应答到达（消息被 omp 接收）即 resolve，不等这一轮跑完。 */
   sendPrompt(taskId: TaskId, input: PromptInput): Promise<void>;
   /** 工作流运行中选择“否”：存入主进程的待发送队列，等工作流和前面的工作都结束后再自动发送。 */
-  deferPrompt(taskId: TaskId, input: PromptInput): Promise<void>;
+  deferPrompt(taskId: TaskId, input: DeferPromptInput): Promise<void>;
   /** 取出等待工作流的一条消息放进输入框（从队列移除，保留图片）。 */
   editDeferredPrompt(taskId: TaskId, itemId: string): Promise<RestoredDraft>;
   /** 移除等待工作流的一条消息。 */
@@ -1911,6 +1931,11 @@ export interface StudioInvokeApi {
    * 返回保存后实际生效的设置。保存后插件的下一次输入 / 回合立即读取新值，无需重启会话。
    */
   saveWorkflowSettings(taskId: TaskId, patch: Partial<WorkflowTriggerSettings>): Promise<WorkflowTriggerSettings>;
+  /**
+   * 从暂停 / 失败的工作流 run 继续执行（经插件 `/workflows resume <id>`）：已完成的 subagent 从
+   * journal 回放，不会重跑；任务进程不在时会先拉起。runId 只能由字母、数字和 `._-` 组成。
+   */
+  resumeWorkflow(taskId: TaskId, runId: string): Promise<void>;
   /**
    * 从一条用户消息分叉出新任务，同项目、同工作目录（worktree 任务的分叉共用同一个 worktree）。
    * `entryId` 是会话条目 id（会话树面板的节点 `SessionTreeNode.entryId`），null 表示当前分支最后一条用户消息。
@@ -2540,6 +2565,7 @@ export const invokeNames = {
   getWorkflowWebConsole: true,
   getWorkflowSettings: true,
   saveWorkflowSettings: true,
+  resumeWorkflow: true,
   forkTask: true,
   getProjectChatGraph: true,
   mergeChatGraphLines: true,

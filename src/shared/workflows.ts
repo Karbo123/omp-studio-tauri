@@ -34,6 +34,9 @@ export interface WorkflowGraphNodeView {
   label: string;
   kind: WorkflowGraphNodeKind;
   phase: string | null;
+  /** Optional meta.graph node model / thinking defaults (shown before runtime resolves the agent). */
+  model?: string | null;
+  thinkingLevel?: string | null;
 }
 
 export interface WorkflowGraphEdgeView {
@@ -58,6 +61,8 @@ export interface WorkflowAgentView {
   prompt: string;
   status: WorkflowAgentStatus;
   model: string | null;
+  /** Effective configured thinking level for this subagent (auto / off / minimal / … / max). */
+  thinkingLevel?: string | null;
   tokens: number | null;
   startedAt: string | null;
   endedAt: string | null;
@@ -207,6 +212,7 @@ function agentView(value: unknown, fallbackId: number): WorkflowAgentView | null
     prompt: str(value["prompt"]) ?? "",
     status: agentStatus(value["status"]),
     model: str(value["model"]),
+    thinkingLevel: str(value["thinkingLevel"]),
     tokens,
     startedAt: str(value["startedAt"]),
     endedAt: str(value["endedAt"]),
@@ -225,6 +231,8 @@ function graphNode(value: unknown): WorkflowGraphNodeView | null {
     label: str(value["label"]) ?? id,
     kind: value["kind"] === "decision" ? "decision" : "work",
     phase: str(value["phase"]),
+    model: str(value["model"]),
+    thinkingLevel: str(value["thinkingLevel"]),
   };
 }
 

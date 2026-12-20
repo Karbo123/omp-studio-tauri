@@ -66,6 +66,11 @@ export function Composer({ taskId, fromDraft = false }: { taskId: TaskId; fromDr
     firstPrompt === null &&
     (task.status === "stopped" || task.status === "starting");
   const projectDefault = useNewTaskDefault(task?.projectId ?? null, preStart).resolved;
+  const shownModel = task?.model ?? firstPrompt?.model ?? (preStart ? projectDefault.model : null);
+  const shownThinking =
+    task !== null && task.model !== null
+      ? task.thinkingLevel
+      : (firstPrompt?.thinkingLevel ?? task?.thinkingLevel ?? (preStart ? projectDefault.thinkingLevel : null));
   const draft = useDraft(taskId);
   const view = useDraftView(draft);
   const omp = useOmpStatus();
@@ -153,6 +158,10 @@ export function Composer({ taskId, fromDraft = false }: { taskId: TaskId; fromDr
     setSlashNotice(null);
     void sendDraft(taskId, whenBusy, t, {
       confirmWorkflow: hasRunningWorkflow(task?.workflows) ? askWorkflowSend : undefined,
+      target:
+        shownModel === null
+          ? null
+          : { model: shownModel.key, modelName: shownModel.name, thinkingLevel: shownThinking },
       onSubmitted: () => {
         if (task !== null) recordHistory(task.projectId, historyText(getDraft(taskId)));
       },
@@ -349,11 +358,6 @@ export function Composer({ taskId, fromDraft = false }: { taskId: TaskId; fromDr
   };
 
   if (!task) return null;
-  const shownModel = task.model ?? firstPrompt?.model ?? (preStart ? projectDefault.model : null);
-  const shownThinking =
-    task.model === null
-      ? (firstPrompt?.thinkingLevel ?? task.thinkingLevel ?? (preStart ? projectDefault.thinkingLevel : null))
-      : task.thinkingLevel;
   return (
     <div className="composer-stack" data-testid="composer-stack" data-from-draft={fromDraft ? "" : undefined}>
       <DeferredQueue taskId={taskId} prompts={task.deferredPrompts} />

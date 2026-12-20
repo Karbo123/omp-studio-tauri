@@ -20,8 +20,6 @@ export const tsp = {
   queueRemoveTitle: "移除这条排队消息",
   queueSteering: "插话",
   queueFollowUp: "稍后",
-  queueWorkflow: "等待工作流",
-  queueWorkflowHint: "工作流和当前工作结束后自动发送",
   queueIndexTitle: "第 {index} 条待发送消息",
   queueReorderHint: "拖动调整同类型排队消息的顺序",
   queueMore: "还有 {count} 条待发送",

@@ -149,11 +149,20 @@ fn validate_create_task_input(input: &Value) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Clone)]
+struct PromptModelInput {
+    provider: String,
+    model_id: String,
+    name: String,
+}
+
 struct SendPromptInput {
     text: String,
     images: Vec<(String, String)>,
     file_ids: Vec<String>,
     when_busy: String,
+    model: Option<PromptModelInput>,
+    thinking_level: Option<String>,
 }
 
 const PROMPT_IMAGE_MIME_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -252,11 +261,65 @@ fn validate_prompt_input(input: &Value) -> Result<SendPromptInput, String> {
     if when_busy != "steer" && when_busy != "followUp" {
         return Err("input.whenBusy 必须是 steer | followUp 之一".into());
     }
+    let model = match record.get("model") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let Some(model) = value.as_object() else {
+                return Err("input.model 必须是对象".into());
+            };
+            let provider = model
+                .get("provider")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "input.model.provider 不能为空".to_string())?;
+            if arg::utf16_len(provider) > 200 {
+                return Err("input.model.provider 超过 200 个字符".into());
+            }
+            let model_id = model
+                .get("modelId")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "input.model.modelId 不能为空".to_string())?;
+            if arg::utf16_len(model_id) > 500 {
+                return Err("input.model.modelId 超过 500 个字符".into());
+            }
+            let name = model
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(model_id);
+            if arg::utf16_len(name) > 500 {
+                return Err("input.model.name 超过 500 个字符".into());
+            }
+            Some(PromptModelInput {
+                provider: provider.to_string(),
+                model_id: model_id.to_string(),
+                name: name.to_string(),
+            })
+        }
+    };
+    let thinking_level = match record.get("thinkingLevel") {
+        None | Some(Value::Null) => None,
+        Some(value) => {
+            let level = value
+                .as_str()
+                .ok_or_else(|| "input.thinkingLevel 必须是字符串或 null".to_string())?;
+            if ![
+                "auto", "off", "minimal", "low", "medium", "high", "xhigh", "max",
+            ]
+            .contains(&level)
+            {
+                return Err("input.thinkingLevel 不是支持的档位".into());
+            }
+            Some(level.to_string())
+        }
+    };
     Ok(SendPromptInput {
         text: text.to_string(),
         images,
         file_ids,
         when_busy: when_busy.to_string(),
+        model,
+        thinking_level,
     })
 }
 
@@ -448,7 +511,20 @@ pub fn dispatch(
                 state.composer_files.resolve(&input.file_ids)?
             };
             let body = crate::composer_files::fill_file_slots(&input.text, &paths);
-            pool(state)?.defer_prompt(&task_id, &body, &input.images)?;
+            let model = input.model.as_ref().map(|model| {
+                (
+                    model.provider.as_str(),
+                    model.model_id.as_str(),
+                    model.name.as_str(),
+                )
+            });
+            pool(state)?.defer_prompt(
+                &task_id,
+                &body,
+                &input.images,
+                model,
+                input.thinking_level.as_deref(),
+            )?;
             Ok(Value::Null)
         }
         "editDeferredPrompt" => {
@@ -1267,6 +1343,30 @@ mod tests {
         assert_eq!(valid.file_ids, ["f"]);
         assert_eq!(valid.when_busy, "followUp");
         assert!(valid.images.is_empty());
+        let targeted = validate_prompt_input(&json!({
+            "text": "later",
+            "whenBusy": "steer",
+            "model": { "provider": "local", "modelId": "flash", "name": "Flash" },
+            "thinkingLevel": "high"
+        }))
+        .unwrap();
+        let model = targeted.model.expect("model snapshot");
+        assert_eq!(model.provider, "local");
+        assert_eq!(model.model_id, "flash");
+        assert_eq!(model.name, "Flash");
+        assert_eq!(targeted.thinking_level.as_deref(), Some("high"));
+        assert!(validate_prompt_input(&json!({
+            "text": "x",
+            "whenBusy": "steer",
+            "model": { "provider": "", "modelId": "m" }
+        }))
+        .is_err());
+        assert!(validate_prompt_input(&json!({
+            "text": "x",
+            "whenBusy": "steer",
+            "thinkingLevel": "inherit"
+        }))
+        .is_err());
         assert!(is_base64_data("aGk="));
         assert!(!is_base64_data("a b"));
         assert!(!is_base64_data("==="));

@@ -1,12 +1,13 @@
-// 等待工作流结束的待发送消息队列：和 omp 排队区同一套 Studio 卡片样式（序号 #N、类型标签、单行正文、立即/编辑/移除）。
+// 等待工作流结束的待发送消息队列：和 omp 排队区同一套 Studio 卡片样式（序号 #N、模型/思考胶囊、单行正文、立即/编辑/移除）。
 // 主进程在工作流和前面的工作都结束后自动按顺序发送；这里只负责展示与操作（重排、编辑、移除、立即发送）。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { DeferredPromptView, TaskId } from "../../../../shared/ipc.ts";
 import { ArrowUp, ChevronDown, Close, Pencil } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
-import { Badge, Button as UiButton, IconButton } from "../../ui/controls.tsx";
+import { Button as UiButton, IconButton } from "../../ui/controls.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { appendToDraft } from "./draft-store.ts";
+import { thinkingLabel } from "./thinking-levels.ts";
 
 /** 和 omp 排队区一致：默认最多铺三行，更多条目收进“还有 N 条待发送”。 */
 const COLLAPSED_ROWS = 3;
@@ -203,6 +204,20 @@ export function DeferredQueue({
         const transform = dragging
           ? `translate3d(0, ${(drag?.y ?? 0) - (drag?.startY ?? 0)}px, 0)`
           : undefined;
+        const model = prompt.model ?? null;
+        const levelKey = prompt.thinkingLevel === null ? undefined : thinkingLabel[prompt.thinkingLevel];
+        const levelText =
+          prompt.thinkingLevel === null
+            ? null
+            : levelKey !== undefined
+              ? t(levelKey)
+              : prompt.thinkingLevel;
+        const targetTitle = [
+          model === null ? null : `${model.name} · ${model.provider}/${model.modelId}`,
+          levelText === null ? null : `${t("model.thinking")}: ${levelText}`,
+        ]
+          .filter((part): part is string => part !== null)
+          .join("\n");
         return (
           <div
             key={prompt.id}
@@ -213,7 +228,6 @@ export function DeferredQueue({
             className="tsp-row tsp-queue-item"
             data-id={prompt.id}
             data-testid="deferred-queue-item"
-            data-queue-kind="workflow"
             data-reorderable={reorderable || undefined}
             data-dragging={dragging || undefined}
             data-drop={drop?.id === prompt.id ? drop.edge : undefined}
@@ -236,11 +250,20 @@ export function DeferredQueue({
             >
               #{index + 1}
             </span>
-            <span className="tsp-queue-lead">
-              <Badge testId="deferred-queue-kind" title={t("tsp.queueWorkflowHint")}>
-                {t("tsp.queueWorkflow")}
-              </Badge>
-            </span>
+            {targetTitle !== "" && (
+              <span className="tsp-queue-lead">
+                <span
+                  className="deferred-target"
+                  data-testid="deferred-queue-target"
+                  title={targetTitle}
+                >
+                  {model !== null && (
+                    <span className="deferred-target-model">{model.name || `${model.provider}/${model.modelId}`}</span>
+                  )}
+                  {levelText !== null && <span className="deferred-target-thinking">{levelText}</span>}
+                </span>
+              </span>
+            )}
             <div className="tsp-queue-body">
               <DeferredText text={prompt.text} />
             </div>
@@ -269,6 +292,15 @@ export function DeferredQueue({
                   run(async () => {
                     const draft = await window.studio.editDeferredPrompt(taskId, prompt.id);
                     appendToDraft(taskId, [draft]);
+                    if (draft.model !== undefined) {
+                      await window.studio.setTaskModel(taskId, {
+                        provider: draft.model.provider,
+                        modelId: draft.model.modelId,
+                      });
+                    }
+                    if (draft.thinkingLevel !== undefined && draft.thinkingLevel !== null) {
+                      await window.studio.setTaskThinkingLevel(taskId, draft.thinkingLevel);
+                    }
                   })
                 }
               >

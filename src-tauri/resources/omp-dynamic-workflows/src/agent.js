@@ -506,6 +506,15 @@ export class WorkflowAgent {
         // the lazily-built disk fallback. Used for tier diagnostics, model
         // resolution, and the subagent session's runtime below.
         const modelRegistry = await this.getRegistry(options.modelRegistry);
+        // Explicit per-agent thinking level wins over a `:thinking` suffix in the
+        // model selector. Validate it before spending any model call.
+        let explicitThinkingLevel;
+        if (options.thinkingLevel !== undefined) {
+            explicitThinkingLevel = await parseConfiguredThinkingLevel(options.thinkingLevel);
+            if (!explicitThinkingLevel) {
+                throw new WorkflowError(`agent "${options.label ?? "unnamed"}" has invalid thinkingLevel "${options.thinkingLevel}"`, WorkflowErrorCode.SCRIPT_VALIDATION_ERROR, { recoverable: false, agentLabel: options.label });
+            }
+        }
         // Resolve the model spec (explicit model > tier > session default). This
         // composes with phase-based routing in workflow.ts, which only supplies
         // options.model when a phase pattern matches — so an explicit model wins.
@@ -530,7 +539,7 @@ export class WorkflowAgent {
         //     still needs to be loud (onModelFallback), not a silent continuation.
         const isExplicitRequest = Boolean(options.model || options.tier);
         let resolvedModel;
-        let resolvedThinkingLevel;
+        let resolvedThinkingLevel = explicitThinkingLevel;
         if (modelSpec) {
             const resolved = resolveModelSpecWithThinking(modelSpec, modelRegistry);
             if (resolved.warning)
@@ -554,8 +563,9 @@ export class WorkflowAgent {
             }
             else {
                 resolvedModel = resolved.model;
-                resolvedThinkingLevel = await parseConfiguredThinkingLevel(resolved.thinkingLevel);
-                options.onModelResolved?.(resolved.resolvedSpec ?? canonicalModelSpec(resolved.model));
+                if (!resolvedThinkingLevel) {
+                    resolvedThinkingLevel = await parseConfiguredThinkingLevel(resolved.thinkingLevel);
+                }
             }
         }
         const agentDir = host().getAgentDir();
@@ -598,6 +608,21 @@ export class WorkflowAgent {
             ...(resolvedModel ? { model: resolvedModel } : {}),
             ...(resolvedThinkingLevel ? { thinkingLevel: resolvedThinkingLevel } : {}),
         });
+        // Report the effective model / configured thinking level from the actual
+        // session once it is created (works for session defaults and explicit pins).
+        try {
+            if (session.model)
+                options.onModelResolved?.(canonicalModelSpec(session.model));
+            const configuredThinking = typeof session.configuredThinkingLevel === "function"
+                ? session.configuredThinkingLevel()
+                : undefined;
+            const effectiveThinking = configuredThinking ?? resolvedThinkingLevel ?? session.thinkingLevel;
+            if (effectiveThinking)
+                options.onThinkingResolved?.(effectiveThinking);
+        }
+        catch {
+            // Diagnostics only — never fail a subagent because display metadata is unavailable.
+        }
         if (this.persistAgentSessions && !this.sessionOptions.sessionManager && options.sessionName) {
             try {
                 await sessionManager.setSessionName(options.sessionName, "user");

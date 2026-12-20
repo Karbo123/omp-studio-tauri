@@ -17,6 +17,7 @@ import { compactTokens, shortModel } from "./display.js";
 const RUN_EVENTS = [
     "agentStart",
     "agentEnd",
+    "agentModel",
     "phase",
     "log",
     "tokenUsage",
