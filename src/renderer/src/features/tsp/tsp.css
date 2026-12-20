@@ -167,8 +167,11 @@
  * 对话线跳转后按落点补偿（浏览器的滚动锚定关着，见上面 .tsp-scroller）。只给 inline 对话区：screen 页面短，不值得。
  * 注意 content-visibility: auto 自带 contain: layout paint style：块的后代画到块外会被裁掉，点击也落不到（块自己的描边、阴影不受影响），
  * fixed 定位以块为参照，所以弹层（菜单、放大图）都放在 TspHosts / layer 里，不要放进节点。用户消息不加：气泡下方的悬停按钮行
- * 和悬停桥（omp.user.tools、::before，top: 100%）在块外；加 overflow-clip-margin 后 e2e 里照样点不到（2026-10-27 实测）。 */
-.tsp-surface[data-mode="inline"] .tsp-column > [data-anchor]:not([data-role="omp.user"]):not(.tsp-run-child) {
+ * 和悬停桥（omp.user.tools、::before，top: 100%）在块外；加 overflow-clip-margin 后 e2e 里照样点不到（2026-10-27 实测）。
+ * 压缩前历史的用户消息同理：右下角的操作行也绝对定位在气泡下沿外侧。 */
+.tsp-surface[data-mode="inline"]
+  .tsp-column
+  > [data-anchor]:not([data-role="omp.user"]):not([data-role="studio.history.user"]):not(.tsp-run-child) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 160px;
   contain-intrinsic-inline-size: auto none;

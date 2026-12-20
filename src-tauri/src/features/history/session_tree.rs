@@ -1038,6 +1038,9 @@ pub fn pre_compaction_entries(
                     } else {
                         previous.text = format!("{}\n\n{}", previous.text, node.text);
                     }
+                    // 合并后的回答指向最后一条助手文本：历史区"从这里分叉"落在整段回答之后。
+                    previous.entry_id = node.entry_id;
+                    previous.timestamp = node.timestamp;
                     continue;
                 }
             }
@@ -1200,6 +1203,31 @@ mod tests {
         assert_eq!(kinds.last().unwrap().0, "compaction");
         assert_eq!(history.last().unwrap().tokens_before, Some(8934.0));
         assert!(history.iter().all(|node| node.kept.is_none()));
+    }
+
+    #[test]
+    fn merged_assistant_history_points_at_last_entry_for_fork() {
+        let entries = rows(&[
+            user_row("u1", None, "question"),
+            reply_row("a1", "u1", "first"),
+            reply_row("a2", "a1", "second"),
+            serde_json::json!({
+                "type": "compaction",
+                "id": "c1",
+                "parentId": "a2",
+                "summary": "summary",
+                "tokensBefore": 42,
+            }),
+        ]);
+        let history = pre_compaction_entries(&entries, None);
+        assert_eq!(
+            history
+                .iter()
+                .map(|node| (node.kind.as_str(), node.entry_id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("user", "u1"), ("assistant", "a2"), ("compaction", "c1")]
+        );
+        assert_eq!(history[1].text, "first\n\nsecond");
     }
 
     #[test]

@@ -42,9 +42,12 @@ button.tsp-history-divider-text {
 button.tsp-history-divider-text:hover {
   color: var(--text-2);
 }
-/* 历史里的回复：和主对话的回复同样的排版，只是整体略淡，一眼看出是"之前"的内容。 */
-.tsp-history-answer {
+/* 历史里的回复：和主对话的回复同样的排版，只是正文略淡，一眼看出是"之前"的内容；按钮保持正常对比度。 */
+.tsp-history-answer .md {
   opacity: 0.92;
+}
+.tsp-history-answer-body {
+  min-width: 0;
 }
 
 /* 历史区的用户消息复刻主聊天气泡：右对齐、bg-tool 底、同一套圆角。
@@ -63,6 +66,49 @@ button.tsp-history-divider-text:hover {
 }
 .tsp-card[data-role="studio.history.user"] .tsp-user-clamp {
   padding: var(--space-2-5) var(--space-3-5);
+}
+/* 历史用户气泡的操作行和主对话 omp.user.tools 一样常显在气泡右下角外侧；卡片下边留出按钮行高度。 */
+.tsp-card[data-role="studio.history.user"]:has(> .tsp-row[data-role="studio.history.user.tools"]) {
+  margin-bottom: var(--space-3);
+}
+.tsp-row[data-role="studio.history.user.tools"] {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  width: max-content;
+  max-width: none;
+  white-space: nowrap;
+  padding-top: var(--space-0-5);
+  gap: var(--space-1);
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+}
+/* 历史回答的操作行在正文左下角，和主对话用量行里的 studio 按钮同样紧凑。 */
+.tsp-row[data-role="studio.history.assistant.tools"] {
+  gap: var(--space-1);
+  margin-top: var(--space-0-5);
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+}
+.tsp-row[data-role="studio.history.user.tools"] > *,
+.tsp-row[data-role="studio.history.assistant.tools"] > * {
+  flex: none;
+}
+.tsp-history-action {
+  border-radius: var(--radius-sm);
+  color: var(--text-3);
+  cursor: pointer;
+}
+.tsp-history-action:hover:not([aria-disabled="true"]) {
+  background: var(--bg-active);
+  color: var(--text);
+}
+.tsp-history-action[aria-disabled="true"] {
+  color: var(--text-disabled);
+  cursor: default;
+}
+.tsp-history-action:focus-visible {
+  outline: 3px solid var(--focus-ring);
 }
 /* 压缩点 / 分支摘要的折叠正文：和分隔线同一层级，等宽小字，长摘要自己滚。 */
 .tsp-history-summary {
