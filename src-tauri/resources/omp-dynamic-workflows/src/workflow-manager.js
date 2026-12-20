@@ -121,6 +121,115 @@ export class WorkflowManager extends EventEmitter {
         this.sessionId = id;
     }
     /**
+     * Re-home a run to the currently bound session (fork handoff / rewind in
+     * this same process). Compare-and-set on `fromSessionId`: a stale or
+     * duplicate adopter is refused instead of stealing ownership. Disk-only
+     * adoption takes the cross-process lease first; without a lease the owner
+     * process is still live and adoption must not proceed.
+     */
+    adoptRun(runId, options = {}) {
+        const target = this.sessionId;
+        const fromSessionId = options.fromSessionId;
+        if (!target)
+            return { ok: false, reason: "no-session" };
+        if (typeof runId !== "string" || !runId || !/^[A-Za-z0-9._-]+$/.test(runId))
+            return { ok: false, reason: "invalid-run-id" };
+        if (typeof fromSessionId !== "string" || !fromSessionId || !/^[A-Za-z0-9._-]+$/.test(fromSessionId))
+            return { ok: false, reason: "invalid-owner" };
+        const active = this.runs.get(runId);
+        if (active) {
+            const previous = active.sessionId;
+            if (previous === target)
+                return { ok: true, status: active.status, resume: false, alreadyOwned: true };
+            if (previous && previous !== fromSessionId)
+                return { ok: false, reason: "owner-mismatch" };
+            const source = previous ?? fromSessionId;
+            active.adoptedFrom = active.adoptedFrom ?? source;
+            active.originSessionId = active.originSessionId ?? source;
+            active.adoptedAt = new Date().toISOString();
+            active.sessionId = target;
+            this.persistRun(active);
+            this.emit("adopted", { runId, fromSessionId: source, toSessionId: target });
+            const pauseReason = active.status === "paused"
+                ? isProviderUsageLimit(active.error)
+                    ? "usage_limit"
+                    : active.pauseReason === "interrupted"
+                        ? "interrupted"
+                        : undefined
+                : undefined;
+            const attempts = active.interruptedResumeAttempts ?? 0;
+            return {
+                ok: true,
+                status: active.status,
+                resume: pauseReason === "interrupted" && active.autoResume !== false && attempts <= 3,
+            };
+        }
+        let lease;
+        try {
+            lease = this.persistence.acquireRunLease(runId);
+        }
+        catch {
+            return { ok: false, reason: "lease-error" };
+        }
+        if (!lease)
+            return { ok: false, reason: "live-owner" };
+        let result;
+        try {
+            const persisted = this.persistence.load(runId);
+            if (!persisted) {
+                result = { ok: false, reason: "not-found" };
+            }
+            else if (!["pending", "running", "paused"].includes(persisted.status)) {
+                result = { ok: false, reason: "not-active" };
+            }
+            else {
+                const previous = persisted.sessionId;
+                if (previous === target) {
+                    result = { ok: true, status: persisted.status, resume: false, alreadyOwned: true };
+                }
+                else if (previous && previous !== fromSessionId) {
+                    result = { ok: false, reason: "owner-mismatch" };
+                }
+                else {
+                    const source = previous ?? fromSessionId;
+                    const next = {
+                        ...persisted,
+                        sessionId: target,
+                        adoptedFrom: persisted.adoptedFrom ?? source,
+                        originSessionId: persisted.originSessionId ?? source,
+                        adoptedAt: new Date().toISOString(),
+                    };
+                    let resume = false;
+                    if (persisted.status === "running" || persisted.status === "pending") {
+                        const attempts = (persisted.interruptedResumeAttempts ?? 0) + 1;
+                        next.status = "paused";
+                        next.pauseReason = "interrupted";
+                        next.interruptedResumeAttempts = attempts;
+                        delete next.resetHint;
+                        resume = persisted.autoResume !== false && attempts <= 3;
+                    }
+                    else if (persisted.pauseReason === "interrupted") {
+                        const attempts = persisted.interruptedResumeAttempts ?? 0;
+                        resume = persisted.autoResume !== false && attempts <= 3;
+                    }
+                    this.persistence.save(next);
+                    result = { ok: true, status: next.status, resume };
+                }
+            }
+        }
+        finally {
+            this.persistence.releaseRunLease(lease);
+        }
+        if (result.ok) {
+            this.emit("adopted", {
+                runId,
+                fromSessionId: result.fromSessionId ?? options.fromSessionId,
+                toSessionId: target,
+            });
+        }
+        return result;
+    }
+    /**
      * On startup, any persisted run still marked "running" belongs to a process
      * that died mid-run (this fresh manager has it nowhere in memory). Reconcile it
      * to "paused" — never "failed" — so its journal is preserved and resume() can
@@ -882,10 +991,12 @@ export class WorkflowManager extends EventEmitter {
             script: managed.script,
             graph: managed.graph,
             args: managed.args,
-            // Always the run's frozen owner — never this.sessionId. A mid-flight
-            // setSessionId() (session replacement) must not re-home its record;
-            // only a future explicit adoption API could do that.
+            // Always the run's frozen owner — never this.sessionId. Only the
+            // explicit adoptRun() handoff may re-home its record.
             sessionId: managed.sessionId,
+            ...(managed.adoptedFrom !== undefined ? { adoptedFrom: managed.adoptedFrom } : {}),
+            ...(managed.originSessionId !== undefined ? { originSessionId: managed.originSessionId } : {}),
+            ...(managed.adoptedAt !== undefined ? { adoptedAt: managed.adoptedAt } : {}),
             journal: keepsResumeJournal ? managed.journal : undefined,
             status: managed.status,
             // Persisted every write (not just at pause) so a stale read during the
@@ -954,6 +1065,8 @@ export class WorkflowManager extends EventEmitter {
         const managed = this.runs.get(runId);
         if (managed?.status !== "running")
             return false;
+        if (this.sessionId && managed.sessionId && managed.sessionId !== this.sessionId)
+            return false;
         managed.controller.abort();
         managed.status = "paused";
         this.emit("paused", { runId });
@@ -985,6 +1098,8 @@ export class WorkflowManager extends EventEmitter {
             return false;
         const persisted = this.persistence.load(runId);
         if (!persisted?.script || persisted.status === "completed" || persisted.status === "aborted")
+            return false;
+        if (this.sessionId && persisted.sessionId && persisted.sessionId !== this.sessionId)
             return false;
         // Use the edited script when supplied, else the persisted one (backward-compat).
         const script = opts?.script ?? persisted.script;
@@ -1042,10 +1157,12 @@ export class WorkflowManager extends EventEmitter {
             args,
             journal: persisted.journal ?? [],
             background: true,
-            // Prefer the frozen owner on disk; fall back to the manager's current
-            // session only for legacy runs that predate per-run sessionId. Resuming
-            // from another session must not re-home the run's history.
-            sessionId: persisted.sessionId ?? this.sessionId,
+            // A bound manager only resumes runs it owns (checked above); legacy
+            // unbound/ownerless records keep their owner or bind to this session.
+            sessionId: this.sessionId ?? persisted.sessionId,
+            adoptedFrom: persisted.adoptedFrom,
+            originSessionId: persisted.originSessionId,
+            adoptedAt: persisted.adoptedAt,
             lease,
             // Carry the original opt-out forward across resumes; it's fixed at
             // run-start and persistRun() re-persists it on every subsequent write.
@@ -1136,6 +1253,8 @@ export class WorkflowManager extends EventEmitter {
         if (managed) {
             if (managed.status !== "running" && managed.status !== "paused")
                 return false;
+            if (this.sessionId && managed.sessionId && managed.sessionId !== this.sessionId)
+                return false;
             // Whether this run's OWN executeRun() promise has already fully settled
             // matters for whether stop() itself must be the one to call
             // recordTerminalRun(): a usage-limit checkpoint runs executeRun()'s
@@ -1169,6 +1288,8 @@ export class WorkflowManager extends EventEmitter {
         }
         const persisted = this.persistence.load(runId);
         if (!persisted || (persisted.status !== "running" && persisted.status !== "paused"))
+            return false;
+        if (this.sessionId && persisted.sessionId && persisted.sessionId !== this.sessionId)
             return false;
         const lease = this.persistence.acquireRunLease(runId);
         if (!lease)
@@ -1251,9 +1372,16 @@ export class WorkflowManager extends EventEmitter {
     deleteRun(runId) {
         const managed = this.runs.get(runId);
         if (managed) {
+            if (this.sessionId && managed.sessionId && managed.sessionId !== this.sessionId)
+                return false;
             if (!managed.controller.signal.aborted)
                 managed.controller.abort();
             this.releaseRunLease(managed);
+        }
+        if (!managed) {
+            const persisted = this.persistence.load(runId);
+            if (persisted && this.sessionId && persisted.sessionId && persisted.sessionId !== this.sessionId)
+                return false;
         }
         this.runs.delete(runId);
         // Cancel any pending throttled write so a deferred persist can't fire after

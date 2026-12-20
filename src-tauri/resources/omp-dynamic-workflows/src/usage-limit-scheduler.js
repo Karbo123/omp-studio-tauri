@@ -108,6 +108,9 @@ export class UsageLimitScheduler {
     onResumed = (event) => {
         this.safe(() => this.handleResumed(event));
     };
+    onAdopted = () => {
+        this.safe(() => this.coldStartRearm());
+    };
     constructor(manager, options = {}) {
         this.manager = manager;
         this.now = options.now ?? Date.now;
@@ -124,12 +127,15 @@ export class UsageLimitScheduler {
                 });
         this.manager.on("paused", this.onPaused);
         this.manager.on("resumed", this.onResumed);
+        this.manager.on("adopted", this.onAdopted);
         this.manager.on("complete", this.onTerminal);
         this.manager.on("error", this.onTerminal);
         this.manager.on("stopped", this.onTerminal);
-        // Cold-start re-arm: pick up any run that was already paused-on-usage_limit
-        // before this process (and thus this scheduler instance) existed.
-        this.safe(() => this.coldStartRearm());
+        // Only re-arm once a session is bound: before session_start no run
+        // belongs to this process, and arming another session's run would
+        // resume it behind that owner's back.
+        if (this.manager.sessionId)
+            this.safe(() => this.coldStartRearm());
     }
     /** Clear every armed timer and unsubscribe from the manager. Idempotent. */
     dispose() {
@@ -138,6 +144,7 @@ export class UsageLimitScheduler {
         this.disposed = true;
         this.manager.off("paused", this.onPaused);
         this.manager.off("resumed", this.onResumed);
+        this.manager.off("adopted", this.onAdopted);
         this.manager.off("complete", this.onTerminal);
         this.manager.off("error", this.onTerminal);
         this.manager.off("stopped", this.onTerminal);
@@ -148,6 +155,21 @@ export class UsageLimitScheduler {
         this.state.clear();
     }
     /** Test/diagnostic helper: in-memory attempt count tracked for a run, if any. */
+    /** Session binding changed (`setSessionId`): drop foreign timers, arm owned ones. */
+    sessionChanged() {
+        const sessionId = this.manager.sessionId;
+        if (!sessionId)
+            return;
+        for (const [runId, entry] of this.state) {
+            const persisted = this.safeLoad(runId);
+            if (persisted && persisted.sessionId && persisted.sessionId !== sessionId) {
+                if (entry.timer !== undefined)
+                    this.clearTimer(entry.timer);
+                this.state.delete(runId);
+            }
+        }
+        this.safe(() => this.coldStartRearm());
+    }
     getAttemptCount(runId) {
         return this.state.get(runId)?.attempts;
     }
@@ -168,6 +190,8 @@ export class UsageLimitScheduler {
         // stale read of it is still correct. resetHint comes off the event itself,
         // not disk, to avoid that race.
         const persisted = this.safeLoad(runId);
+        if (this.manager.sessionId && persisted?.sessionId && persisted.sessionId !== this.manager.sessionId)
+            return;
         if (persisted?.autoResume === false) {
             this.diagnostic(`[usage-limit-scheduler] ${runId}: autoResume is disabled for this run, not arming`);
             return;
@@ -204,9 +228,14 @@ export class UsageLimitScheduler {
         this.persistAttempts(event.runId, 0);
     }
     coldStartRearm() {
+        const sessionId = this.manager.sessionId;
+        if (!sessionId)
+            return;
         const runs = this.manager.listAllRuns();
         for (const run of runs) {
             if (run.status !== "paused" || run.pauseReason !== "usage_limit")
+                continue;
+            if (run.sessionId !== sessionId)
                 continue;
             if (run.autoResume === false)
                 continue;

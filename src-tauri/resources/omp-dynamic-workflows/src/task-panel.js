@@ -27,6 +27,7 @@ const RUN_EVENTS = [
     "stopped",
     "paused",
     "resumed",
+    "adopted",
 ];
 /** Events after which a run is gone and its token-rate samples can be dropped. */
 const RUN_END_EVENTS = ["complete", "error", "stopped"];

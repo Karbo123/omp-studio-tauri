@@ -18,6 +18,8 @@ pub struct SessionHeader {
     pub cwd: String,
     pub title: Option<String>,
     pub parent_session: Option<String>,
+    /// Studio 分叉写进头的来源会话 id（`branchOf`）：父文件被删后仍能认出继承关系。
+    pub branch_of: Option<String>,
     pub additional_directories: Vec<String>,
 }
 
@@ -52,6 +54,7 @@ pub fn parse_session_header(text: &str) -> Option<SessionHeader> {
             cwd,
             title: non_empty_string(entry.get("title")),
             parent_session: non_empty_string(entry.get("parentSession")),
+            branch_of: non_empty_string(entry.get("branchOf")),
             additional_directories: entry
                 .get("additionalDirectories")
                 .and_then(Value::as_array)
@@ -169,6 +172,7 @@ mod tests {
         );
         assert_eq!(header.title, None);
         assert_eq!(header.parent_session, None);
+        assert_eq!(header.branch_of, None);
         assert!(header.additional_directories.is_empty());
     }
 
@@ -178,6 +182,7 @@ mod tests {
         let header = parse_session_header(text).unwrap();
         assert_eq!(header.title.as_deref(), Some("t"));
         assert_eq!(header.parent_session.as_deref(), Some("p"));
+        assert_eq!(header.branch_of, None);
         assert_eq!(header.additional_directories, vec!["D:/a".to_string()]);
         assert!(parse_session_header("{\"type\":\"session\"}\n").is_none());
         assert!(parse_session_header("{\"type\":\"session\",\"id\":\"s\"}\n").is_none());

@@ -390,6 +390,14 @@ pub trait RunnerHost: Send + Sync {
     fn workflow_runs(&self, _cwd: &str, _session_file: Option<&str>) -> Vec<Value> {
         Vec::new()
     }
+    /// 这个任务当前是否该接管已消失 owner 的活动 workflow run（返回 `(runId, 旧 owner)`）。
+    fn pending_workflow_adoptions(&self, _task_id: &str) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// 只读扫描项目里属于 `owner_ids` 的活动 run（回溯换文件后立即转移用）。
+    fn active_workflow_runs(&self, _cwd: &str, _owner_ids: &[String]) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// 回溯换文件（含撤销回溯）时把离开的会话文件里的标签继承给新会话文件；默认不处理。
     fn inherit_session_tags(&self, _from_file: &str, _to_file: &str) {}
     /// omp 的 `app.message.dequeue` 当前绑定的键序列（主进程操作排队消息时往伪终端写）；默认 Alt+Up。
@@ -439,6 +447,8 @@ pub struct TspRunner {
     todo_phases: Mutex<Vec<Value>>,
     workflows: Mutex<Vec<Value>>,
     workflow_read_at: Mutex<Option<Instant>>,
+    /// 最近一次尝试把旧 owner 的 run 接管过来的时间（按 runId:owner 限速，避免每秒重发命令）。
+    workflow_adopt_attempts: Mutex<HashMap<String, Instant>>,
     catalog: Mutex<Vec<Value>>,
     /// 新任务默认值（记录没有模型时显示）。
     new_task_default: Mutex<Option<NewTaskDefaultResolved>>,
@@ -800,6 +810,7 @@ impl TspRunner {
             todo_phases: Mutex::new(Vec::new()),
             workflows: Mutex::new(Vec::new()),
             workflow_read_at: Mutex::new(None),
+            workflow_adopt_attempts: Mutex::new(HashMap::new()),
             catalog: Mutex::new(Vec::new()),
             new_task_default: Mutex::new(None),
             workspace_dirs: Mutex::new(Vec::new()),
@@ -979,9 +990,11 @@ impl TspRunner {
         }
         drop(machine);
         let workflows_running = self.workflows.lock().iter().any(|run| {
-            run.get("status")
-                .and_then(Value::as_str)
-                .is_some_and(|status| status == "running" || status == "pending")
+            run.get("owned").and_then(Value::as_bool) != Some(false)
+                && run
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| status == "running" || status == "pending")
         });
         !self.running_work.load(Ordering::SeqCst)
             && !self.revival.active()
@@ -1178,9 +1191,11 @@ impl TspRunner {
 
     fn has_running_workflows(&self) -> bool {
         self.workflows.lock().iter().any(|run| {
-            run.get("status")
-                .and_then(Value::as_str)
-                .is_some_and(|status| status == "running" || status == "pending")
+            run.get("owned").and_then(Value::as_bool) != Some(false)
+                && run
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| status == "running" || status == "pending")
         })
     }
 
@@ -1757,7 +1772,7 @@ impl TspRunner {
         }
     }
 
-    fn sync_workflows(&self) {
+    fn sync_workflows(self: &Arc<Self>) {
         let now = Instant::now();
         {
             let mut last = self.workflow_read_at.lock();
@@ -1773,6 +1788,94 @@ impl TspRunner {
             *stored = runs;
             drop(stored);
             self.publish();
+        }
+        self.reconcile_workflow_adoptions();
+    }
+
+    /// 把自己名下已消失旧 owner 的活动 workflow run 接管过来（通过插件的 `/workflows adopt`）。
+    fn reconcile_workflow_adoptions(self: &Arc<Self>) {
+        if !self.has_process() || self.disposed.load(Ordering::SeqCst) {
+            return;
+        }
+        let pending = self.host.pending_workflow_adoptions(&self.id);
+        if pending.is_empty() {
+            return;
+        }
+        let mut due = Vec::new();
+        {
+            let mut attempts = self.workflow_adopt_attempts.lock();
+            let now = Instant::now();
+            for item in pending {
+                let key = format!("{}:{}", item.0, item.1);
+                if attempts
+                    .get(&key)
+                    .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(8))
+                {
+                    continue;
+                }
+                attempts.insert(key, now);
+                due.push(item);
+            }
+        }
+        if due.is_empty() {
+            return;
+        }
+        let runner = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("workflow-adopt".to_string())
+            .spawn(move || {
+                for (run_id, owner) in due {
+                    if runner.disposed.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match runner.adopt_workflow(&run_id, &owner) {
+                        Ok(()) => log::info!(
+                            "task {} adopted workflow run {run_id} from session {owner}",
+                            runner.id
+                        ),
+                        Err(error) => log::warn!(
+                            "task {} adopting workflow run {run_id} from session {owner} failed: {error}",
+                            runner.id
+                        ),
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!("starting workflow adoption worker failed: {error}");
+        }
+    }
+
+    /// 回溯换会话文件后，把旧会话名下的活动 workflow run 交给当前进程。
+    fn schedule_adopt_workflows(self: &Arc<Self>, owner_ids: Vec<String>) {
+        if owner_ids.is_empty() {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("workflow-adopt".to_string())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                let Some(runner) = weak.upgrade() else {
+                    return;
+                };
+                if runner.disposed.load(Ordering::SeqCst) {
+                    return;
+                }
+                let runs = runner.host.active_workflow_runs(&runner.cwd(), &owner_ids);
+                for (run_id, owner) in runs {
+                    if runner.disposed.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if let Err(error) = runner.adopt_workflow(&run_id, &owner) {
+                        log::warn!(
+                            "task {} adopting workflow run {run_id} after rewind failed: {error}",
+                            runner.id
+                        );
+                    }
+                }
+            });
+        if let Err(error) = spawned {
+            log::warn!("starting workflow adoption worker failed: {error}");
         }
     }
 
@@ -2368,6 +2471,18 @@ impl TspRunner {
         *self.leaf_override.lock() = None;
         if let Some(left) = left.as_deref() {
             self.host.inherit_session_tags(left, &file);
+            let old_ids = crate::features::workflows::task_session_ids(Some(left), &[]);
+            let new_id = crate::features::workflows::task_session_ids(Some(&file), &[])
+                .into_iter()
+                .next();
+            if old_ids
+                .first()
+                .is_some_and(|old| new_id.as_deref() != Some(old.as_str()))
+            {
+                if let Some(runner) = self.self_ref.lock().as_ref().and_then(Weak::upgrade) {
+                    runner.schedule_adopt_workflows(old_ids);
+                }
+            }
         }
         self.publish();
         Ok(())
@@ -3316,6 +3431,35 @@ impl TspRunner {
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
         self.commands().compact_command(text)
+    }
+
+    /// 接管旧 owner 的 workflow run：走插件的 `/workflows adopt <id> <fromSessionId>`，
+    /// 等它确认 "Adopted …"。run 记录的落盘只由插件完成。
+    pub fn adopt_workflow(
+        self: &Arc<Self>,
+        run_id: &str,
+        from_session_id: &str,
+    ) -> Result<(), String> {
+        let valid = |value: &str| {
+            !value.is_empty()
+                && value.len() <= 200
+                && value
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+        };
+        if !valid(run_id) {
+            return Err("invalid workflow run id".into());
+        }
+        if !valid(from_session_id) {
+            return Err("invalid workflow owner session id".into());
+        }
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        self.commands().run_notice_command(
+            &format!("/workflows adopt {run_id} {from_session_id}"),
+            |text: &str| text.starts_with("Adopted "),
+        )?;
+        Ok(())
     }
 
     /// 继续一个暂停 / 失败的工作流 run：走插件的 `/workflows resume <id>`，等它确认
@@ -6035,6 +6179,9 @@ mod runtime_tests {
         assert!(runner.has_running_workflows());
         *runner.workflows.lock() = vec![json!({ "runId": "r1", "status": "running" })];
         assert!(runner.has_running_workflows());
+        *runner.workflows.lock() =
+            vec![json!({ "runId": "r1", "status": "running", "owned": false })];
+        assert!(!runner.has_running_workflows());
         for status in ["completed", "failed", "aborted", "paused"] {
             *runner.workflows.lock() = vec![json!({ "runId": "r1", "status": status })];
             assert!(!runner.has_running_workflows(), "{status}");

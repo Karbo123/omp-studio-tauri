@@ -82,7 +82,16 @@ export function WorkflowsPanel({
   const drag = useRef<{ startX: number; startWidth: number } | null>(null);
   const width = usePreviewWidth();
   const runs = useTaskValue(taskId, (task) => task?.workflows ?? EMPTY_RUNS);
-  const current = useMemo(() => runs.find((run) => run.runId === selected) ?? runs[0] ?? null, [runs, selected]);
+  const current = useMemo(() => {
+    const selectedRun = runs.find((run) => run.runId === selected);
+    if (selectedRun) return selectedRun;
+    return (
+      runs.find((run) => run.owned && runActive(run)) ??
+      runs.find((run) => run.owned) ??
+      runs[0] ??
+      null
+    );
+  }, [runs, selected]);
   const webConsole = useWorkflowWebConsole(taskId, current?.updatedAt ?? null);
   const [tab, setTab] = useState<WorkflowsTab>("graph");
   const [directionOverride, setDirectionOverride] = useState<WorkflowGraphDirection | null>(null);
@@ -353,7 +362,7 @@ function WorkflowDetail({
     () => run.agents.find((agent) => agent.status === "running")?.id ?? run.agents[0]?.id ?? null,
   );
   const [resuming, setResuming] = useState(false);
-  const resumable = run.status === "paused" || run.status === "failed";
+  const resumable = run.owned && (run.status === "paused" || run.status === "failed");
   useEffect(() => {
     if (!resumable) setResuming(false);
   }, [resumable]);
@@ -427,6 +436,11 @@ function WorkflowDetail({
           <span className="agents-dot" data-status={runDotStatus(run.status)} aria-hidden="true" />
           {t(runStatusKey(run.status))}
         </span>
+        {!run.owned && (
+          <span className="workflows-inherited" title={t("workflows.inheritedTitle")}>
+            {t("workflows.inherited")}
+          </span>
+        )}
         <span className="workflows-run-time">{formatElapsed(elapsed, "seconds")}</span>
         {resumable && (
           <Button

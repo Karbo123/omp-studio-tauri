@@ -547,7 +547,8 @@ export interface TaskState {
   agentStartedAt: Readonly<Record<string, number>>;
   /**
    * 这个任务会话启动的 dynamic workflow 运行，来自 workflow 扩展写在磁盘上的
-   * run record（按 sessionId 过滤）；没有为空数组。
+   * run record：本会话精确拥有的运行（`owned: true`）+ 从父会话继承的已结束历史
+   * （`owned: false`，只读、不占运行状态）；没有为空数组。
    */
   workflows: readonly WorkflowRunView[];
   /**

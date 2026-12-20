@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Map, Value};
@@ -59,6 +59,23 @@ struct PoolHost {
     pool: Weak<TaskPool>,
     /// 删除会话时临时起的 omp：记录只在内存里，不推状态/节点树。
     temporary: Option<Arc<Mutex<TaskRecord>>>,
+    /// 最近一次向任务池查询待接管 workflow run 的时间（限速，避免每个任务每秒扫会话头）。
+    workflow_adoption_checked_at: Mutex<Option<Instant>>,
+}
+
+fn record_session_ids(record: &TaskRecord, extra_file: Option<&str>) -> Vec<String> {
+    let mut ids = crate::features::workflows::task_session_ids(
+        record.session_file.as_deref(),
+        record.left_session_files.as_deref().unwrap_or(&[]),
+    );
+    if let Some(file) = extra_file {
+        for id in crate::features::workflows::task_session_ids(Some(file), &[]) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
 }
 
 /// 读会话文件头里的会话 id；失败只记日志（标签继承出问题不影响任务流程）。
@@ -357,6 +374,39 @@ impl RunnerHost for PoolHost {
             &state.paths.home,
             &state.paths.omp_agent_dir,
         )
+    }
+
+    fn pending_workflow_adoptions(&self, task_id: &str) -> Vec<(String, String)> {
+        if self.temporary.is_some() {
+            return Vec::new();
+        }
+        {
+            let mut last = self.workflow_adoption_checked_at.lock();
+            let now = Instant::now();
+            if last.is_some_and(|at| now.duration_since(at) < Duration::from_secs(2)) {
+                return Vec::new();
+            }
+            *last = Some(now);
+        }
+        let Some(pool) = self.pool.upgrade() else {
+            return Vec::new();
+        };
+        pool.pending_workflow_adoptions(task_id)
+    }
+
+    fn active_workflow_runs(&self, cwd: &str, owner_ids: &[String]) -> Vec<(String, String)> {
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return Vec::new();
+        };
+        crate::features::workflows::active_runs_owned_by(
+            cwd,
+            owner_ids,
+            &state.paths.home,
+            &state.paths.omp_agent_dir,
+        )
+        .into_iter()
+        .map(|run| (run.run_id, run.owner_session_id))
+        .collect()
     }
 
     fn session_in_use(&self, session_file: &str) -> Result<bool, String> {
@@ -660,6 +710,7 @@ impl TaskPool {
             resolve_session_file: Arc::clone(&self.resolve_session_file),
             pool: self.self_weak.get().cloned().unwrap_or_else(Weak::new),
             temporary: None,
+            workflow_adoption_checked_at: Mutex::new(None),
         })
     }
 
@@ -675,6 +726,7 @@ impl TaskPool {
             resolve_session_file: Arc::clone(&self.resolve_session_file),
             pool: self.self_weak.get().cloned().unwrap_or_else(Weak::new),
             temporary: Some(Arc::new(Mutex::new(record))),
+            workflow_adoption_checked_at: Mutex::new(None),
         })
     }
 
@@ -1017,6 +1069,12 @@ impl TaskPool {
 
     /// 去掉一条任务记录（会话已经没了 / 用户删除）：先关进程和终端，再删记录、清浏览器/草稿/图片，最后通知界面。
     fn remove_task(&self, id: &str) -> Result<(), String> {
+        let record = self.registry.lock().find_task(id);
+        let live_current = self
+            .runners
+            .lock()
+            .get(id)
+            .and_then(|runner| runner.current_session_file());
         crate::features::terminal::close_task_terminal(id);
         let runner = self.runners.lock().remove(id);
         if let Some(runner) = runner {
@@ -1032,6 +1090,9 @@ impl TaskPool {
         self.cleanup_browser_overlay(id);
         self.cleanup_compaction_overlay(id);
         emit_task_removed(&self.app, id);
+        if let Some(record) = record {
+            self.trigger_handoff_for_record(&record, live_current.as_deref(), Some(id), None);
+        }
         Ok(())
     }
 
@@ -1183,6 +1244,8 @@ impl TaskPool {
 
     pub fn archive_task(&self, id: &str) -> Result<(), String> {
         let runner = self.runner(id)?;
+        let record = runner.record();
+        let current_file = runner.current_session_file();
         crate::features::terminal::close_task_terminal(id);
         runner.dispose();
         runner.set_archived(true)?;
@@ -1196,6 +1259,7 @@ impl TaskPool {
         self.cleanup_browser_overlay(id);
         self.cleanup_compaction_overlay(id);
         emit_task_removed(&self.app, id);
+        self.trigger_handoff_for_record(&record, current_file.as_deref(), Some(id), None);
         Ok(())
     }
 
@@ -1236,7 +1300,10 @@ impl TaskPool {
 
     /// 精确裁剪现有会话文件前调用：如果这条会话正被一个**空闲**任务进程打开，先关闭进程拿开文件锁并返回任务 id，
     /// 调用方改写完文件后用 `restart_task` 让它重新加载裁剪后的会话；正在运行 / 等待确认的任务直接拒绝，避免打断或并发写坏。
-    pub fn pause_session_file_owner_for_rewrite(&self, session_file: &str) -> Result<Option<String>, String> {
+    pub fn pause_session_file_owner_for_rewrite(
+        &self,
+        session_file: &str,
+    ) -> Result<Option<String>, String> {
         let wanted = crate::tasks::registry::path_key(session_file);
         let existing = self
             .registry
@@ -1281,21 +1348,29 @@ impl TaskPool {
             }
             // 请求的是该任务的旧会话：活进程正开着另一份文件，不能拿它去执行 `/delete`
             // （omp 会删当前会话）。按文件走带租约的临时进程删除，任务本身保留。
+            let owner_ids = crate::features::workflows::task_session_ids(Some(session_file), &[]);
             if session_file_missing(session_file) {
+                self.schedule_handoff(cwd.to_string(), owner_ids, None, Some(existing.id.clone()));
                 return Ok(());
             }
-            return crate::features::history::mutations::delete_session_file(
+            crate::features::history::mutations::delete_session_file(
                 Path::new(session_file),
                 |file| self.delete_with_temporary_process(file, Some(&existing), Some(cwd)),
-            );
+            )?;
+            self.schedule_handoff(cwd.to_string(), owner_ids, None, Some(existing.id));
+            return Ok(());
         }
+        let owner_ids = crate::features::workflows::task_session_ids(Some(session_file), &[]);
         if session_file_missing(session_file) {
+            self.schedule_handoff(cwd.to_string(), owner_ids, None, None);
             return Ok(());
         }
         let file = Path::new(session_file);
         crate::features::history::mutations::delete_session_file(file, |file| {
             self.delete_with_temporary_process(file, None, Some(cwd))
-        })
+        })?;
+        self.schedule_handoff(cwd.to_string(), owner_ids, None, None);
+        Ok(())
     }
 
     /// 临时进程用的任务记录 / 项目：file 是它用 `--resume` 打开的那个会话。
@@ -1930,6 +2005,7 @@ impl TaskPool {
                 self.registry
                     .lock()
                     .update_task(&existing.id, json!({ "archived": true }))?;
+                self.trigger_handoff_for_record(&existing, None, Some(&existing.id), None);
             }
             return Ok(());
         }
@@ -1950,7 +2026,327 @@ impl TaskPool {
         self.registry
             .lock()
             .update_task(&record.id, json!({ "archived": true }))?;
+        let owner_ids = crate::features::workflows::task_session_ids(Some(session_file), &[]);
+        self.schedule_handoff(cwd.to_string(), owner_ids, Some(record.id.clone()), None);
         Ok(())
+    }
+}
+
+impl TaskPool {
+    fn record_cwd(&self, record: &TaskRecord) -> String {
+        record
+            .cwd
+            .clone()
+            .or_else(|| record.worktree_path.clone())
+            .or_else(|| {
+                self.registry
+                    .lock()
+                    .find_project(&record.project_id)
+                    .map(|project| project.path)
+            })
+            .unwrap_or_default()
+    }
+
+    fn session_lineage_ids(&self, file: &str) -> Vec<String> {
+        match crate::features::history::session_header::read_session_header(Path::new(file)) {
+            Ok(Some(header)) => {
+                let resolver: &dyn Fn(&str) -> Option<String> = &*self.resolve_session_file;
+                crate::features::workflows::session_lineage(&header, Some(resolver))
+                    .map(|lineage| lineage.ids)
+                    .unwrap_or_else(|_| vec![header.id])
+            }
+            _ => crate::features::workflows::task_session_ids(Some(file), &[]),
+        }
+    }
+
+    /// owner 会话是否已经没有活跃归属：未归档任务 / 历史会话都还算“在”，归档和已删算“消失”；
+    /// 回溯旧文件（`leftSessionFiles`）由任务当前会话继承，视为旧 owner 已让位。
+    fn owner_session_gone(&self, owner_id: &str) -> bool {
+        let records = self.registry.lock().list_tasks();
+        let mut archived_match = false;
+        for record in &records {
+            let ids = record_session_ids(record, None);
+            if !ids.iter().any(|id| id == owner_id) {
+                continue;
+            }
+            if record.archived {
+                archived_match = true;
+                continue;
+            }
+            let current_id = record.session_file.as_deref().and_then(|file| {
+                crate::features::workflows::task_session_ids(Some(file), &[])
+                    .into_iter()
+                    .next()
+            });
+            if current_id.as_deref() == Some(owner_id) {
+                // 关了标签但任务 / 文件还在：owner 仍是它，别的 fork 不能抢。
+                if record
+                    .session_file
+                    .as_deref()
+                    .is_some_and(|file| Path::new(file).exists())
+                {
+                    return false;
+                }
+            } else {
+                return true;
+            }
+        }
+        if archived_match {
+            return true;
+        }
+        if let Some(file) = (self.resolve_session_file)(owner_id) {
+            if Path::new(&file).exists() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 在同一个项目里找 owner 的继承者（未归档、会话文件还在的后代任务）。
+    /// 优先级：显式目标 → 前台 → 有活进程 → 更近的层级 → 最近活动 → task id 稳定排序。
+    fn choose_successor(
+        &self,
+        owner_ids: &[String],
+        cwd: &str,
+        excluded_task: Option<&str>,
+        preferred: Option<&str>,
+    ) -> Option<String> {
+        let target_key = crate::features::workflows::project_key(cwd);
+        let records = self.registry.lock().list_tasks();
+        let foreground = self.foreground.lock().clone();
+        let live: HashMap<String, bool> = self
+            .runners
+            .lock()
+            .iter()
+            .map(|(id, runner)| (id.clone(), runner.has_process()))
+            .collect();
+        struct Candidate {
+            task_id: String,
+            preferred: bool,
+            foreground: bool,
+            live: bool,
+            depth: usize,
+            updated_at: i64,
+        }
+        let mut candidates = Vec::new();
+        for record in &records {
+            if record.archived || excluded_task == Some(record.id.as_str()) {
+                continue;
+            }
+            let Some(file) = record.session_file.as_deref() else {
+                continue;
+            };
+            if !Path::new(file).exists() {
+                continue;
+            }
+            if crate::features::workflows::project_key(&self.record_cwd(record)) != target_key {
+                continue;
+            }
+            let lineage = self.session_lineage_ids(file);
+            let Some(own_id) = lineage.first() else {
+                continue;
+            };
+            if owner_ids.iter().any(|id| id == own_id) {
+                continue;
+            }
+            let Some(depth) = lineage
+                .iter()
+                .position(|id| owner_ids.iter().any(|owner| owner == id))
+            else {
+                continue;
+            };
+            if depth == 0 {
+                continue;
+            }
+            candidates.push(Candidate {
+                task_id: record.id.clone(),
+                preferred: preferred == Some(record.id.as_str()),
+                foreground: foreground.as_deref() == Some(record.id.as_str()),
+                live: live.get(&record.id).copied().unwrap_or(false),
+                depth,
+                updated_at: record.updated_at,
+            });
+        }
+        candidates.sort_by(|a, b| {
+            b.preferred
+                .cmp(&a.preferred)
+                .then_with(|| b.foreground.cmp(&a.foreground))
+                .then_with(|| b.live.cmp(&a.live))
+                .then_with(|| a.depth.cmp(&b.depth))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
+        candidates
+            .into_iter()
+            .next()
+            .map(|candidate| candidate.task_id)
+    }
+
+    /// 任务进程就绪后查询自己该接管的旧 owner run（watcher 每秒调用，内部 2s 限速）。
+    fn pending_workflow_adoptions(&self, task_id: &str) -> Vec<(String, String)> {
+        let record = match self.registry.lock().find_task(task_id) {
+            Some(record) => record,
+            None => return Vec::new(),
+        };
+        if record.archived {
+            return Vec::new();
+        }
+        let Some(file) = record.session_file.clone() else {
+            return Vec::new();
+        };
+        if !Path::new(&file).exists() {
+            return Vec::new();
+        }
+        let lineage = self.session_lineage_ids(&file);
+        if lineage.len() < 2 {
+            return Vec::new();
+        }
+        let own_id = lineage[0].clone();
+        let mut ancestors = Vec::new();
+        for id in lineage.into_iter().skip(1) {
+            if id != own_id && !ancestors.contains(&id) {
+                ancestors.push(id);
+            }
+        }
+        if ancestors.is_empty() {
+            return Vec::new();
+        }
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return Vec::new();
+        };
+        let cwd = self.record_cwd(&record);
+        let mut out = Vec::new();
+        for owner in ancestors {
+            if !self.owner_session_gone(&owner) {
+                continue;
+            }
+            if self
+                .choose_successor(std::slice::from_ref(&owner), &cwd, None, None)
+                .as_deref()
+                != Some(task_id)
+            {
+                continue;
+            }
+            for run in crate::features::workflows::active_runs_owned_by(
+                &cwd,
+                std::slice::from_ref(&owner),
+                &state.paths.home,
+                &state.paths.omp_agent_dir,
+            ) {
+                if run.owner_session_id == owner {
+                    out.push((run.run_id, owner.clone()));
+                }
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    fn trigger_handoff_for_record(
+        &self,
+        record: &TaskRecord,
+        extra_current_file: Option<&str>,
+        excluded_task: Option<&str>,
+        preferred: Option<&str>,
+    ) {
+        let owner_ids = record_session_ids(record, extra_current_file);
+        let cwd = self.record_cwd(record);
+        self.schedule_handoff(
+            cwd,
+            owner_ids,
+            excluded_task.map(str::to_owned),
+            preferred.map(str::to_owned),
+        );
+    }
+
+    fn schedule_handoff(
+        &self,
+        cwd: String,
+        owner_ids: Vec<String>,
+        excluded_task: Option<String>,
+        preferred: Option<String>,
+    ) {
+        let mut owner_ids: Vec<String> =
+            owner_ids.into_iter().filter(|id| !id.is_empty()).collect();
+        owner_ids.sort();
+        owner_ids.dedup();
+        if owner_ids.is_empty() {
+            return;
+        }
+        let Some(pool) = self.self_weak.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name("workflow-handoff".to_string())
+            .spawn(move || {
+                // 给被删 / 被归档的旧进程一点收尾时间；真正的互斥由插件 run lease 保证。
+                std::thread::sleep(Duration::from_millis(200));
+                pool.run_handoff(
+                    &cwd,
+                    &owner_ids,
+                    excluded_task.as_deref(),
+                    preferred.as_deref(),
+                );
+            });
+        if let Err(error) = spawned {
+            log::warn!("starting workflow handoff worker failed: {error}");
+        }
+    }
+
+    fn run_handoff(
+        &self,
+        cwd: &str,
+        owner_ids: &[String],
+        excluded_task: Option<&str>,
+        preferred: Option<&str>,
+    ) {
+        let gone: Vec<String> = owner_ids
+            .iter()
+            .filter(|id| self.owner_session_gone(id))
+            .cloned()
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return;
+        };
+        for owner in gone {
+            let runs = crate::features::workflows::active_runs_owned_by(
+                cwd,
+                std::slice::from_ref(&owner),
+                &state.paths.home,
+                &state.paths.omp_agent_dir,
+            );
+            if runs.is_empty() {
+                continue;
+            }
+            let Some(target) =
+                self.choose_successor(std::slice::from_ref(&owner), cwd, excluded_task, preferred)
+            else {
+                continue;
+            };
+            let runner = self.runners.lock().get(&target).cloned();
+            let Some(runner) = runner else {
+                continue;
+            };
+            if !runner.has_process() {
+                // 目标进程还没开：它启动后由 watcher 的 pending_workflow_adoptions 接管。
+                continue;
+            }
+            for run in runs {
+                if run.owner_session_id != owner {
+                    continue;
+                }
+                if let Err(error) = runner.adopt_workflow(&run.run_id, &owner) {
+                    log::warn!(
+                        "task {target} adopting workflow run {} from session {owner} failed: {error}",
+                        run.run_id
+                    );
+                }
+            }
+        }
     }
 }
 

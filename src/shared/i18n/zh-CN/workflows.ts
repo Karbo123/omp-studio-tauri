@@ -9,6 +9,8 @@ export const workflows = {
   tabGraph: "执行图",
   tabSessions: "会话",
   listLabel: "Dynamic workflow 运行列表",
+  inherited: "继承自父会话",
+  inheritedTitle: "来自父会话的已结束运行；只读，不会占用当前会话的运行状态",
   empty: "还没有 dynamic workflow",
   agents: "Subagent",
   tokens: "Token",

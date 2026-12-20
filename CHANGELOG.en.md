@@ -8,6 +8,12 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## Unreleased
+
+### Fixed
+
+- Fixed forked sessions from a session with a running Dynamic Workflow incorrectly appearing responsible for that workflow without showing its status: ownership stays with the session that started it, transfers automatically to the inheriting session when the owner is deleted, archived or switched by rewind (so the status line continues there), and finished workflow history is inherited read-only.
+
 ## [0.13.24] - 2026-12-20
 
 ### Added

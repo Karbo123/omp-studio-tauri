@@ -73,7 +73,7 @@ export function runCounts(run: WorkflowRunView): { done: number; total: number; 
 }
 
 export function runActive(run: WorkflowRunView): boolean {
-  return run.status === "running" || run.status === "pending";
+  return run.owned !== false && (run.status === "running" || run.status === "pending");
 }
 
 interface HistoryItem {

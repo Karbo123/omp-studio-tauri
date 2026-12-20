@@ -60,6 +60,17 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
 }
+
+.workflows-inherited {
+  flex: none;
+  padding: 1px var(--space-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-full);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  color: var(--text-3);
+  white-space: nowrap;
+}
 .workflows-runbar .workflows-resume {
   flex: none;
   height: 24px;

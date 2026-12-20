@@ -76,6 +76,8 @@ export interface WorkflowRunView {
   runId: string;
   name: string;
   status: WorkflowRunStatus;
+  /** 这条 run 是否归当前会话负责（祖先的终态历史为 false，只读、不占运行状态）。 */
+  owned: boolean;
   phase: string | null;
   phases: readonly string[];
   /** Agent graph from meta.graph; null for legacy/undeclared workflows. */
@@ -93,7 +95,9 @@ export interface WorkflowRunView {
 export function hasRunningWorkflow(
   runs: readonly WorkflowRunView[] | null | undefined,
 ): boolean {
-  return runs?.some((run) => run.status === "running" || run.status === "pending") ?? false;
+  return (
+    runs?.some((run) => run.owned !== false && (run.status === "running" || run.status === "pending")) ?? false
+  );
 }
 
 const RUN_STATUSES: Readonly<Record<WorkflowRunStatus, true>> = {
@@ -292,6 +296,7 @@ export function workflowRunView(value: unknown): WorkflowRunView | null {
     runId,
     name,
     status: runStatus(value["status"]),
+    owned: value["owned"] !== false,
     phase: str(value["currentPhase"]),
     phases,
     graph: graphView(value["graph"]),

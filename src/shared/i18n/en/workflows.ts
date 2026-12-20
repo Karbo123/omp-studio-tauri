@@ -9,6 +9,8 @@ export const workflows = {
   tabGraph: "Graph",
   tabSessions: "Sessions",
   listLabel: "Dynamic workflow runs",
+  inherited: "From parent",
+  inheritedTitle: "Finished run inherited from a parent session; read-only and never marks this session busy",
   empty: "No dynamic workflows yet",
   agents: "Subagents",
   tokens: "Tokens",

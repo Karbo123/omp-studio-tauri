@@ -23,7 +23,7 @@ const STATUS_ICON = {
     failed: "✗",
     aborted: "⊘",
 };
-const USAGE = "Usage: /workflows [list] | run <prompt> | status <id> | watch <id> | stop <id> | pause <id> | resume <id> | rm <id> | save <name> [runId]";
+const USAGE = "Usage: /workflows [list] | run <prompt> | status <id> | watch <id> | stop <id> | pause <id> | resume <id> | adopt <id> <fromSessionId> | rm <id> | save <name> [runId]";
 const RUN_USAGE = "Usage: /workflows run <prompt> — force a dynamic workflow from the prompt";
 function summarizeRun(run) {
     const icon = STATUS_ICON[run.status] ?? "?";
@@ -143,7 +143,7 @@ export function registerWorkflowCommands(pi, manager, opts = {}) {
         // getCommands may be unavailable in some hosts; fall through and try to register.
     }
     pi.registerCommand("workflows", {
-        description: "Manage workflow runs — no args (opens navigator) | run <prompt> | status/stop/pause/resume <id> | rm <id> | save <name> [runId] [project|user] | web [url]",
+        description: "Manage workflow runs — no args (opens navigator) | run <prompt> | status/stop/pause/resume <id> | adopt <id> <fromSessionId> | rm <id> | save <name> [runId] [project|user] | web [url]",
         async handler(args, ctx) {
             const parts = args.trim().split(/\s+/).filter(Boolean);
             const sub = (parts[0] ?? "list").toLowerCase();
@@ -265,6 +265,38 @@ export function registerWorkflowCommands(pi, manager, opts = {}) {
                         return ctx.ui.notify(USAGE, "warning");
                     const ok = await manager.resume(id);
                     ctx.ui.notify(ok ? `Resumed ${id}` : `Resume not available for ${id} yet`, ok ? "info" : "warning");
+                    return;
+                }
+                case "adopt": {
+                    const fromSessionId = parts[2];
+                    if (!id || !fromSessionId)
+                        return ctx.ui.notify(USAGE, "warning");
+                    // Rewind can switch the session file without re-firing
+                    // session_start; refresh the binding from live context first.
+                    try {
+                        const live = ctx.sessionManager?.getSessionId?.();
+                        if (live)
+                            manager.setSessionId(live);
+                    }
+                    catch {
+                        // Keep the current binding when the host has no sessionManager.
+                    }
+                    const result = manager.adoptRun(id, { fromSessionId });
+                    if (!result.ok) {
+                        ctx.ui.notify(`Cannot adopt ${id} (${result.reason})`, "warning");
+                        return;
+                    }
+                    ctx.ui.notify(`Adopted ${id}`, "info");
+                    if (result.resume) {
+                        try {
+                            const resumed = await manager.resume(id);
+                            if (!resumed)
+                                ctx.ui.notify(`Resume not available for ${id} yet`, "warning");
+                        }
+                        catch (error) {
+                            ctx.ui.notify(`Adopted ${id}, but resume failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
+                        }
+                    }
                     return;
                 }
                 case "rm": {

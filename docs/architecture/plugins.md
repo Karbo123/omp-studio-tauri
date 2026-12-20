@@ -37,6 +37,8 @@ IPC：`listPlugins(projectId | null)`、`discoverPlugins(marketplace)`、`getPlu
 改动类动作在主进程排队串行（omp 写同一份 lockfile / registry），一个失败不会卡住后面的。
 退出码非 0：抛错，message 是 omp 自己的话（去掉 `✘ ` 前缀，从 stdout 或 stderr 取），界面经 `reportError` 弹出。
 
+工作流归属与接管：每条 run 记录只有一个 owner（run JSON 的 `sessionId`，只有插件能写）。Studio 的 watcher 按当前会话精确 id 显示活动 run（`owned: true`），祖先会话只继承已结束（`completed` / `failed` / `aborted`）历史（`owned: false`，只读、不算运行中、不提供 Resume）；fork 不会转移正在运行的 run。owner 任务被删除、归档或回溯换文件后，Studio 只读扫描项目 run 目录并向选定的继承任务进程发 `/workflows adopt <runId> <fromSessionId>`；插件在 run lease + compare-and-set 下改写 owner（同一进程回溯直接改内存中的 managed run），把残留 `running` 归一为 `paused` / `interrupted` 并按策略继续恢复，成功回 `Adopted …` 后 Studio 等下一轮轮询显示 `owned: true`。fork 的 `branchOf` / `parentSession` 让父文件删掉后仍能认出链路；没有父文件时从文件名推出 id，父文件恢复后重算链路。关闭标签但任务仍存在时不转移，恢复该任务时仍由它自己继续；同一进程内回退换文件（`leftSessionFiles`）把旧会话的活动 run 接给任务当前会话。`resumeWorkflow` 与插件 `resume` / `stop` / `rm` 都会拒绝不归当前会话的 run；陈旧且没有活租约的 `running` 记录在界面上按 `paused` 展示，不再拖住托盘、任务标签或发送确认。
+
 ## 项目范围（`--scope project`）
 
 不需要 rpc-ui：在项目目录里跑同一个 CLI。渲染进程只传 `projectId`，主进程用项目记录里的目录当 cwd（项目不存在 → IpcValidationError）；`action.scope === "project"` 却没有 projectId 时拒绝，不会悄悄装到用户范围。

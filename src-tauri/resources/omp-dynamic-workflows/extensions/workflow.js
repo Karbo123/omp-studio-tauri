@@ -146,6 +146,8 @@ export default function extension(pi) {
         catch {
             // sessionManager may be unavailable in some contexts — fall back to global history.
         }
+        // Re-arm usage-limit timers only for runs the newly bound session owns.
+        usageLimitScheduler.sessionChanged();
         // Runs left "running" by a dead process were flipped to paused with
         // pauseReason "interrupted" by recoverStaleRuns(); auto-resume this
         // session's runs once the session is ready so completed agents replay
