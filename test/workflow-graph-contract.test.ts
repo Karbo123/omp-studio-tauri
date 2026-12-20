@@ -255,6 +255,87 @@ describe("workflow meta.graph contract", () => {
     expect(result.result).toBe("from-journal");
   });
 
+  it("replays legacy journal entries when the script sets an explicit thinkingLevel", async () => {
+    const legacyHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          prompt: "one",
+          model: "local/m",
+          tier: null,
+          phase: null,
+          agentType: null,
+          agentDef: null,
+          schema: null,
+        }),
+      )
+      .digest("hex");
+    let ran = false;
+    const result = await runWorkflow(
+      `${META(ONE_NODE)} return await agent("one", { label: "a", graph: "a", model: "local/m", thinkingLevel: "max" });`,
+      {
+        runId: "legacy-thinking-run",
+        resumeJournal: new Map([
+          [
+            "legacy-thinking-run:0",
+            { index: 0, runId: "legacy-thinking-run", hash: legacyHash, result: "from-journal" },
+          ],
+        ]),
+        agent: {
+          run: async () => {
+            ran = true;
+            return "live";
+          },
+        },
+        persistLogs: false,
+        mainModel: "local/main",
+        agentRegistry: {},
+      },
+    );
+    expect(ran).toBe(false);
+    expect(result.result).toBe("from-journal");
+  });
+
+  it("re-runs a journal entry when thinkingLevel changes from a new-format hash", async () => {
+    const oldHash = createHash("sha256")
+      .update(
+        JSON.stringify({
+          prompt: "one",
+          model: "local/m",
+          tier: null,
+          phase: null,
+          agentType: null,
+          agentDef: null,
+          schema: null,
+          thinkingLevel: "high",
+        }),
+      )
+      .digest("hex");
+    let ran = false;
+    const result = await runWorkflow(
+      `${META(ONE_NODE)} return await agent("one", { label: "a", graph: "a", model: "local/m", thinkingLevel: "max" });`,
+      {
+        runId: "thinking-change-run",
+        resumeJournal: new Map([
+          [
+            "thinking-change-run:0",
+            { index: 0, runId: "thinking-change-run", hash: oldHash, result: "from-journal" },
+          ],
+        ]),
+        agent: {
+          run: async () => {
+            ran = true;
+            return { text: "live" };
+          },
+        },
+        persistLogs: false,
+        mainModel: "local/main",
+        agentRegistry: {},
+      },
+    );
+    expect(ran).toBe(true);
+    expect(result.result).toEqual({ text: "live" });
+  });
+
   it("validates meta.graph node model and thinkingLevel literals", () => {
     const badThinking = `${META(`{ nodes: [{ id: "a", label: "A", thinkingLevel: "turbo" }], edges: [] }`)} return 1;`;
     expect(parseError(badThinking).message).toContain("thinkingLevel must be one of");

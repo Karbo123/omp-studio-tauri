@@ -315,7 +315,14 @@ export async function runWorkflow(script, options = {}) {
         // Deterministic resume key: assigned at lexical call time, before the limiter,
         // so parallel()/pipeline() fan-out is reproducible for a fixed script.
         const callIndex = state.callSeq++;
-        const callHash = hashAgentCall(prompt, modelSpec, assignedPhase, agentOptions, agentDefinitionKey(agentDef), thinkingSpec);
+        const agentDefKey = agentDefinitionKey(agentDef);
+        const callHash = hashAgentCall(prompt, modelSpec, assignedPhase, agentOptions, agentDefKey, thinkingSpec);
+        // Old plugin versions supported per-call thinkingLevel but did not fold it into the
+        // journal hash. Keep those journals replayable; new entries still include it.
+        const legacyCallHash =
+            thinkingSpec !== undefined && thinkingSpec !== null
+                ? hashAgentCall(prompt, modelSpec, assignedPhase, agentOptions, agentDefKey)
+                : null;
         // Store delta key: callIndex alone is NOT run-unique. A nested workflow()
         // call (see workflowFn below) shares this run's SharedStore instance but
         // restarts its own callSeq at 0, so a parent agent and a concurrently
@@ -346,7 +353,7 @@ export async function runWorkflow(script, options = {}) {
         // callIndex-0 can never accidentally replay the parent's callIndex-0
         // entry, or vice versa (see JournalEntry.runId).
         const cached = options.resumeJournal?.get(deltaKey);
-        const hashMatches = cached != null && cached.hash === callHash;
+        const hashMatches = cached != null && (cached.hash === callHash || (legacyCallHash !== null && cached.hash === legacyCallHash));
         const cachedEmptyOutput = hashMatches && isEmptyTextAgentResult(cached.result, agentOptions.schema);
         if (hashMatches && !cachedEmptyOutput && callIndex < state.firstMiss) {
             options.onAgentStart?.({
