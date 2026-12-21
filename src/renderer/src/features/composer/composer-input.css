@@ -145,16 +145,17 @@
 }
 
 /* ───── 文本区 + 芯片底层 ───── */
+/* 滚动放在外层：网格里底层和文本区同宽同高，滚动时原生一起走；textarea 不再自己截高滚动。 */
 .composer-field-wrap {
   position: relative;
+  display: grid;
+  max-height: min(40vh, calc(var(--lh-prose) * 12));
+  overflow-x: hidden;
+  overflow-y: auto;
 }
-/* 和 .composer-field 逐项一致（字体、行高、换行规则），文字透明，只有芯片画底色；宽度由脚本（ResizeObserver）设成文本框的 clientWidth。 */
+/* 和 .composer-field 逐项一致（字体、行高、换行规则），文字透明，只有芯片画底色；和文本区叠在同一网格格子里。 */
 .composer-backdrop {
-  position: absolute;
-  top: 0;
-  left: 0;
-  bottom: 0;
-  overflow: hidden;
+  grid-area: 1 / 1;
   padding: 0;
   font: inherit;
   font-size: var(--fs-prose);
@@ -165,20 +166,34 @@
   pointer-events: none;
 }
 .composer-field-wrap > .composer-field {
-  position: relative;
+  grid-area: 1 / 1;
+  max-height: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
   /* 底层看得到：文本框本身不画底 */
   background: transparent;
-  /* 没拖过时按内容自动增高，上下限是 .composer-field 的 min-height / max-height（不用每次按键量 scrollHeight） */
+  /* 按内容长到完整高度，由外层滚动；不用每次按键量 scrollHeight */
   field-sizing: content;
+}
+@media (max-height: 560px) {
+  .composer-field-wrap {
+    max-height: 120px;
+  }
 }
 /* 拖过：拖到的高度是下限，内容再多照样往上长，到主区 60% 为止（行内 style 的 min-height / max-height）。
    之前是定高：拖过一次（高度存在 localStorage 里）以后输入框再也不随内容增高（2026-11-10 仓库所有者）。 */
-.composer-field[data-sized] {
+.composer-field-wrap[data-sized] {
   max-height: none;
 }
-/* 提示词优化流式预览：保留底层 textarea 挂载和焦点以不破坏原生撤销栈，视觉上只展示流式层。 */
+/* 提示词优化流式预览：保留底层 textarea 挂载和焦点以不破坏原生撤销栈，视觉上只展示流式层。
+   预览层自己限高滚动，外层不再截高，避免矮窗口下套两层滚动条。 */
+.composer-field-wrap[data-streaming] {
+  max-height: none;
+  overflow: visible;
+}
 .composer-field-wrap[data-streaming] > .composer-backdrop {
-  visibility: hidden;
+  display: none;
 }
 .composer-field-wrap[data-streaming] > .composer-field {
   position: absolute;

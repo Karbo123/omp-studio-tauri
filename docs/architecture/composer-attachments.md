@@ -71,7 +71,7 @@ omp 没有文件附件占位符；它读文件靠 `@path` 提及（`@` 补全插
 
 ## 3. 输入框里的芯片是怎么画出来的
 
-文本框是普通 `<textarea>`（输入法、撤销、选区、`@` 补全都沿用），不是 contenteditable。显示用的 view 文本（`buildView`）把每个占位符换成 `OPEN nbsp #N nbsp CLOSE`：`OPEN` / `CLOSE` 是零宽字符（图片 / 粘贴 / 结束各一个），所以 view 里每个字符的宽度和下面那一层逐字对应。文本框下面垫一个同字体、同宽（脚本把它的宽度设成文本框的 `clientWidth`）、文字透明的 `.composer-backdrop`，只给芯片画圆角底色；`aria-hidden`，不进无障碍树。
+文本框是普通 `<textarea>`（输入法、撤销、选区、`@` 补全都沿用），不是 contenteditable。显示用的 view 文本（`buildView`）把每个占位符换成 `OPEN nbsp #N nbsp CLOSE`：`OPEN` / `CLOSE` 是零宽字符（图片 / 粘贴 / 结束各一个），所以 view 里每个字符的宽度和下面那一层逐字对应。文本框下面垫一个同字体、同宽、文字透明的 `.composer-backdrop`，只给芯片画圆角底色；`aria-hidden`，不进无障碍树。滚动由外层 `.composer-field-wrap`（CSS grid + `overflow-y: auto`）负责：textarea 和 backdrop 放在同一格里，textarea 用 `field-sizing: content` 长到完整内容高度并 `overflow: hidden`，两者被同一个原生滚动容器一起移动，不再用脚本同步 `scrollTop`（脚本同步会在滚动时慢一帧，出现芯片底色和文字错位）。
 
 - 文本框的值是 view 文本；`onChange` 里 `viewToText` 把完整的芯片换回占位符、被改坏的芯片只留可见的字、其余零宽字符丢掉。`@` 菜单、斜杠菜单拿的是 view 文本（它们的光标偏移就是文本框的）。
 - 原子性：选区不能落在芯片里面（`onSelect` 里 `snapSelection`：光标贴到近的一边，选区整个包住）；紧贴芯片时 Backspace / Delete 一步删掉整个芯片，← / → 一步越过它。

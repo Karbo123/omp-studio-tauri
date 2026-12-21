@@ -37,6 +37,8 @@
     "renderer/src/features/composer/model-groups.ts": "Owner request: natural-language Studio commands — model picker search accepts space-separated keywords in any order.",
     "renderer/src/features/composer/ModelChip.tsx": "Owner request: shortcuts prop so the side-question chip does not steal Alt M / Alt T.",
     "renderer/src/features/composer/composer.css": "Styles for the context tab layout and window controls.",
+    "renderer/src/features/composer/ComposerInput.tsx": "Owner bug report: move composer scrolling from the textarea to the shared grid wrapper so chip backdrop and text scroll natively together (no scrollTop sync lag).",
+    "renderer/src/features/composer/composer-input.css": "Owner bug report: shared grid scroll wrapper for composer chip backdrop and textarea; textarea grows to content height and overflow stays hidden.",
     "renderer/src/features/composer/context-groups.ts": "Context grouping for the by-type / by-order tabs.",
     "renderer/src/features/omp-setup/OmpSetupView.tsx": "Tauri setup states: script launchers are the only unusable case.",
     "renderer/src/features/omp-setup/omp-setup.css": "Setup view styling for the Tauri states.",

@@ -99,7 +99,7 @@ export function ComposerInput(props: ComposerInputProps) {
   const { draftKey, draft, view, fieldRef, addFiles, refuseImages } = props;
   const t = useT();
   const labels = useChipLabels();
-  const backdropRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const streamRef = useRef<HTMLDivElement>(null);
   const rawPaste = useRef(false);
   const drag = useRef<{ startY: number; startHeight: number } | null>(null);
@@ -126,22 +126,15 @@ export function ComposerInput(props: ComposerInputProps) {
   // 高度：CSS 按内容自动增高（field-sizing: content），按键时不用脚本量 scrollHeight。没拖过时上下限是 .composer-field 的
   // min/max-height；拖过之后拖到的高度是下限（data-sized），内容多了照样长，上限是主区 60%。
   const sizedHeight = userHeight === null ? null : clampFieldHeight(userHeight, bounds.min, bounds.max);
-  // 文本框排版后的实际高度（拖拽条的起点和 aria-valuenow）、底层的宽度（要扣掉滚动条）和滚动位置都在尺寸变化时从 ResizeObserver 取：
-  // 回调在排版之后，读尺寸不会再强制排一次版；内容区宽度变了（滚动条出现、窗口变窄）也会触发。
+  // 输入区可见高度（拖拽条的起点和 aria-valuenow）：滚动在 .composer-field-wrap 上，textarea 跟着内容长到完整高度，
+  // 芯片底层和文字在同一个网格里一起被外层滚动，不再用脚本同步 scrollTop（那样滚动时底层会慢一帧）。
   useLayoutEffect(() => {
-    const field = fieldRef.current;
-    if (!field) return;
-    const observer = new ResizeObserver(() => {
-      setShownHeight(field.offsetHeight);
-      const backdrop = backdropRef.current;
-      if (backdrop) {
-        backdrop.style.width = `${field.clientWidth}px`;
-        backdrop.scrollTop = field.scrollTop;
-      }
-    });
-    observer.observe(field);
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const observer = new ResizeObserver(() => setShownHeight(wrap.offsetHeight));
+    observer.observe(wrap);
     return () => observer.disconnect();
-  }, [fieldRef]);
+  }, [wrapRef]);
 
   // 流式改写预览自动滚到底部。
   const streaming = props.streamingText !== null && props.streamingText !== undefined;
@@ -316,8 +309,18 @@ export function ComposerInput(props: ComposerInputProps) {
           fieldRef.current?.focus();
         }}
       />
-      <div className="composer-field-wrap" data-streaming={streaming || undefined}>
-        <div ref={backdropRef} className="composer-backdrop" aria-hidden="true">
+      <div
+        ref={wrapRef}
+        className="composer-field-wrap"
+        data-sized={sizedHeight !== null || undefined}
+        data-streaming={streaming || undefined}
+        style={
+          streaming || sizedHeight === null
+            ? undefined
+            : { maxHeight: Number.isFinite(bounds.max) ? bounds.max : undefined }
+        }
+      >
+        <div className="composer-backdrop" aria-hidden="true">
           {renderBackdrop(view)}
         </div>
         {streaming && (
@@ -340,11 +343,7 @@ export function ComposerInput(props: ComposerInputProps) {
           data-composer-input
           data-testid="composer-input"
           data-sized={sizedHeight !== null || undefined}
-          style={
-            sizedHeight === null
-              ? undefined
-              : { minHeight: sizedHeight, maxHeight: Number.isFinite(bounds.max) ? bounds.max : undefined }
-          }
+          style={sizedHeight === null ? undefined : { minHeight: sizedHeight }}
           rows={1}
           spellCheck={false}
           value={view.text}
@@ -365,9 +364,6 @@ export function ComposerInput(props: ComposerInputProps) {
               return;
             }
             props.onCaret(start);
-          }}
-          onScroll={(event) => {
-            if (backdropRef.current) backdropRef.current.scrollTop = event.currentTarget.scrollTop;
           }}
           onKeyDown={onKeyDown}
           onKeyUp={(event) => {
