@@ -936,7 +936,11 @@
 }
 
 /* 夹紧（card / tool 的 collapsed + preview、ansi / code 的 preview）：渐隐收口 + "还有 N 行" */
+/* position: relative 必须留着：折叠内容里的 .sr-only 是无定位祖先的 absolute，包含块会落到外面的 .tsp-card；
+ * overflow: hidden 的裁剪不管包含块在外面的绝对定位后代，它们会把外层滚动区的 scrollHeight 撑到全文高度，
+ * 滚到底就出现一大片空白（长用户气泡 / 长工具输出收起时都会）。 */
 .tsp-clamp[data-on] {
+  position: relative;
   overflow: hidden;
   display: flex;
   flex-direction: column;
