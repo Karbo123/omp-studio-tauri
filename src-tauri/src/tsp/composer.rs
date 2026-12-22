@@ -278,17 +278,25 @@ pub fn merge_composer_info(
     })
 }
 
-/// TaskState.contextUsage：窗口取卡片标题里的（没有时取模型目录的），token 缺失时按百分比推算。
+/// TaskState.contextUsage：窗口优先用最新模型目录里的（providers 设置改了上下文窗口后，运行中的 omp 卡片标题还是旧值），
+/// 目录没有时回退卡片标题里的；token 缺失时按百分比推算。窗口变了就用绝对 token 重算百分比。
 pub fn context_usage(context: Option<&ContextInfo>, model_window: Option<u64>) -> Option<Value> {
     let context = context?;
-    let window = context.context_window.or(model_window)?;
+    let reported_window = context.context_window;
+    let window = model_window.or(reported_window)?;
+    let base_window = reported_window.unwrap_or(window);
     let tokens = context
         .tokens
-        .unwrap_or_else(|| (context.percent / 100.0 * window as f64).round() as u64);
+        .unwrap_or_else(|| (context.percent / 100.0 * base_window as f64).round() as u64);
+    let percent = if reported_window.is_some_and(|old| old != window) && window > 0 {
+        ((tokens as f64 / window as f64) * 100.0).clamp(0.0, 100.0)
+    } else {
+        context.percent
+    };
     Some(json!({
         "tokens": tokens,
         "contextWindow": window,
-        "percent": context.percent,
+        "percent": percent,
     }))
 }
 
@@ -948,6 +956,34 @@ mod tests {
         assert_eq!(usage["contextWindow"], 200_000);
         assert_eq!(usage["percent"], 12.5);
         assert!(context_usage(Some(&context), None).is_none());
+    }
+
+    #[test]
+    fn fresh_model_window_overrides_stale_omp_report() {
+        let context = ContextInfo {
+            percent: 50.0,
+            tokens: Some(100_000),
+            context_window: Some(200_000),
+        };
+        let usage = context_usage(Some(&context), Some(400_000)).expect("usage");
+        assert_eq!(usage["tokens"], 100_000);
+        assert_eq!(usage["contextWindow"], 400_000);
+        assert_eq!(usage["percent"], 25.0);
+
+        let no_tokens = ContextInfo {
+            percent: 50.0,
+            tokens: None,
+            context_window: Some(200_000),
+        };
+        let usage = context_usage(Some(&no_tokens), Some(400_000)).expect("usage");
+        assert_eq!(usage["tokens"], 100_000);
+        assert_eq!(usage["contextWindow"], 400_000);
+        assert_eq!(usage["percent"], 25.0);
+
+        // 目录没有窗口时仍用 omp 报的窗口 / 百分比。
+        let unchanged = context_usage(Some(&context), None).expect("usage");
+        assert_eq!(unchanged["contextWindow"], 200_000);
+        assert_eq!(unchanged["percent"], 50.0);
     }
 
     #[test]

@@ -158,7 +158,7 @@ Tern Surface Protocol(TSP,v1)是 Tern 终端和面板里程序之间的协议:�
 | `model` | dock 里 `omp.composer.model` 下的显示名 → 在模型目录(`PoolDeps.listModels` = 服务进程的 `get_available_models`,和草稿同一份)里按 `name` 找;**omp 显示时去掉名字开头的 `Claude `**(omp 18.12.6 `status-line/segments.ts` 的 `modelDisplayName`,`isShownModelName`)。重名时依次取刚选的、会话文件里 omp 会选的(`SessionUsageAccumulator.currentModel`,规则照 omp 18.13.1 恢复会话:`temporary` 算数、`fallback` 不算)、任务记录里的、第一个;会话文件佐证的也记进任务记录。目录里没有时造一个只显示的占位(`provider: ""`);输入框还没出现时用任务记录里的。服务进程的目录还没读到时先按启动缓存(`PoolDeps.knownModels`)认,读到后重认(`#refreshCatalog`) |
 | `thinkingLevel` | `omp.composer.model.effort` 的 `p.level`(含 `auto`) |
 | `thinkingLevels` | 模型目录里的 `thinkingEfforts` 加 `off`;目录里没有时为空 |
-| `contextUsage` | `omp.composer.context`(meter):`p.value` × 100 = `percent`;`p.title` 的 "8.7K of 1M tokens" 给 `tokens` / `contextWindow`(K = 10³),没有时取 `p.total`、再取目录 |
+| `contextUsage` | `omp.composer.context`(meter):`p.value` × 100 = `percent`;`p.title` 的 "8.7K of 1M tokens" 给 `tokens` / `contextWindow`(K = 10³),没有时取 `p.total`、再取目录。模型目录有 `contextWindow` 时以最新目录为准（providers 设置改了窗口后旧会话的 omp 卡片标题还是旧值），窗口变了用绝对 token 重算 `percent` |
 | `sessionUsage` | `omp.composer.usage` 的文字(`parseCost`):按量计费 "$0.00 (+0.02) ↓" 取第一个美元数;订阅模型没有 `$`,是订阅记号加数字,没花费时只有 "(sub)"(算 0)——读的是 omp 18.12.6 源码 `formatBillingSummary`,订阅账号的真实帧没录;★ 高级请求数不取。括号里是整棵子代理树的花费,第一个数不含它,取进 `subagentCost`(`parseSubagentCost`)。token 分项和请求数从会话文件增量读(`tsp-composer-observer.ts` 的 `#refreshTotals`,见 [session-history.md](session-history.md)「TSP 任务的 `sessionUsage`」) |
 
 输入框被提问/审批替换的那几帧读不到,沿用上一次的值。`model` / `thinkingLevel`(目录里唯一匹配或明确选过的)记进 `TaskRecord`,下次 `--resume` 带 `--model` / `--thinking`。

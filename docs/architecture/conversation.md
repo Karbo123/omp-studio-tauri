@@ -103,6 +103,8 @@
 
 点圆环弹出的构成照抄 omp `/context` 的数字：studio 自己按会话文件估算和 omp 对不上，也不随对话刷新。
 
+- **上下文窗口以最新模型目录为准**：omp 进程只在启动时读 `models.yml`，providers 设置里改了 `contextWindow` 后运行中的 `/context` 报告仍是旧窗口。主进程在模型配置变化时刷新所有运行中任务的模型目录并重新发布 `TaskState`（`TspRunner.apply_model_catalog`），`contextUsage` 用最新目录的窗口重算百分比；`readContext` / `readContextDetail` 还会把报告的总窗口和 `free` 行按最新窗口重算（已用、`buffer` 预留不变）。渲染进程的构成浮层优先使用 `TaskState.contextUsage.contextWindow`，窗口变化时立即重读报告。
+
 - 怎么读：`TspRunner.readContext()`（`shared/tsp/context-report.ts` 解析）。主进程向 omp 输入框卡片上的 meter（role `omp.composer.context`）发 `action`（`actions.click` = `status.context`），等报告出现，读完再向报告里 role `omp.btn` 的 Close 发它自己的 `action` 关掉。**不用 Esc 关**：运行中 Esc 会打断这一轮。渲染进程读的期间 `beginTspDrive(taskId, { kind: "context" })`，`TspView` 不画 layer，omp 的弹窗不会闪出来。
 - 实测 omp 18.12.6（录制 `fixtures/tsp/context-report.jsonl`）：
   - 报告是 layer 里一个 modal overlay，role `omp.overlay.report`，正文 role `omp.context`；`omp.context.cats` 下每类一行 role `omp.context.cat`，节点 id 末段是类别 id（`systemPrompt` / `systemTools` / … / `messages`），然后是 `omp.context.cat.free`、有预留时 `omp.context.cat.buffer`。

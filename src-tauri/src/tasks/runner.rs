@@ -3966,40 +3966,72 @@ impl TspRunner {
         }
     }
 
-    /// 模型选择器打开时现读一次目录，失败（空）时用上次的：参考版 `listModels()` → `#refreshCatalog(true)`。
-    pub fn list_models(&self) -> Vec<Value> {
-        let catalog = self.host.model_catalog(true);
+    /// 主进程模型目录刷新后（providers 设置里改了上下文窗口等）推给运行中的任务：换掉缓存并重新发布 TaskState。
+    pub fn apply_model_catalog(&self, catalog: Vec<Value>) {
         if catalog.is_empty() {
-            return self.catalog.lock().clone();
+            return;
         }
         let changed = {
             let mut current = self.catalog.lock();
             if *current == catalog {
                 false
             } else {
-                *current = catalog.clone();
+                *current = catalog;
                 true
             }
         };
-        // 目录变了，任务胶囊的模型/思考强度也要跟着更新，不能等下一次 TSP 帧。
         if changed {
             self.publish();
         }
+    }
+
+    /// 当前会话模型在最新目录里的上下文窗口；目录里没有时 None。
+    fn current_model_context_window(&self) -> Option<u64> {
+        let catalog = self.model_catalog_for_display();
+        let record = self.record.lock().clone();
+        let composer = self.composer.lock().clone();
+        let chosen = self.chosen_key.lock().clone();
+        let session_model = self.session_model.lock().clone();
+        resolve_model(
+            &record,
+            composer.as_ref(),
+            &catalog,
+            chosen.as_ref(),
+            session_model.as_ref(),
+        )
+        .and_then(|model| model.get("contextWindow").and_then(Value::as_u64))
+    }
+
+    /// 模型选择器打开时现读一次目录，失败（空）时用上次的：参考版 `listModels()` → `#refreshCatalog(true)`。
+    pub fn list_models(&self) -> Vec<Value> {
+        let catalog = self.host.model_catalog(true);
+        if catalog.is_empty() {
+            return self.catalog.lock().clone();
+        }
+        self.apply_model_catalog(catalog.clone());
         catalog
     }
 
     pub fn read_context(self: &Arc<Self>) -> Result<Option<Value>, String> {
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
+        let model_window = self.current_model_context_window();
         let report = self.commands().read_context()?;
-        Ok(report.map(|report| serde_json::to_value(report).unwrap_or(Value::Null)))
+        Ok(report.map(|mut report| {
+            crate::tsp::commands::adjust_context_report_window(&mut report, model_window);
+            serde_json::to_value(report).unwrap_or(Value::Null)
+        }))
     }
 
     pub fn read_context_detail(self: &Arc<Self>) -> Result<Option<Value>, String> {
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
+        let model_window = self.current_model_context_window();
         let detail = self.commands().read_context_detail()?;
-        Ok(detail.map(|detail| serde_json::to_value(detail).unwrap_or(Value::Null)))
+        Ok(detail.map(|mut detail| {
+            crate::tsp::commands::adjust_context_report_window(&mut detail.report, model_window);
+            serde_json::to_value(detail).unwrap_or(Value::Null)
+        }))
     }
 
     pub fn stop(self: &Arc<Self>) -> Value {
@@ -6429,6 +6461,15 @@ mod runtime_tests {
         assert_eq!(runner.state_json()["modelSwitching"], json!(true));
         commands.set_model_switching(false);
         assert_eq!(runner.state_json()["modelSwitching"], json!(false));
+    }
+
+    #[test]
+    fn applying_model_catalog_updates_running_task_window() {
+        let runner = make_runner(None);
+        let mut model = catalog_model("deepseek", "deepseek-v4-flash", "DeepSeek V4 Flash");
+        model["contextWindow"] = json!(400_000);
+        runner.apply_model_catalog(vec![model]);
+        assert_eq!(runner.state_json()["model"]["contextWindow"], json!(400_000));
     }
 
     #[test]

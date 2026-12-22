@@ -1613,6 +1613,25 @@ impl TaskPool {
         Ok(Value::Array(self.runner(id)?.list_models()))
     }
 
+    /// models.yml 变了（providers 设置里改了上下文窗口 / 新增模型）：现读一遍模型目录，
+    /// 推给所有运行中的任务并重新发布 TaskState，旧会话的 contextUsage / 模型参数也跟着更新。
+    pub fn refresh_model_catalogs(&self) {
+        let Some(state) = self.app.try_state::<AppState>() else {
+            return;
+        };
+        let catalog = crate::features::omp_config::fetch_models::handle_list(&state, true)
+            .ok()
+            .and_then(|value| value.as_array().cloned())
+            .unwrap_or_default();
+        if catalog.is_empty() {
+            return;
+        }
+        let runners: Vec<Arc<TspRunner>> = self.runners.lock().values().cloned().collect();
+        for runner in runners {
+            runner.apply_model_catalog(catalog.clone());
+        }
+    }
+
     pub fn task_goal(&self, id: &str, op: &Value, objective: &Value) -> Result<Value, String> {
         let op = op
             .as_str()

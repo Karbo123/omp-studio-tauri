@@ -12,6 +12,7 @@ How to write it:
 
 ### Fixed
 
+- Fixed model context-window changes in provider settings not reaching already-open sessions in the context panel (old maximum, percentage and free space); saving now updates task state, the context meter and the breakdown immediately for existing sessions without creating a new session or reopening the task.
 - Fixed switching to a model with the same display name as the current one (for example the `local` and `google` Gemini 4 models) or choosing "Use for this task" on the current model again waiting 5 seconds and reporting a failed switch while the UI kept showing the old model; the switch now succeeds as soon as the model picker closes without an error.
 - Fixed forked sessions from a session with a running Dynamic Workflow incorrectly appearing responsible for that workflow without showing its status: ownership stays with the session that started it, transfers automatically to the inheriting session when the owner is deleted, archived or switched by rewind (so the status line continues there), and finished workflow history is inherited read-only.
 

@@ -503,6 +503,13 @@ fn schedule_model_refresh(app: &AppHandle) {
 pub(crate) fn invalidate_models(app: &AppHandle) {
     crate::startup_cache::forget_catalog();
     fetch_models::clear_cache();
+    // 运行中的任务各自缓存了启动时的模型目录：providers 改了上下文窗口等参数后立刻换成新目录，
+    // 旧会话的 contextUsage / 上下文面板才会同步，不用重开任务。
+    if let Some(state) = app.try_state::<crate::state::AppState>() {
+        if let Some(pool) = state.pool.get() {
+            pool.refresh_model_catalogs();
+        }
+    }
     schedule_model_refresh(app);
 }
 

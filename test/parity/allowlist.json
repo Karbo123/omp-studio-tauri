@@ -40,6 +40,7 @@
     "renderer/src/features/composer/ComposerInput.tsx": "Owner bug report: move composer scrolling from the textarea to the shared grid wrapper so chip backdrop and text scroll natively together (no scrollTop sync lag).",
     "renderer/src/features/composer/composer-input.css": "Owner bug report: shared grid scroll wrapper for composer chip backdrop and textarea; textarea grows to content height and overflow stays hidden.",
     "renderer/src/features/composer/context-groups.ts": "Context grouping for the by-type / by-order tabs.",
+    "renderer/src/features/composer/ContextBreakdown.tsx": "Owner bug report: prefer TaskState.contextUsage.contextWindow (refreshed from the latest model catalog) over the running omp process's stale report window and re-read immediately when the window changes.",
     "renderer/src/features/omp-setup/OmpSetupView.tsx": "Tauri setup states: script launchers are the only unusable case.",
     "renderer/src/features/omp-setup/omp-setup.css": "Setup view styling for the Tauri states.",
     "renderer/src/features/settings/GeneralSection.tsx": "Port feature: Dynamic Workflow toggle (no Electron equivalent).",

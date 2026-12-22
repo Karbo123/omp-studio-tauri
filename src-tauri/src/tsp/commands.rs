@@ -1228,6 +1228,28 @@ pub struct ContextDetailCategory {
     pub entries: Vec<ContextDetailEntry>,
 }
 
+/// providers 设置里改了模型的上下文窗口后，运行中的 omp 进程还在用启动时读到的旧窗口：
+/// 报告的总窗口 / 剩余空间按最新模型目录的窗口重算（已用和自动压缩预留保持不变）。
+pub(crate) fn adjust_context_report_window(report: &mut ContextReport, model_window: Option<u64>) {
+    let Some(window) = model_window.filter(|window| *window > 0) else {
+        return;
+    };
+    if report.window == Some(window) {
+        return;
+    }
+    let buffer: u64 = report
+        .rows
+        .iter()
+        .filter(|row| row.key == "buffer")
+        .map(|row| row.tokens)
+        .sum();
+    let free = window.saturating_sub(report.used.saturating_add(buffer));
+    if let Some(row) = report.rows.iter_mut().find(|row| row.key == "free") {
+        row.tokens = free;
+    }
+    report.window = Some(window);
+}
+
 /// /context 的展开详情。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ContextDetail {
@@ -2138,6 +2160,31 @@ mod tests {
         assert_eq!(report.report.window, Some(200_000));
         let overview = report.overview.expect("overview");
         assert!(overview.items.contains(&"free".to_string()));
+    }
+
+    #[test]
+    fn adjusts_context_report_window_to_fresh_model_window() {
+        let document = replay_lines(CONTEXT_18_12, 11);
+        let mut report = find_context_report(&document).expect("report").report;
+        adjust_context_report_window(&mut report, Some(400_000));
+        assert_eq!(report.window, Some(400_000));
+        let free = report
+            .rows
+            .iter()
+            .find(|row| row.key == "free")
+            .expect("free row")
+            .tokens;
+        let buffer: u64 = report
+            .rows
+            .iter()
+            .filter(|row| row.key == "buffer")
+            .map(|row| row.tokens)
+            .sum();
+        assert_eq!(free, 400_000 - report.used - buffer);
+
+        let unchanged = report.clone();
+        adjust_context_report_window(&mut report, Some(400_000));
+        assert_eq!(report, unchanged);
     }
 
     #[test]

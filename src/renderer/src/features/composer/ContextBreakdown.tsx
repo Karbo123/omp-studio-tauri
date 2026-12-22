@@ -139,10 +139,13 @@ export function TaskContextBreakdown({
   const [report, setReport] = useState(() => reports.get(taskId) ?? null);
   const [reading, setReading] = useState(true);
   const firstRead = useRef(true);
+  const lastWindow = useRef(context.contextWindow);
   useEffect(() => {
     let alive = true;
     let retry: number | null = null;
     let refresh: number | null = null;
+    const windowChanged = lastWindow.current !== context.contextWindow;
+    lastWindow.current = context.contextWindow;
     const read = () => {
       retry = null;
       if (!alive) return;
@@ -175,15 +178,17 @@ export function TaskContextBreakdown({
       read();
     } else {
       // 覆盖层写完后 omp 的 settings-file-watcher 还要一轮轮询 + 防抖（最长约 700ms）才重读；等它读完再请 /context。
-      refresh = window.setTimeout(read, 900);
+      // 模型上下文窗口变了（providers 设置保存后主进程已刷新任务目录）不需要等 omp 的监控，立即重读。
+      refresh = window.setTimeout(read, windowChanged ? 0 : 900);
     }
     return () => {
       alive = false;
       if (retry !== null) window.clearTimeout(retry);
       if (refresh !== null) window.clearTimeout(refresh);
     };
-    // 阈值覆盖变化后 omp 的自动压缩预留（buffer / free 行）会变，重读一次；换界面语言（t 变了）不重算。
-  }, [taskId, task.autoCompactThreshold]);
+    // 阈值覆盖变化后 omp 的自动压缩预留（buffer / free 行）会变，重读一次；窗口变了也重读（running omp 报告还是旧窗口）；
+    // 换界面语言（t 变了）不重算。
+  }, [taskId, task.autoCompactThreshold, context.contextWindow]);
   const footer = <ContextCompact task={task} />;
   if (report === null)
     return (
@@ -197,7 +202,8 @@ export function TaskContextBreakdown({
         detailsAction={detailsAction}
       />
     );
-  const total = report.window ?? context.contextWindow;
+  // 任务状态里的窗口来自最新模型目录（providers 改完立刻刷新）；omp 报告里的窗口可能是进程启动时的旧值。
+  const total = context.contextWindow > 0 ? context.contextWindow : (report.window ?? 0);
   return (
     <Breakdown
       used={report.used}
