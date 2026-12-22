@@ -113,7 +113,9 @@ impl TspCommands {
     }
 
     /// 切模型：点 omp 输入框上的模型胶囊（action `status.model` = Alt+P）打开选择器，在选择器里 `activate` 那一项
-    /// （item id 就是 `provider/model`）；omp 关掉选择器并给出 "Session-only model: <id>" 的提示（或输入框的模型名变了）才算完成。
+    /// （item id 就是 `provider/model`）。omp 在 `setModelTemporary` 完成后才关掉选择器；错误留在 `omp.notice.error` 行里，
+    /// 所以"选择器关了且没有新错误行"即为成功。提示文字 / 输入框显示名变化只用来提前确认：当前 omp 的 `showStatus`
+    /// 不一定产生 toast，同名模型（如 google/local 的 Gemini 4 系列）的显示名也不变，过去会空等 5 秒后误报失败。
     /// 会话上下文比目标模型的窗口大时，omp 先用当前模型压缩、压缩完才切：选择器当场关掉、dock 里出现压缩行，这时改按压缩的上限等。
     /// omp 写出的错误行原文抛出，模型没换。
     pub fn set_model(&self, provider: &str, model_id: &str) -> Result<(), String> {
@@ -177,21 +179,7 @@ impl TspCommands {
             let name_before = name_before.clone();
             let errors_before = errors_before.clone();
             move |document: &TspDocument| -> Option<ModelOutcome> {
-                if let Some(error) = new_error_line(document, &errors_before) {
-                    return Some(ModelOutcome::Settled(Err(error)));
-                }
-                if find_picker(document).is_some() {
-                    return None;
-                }
-                let confirmed = status_toast_texts(document)
-                    .iter()
-                    .any(|text| text.contains(&marker));
-                let renamed = derive_composer_info(document).and_then(|info| info.model_name);
-                let changed = renamed.is_some() && renamed != name_before;
-                if confirmed || changed {
-                    return Some(ModelOutcome::Settled(Ok(())));
-                }
-                compaction_in_progress(document).then_some(ModelOutcome::Compacting)
+                model_switch_outcome(document, &marker, name_before.as_deref(), &errors_before)
             }
         };
         let settle = {
@@ -872,6 +860,40 @@ impl TspCommands {
 enum ModelOutcome {
     Settled(Result<(), String>),
     Compacting,
+}
+
+/// 模型选择器选完之后的判定：
+/// - 新出现错误行 → 失败（选择器会停在原地等用户处理，所以先于"还开着"检查）；
+/// - 选择器还开着 → 还在切，继续等；
+/// - 提示文字或输入框模型名变了 → 成功；
+/// - 选择器关了但正在压缩 → 等压缩完再判定；
+/// - 选择器关了、没有错误、也没在压缩 → 成功。当前 omp 的 `showStatus` 走行内状态行而不是
+///   `omp.toast.status`，同名模型（如 google/local 的 Gemini 4 系列）显示名又不会变，
+///   不能再靠提示文字或显示名判断，否则会空等 5 秒然后误报切换失败。
+fn model_switch_outcome(
+    document: &TspDocument,
+    marker: &str,
+    name_before: Option<&str>,
+    errors_before: &[(String, String)],
+) -> Option<ModelOutcome> {
+    if let Some(error) = new_error_line(document, errors_before) {
+        return Some(ModelOutcome::Settled(Err(error)));
+    }
+    if find_picker(document).is_some() {
+        return None;
+    }
+    let confirmed = status_toast_texts(document)
+        .iter()
+        .any(|text| text.contains(marker));
+    let renamed = derive_composer_info(document).and_then(|info| info.model_name);
+    let changed = renamed.as_deref().is_some() && renamed.as_deref() != name_before;
+    if confirmed || changed {
+        return Some(ModelOutcome::Settled(Ok(())));
+    }
+    if compaction_in_progress(document) {
+        return Some(ModelOutcome::Compacting);
+    }
+    Some(ModelOutcome::Settled(Ok(())))
 }
 
 enum SlashOutcome {
@@ -2338,6 +2360,82 @@ mod tests {
             ensure_model_picker("newprovider/missing", stale.clone(), || Some(stale.clone()))
                 .expect_err("still unavailable");
         assert_eq!(error, "model newprovider/missing is not available in omp");
+    }
+
+    #[test]
+    fn model_switch_accepts_same_display_name_when_picker_closes() {
+        let doc = replay_lines(PICKER, 17);
+        let picker = find_picker(&doc).expect("picker");
+        let errors = error_lines(&doc);
+        let name_before = derive_composer_info(&doc).and_then(|info| info.model_name);
+        let marker = "Session-only model: deepseek/deepseek-v4-flash";
+        assert!(model_switch_outcome(&doc, marker, name_before.as_deref(), &errors).is_none());
+
+        let mut closed = doc.clone();
+        closed.apply(&super::super::document::DocMessage::Frame(json!({
+            "sf":"s:1","s":99,"ops":[["del", picker.id]]
+        })));
+        let outcome = model_switch_outcome(&closed, marker, name_before.as_deref(), &errors)
+            .expect("picker closed without an error");
+        assert!(matches!(outcome, ModelOutcome::Settled(Ok(()))));
+    }
+
+    #[test]
+    fn model_switch_waits_for_compaction_then_accepts_without_renaming() {
+        let doc = replay_lines(PICKER, 17);
+        let picker = find_picker(&doc).expect("picker");
+        let errors = error_lines(&doc);
+        let name_before = derive_composer_info(&doc).and_then(|info| info.model_name);
+        let marker = "Session-only model: deepseek/deepseek-v4-flash";
+        let mut compacting = doc.clone();
+        compacting.apply(&super::super::document::DocMessage::Frame(json!({
+            "sf":"s:1","s":99,"ops":[
+                ["del", picker.id],
+                ["add","compact","dock",null,{
+                    "id":"compact","k":"row","p":{"role":"omp.working"},
+                    "c":[{"id":"compact/progress","k":"progress","p":{}}]
+                }]
+            ]
+        })));
+        let outcome = model_switch_outcome(&compacting, marker, name_before.as_deref(), &errors)
+            .expect("compaction is observed");
+        assert!(matches!(outcome, ModelOutcome::Compacting));
+
+        let mut done = compacting.clone();
+        done.apply(&super::super::document::DocMessage::Frame(json!({
+            "sf":"s:1","s":100,"ops":[["del","compact"]]
+        })));
+        let outcome = model_switch_outcome(&done, marker, name_before.as_deref(), &errors)
+            .expect("compaction finished");
+        assert!(matches!(outcome, ModelOutcome::Settled(Ok(()))));
+    }
+
+    #[test]
+    fn model_switch_reports_new_error_line_even_while_picker_is_open() {
+        let mut doc = replay_lines(PICKER, 17);
+        let errors = error_lines(&doc);
+        let name_before = derive_composer_info(&doc).and_then(|info| info.model_name);
+        doc.apply(&super::super::document::DocMessage::Frame(json!({
+            "sf":"s:1","s":99,"ops":[
+                ["add","errbox","main",null,{
+                    "id":"errbox","k":"row","p":{"role":"omp.notice.error"},
+                    "c":[
+                        {"id":"errbox.0","k":"icon","p":{"name":"error"}},
+                        {"id":"errbox.1","k":"text","p":{"spans":[{"t":"No API key for provider/model"}]}}
+                    ]
+                }]
+            ]
+        })));
+        let outcome = model_switch_outcome(
+            &doc,
+            "Session-only model: provider/model",
+            name_before.as_deref(),
+            &errors,
+        )
+        .expect("error settles");
+        assert!(
+            matches!(outcome, ModelOutcome::Settled(Err(message)) if message.contains("No API key"))
+        );
     }
 
     #[test]
