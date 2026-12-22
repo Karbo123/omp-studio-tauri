@@ -91,7 +91,7 @@
     "renderer/src/features/tsp/span-paths.ts": "Owner request: merge adjacent TSP spans (directory + filename) into one complete path candidate.",
     "renderer/src/features/tsp/spans.tsx": "Owner request: render merged TSP span paths as one full-path link instead of linking only the folder prefix.",
     "renderer/src/features/tsp/tsp.css": "Owner request: styles for studio-style queued-message cards, numbering, remove button and drag reorder feedback; keep pre-compaction history user bubbles out of content-visibility so their bottom-right action row is clickable.",
-    "renderer/src/features/tsp/tsp-store.ts": "Port fix (owner-approved): watchdog that resyncs a silently stalled batch stream (no batch arrives, so the gap-driven resync cannot fire); reconciles stale wait-card job tiles after batches and snapshots.",
+    "renderer/src/features/tsp/tsp-store.ts": "Port fix (owner-approved): watchdog that resyncs a silently stalled batch stream (no batch arrives, so the gap-driven resync cannot fire); reconciles stale wait-card job tiles after batches and snapshots; retries transient null blob fetches with backoff instead of dropping historical images permanently.",
     "renderer/src/features/tsp/wait-tile-live.ts": "Owner request: completed wait cards show finished subagent/job tiles instead of a frozen running spinner when a job ends after the wait returned.",
     "renderer/src/features/workflows/WorkflowGraph.tsx": "Owner request: phase fallback graph uses the shared viewport-size-aware default orientation.",
     "renderer/src/features/workflows/WorkflowGraphViewport.tsx": "Owner request: reports measured graph viewport size for automatic orientation selection.",

@@ -406,7 +406,15 @@ impl TspSession {
         if self.tx.send(Command::Blob(id, tx)).is_err() {
             return None;
         }
-        rx.recv_timeout(Duration::from_secs(2)).ok().flatten()
+        // 同 snapshot：blob 命令和 pty 数据走同一条队列，历史会话重放 / 大输出时排在后面，
+        // 2 秒的旧上限会超时返回 None，渲染进程把图片永久停在占位卡片。
+        match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(value) => value,
+            Err(_) => {
+                log::warn!("tsp blob timed out: the session thread is still draining its input");
+                None
+            }
+        }
     }
 
     /// 先推掉攒着的批次，再返回最后一条的序号。

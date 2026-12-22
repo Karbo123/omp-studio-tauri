@@ -12,6 +12,7 @@ const tid = (id: string): TaskId => id as TaskId;
 interface Stub {
   getTspSnapshot(taskId: string): Promise<unknown>;
   getTspSeq?(taskId: string): Promise<number>;
+  getTspBlob?(taskId: string, blobId: string): Promise<{ mime: string | null; bytes: Uint8Array } | null>;
 }
 
 function stubStudio(stub: Stub): void {
@@ -22,6 +23,7 @@ function stubStudio(stub: Stub): void {
       releaseTspDocument: async () => undefined,
       getTspSnapshot: stub.getTspSnapshot,
       getTspSeq: stub.getTspSeq ?? (async () => 0),
+      getTspBlob: stub.getTspBlob ?? (async () => null),
     },
   });
 }
@@ -82,6 +84,40 @@ describe("tsp store resync retry", () => {
     store.releaseTspDocument(tid("t2"));
     await vi.advanceTimersByTimeAsync(10_000);
     expect(calls).toBe(1);
+  });
+
+  it("retries a transient null blob fetch instead of leaving the image empty forever", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:test-image");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const blobId = "a".repeat(64);
+    let blobCalls = 0;
+    stubStudio({
+      getTspSnapshot: async (taskId) => ({
+        taskId,
+        seq: 2,
+        document: { surfaces: [], blobIds: [blobId], revealSeq: 0 },
+      }),
+      getTspBlob: async () => {
+        blobCalls += 1;
+        if (blobCalls === 1) return null;
+        return { mime: "image/png", bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) };
+      },
+    });
+    const store = await loadStore();
+    store.ensureTspDocument(tid("t4"));
+    await vi.advanceTimersByTimeAsync(0);
+    const listener = vi.fn();
+    const unsubscribe = store.watchTspBlob(tid("t4"), blobId, listener);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(blobCalls).toBe(1);
+    expect(store.peekTspBlob(tid("t4"), blobId)).toBeNull();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(blobCalls).toBe(2);
+    expect(store.peekTspBlob(tid("t4"), blobId)).toMatchObject({ kind: "raster", url: "blob:test-image" });
+    expect(listener).toHaveBeenCalledTimes(1);
+    unsubscribe();
+    store.releaseTspDocument(tid("t4"));
   });
 
   it("resyncs when batches stop arriving while the main process moved on", async () => {

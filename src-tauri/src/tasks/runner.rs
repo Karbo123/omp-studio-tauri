@@ -4193,7 +4193,9 @@ impl TspRunner {
     }
 
     pub fn tsp_blob(&self, id: &str) -> Option<Value> {
-        if let Some(session) = self.session.lock().clone() {
+        // 先放掉 session 锁再等：会话线程忙时 blob 最多等 30 秒，不能攥着锁挡住退出 / 重启。
+        let session = self.session.lock().clone();
+        if let Some(session) = session {
             return session.blob(id.to_string());
         }
         self.final_snapshot

@@ -69,6 +69,12 @@ const seqWaiters = new Map<TaskId, { seq: number; resolve: () => void }[]>();
 const listeners = new Map<string, Set<() => void>>();
 /** 正在取字节的 blob（blobKey）。 */
 const blobRequests = new Set<string>();
+/** 取不到时退避重试的状态（blobKey）：忙时主进程命令排队超时返回 null，不能把 id 当成永久不存在。 */
+const blobRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const blobRetryAttempts = new Map<string, number>();
+const BLOB_RETRY_BASE_MS = 300;
+const BLOB_RETRY_MAX_MS = 5000;
+const BLOB_RETRY_LIMIT = 20;
 let started = false;
 
 const nodeKey = (taskId: TaskId, sf: string, id: string): string => `n${SEP}${taskId}${SEP}${sf}${SEP}${id}`;
@@ -126,6 +132,7 @@ function applyMessages(taskId: TaskId, mirror: Mirror, messages: readonly TspFee
     if (message.verb === "b") {
       if (!mirror.images.has(message.id)) {
         mirror.remoteBlobs.add(message.id);
+        blobRetryAttempts.delete(blobKey(taskId, message.id));
         arrivedBlobs.push(message.id);
       }
       continue;
@@ -266,17 +273,57 @@ function fetchSnapshot(taskId: TaskId): void {
   );
 }
 
-/** 取一个文档里有、本地还没有字节的 blob，做成 object URL；取到后通知订阅它的组件。取不到（进程换了）就当它不在了。 */
+function resetBlobRetry(key: string): void {
+  const timer = blobRetryTimers.get(key);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    blobRetryTimers.delete(key);
+  }
+  blobRetryAttempts.delete(key);
+}
+
+/** 命令排队超时 / 主进程暂时还没拿到字节：退避重试，组件或镜像没了就停。 */
+function scheduleBlobRetry(taskId: TaskId, id: string, key: string): void {
+  if (blobRetryTimers.has(key)) return;
+  const attempt = blobRetryAttempts.get(key) ?? 0;
+  if (attempt >= BLOB_RETRY_LIMIT) return;
+  blobRetryAttempts.set(key, attempt + 1);
+  const delay = Math.min(BLOB_RETRY_MAX_MS, BLOB_RETRY_BASE_MS * 2 ** attempt);
+  const timer = setTimeout(() => {
+    blobRetryTimers.delete(key);
+    const current = mirrors.get(taskId);
+    if (!current?.remoteBlobs.has(id) || !listeners.has(blobKey(taskId, id))) {
+      blobRetryAttempts.delete(key);
+      return;
+    }
+    requestBlob(taskId, id);
+  }, delay);
+  blobRetryTimers.set(key, timer);
+}
+
+/** 取一个文档里有、本地还没有字节的 blob，做成 object URL；取到后通知订阅它的组件。 */
 function requestBlob(taskId: TaskId, id: string): void {
   const key = blobKey(taskId, id);
   if (!mirrors.get(taskId)?.remoteBlobs.has(id) || blobRequests.has(key)) return;
+  const pending = blobRetryTimers.get(key);
+  if (pending !== undefined) {
+    clearTimeout(pending);
+    blobRetryTimers.delete(key);
+  }
   blobRequests.add(key);
   window.studio.getTspBlob(taskId, id).then(
     (blob) => {
       blobRequests.delete(key);
       // 期间镜像可能换了（重拉快照）或被释放：只填进仍然列着它的那份。
       const current = mirrors.get(taskId);
-      if (!current?.remoteBlobs.delete(id) || blob === null) return;
+      if (!current?.remoteBlobs.has(id)) return;
+      if (blob === null) {
+        // 主进程会话线程忙时命令会排队超时（返回 null），或 blob 还没送到；保留 remoteBlobs 稍后重取。
+        scheduleBlobRetry(taskId, id, key);
+        return;
+      }
+      current.remoteBlobs.delete(id);
+      resetBlobRetry(key);
       const mime = blob.mime ?? "";
       current.images.set(
         id,
@@ -288,7 +335,10 @@ function requestBlob(taskId: TaskId, id: string): void {
     },
     (error: unknown) => {
       blobRequests.delete(key);
+      const current = mirrors.get(taskId);
+      if (!current?.remoteBlobs.has(id)) return;
       console.error("getTspBlob 失败", error);
+      scheduleBlobRetry(taskId, id, key);
     },
   );
 }
@@ -374,6 +424,14 @@ function forgetMirror(taskId: TaskId): void {
     clearTimeout(retry);
     retryTimers.delete(taskId);
   }
+  const blobKeyPrefix = `b${SEP}${taskId}${SEP}`;
+  for (const [key, timer] of [...blobRetryTimers]) {
+    if (!key.startsWith(blobKeyPrefix)) continue;
+    clearTimeout(timer);
+    blobRetryTimers.delete(key);
+    blobRetryAttempts.delete(key);
+  }
+  for (const key of [...blobRetryAttempts.keys()]) if (key.startsWith(blobKeyPrefix)) blobRetryAttempts.delete(key);
   fetchRetries.delete(taskId);
   cachedSurfaces.delete(taskId);
   derivedCache.delete(taskId);
@@ -505,17 +563,18 @@ export function useTspNoVisibleChild(
   });
 }
 
+/** 订阅一个 blob（组件通过 useTspBlob 用；测试可直接拿它验证重试）。 */
+export function watchTspBlob(taskId: TaskId, id: string | undefined, listener: () => void): () => void {
+  const key = id?.toLowerCase();
+  if (key === undefined) return () => undefined;
+  const unsubscribe = subscribe(blobKey(taskId, key), listener);
+  requestBlob(taskId, key);
+  return unsubscribe;
+}
+
 export function useTspBlob(taskId: TaskId, id: string | undefined): TspImage | null {
   const key = id?.toLowerCase();
-  const sub = useMemo(
-    () => (l: () => void) => {
-      if (key === undefined) return () => undefined;
-      const unsubscribe = subscribe(blobKey(taskId, key), l);
-      requestBlob(taskId, key);
-      return unsubscribe;
-    },
-    [taskId, key],
-  );
+  const sub = useMemo(() => (l: () => void) => watchTspBlob(taskId, key, l), [taskId, key]);
   return useSyncExternalStore(sub, () => peekTspBlob(taskId, key));
 }
 
