@@ -51,6 +51,6 @@ Rust 实现：`src-tauri/src/features/files.rs`（命令）、`src-tauri/src/pre
 
 文件树中的文件/目录，以及对话中的本地文件链接使用同一个原生菜单，仅包含“复制路径”和“在文件管理器中打开”（所有者定，2026-11-16）。
 
-`showFileContextMenu` 按目标目录解析本机路径。右键本身不读取内容；用户选菜单项后，复制完整路径，或用 `showItemInFolder` 在系统文件管理器中定位文件/目录，不执行默认关联程序，也不枚举或预览目录内容。
+`showFileContextMenu` 按目标目录解析本机路径。右键本身不读取内容；用户选菜单项后，复制完整路径，或用 `showItemInFolder` 在系统文件管理器中定位文件/目录，不执行默认关联程序，也不枚举或预览目录内容。菜单路径同时接受链接解出来的绝对路径（如 Markdown 里的 `file:///D:/…`）：先按任务根转成相对路径，再走原有的越界校验；根外路径仍拒绝。
 
 验证覆盖 `test/file-preview-actions.test.ts`、`test/workspace-dirs-roots.test.ts`、`test/task-file-path.test.ts` 和文件面板/预览的 e2e。原生菜单弹出及 Explorer 在 e2e 中替换为受控实现，保留真实 IPC、文件读取、菜单回调和剪贴板。PDF 阅读器的真实应用验收在 `test/parity/pdf-viewer-smoke.mjs`（隔离 userData、release exe、CDP：渲染 / 去掉 PDF 文件名栏并把打开与显示文件夹按钮移进工具栏 / 缩略图 / 目录 / 搜索 / 旋转 / 展开到主区域与顶栏 PDF 标签 / 收回并保留页码 / 点会话标签退出展开 / 不锁文件覆盖 / 新版提示与重新加载 / 移走与移回提示）。

@@ -1739,6 +1739,12 @@ fn context_file() -> &'static Mutex<Option<PathBuf>> {
     CONTEXT_FILE.get_or_init(|| Mutex::new(None))
 }
 
+/// 菜单路径来自链接（`file:///D:/…` 会解成绝对路径）：先换成相对任务根，再走原有的越界校验。
+fn context_menu_file(cwd: &Path, input: &str) -> Result<PathBuf, String> {
+    let relative = to_relative(cwd, input)?;
+    resolve_inside(cwd, &relative)
+}
+
 fn show_file_context_menu(
     app: &AppHandle,
     state: &AppState,
@@ -1747,7 +1753,7 @@ fn show_file_context_menu(
 ) -> Result<Value, String> {
     let cwd = target_cwd(state, target)?;
     let rel = string_arg(path, "path", 1024)?;
-    let file = resolve_inside(Path::new(&cwd), &rel)?;
+    let file = context_menu_file(Path::new(&cwd), &rel)?;
     let window =
         crate::main_window(app).ok_or_else(|| "main window is not available".to_string())?;
     let zh = state.locale().starts_with("zh");
@@ -1820,6 +1826,21 @@ mod tests {
         assert_eq!(Path::new(&matched.1), Path::new("docs").join("plan.md"));
         assert!(absolute_task_root(&roots, Path::new("docs/plan.md")).is_none());
         assert!(absolute_task_root(&roots, &std::env::temp_dir().join("other-place.md")).is_none());
+    }
+
+    #[test]
+    fn context_menu_accepts_absolute_file_link_inside_task_root() {
+        let root = std::env::temp_dir().join("omp-studio-context-menu-root");
+        let absolute = root.join("src").join("main.ts");
+        let file = context_menu_file(&root, absolute.to_str().expect("utf8")).expect("inside root");
+        assert_eq!(file, root.join("src").join("main.ts"));
+        assert_eq!(
+            context_menu_file(&root, "src/main.ts").expect("relative"),
+            root.join("src").join("main.ts")
+        );
+        let outside = std::env::temp_dir().join("omp-studio-context-menu-outside.txt");
+        assert!(context_menu_file(&root, outside.to_str().expect("utf8")).is_err());
+        assert!(context_menu_file(&root, "../outside.txt").is_err());
     }
 
     #[test]

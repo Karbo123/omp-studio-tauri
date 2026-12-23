@@ -12,6 +12,7 @@ How to write it:
 
 ### Fixed
 
+- Fixed right-clicking local file links such as `file:///D:/…` in an answer showing “Action failed” without a menu: the file context menu now accepts absolute paths inside the task directory by converting them to relative paths before the existing containment check.
 - Fixed historical images sometimes staying on the loading placeholder forever after reopening a session or while the task is busy: the main process now waits as long for image bytes as for a snapshot, and the renderer keeps the blob and retries with backoff instead of treating a transient miss as permanently missing.
 - Fixed model context-window changes in provider settings not reaching already-open sessions in the context panel (old maximum, percentage and free space); saving now updates task state, the context meter and the breakdown immediately for existing sessions without creating a new session or reopening the task.
 - Fixed switching to a model with the same display name as the current one (for example the `local` and `google` Gemini 4 models) or choosing "Use for this task" on the current model again waiting 5 seconds and reporting a failed switch while the UI kept showing the old model; the switch now succeeds as soon as the model picker closes without an error.
