@@ -8,11 +8,21 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
-## Unreleased
+## [0.13.25] - 2026-12-25
+
+### Added
+
+- Queued messages remember the model and thinking level selected when they were queued, show a compact summary in the waiting area, and apply those settings when the message is actually sent; queued messages during a workflow now share the same visual style.
+- Dynamic Workflow supports setting the model and thinking level per subagent and shows them on each workflow graph node; interrupted workflows resume automatically from completed steps, and the right panel adds a Resume button.
 
 ### Fixed
 
-- Fixed right-clicking local file links such as `file:///D:/…` in an answer showing “Action failed” without a menu: the file context menu now accepts absolute paths inside the task directory by converting them to relative paths before the existing containment check.
+- Pre-compaction history restores clickable file / local links, images, and copy / edit / fork actions matching live messages.
+- Fixed absolute local file links (`file:///…`) not opening or revealing in an answer and showing “Action failed” without a menu on right-click; the file context menu now accepts absolute paths inside the task directory by converting them to relative paths before the existing containment check.
+- Prompt sends and queued auto-sends are serialized and confirmed, restoring drafts if omp drops a send; internal model switches no longer flash omp's own model picker; steering a subagent confirms delivery.
+- Workflow journals saved in the older format (before thinking level was added) replay from cache instead of restarting at the first step; installing an update while a workflow is running now asks for confirmation first.
+- Extension panels such as `/workflows` use the built-in terminal styling, with contiguous ANSI color rows.
+- Fixed composer text and highlight backdrop scrolling out of sync, and clamped long messages leaving a large blank area at the bottom of the scroller.
 - Fixed historical images sometimes staying on the loading placeholder forever after reopening a session or while the task is busy: the main process now waits as long for image bytes as for a snapshot, and the renderer keeps the blob and retries with backoff instead of treating a transient miss as permanently missing.
 - Fixed model context-window changes in provider settings not reaching already-open sessions in the context panel (old maximum, percentage and free space); saving now updates task state, the context meter and the breakdown immediately for existing sessions without creating a new session or reopening the task.
 - Fixed switching to a model with the same display name as the current one (for example the `local` and `google` Gemini 4 models) or choosing "Use for this task" on the current model again waiting 5 seconds and reporting a failed switch while the UI kept showing the old model; the switch now succeeds as soon as the model picker closes without an error.
