@@ -3,10 +3,13 @@
 //
 // 三段，可分开跑：
 //   node test/demo/record-demo.mjs seed     — 在隔离 profile 里准备演示数据：小项目、主会话（两条真实工具调用 +
-//                                             几条短问答）、三个真实文件夹的合成会话、语义文件夹、彩色标签和四个打开的标签。
+//                                             几条短问答）、四个真实文件夹的合成会话（含一个 25 天前的旧文件夹）、
+//                                             语义文件夹、彩色标签和四个打开的标签；路径视图预置一个置顶文件夹。
 //   node test/demo/record-demo.mjs record   — 启动 release，一条连续长镜头（真 omp、真模型 + 本地看板页面）：
-//                                             路径/语义/标签/最近视图与新建文件夹、跨文件夹拖拽、贴标签、上下文面板、
-//                                             真问一条 → 拉起 workflow（含发送确认与等待队列）→ 设置页改主题 →
+//                                             路径视图（置顶文件夹 + 展开「更早」）/语义/标签/最近视图与新建文件夹、
+//                                             跨文件夹拖拽、贴标签、上下文面板、模型选择器（可读模型名、右键复制模型 ID）、
+//                                             真问一条 → 拉起 workflow（含发送确认与等待队列）→
+//                                             设置页（模型角色/思考档位、高级设置中文分类、改主题）→
 //                                             切到看板交互稿用浏览器面板看预览 → 切多个标签回主会话看 workflow 完成 →
 //                                             打开内置 PDF 阅读器看缩略图 / 搜索 / 旋转 / 展开到顶栏标签再收回；
 //                                             不盖标题卡、不切分镜。
@@ -45,7 +48,7 @@ const PORT = 9411;
 const MODEL_ID = "local/deepseek-v4.1-flash";
 const DEMO_GIF = "demo-story.gif";
 const FAST_RATE = 4;
-const BROWSER_PAGE_PORT = 9422;
+const BROWSER_PAGE_PORT = 19422;
 const BROWSER_PAGE_URL = `http://127.0.0.1:${BROWSER_PAGE_PORT}`;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -534,12 +537,12 @@ async function lastEndedAt(taskId) {
   );
 }
 
-/** 模型选择器里等一行（按 id 前缀，如 local/deepseek-v4.1-flash）出现。 */
+/** 模型选择器里等一行（按完整模型 id：行上同时显示可读模型名和 provider/id，完整 id 在 title 里）出现。 */
 async function waitForModelOption(id, timeoutMs = 30_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const found = await evaluate(`Array.from(document.querySelectorAll('[data-testid="model-option"]')).some((node) =>
-      (node.textContent ?? "").trim().split("–")[0] === ${JSON.stringify(id)})`);
+      (node.title ?? "").includes(${JSON.stringify(id)}) || (node.textContent ?? "").includes(${JSON.stringify(id)}))`);
     if (found) return true;
     await sleep(300);
   }
@@ -976,7 +979,7 @@ async function phaseSeed() {
     if (option) {
       await evaluate(`(() => {
         const row = Array.from(document.querySelectorAll('[data-testid="model-option"]')).find(
-          (node) => (node.textContent ?? "").trim().split("–")[0] === ${JSON.stringify(MODEL_ID)},
+          (node) => (node.title ?? "").includes(${JSON.stringify(MODEL_ID)}) || (node.textContent ?? "").includes(${JSON.stringify(MODEL_ID)}),
         );
         if (!row) return false;
         row.click();
@@ -986,7 +989,7 @@ async function phaseSeed() {
       await sleep(800);
     } else {
       const seen = await evaluate(
-        `Array.from(document.querySelectorAll('[data-testid="model-option"]')).map((node) => node.textContent?.trim()).slice(0, 8)`,
+        `Array.from(document.querySelectorAll('[data-testid="model-option"]')).map((node) => node.title || node.textContent?.trim()).slice(0, 8)`,
       );
       console.log(`[demo] WARN: ${MODEL_ID} not in the picker; options: ${JSON.stringify(seen)}`);
     }
@@ -1035,18 +1038,22 @@ async function phaseSeed() {
     console.log(`[demo] workflow settings: ${JSON.stringify(settings)}`);
     await sleep(1000);
 
-    // 额外演示数据：三个真实文件夹，各有自己的合成会话；用来展示路径视图多文件夹、语义文件夹树、彩色标签和多标签页。
+    // 额外演示数据：四个真实文件夹，各有自己的合成会话（其中一个 25 天前，用来展示「更早」分组）；
+    // 路径视图把 design-notes 置顶。用来展示路径视图多文件夹、语义文件夹树、彩色标签和多标签页。
     const now = Date.now();
     const designDir = path.join(DEMO_ROOT, "projects", "design-notes");
     const docsDir = path.join(DEMO_ROOT, "projects", "docs-site");
     const releaseDir = path.join(DEMO_ROOT, "projects", "release-tools");
+    const oldDir = path.join(DEMO_ROOT, "projects", "old-notes");
     fs.mkdirSync(designDir, { recursive: true });
     fs.mkdirSync(docsDir, { recursive: true });
     fs.mkdirSync(releaseDir, { recursive: true });
+    fs.mkdirSync(oldDir, { recursive: true });
     fs.writeFileSync(path.join(designDir, "README.md"), "# design-notes\n\n看板交互稿与评审记录。\n");
     fs.writeFileSync(path.join(docsDir, "README.md"), "# docs-site\n\nAPI reference and release notes.\n");
     fs.writeFileSync(path.join(releaseDir, "package.json"), '{\n  "name": "release-tools"\n}\n');
-    for (const dir of [designDir, docsDir, releaseDir, path.join(USER_DATA, "service")]) {
+    fs.writeFileSync(path.join(oldDir, "README.md"), "# old-notes\n\n上一轮评审留下的旧记录。\n");
+    for (const dir of [designDir, docsDir, releaseDir, oldDir, path.join(USER_DATA, "service")]) {
       writeProjectWorkflowSettings(dir, { web: { enabled: false } }, { fresh: dir !== path.join(USER_DATA, "service") });
     }
     const demoExtras = [
@@ -1085,6 +1092,15 @@ async function phaseSeed() {
         at: now - 1 * 60_000,
         question: "列一份发布前的回归测试清单",
         answer: "回归清单：多选批量操作、路径视图排序、语义文件夹跨层拖拽、标签筛选与多标签页切换。",
+      },
+      {
+        key: "old",
+        id: "7d8e4d20-0005-4a01-8a01-000000000105",
+        title: "旧版评审记录",
+        cwd: oldDir,
+        at: now - 25 * 24 * 60 * 60_000,
+        question: "上一轮评审最后决定了什么",
+        answer: "上一轮确定了三列看板的基础布局，这一轮继续细化拖拽落点和筛选联动。",
       },
     ];
     // 合成会话必须放在 omp 按 cwd 算出的项目桶里，并且是合法会话头；否则点开标签时 omp 启动失败会出现红叉。
@@ -1197,7 +1213,8 @@ async function phaseSeed() {
       sidebarView: "path",
       sidebarFlatten: false,
       sidebarFilesOpen: false,
-      folderOrder: [folderKey(designDir), folderKey(docsDir), folderKey(releaseDir)],
+      folderOrder: [folderKey(designDir), folderKey(docsDir), folderKey(releaseDir), folderKey(oldDir)],
+      pinnedFolders: [folderKey(designDir)],
       openTabs,
       activeTab: taskId,
       taskColors: {
@@ -1532,11 +1549,35 @@ async function phaseRecord() {
       mark("story:start");
       await sleep(500);
 
-      // 1) 侧栏视图与整理：路径 → 语义（折叠 → 新建「本周迭代」→ 把看板交互稿拖进去 → 贴新标签）→ 标签筛选 → 最近 → 回到路径。
+      // 1) 侧栏视图与整理：路径（置顶文件夹 + 展开「更早」）→ 语义（折叠 → 新建「本周迭代」→ 把看板交互稿拖进去 → 贴新标签）→ 标签筛选 → 最近 → 回到路径。
       let head = await pointOfText('[data-testid="sidebar-folder"] .sb-group-toggle', "design-notes");
       if (head) {
         await moveCursor(head.x, head.y);
         await sleep(650);
+      }
+      const olderToggle = await waitFor('[data-testid="sidebar-older"]', 4_000);
+      if (olderToggle) {
+        await hoverPoint(olderToggle);
+        await sleep(420);
+        await clickPoint(olderToggle);
+        await sleep(750);
+        const oldHead = await pointOfText('[data-testid="sidebar-folder"] .sb-group-toggle', "old-notes");
+        if (oldHead) {
+          await hoverPoint(oldHead);
+          await sleep(260);
+          await clickPoint(oldHead);
+          await sleep(650);
+          const oldRow = await pointOfText('[data-testid="task-row"] .sb-row-main', "旧版评审记录");
+          if (oldRow) {
+            await moveCursor(oldRow.x, oldRow.y);
+            await sleep(900);
+          }
+        }
+        const olderAgain = await waitFor('[data-testid="sidebar-older"]', 2_000);
+        if (olderAgain) {
+          await clickPoint(olderAgain);
+          await sleep(550);
+        }
       }
       await clickSelector('[data-testid="sidebar-view-toggle"]');
       await sleep(500);
@@ -1659,6 +1700,40 @@ async function phaseRecord() {
       }
       const mainTaskId = await currentTaskId();
       const mainPrevious = await lastEndedAt(mainTaskId);
+      // 模型选择器：可读模型名 + provider/id，右键行可复制模型 ID。
+      const modelChip = await waitFor('[data-testid="model-chip"]', 5_000);
+      if (modelChip) {
+        await hoverPoint(modelChip);
+        await sleep(280);
+        await clickPoint(modelChip);
+        await waitFor('[data-testid="model-option"]', 6_000);
+        await sleep(600);
+        const modelRowCenter = await evaluate(`(() => {
+          const row = Array.from(document.querySelectorAll('[data-testid="model-option"]')).find(
+            (node) => (node.title ?? "").includes(${JSON.stringify(MODEL_ID)}) || (node.textContent ?? "").includes(${JSON.stringify(MODEL_ID)}),
+          );
+          if (!row) return null;
+          const box = row.getBoundingClientRect();
+          return box.width > 0 ? { x: box.x + Math.min(box.width * 0.45, 190), y: box.y + box.height / 2 } : null;
+        })()`);
+        if (modelRowCenter) {
+          await moveCursor(modelRowCenter.x, modelRowCenter.y);
+          await sleep(750);
+          await clickPoint(modelRowCenter, "right");
+          await sleep(650);
+          const copyId = await waitFor('[data-testid="model-copy-id"]', 4_000);
+          if (copyId) {
+            await hoverPoint(copyId);
+            await sleep(750);
+            await clickPoint(copyId);
+            await sleep(900);
+          }
+        }
+        await pressEscape();
+        await sleep(350);
+        await pressEscape();
+        await sleep(450);
+      }
       await typePrompt("接下来把看板重构拆成三步计划，每一步一句话，直接回答", { delayMs: 30 });
       await sleep(400);
       mark("gif:fast:start");
@@ -1765,7 +1840,7 @@ async function phaseRecord() {
         console.log("[demo] WARN: workflow finished before the send-confirm scene; skipped");
       }
 
-      // 4) 设置页：模型角色与思考档位 → 通用外观切到 tokyo-night 主题 → 返回会话。
+      // 4) 设置页：模型角色与思考档位 → 高级设置中文分类 → 通用外观切到 tokyo-night 主题 → 返回会话。
       await clickSelector(".sb-settings");
       await sleep(900);
       await clickSelector('[data-testid="settings-nav-models"]');
@@ -1780,6 +1855,26 @@ async function phaseRecord() {
       if (thinkingSelect) {
         await hoverPoint(thinkingSelect);
         await sleep(800);
+      }
+      // 高级设置：中文分类和小节，按用户要做的事组织。
+      await clickSelector('[data-testid="settings-nav-advanced"]');
+      await waitFor('[data-testid="advanced-toc"]', 8_000);
+      await sleep(800);
+      const advancedItem = await waitFor('[data-testid^="advanced-toc-"]', 4_000);
+      if (advancedItem) {
+        await hoverPoint(advancedItem);
+        await sleep(700);
+        await clickPoint(advancedItem);
+        await sleep(1100);
+      }
+      const advancedRows = await waitFor('[data-testid^="cfg-advanced-"]', 5_000);
+      if (advancedRows) {
+        await evaluate(`(() => {
+          const pane = document.querySelector('[data-testid^="cfg-advanced-"]')?.parentElement;
+          if (pane) pane.scrollTop = Math.min(260, pane.scrollHeight);
+          return true;
+        })()`);
+        await sleep(950);
       }
       await clickSelector('[data-testid="settings-nav-general"]');
       await sleep(800);
