@@ -63,6 +63,8 @@ export function TaskPlace({ taskId, path }: { taskId: TaskId; path: string }) {
 
   // 动作菜单：图标 + 分隔线；破坏性的"丢弃 worktree…"红字放最后、前面一条分隔线；不可用项第二行写原因。
   const menuItems = (): MenuEntry[] => {
+    // worktree 任务的分支固定（合并回基分支、丢弃都认它），不给切换；TaskState.worktreeBranch 先于 useTaskWorktree 到达，加载中也不闪现入口。
+    const inWorktree = worktree !== null || task?.worktreeBranch != null;
     const items: MenuEntry[] = [
       {
         id: "review",
@@ -73,6 +75,23 @@ export function TaskPlace({ taskId, path }: { taskId: TaskId; path: string }) {
         onSelect: () => openReview(taskId),
       },
       { kind: "separator", id: "sep-review" },
+    ];
+    // omp 干活中（跑着或等你确认）不换掉它脚下的文件；主进程同样拒绝。
+    if (!inWorktree) {
+      const busy = task?.status === "running" || task?.status === "needs_you";
+      items.push(
+        {
+          id: "switch",
+          label: t("git.menu.switch"),
+          icon: <Branch />,
+          testId: "git-menu-switch",
+          ...(busy && { disabledReason: t("git.branch.busy") }),
+          onSelect: () => openGitDialog({ kind: "branch", taskId }),
+        },
+        { kind: "separator", id: "sep-switch" },
+      );
+    }
+    items.push(
       {
         id: "commit",
         label: t("git.menu.commit"),
@@ -88,7 +107,7 @@ export function TaskPlace({ taskId, path }: { taskId: TaskId; path: string }) {
         }),
         onSelect: () => void pushBranch(t, taskId),
       },
-    ];
+    );
     // 创建 PR 要先推送：没有可用远端（或 detached HEAD）时不可行，直接不列；gh 缺失 / 未登录由结果 toast 说明。
     if (status.canPush) {
       items.push({

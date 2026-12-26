@@ -2,11 +2,14 @@
 // id 是否存在由各 handler 查表确认。错误文案是英文，和 git 模块的领域错误一致。
 use serde_json::Value;
 
+use super::branches::SwitchTarget;
 use super::review::{HunkRef, LinesRef};
 
 pub const MAX_LINE: i64 = 10_000_000;
 pub const MAX_LINES_PER_OP: i64 = 100_000;
 pub const REVIEW_COMMENTS_MAX: usize = 200;
+/// 分支名、远端引用的长度上限（git 本身没有硬上限，这里只防超长输入）。
+pub const BRANCH_MAX: usize = 255;
 
 pub fn string(
     value: &Value,
@@ -60,6 +63,36 @@ pub fn record<'a>(
     value
         .as_object()
         .ok_or_else(|| format!("{name} must be an object"))
+}
+
+pub fn switch_target(value: &Value) -> Result<SwitchTarget, String> {
+    let record = record(value, "target")?;
+    let kind = one_of(
+        record.get("kind").unwrap_or(&Value::Null),
+        "target.kind",
+        &["local", "remote", "create"],
+    )?;
+    if kind == "remote" {
+        return Ok(SwitchTarget::Remote {
+            ref_name: string(
+                record.get("ref").unwrap_or(&Value::Null),
+                "target.ref",
+                BRANCH_MAX,
+                false,
+            )?,
+        });
+    }
+    let name = string(
+        record.get("name").unwrap_or(&Value::Null),
+        "target.name",
+        BRANCH_MAX,
+        false,
+    )?;
+    Ok(if kind == "local" {
+        SwitchTarget::Local { name }
+    } else {
+        SwitchTarget::Create { name }
+    })
 }
 
 pub fn task_id(value: &Value) -> Result<String, String> {
@@ -221,6 +254,38 @@ mod tests {
             "file": "a.ts", "startLine": 1, "endLine": 1, "side": "both", "body": "x"
         }]))
         .is_err());
+    }
+
+    #[test]
+    fn validates_switch_targets() {
+        assert_eq!(
+            switch_target(&json!({ "kind": "local", "name": "main" })).unwrap(),
+            SwitchTarget::Local {
+                name: "main".into()
+            }
+        );
+        assert_eq!(
+            switch_target(&json!({ "kind": "remote", "ref": "origin/x" })).unwrap(),
+            SwitchTarget::Remote {
+                ref_name: "origin/x".into()
+            }
+        );
+        assert_eq!(
+            switch_target(&json!({ "kind": "create", "name": " 功能 " })).unwrap(),
+            SwitchTarget::Create {
+                name: " 功能 ".into()
+            }
+        );
+        assert!(switch_target(&json!({ "kind": "bogus", "name": "x" })).is_err());
+        assert!(switch_target(&json!({ "kind": "local", "ref": "origin/x" })).is_err());
+        assert!(switch_target(&json!({ "kind": "remote", "name": "x" })).is_err());
+        assert!(switch_target(&json!({ "kind": "local", "name": "" })).is_err());
+        assert!(switch_target(&json!({ "kind": "remote", "ref": 1 })).is_err());
+        assert!(
+            switch_target(&json!({ "kind": "create", "name": "x".repeat(BRANCH_MAX + 1) }))
+                .is_err()
+        );
+        assert!(switch_target(&json!(null)).is_err());
     }
 
     #[test]

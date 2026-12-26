@@ -7,6 +7,7 @@ use crate::state::AppState;
 use crate::tasks::pool::TaskPool;
 use crate::tasks::registry::TaskRecord;
 
+mod branches;
 mod commit_message;
 mod diff;
 pub(crate) mod exec;
@@ -199,6 +200,33 @@ fn push(state: &AppState, task: &Value) -> Result<Value, String> {
     json_value(remote::push(&cwd)?)
 }
 
+fn list_branches(state: &AppState, task: &Value) -> Result<Value, String> {
+    let task_id = validate::task_id(task)?;
+    let cwd = task_cwd(pool(state)?, &task_id)?;
+    json_value(branches::list_branches(&cwd)?)
+}
+
+// worktree 任务的分支是固定的 studio/…（合并回基分支、丢弃都认它）；omp 干活时不换掉它脚下的文件。界面同样不给入口。
+fn switch_branch(state: &AppState, args: &[Value]) -> Result<Value, String> {
+    let task_id = validate::task_id(&at(args, 0))?;
+    let pool = pool(state)?;
+    let runner = pool.runner(&task_id)?;
+    let record = runner.record();
+    if let Some(reason) =
+        branches::task_switch_block(worktree_fields(&record).is_some(), &runner.status())
+    {
+        return Err(reason.to_string());
+    }
+    let target = validate::switch_target(&at(args, 1))?;
+    let result = branches::switch_branch(&runner.cwd(), &target)?;
+    let outcome = match &result {
+        types::GitSwitchResult::Switched { .. } => "switched",
+        types::GitSwitchResult::Failed { .. } => "failed",
+    };
+    log::info!("git switch: {outcome}");
+    json_value(result)
+}
+
 fn create_pull_request(state: &AppState, args: &[Value]) -> Result<Value, String> {
     let task_id = validate::task_id(&at(args, 0))?;
     let input_value = at(args, 1);
@@ -361,6 +389,8 @@ pub fn dispatch(
         "getLastCommit" => last_commit(state, &at(args, 0)),
         "getDraftGit" => draft_git(state, &at(args, 0)),
         "pushGit" => push(state, &at(args, 0)),
+        "listGitBranches" => list_branches(state, &at(args, 0)),
+        "switchGitBranch" => switch_branch(state, args),
         "createPullRequest" => create_pull_request(state, args),
         "openTaskPullRequest" => open_task_pull_request(_app, state, &at(args, 0)),
         "sendReviewComments" => send_review_comments(state, args),

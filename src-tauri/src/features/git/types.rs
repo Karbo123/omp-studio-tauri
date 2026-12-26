@@ -126,6 +126,32 @@ pub enum GitMergeResult {
     },
 }
 
+/// 本地没有同名分支的远端分支（ref 如 `origin/feature`，选它 = 建同名本地分支跟踪它）。
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRemoteBranch {
+    #[serde(rename = "ref")]
+    pub ref_name: String,
+    pub name: String,
+}
+
+/// 切换分支对话框的选项：本地分支按最近提交排在前面；remote 是本地没有同名分支的远端分支。
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranches {
+    pub current: Option<String>,
+    pub local: Vec<String>,
+    pub remote: Vec<GitRemoteBranch>,
+}
+
+/// `git switch` 的结果；不带 force，本地改动会被覆盖时 git 拒绝，message 是 git 的原话。
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GitSwitchResult {
+    Switched { branch: String },
+    Failed { message: String },
+}
+
 #[derive(Serialize, Debug)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GitCommitResult {
@@ -230,6 +256,40 @@ mod tests {
                 "files": [{ "path": "a b.txt", "oldPath": null, "staged": null, "unstaged": "untracked" }],
                 "canPush": true
             })
+        );
+    }
+
+    #[test]
+    fn serializes_branches_and_switch_result_like_the_renderer_contract() {
+        let branches = GitBranches {
+            current: Some("main".into()),
+            local: vec!["main".into()],
+            remote: vec![GitRemoteBranch {
+                ref_name: "origin/feature".into(),
+                name: "feature".into(),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(branches).unwrap(),
+            json!({
+                "current": "main",
+                "local": ["main"],
+                "remote": [{ "ref": "origin/feature", "name": "feature" }]
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(GitSwitchResult::Switched {
+                branch: "功能".into()
+            })
+            .unwrap(),
+            json!({ "kind": "switched", "branch": "功能" })
+        );
+        assert_eq!(
+            serde_json::to_value(GitSwitchResult::Failed {
+                message: "nope".into()
+            })
+            .unwrap(),
+            json!({ "kind": "failed", "message": "nope" })
         );
     }
 
