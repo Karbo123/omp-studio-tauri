@@ -47,6 +47,8 @@ pub enum TspStreamEvent {
     },
     RunStatus(RunStatusMessage),
     Da1,
+    /// 光标位置查询（DSR `CSI 6 n`）：ConPTY 启动和 omp 自己的 `queryCursor()` 都会发，宿主必须回 `CSI r;c R`。
+    CursorPositionQuery,
     Text(String),
 }
 
@@ -171,9 +173,13 @@ impl TspStreamParser {
                     } else if (0x40..=0x7e).contains(&byte) {
                         let was_da1 = byte == 0x63
                             && (params.is_empty() || (params.len() == 1 && params[0] == 0x30));
+                        let was_cursor_query =
+                            byte == 0x6e && params.len() == 1 && params[0] == 0x36;
                         self.state = State::Ground;
                         if was_da1 {
                             self.emit(TspStreamEvent::Da1);
+                        } else if was_cursor_query {
+                            self.emit(TspStreamEvent::CursorPositionQuery);
                         }
                     } else if byte < 0x20 || byte > 0x3f {
                         self.state = State::Ground;
@@ -559,6 +565,13 @@ mod tests {
     fn da1_and_text() {
         let events = parse(b"hello\x1b[c");
         assert!(matches!(&events[0], TspStreamEvent::Text(text) if text == "hello"));
+        assert!(matches!(&events[1], TspStreamEvent::Da1));
+    }
+
+    #[test]
+    fn cursor_position_query_is_distinct_from_da1() {
+        let events = parse(b"\x1b[6n\x1b[c");
+        assert!(matches!(&events[0], TspStreamEvent::CursorPositionQuery));
         assert!(matches!(&events[1], TspStreamEvent::Da1));
     }
 }

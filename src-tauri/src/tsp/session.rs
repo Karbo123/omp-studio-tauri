@@ -21,6 +21,8 @@ use super::run_status::RunStatusMessage;
 
 pub const TERM_NAME: &str = "omp-studio";
 const DA1_REPLY: &str = "\x1b[?62;22c";
+/// 光标位置报告（DSR 6n 的应答）：回左上角足够让 ConPTY 和 omp 的 `queryCursor()` 继续。
+const CPR_REPLY: &str = "\x1b[1;1R";
 const DEFAULT_ROWS: u16 = 40;
 const BATCH_INTERVAL_MS: u64 = 16;
 const HELLO_TIMEOUT_MS: u64 = 30_000;
@@ -735,6 +737,7 @@ impl SessionInner {
                 }));
             }
             TspStreamEvent::Da1 => self.safe_send(DA1_REPLY),
+            TspStreamEvent::CursorPositionQuery => self.safe_send(CPR_REPLY),
             TspStreamEvent::UserVar { name, value } => {
                 if name == "omp_session_file" {
                     (self.options.callbacks.on_session_file)(if value.is_empty() {
@@ -1085,7 +1088,21 @@ impl SessionInner {
         if let Some(tx) = self.ready_tx.take() {
             let _ = tx.send(Err(message.to_string()));
         }
-        log::warn!("tsp session: {message}");
+        // 握手前 omp 在自家终端里打印的提示（模型未配置、启动向导、启动报错）是这类超时唯一的线索。
+        let tail = self.textTail.trim();
+        if tail.is_empty() {
+            log::warn!("tsp session: {message}");
+        } else {
+            let tail: String = tail
+                .chars()
+                .rev()
+                .take(400)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            log::warn!("tsp session: {message}; pty tail: {tail}");
+        }
     }
 }
 

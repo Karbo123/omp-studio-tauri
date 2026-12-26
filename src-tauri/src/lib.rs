@@ -18,6 +18,7 @@ mod paths;
 mod pet;
 mod previews;
 mod process;
+mod pty;
 mod resource_pack;
 mod service;
 mod settings;
@@ -73,6 +74,8 @@ pub fn run() {
                 app.package_info().version,
                 paths.user_data.display()
             );
+            // 必须在任何 TspSession / 终端创建 PTY 之前：内嵌 ConPTY 解出来并放到 PATH 最前。
+            crate::pty::prepare_conpty(&paths.user_data);
             let is_packaged = !cfg!(debug_assertions);
             let state = AppState::new(paths, app.package_info().version.to_string(), is_packaged);
             app.manage(state);
