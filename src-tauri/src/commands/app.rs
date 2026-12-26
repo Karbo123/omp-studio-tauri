@@ -140,6 +140,19 @@ fn validate_font_size(value: &Value) -> Result<i32, String> {
     }
 }
 
+/// 对话区、输入框的字号：null 是跟随上一级。
+fn validate_follow_font_size(value: &Value, name: &str) -> Result<Option<i32>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let size = arg::number(value, name)? as i32;
+    if FONT_SIZE_STEPS.contains(&size) {
+        Ok(Some(size))
+    } else {
+        Err(format!("{name} 必须是 {:?} 之一或 null", FONT_SIZE_STEPS))
+    }
+}
+
 fn validate_one_of(value: &Value, name: &str, allowed: &[&str]) -> Result<String, String> {
     let text = arg::string(value, name)?;
     if allowed.contains(&text.as_str()) {
@@ -194,6 +207,24 @@ pub fn set_font_size(app: &AppHandle, state: &AppState, value: &Value) -> Result
         let _ = webview.set_zoom(size as f64 / crate::settings::DEFAULT_FONT_SIZE as f64);
     }
     Ok(next)
+}
+
+pub fn set_chat_font_size(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
+    let size = validate_follow_font_size(value, "chatFontSize")?;
+    update_settings(app, state, |settings| settings.chat_font_size = size)
+}
+
+pub fn set_composer_font_size(
+    app: &AppHandle,
+    state: &AppState,
+    value: &Value,
+) -> Result<Value, String> {
+    let size = validate_follow_font_size(value, "composerFontSize")?;
+    update_settings(app, state, |settings| settings.composer_font_size = size)
 }
 
 pub fn set_proxy(app: &AppHandle, state: &AppState, value: &Value) -> Result<Value, String> {

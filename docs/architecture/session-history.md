@@ -102,7 +102,7 @@ omp 没有"列出会话"的 RPC。omp 自己的文档给出存储格式，我们
 
 ### IPC（`ipc.ts`，参数全部校验，路径由主进程按任务 id 查表）
 
-`getTaskSessionInfo(taskId, refresh)`、`getTaskSessionTrace(taskId, refresh)`、`getShareSettings(taskId)`（`omp config list --json` 在任务目录下读 share.*）、`shareTask(taskId, gist)`。置顶切换和重试走 `runTaskCommand {kind:"pin"|"retry"}`。`listSessions` 的 `SessionSummary.pinned` 来自置顶文件。
+`getTaskSessionInfo(taskId, refresh)`、`getTaskSessionTrace(taskId, refresh)`、`getShareSettings(taskId)`（`omp config list --json` 在任务目录下读 share.* 和 `secrets.enabled`）、`shareTask(taskId, gist)`。置顶切换和重试走 `runTaskCommand {kind:"pin"|"retry"}`。`listSessions` 的 `SessionSummary.pinned` 来自置顶文件。
 
 ### 置顶（`/pin`）
 
@@ -113,6 +113,8 @@ TSP 实测：`/pin` 的 toast 是 `Session pinned to the top of the resume list.
 ### 分享（`omp share <文件> [--gist]`）
 
 **会上传**，所有者 2026-10-21 定：先弹确认框（服务器、是否脱敏、gist 选项）。输出格式用**本机 127.0.0.1 的假 share 服务器**实测，没有连任何真实服务器：成功退出码 0、stdout `Share URL: <server>/<id>#<key>`；失败退出码 1、stdout 空、stderr 是 Bun 堆栈加一行 `error: Share upload to … failed: …`。`parseShareOutput` 认 `Share URL:` / `Gist URL:` 标签，只接受 http(s)，认不出时界面显示 omp 原文。**没实测**：`--gist` 的输出、截断说明行、`share.redactSecrets` 的效果。
+
+omp 19.6.1 选存储是 `--gist ? "gist" : share.store`，没有 `--blob`：`share.store` 是 gist 而用户没勾 gist 时，主进程在临时目录写一个只有 `share.store: blob` 的覆盖文件，跑 `omp --config <覆盖文件> share <文件>`（`--config` 是全局参数，必须放在子命令前），跑完删临时目录，否则界面说传服务器、实际却传了 gist。`share.redactSecrets` 开着但 `secrets.enabled=off` 时 omp 不脱敏，`getShareSettings` 的 `redactSecrets` 按没脱敏给（确认框提示密钥会原样上传）。
 
 ### 请求记录页"在浏览器中打开"（omp 18.12.6）
 

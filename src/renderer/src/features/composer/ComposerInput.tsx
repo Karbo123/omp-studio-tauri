@@ -312,6 +312,7 @@ export function ComposerInput(props: ComposerInputProps) {
       <div
         ref={wrapRef}
         className="composer-field-wrap"
+        data-text-scale="composer"
         data-sized={sizedHeight !== null || undefined}
         data-streaming={streaming || undefined}
         style={

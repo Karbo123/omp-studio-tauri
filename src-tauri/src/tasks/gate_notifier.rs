@@ -1,4 +1,4 @@
-// "等你确认"系统通知：任务进入 needs_you、窗口没有焦点、omp 的 `ask.notify` 为 on 时发一条。
+// "等你处理"系统通知：任务进入 needs_you（提问、审批、omp 弹框都算）、窗口没有焦点、omp 的 `ask.notify` 为 on 时发一条。
 // 窗口隐藏在托盘（或最小化）时，任务跑完 / 出错也发一条（分别看 omp 的 `completion.notify` / `error.notify`）：
 // 用户看不到窗口，只能靠通知知道；窗口可见时不发，侧栏已经有完成点。
 // 任务正常跑完一轮时，"完成提示音"开着就响一声（窗口可见也响：用户可能在看别的任务或别的程序）。
@@ -52,8 +52,8 @@ fn text(locale: &str, key: &str) -> &'static str {
     match (zh, key) {
         (true, "task.untitled") => "新任务",
         (false, "task.untitled") => "New task",
-        (true, "body.gate") => "需要你确认：{title}",
-        (false, "body.gate") => "Needs your confirmation: {title}",
+        (true, "body.gate") => "等你处理：{title}",
+        (false, "body.gate") => "Waiting for you: {title}",
         (true, "body.done") => "已完成",
         (false, "body.done") => "Finished",
         (true, "body.error") => "出错了",
@@ -70,7 +70,7 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
-/// 通知正文里的"要确认什么"：门标题（提问的问题、审批的 "Allow tool: …"）的第一行。
+/// 通知正文里的"要处理什么"：门标题（提问的问题、审批的 "Allow tool: …"）的第一行。
 pub fn dialog_summary(dialog: &Value) -> String {
     dialog
         .get("title")
@@ -350,7 +350,7 @@ mod tests {
         assert_eq!(host.shown.lock().unwrap().len(), 1);
         let shown = host.shown.lock().unwrap().clone();
         assert_eq!(shown[0].0, "proj · Fix it");
-        assert_eq!(shown[0].1, "Needs your confirmation: Allow tool: bash");
+        assert_eq!(shown[0].1, "Waiting for you: Allow tool: bash");
         // 回到 running 再进 needs_you 才算新的一次。
         notifier.on_state(&state("running", json!([]), None));
         notifier.on_state(&state("needs_you", gate, None));

@@ -244,6 +244,16 @@ pub fn unstage_file(cwd: &str, rel: &str) -> Result<(), String> {
     }
 }
 
+/// 丢弃整个（已跟踪的）文件会不会把它从磁盘删掉（`git rm -f`），而不是退回上一次提交：仓库还没有提交，或者它是新加进暂存区的
+/// （staged 为 added / copied）。和渲染进程 shared/git.ts 的 discardRemovesFile 同一条规则：确认框和这里不会对不上。
+fn discard_removes_file(staged: Option<super::types::GitChangeKind>, has_commits: bool) -> bool {
+    !has_commits
+        || matches!(
+            staged,
+            Some(super::types::GitChangeKind::Added | super::types::GitChangeKind::Copied)
+        )
+}
+
 /// 把文件的所有改动（暂存的和没暂存的）退回 HEAD；未跟踪的文件直接删除。
 pub fn discard_file(cwd: &str, rel: &str) -> Result<(), String> {
     let root = require_repo_root(cwd)?;
@@ -274,10 +284,7 @@ pub fn discard_file(cwd: &str, rel: &str) -> Result<(), String> {
         return Err("resolve the conflict first".into());
     }
     let in_head = exec::has_commits(&root)?;
-    if !in_head
-        || entry.staged == Some(super::types::GitChangeKind::Added)
-        || entry.staged == Some(super::types::GitChangeKind::Copied)
-    {
+    if discard_removes_file(entry.staged, in_head) {
         return git(&root, &["rm", "-f", "-q", "--", &file])
             .map(|_| ())
             .map_err(|error| error.message());
@@ -529,6 +536,17 @@ mod operation_tests {
         assert!(git(&dir, &["add", "file.txt"]));
         assert!(git(&dir, &["commit", "-q", "-m", "init"]));
         dir
+    }
+
+    #[test]
+    fn discard_removes_file_matches_the_shared_rule() {
+        use super::super::types::GitChangeKind::{Added, Copied, Modified};
+        use super::discard_removes_file;
+        assert!(discard_removes_file(None, false));
+        assert!(!discard_removes_file(None, true));
+        assert!(discard_removes_file(Some(Added), true));
+        assert!(discard_removes_file(Some(Copied), true));
+        assert!(!discard_removes_file(Some(Modified), true));
     }
 
     fn hunks(dir: &Path, area: &str) -> Vec<GitDiffHunk> {

@@ -494,6 +494,9 @@ button.usage-context:hover,
   min-width: 0;
   min-height: 0;
   max-height: calc(min(92vh, var(--fit-room, 92vh)) - 2 * var(--space-1-5));
+  /* 状态栏不换行，浮层内的长说明和工具名需要在各自列内换行。 */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 /* 详情打开后高度仍由右侧构成决定：左侧详情绝对定位、只在自己内部滚动，不参与撑高。
    展开分类 / 条目时浮层高度不变，右侧下方不会多出一片空白。 */
@@ -847,9 +850,10 @@ button.usage-context:hover,
 }
 .ctx-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-0-5) var(--space-3);
 }
 /* 查看内容按钮放在标题和横条左侧，与这两行垂直居中。 */
 .ctx-top {
@@ -951,7 +955,7 @@ button.usage-context:hover,
 }
 .ctx-rows {
   display: grid;
-  grid-template-columns: 1fr auto auto;
+  grid-template-columns: minmax(0, 1fr) max-content max-content;
   column-gap: var(--space-3);
   row-gap: var(--space-1);
   margin: 0;
@@ -967,6 +971,7 @@ button.usage-context:hover,
   color: var(--text-2);
 }
 .ctx-row dd {
+  align-self: center;
   margin: 0;
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
@@ -1179,6 +1184,7 @@ button.usage-context:hover,
 }
 .mb-model-toggle {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
@@ -1209,24 +1215,27 @@ button.usage-context:hover,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 两列对齐；标签长时在自己的格子里换行，数字不被挤走。 */
 .mb-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   column-gap: var(--space-4);
   row-gap: var(--space-0-5);
   margin: 0;
 }
 .mb-grid > div {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
-  gap: var(--space-2);
+  column-gap: var(--space-1);
 }
 .mb-grid dt {
   color: var(--text-3);
   font-size: var(--fs-xs);
 }
 .mb-grid dd {
-  margin: 0;
+  flex: none;
+  margin: 0 0 0 auto;
 }
 
 .send {

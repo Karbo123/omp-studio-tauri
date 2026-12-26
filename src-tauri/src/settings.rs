@@ -95,6 +95,10 @@ pub struct StudioSettings {
     pub terminal_shell: Option<String>,
     pub proxy: Option<String>,
     pub font_size: i32,
+    /// 对话区字号：None = 跟随界面字号。
+    pub chat_font_size: Option<i32>,
+    /// 输入框字号：None = 跟随对话区字号。
+    pub composer_font_size: Option<i32>,
     pub yolo_confirmed: bool,
     pub pet_enabled: bool,
     pub pet_talk: bool,
@@ -121,6 +125,8 @@ impl Default for StudioSettings {
             terminal_shell: None,
             proxy: None,
             font_size: DEFAULT_FONT_SIZE,
+            chat_font_size: None,
+            composer_font_size: None,
             yolo_confirmed: false,
             pet_enabled: true,
             pet_talk: true,
@@ -387,6 +393,13 @@ fn field_font_size(raw: Option<&Value>) -> i32 {
         .unwrap_or(DEFAULT_FONT_SIZE)
 }
 
+/// 对话区、输入框字号：null / 缺失 / 非法值 = 跟随上一级。
+fn field_follow_font_size(raw: Option<&Value>) -> Option<i32> {
+    raw.and_then(Value::as_i64)
+        .map(|value| value as i32)
+        .filter(|value| FONT_SIZE_STEPS.contains(value))
+}
+
 fn sanitize_prompt_enhance(raw: Option<&Value>) -> PromptEnhanceSettings {
     let Some(record) = raw.and_then(as_record) else {
         return PromptEnhanceSettings::default();
@@ -457,6 +470,8 @@ pub fn sanitize(raw: &Value) -> StudioSettings {
         terminal_shell: field_terminal_shell(record.get("terminalShell")),
         proxy: field_proxy(record.get("proxy")),
         font_size: field_font_size(record.get("fontSize")),
+        chat_font_size: field_follow_font_size(record.get("chatFontSize")),
+        composer_font_size: field_follow_font_size(record.get("composerFontSize")),
         yolo_confirmed: field_bool(record.get("yoloConfirmed"), defaults.yolo_confirmed),
         pet_enabled: field_bool(record.get("petEnabled"), defaults.pet_enabled),
         pet_talk: field_bool(record.get("petTalk"), defaults.pet_talk),
@@ -473,6 +488,8 @@ mod tests {
     fn defaults_round_trip() {
         let settings = sanitize(&json!({}));
         assert_eq!(settings.font_size, DEFAULT_FONT_SIZE);
+        assert_eq!(settings.chat_font_size, None);
+        assert_eq!(settings.composer_font_size, None);
         assert_eq!(settings.theme, "system");
         assert!(settings.copy_on_select);
         assert!(!settings.dynamic_workflow_enabled);
@@ -484,12 +501,16 @@ mod tests {
         let settings = sanitize(&json!({
             "theme": "no-such-theme",
             "fontSize": 99,
+            "chatFontSize": 99,
+            "composerFontSize": "big",
             "terminalShell": "relative/path",
             "proxy": "http://user:pass@host:1/",
             "promptEnhance": { "style": "wat", "customInstruction": "x".repeat(2000) }
         }));
         assert_eq!(settings.theme, "system");
         assert_eq!(settings.font_size, DEFAULT_FONT_SIZE);
+        assert_eq!(settings.chat_font_size, None);
+        assert_eq!(settings.composer_font_size, None);
         assert_eq!(settings.terminal_shell, None);
         assert_eq!(settings.proxy, None);
         assert_eq!(settings.dynamic_workflow_enabled, false);
@@ -498,6 +519,16 @@ mod tests {
             settings.prompt_enhance.custom_instruction.chars().count(),
             1000
         );
+    }
+
+    #[test]
+    fn follow_font_sizes_accept_steps_and_null() {
+        let settings = sanitize(&json!({ "chatFontSize": 18, "composerFontSize": null }));
+        assert_eq!(settings.chat_font_size, Some(18));
+        assert_eq!(settings.composer_font_size, None);
+        let settings = sanitize(&json!({ "chatFontSize": null, "composerFontSize": 12 }));
+        assert_eq!(settings.chat_font_size, None);
+        assert_eq!(settings.composer_font_size, Some(12));
     }
 
     #[test]
