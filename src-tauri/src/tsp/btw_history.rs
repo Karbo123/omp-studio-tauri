@@ -1,6 +1,8 @@
 // 旁路提问的历史：omp 把每个话题存成 `<会话文件去掉 .jsonl>/btw-history/entry-<id>.json`。
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::Value;
 
 const MAX_BYTES: u64 = 1_000_000;
@@ -18,9 +20,30 @@ fn finite(value: Option<&Value>) -> Option<f64> {
         .filter(|number| number.is_finite())
 }
 
+static INJECT_BLOCK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<inject>(.*?)(?:</inject>|$)").expect("static regex"));
+
+/// 回答里要转给主会话的那一段（omp 的 `<inject>` 块）显示成引用，不露标签。
+fn rewrite_inject(answer: &str) -> String {
+    let quote = |body: &str| {
+        body.trim()
+            .split('\n')
+            .map(|line| format!("> {line}").trim_end().to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let replaced = INJECT_BLOCK.replace_all(answer, |caps: &regex::Captures| {
+        format!(
+            "\n{}\n",
+            quote(caps.get(1).map(|m| m.as_str()).unwrap_or(""))
+        )
+    });
+    replaced.trim().to_string()
+}
+
 fn parse_turn(value: &Value) -> Option<Value> {
     let question = value.get("question")?.as_str()?;
-    let answer = value.get("answer")?.as_str()?;
+    let answer = rewrite_inject(value.get("answer")?.as_str()?);
     let status = value.get("status")?.as_str()?;
     if !STATUSES.contains(&status) {
         return None;
@@ -136,6 +159,16 @@ mod tests {
         // 读盘只解析，不猜进程死活；并进镜像时由 merge_btw_disk 给磁盘独有的 running 记录标 interrupted。
         assert_eq!(records[0]["status"], "running");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn quotes_inject_blocks_in_disk_answers() {
+        let entry = serde_json::json!({
+            "id": "abc", "question": "q", "answer": "Sure.\n<inject>\nrun the tests\n</inject>",
+            "status": "complete", "createdAt": 10, "updatedAt": 20,
+        });
+        let parsed = parse_entry(&entry.to_string()).unwrap();
+        assert_eq!(parsed["answer"], "Sure.\n\n> run the tests");
     }
 
     #[test]

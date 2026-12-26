@@ -1,5 +1,7 @@
-// omp 的 `/login <provider>` 在 TSP 里的流程：登录窗 role `omp.overlay.login`、结果 toast / 文字。
+// omp 的 `/login <provider>` 在 TSP 里的流程：登录窗 role `omp.overlay.login`、结果回话 / 文字。
+// 取消（"Login cancelled"）18.x 是 toast、19.x 是 notice 行，统一经 command_reply.rs 读。
 // 文字和 role 不是公开契约；认不出时返回 idle，由调用方等下一帧。
+use super::command_reply::command_replies;
 use super::document::{live_surfaces, plain_text, tree_nodes, TspDocument};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -13,17 +15,12 @@ pub enum LoginFlow {
 
 pub fn derive_login_flow(doc: &TspDocument) -> LoginFlow {
     let mut running = false;
-    let mut cancelled = false;
     let mut failed: Option<String> = None;
     for surface in live_surfaces(doc) {
         for node in tree_nodes(surface, &surface.id) {
             let role = node.role().unwrap_or_default();
             if node.k == "overlay" && role.starts_with("omp.overlay.login") {
                 running = true;
-            } else if node.k == "toast" && role == "omp.toast.status" {
-                if plain_text(node).trim() == "Login cancelled" {
-                    cancelled = true;
-                }
             } else if node.k == "text" {
                 let text = plain_text(node);
                 if text.contains("Successfully logged in to") {
@@ -40,7 +37,10 @@ pub fn derive_login_flow(doc: &TspDocument) -> LoginFlow {
     if let Some(message) = failed {
         return LoginFlow::Failed(message);
     }
-    if cancelled {
+    if command_replies(doc)
+        .iter()
+        .any(|reply| reply.text.trim() == "Login cancelled")
+    {
         return LoginFlow::Cancelled;
     }
     if running {

@@ -478,6 +478,7 @@ fn model_config_key(key: &str) -> bool {
         "disabledProviders",
         "modelProviderOrder",
         "modelPresets",
+        "modelPreset",
     ];
     WATCHED.contains(&key.split('.').next().unwrap_or(key))
 }

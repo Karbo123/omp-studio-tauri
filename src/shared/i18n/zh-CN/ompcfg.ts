@@ -104,6 +104,9 @@ export const ompcfg = {
   "followUpMode.desc": "",
   "interruptMode.label": "插话何时打断工具",
   "interruptMode.desc": "",
+  "steeringTarget.label": "运行中发的消息给谁",
+  "steeringTarget.desc":
+    "omp 干活时按 Enter 发的话：steer 直接插话给它；aside 由旁路当场回答，只有需要它动手的请求才转过去",
 
   "ask.notify.label": "提问等你时通知",
   "ask.notify.desc": "等你回答或审批、且窗口没有焦点时",
@@ -223,6 +226,8 @@ export const ompcfg = {
   "followUpMode.opt.one-at-a-time": "一次一条",
   "interruptMode.opt.immediate": "立即",
   "interruptMode.opt.wait": "等待",
+  "steeringTarget.opt.steer": "直接插话（steer）",
+  "steeringTarget.opt.aside": "旁路当场回答（aside）",
   "tools.format.opt.native": "原生",
   "memory.backend.opt.local": "本地总结",
   "mnemopi.scoping.opt.global": "全局",

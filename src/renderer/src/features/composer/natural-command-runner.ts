@@ -66,6 +66,7 @@ const EFFORT_KEY: Record<TaskThinkingLevel, MessageKey> = {
   high: "thinking.high",
   xhigh: "thinking.xhigh",
   max: "thinking.max",
+  persistent: "thinking.persistent",
 };
 
 const TOGGLE_KEY: Record<NaturalToggleName, MessageKey> = {

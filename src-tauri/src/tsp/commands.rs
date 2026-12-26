@@ -1,6 +1,7 @@
 // 任务级 TSP 会话命令：切模型 / 思考强度 / 快慢模式、压缩、斜杠命令、/context 报告。
 // 和 Electron 版 src/main/tasks/tsp-commands.ts 对齐：都往 omp 的输入框发命令（或点输入框卡片上的控件）再等 omp 的回应，
 // 一律串在任务的界面操作队列里（TspRunner 的 ui_lock），由 TspRunner 调用。
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,12 +9,13 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use super::command_reply::{fresh_replies, is_refusal, reply_mark, ReplyTone};
 use super::composer::{
     compaction_in_progress, derive_composer_info, find_composer_editor, find_composer_editor_any,
     find_composer_targets, find_message_target, find_picker, has_blocking_panel,
-    has_queued_messages, message_delivery_observed, pending_image_count, status_note_occurrences,
-    status_toast_texts, user_message_count, ComposerInfo, MessageTarget, Picker,
-    ACTION_CYCLE_THINKING, ACTION_PICK_MODEL, TSP_COMPOSER_UNAVAILABLE,
+    has_queued_messages, message_delivery_observed, pending_image_count, user_message_count,
+    ComposerInfo, MessageTarget, Picker, ACTION_CYCLE_THINKING, ACTION_PICK_MODEL,
+    TSP_COMPOSER_UNAVAILABLE,
 };
 use super::document::{
     find_node, live_surfaces, plain_text, tree_nodes, DocNode, DocSurface, TspDocument,
@@ -58,7 +60,6 @@ const USED_ROLE: &str = "omp.context.used";
 const CATEGORIES_SUFFIX: &str = "/categories";
 const BUTTON_ROLE: &str = "omp.btn";
 const NOTICE_ERROR_ROLE: &str = "omp.notice.error";
-const NOTICE_WARNING_ROLE: &str = "omp.notice.warning";
 
 /// 任务运行时给命令层的依赖（TspRunner 实现）。
 pub trait TspCommandsHost: Send + Sync {
@@ -171,6 +172,7 @@ impl TspCommands {
         self.host
             .set_chosen_key(Some((provider.to_string(), model_id.to_string())));
         let errors_before: Vec<(String, String)> = session.probe(error_lines)?;
+        let replies_before: std::collections::HashSet<String> = session.probe(reply_mark)?;
         let marker = format!("Session-only model: {id}");
         session
             .send_event(json!({ "ev": "activate", "sf": picker.sf, "id": picker.id, "item": id }));
@@ -178,8 +180,15 @@ impl TspCommands {
             let marker = marker.clone();
             let name_before = name_before.clone();
             let errors_before = errors_before.clone();
+            let replies_before = replies_before.clone();
             move |document: &TspDocument| -> Option<ModelOutcome> {
-                model_switch_outcome(document, &marker, name_before.as_deref(), &errors_before)
+                model_switch_outcome(
+                    document,
+                    &marker,
+                    name_before.as_deref(),
+                    &errors_before,
+                    &replies_before,
+                )
             }
         };
         let settle = {
@@ -291,11 +300,20 @@ impl TspCommands {
         ))
     }
 
-    /// `/fast on|off`。模型不支持时 omp 的 toast 原文作为错误抛出。
+    /// `/fast on|off`。成功 = 确认回话，或输入框模型名后的闪电图标变成预期（19.x 可能不回话）；模型不支持时 omp 的原文作为错误抛出。
     pub fn set_fast_mode(&self, enabled: bool) -> Result<(), String> {
         if enabled && self.host.composer_info().is_some_and(|info| info.fast) {
             return Ok(());
         }
+        let done: Arc<dyn Fn(&TspDocument) -> bool + Send + Sync> = if enabled {
+            Arc::new(|document| {
+                crate::tsp::composer::derive_composer_info(document).is_some_and(|info| info.fast)
+            })
+        } else {
+            Arc::new(|document| {
+                crate::tsp::composer::derive_composer_info(document).is_some_and(|info| !info.fast)
+            })
+        };
         self.run_slash(
             if enabled { "/fast on" } else { "/fast off" },
             Some(if enabled {
@@ -303,18 +321,18 @@ impl TspCommands {
             } else {
                 fast_disabled_toast
             }),
-            false,
+            Some(done),
         )?;
         self.host.sync_composer();
         Ok(())
     }
 
-    /// `/slow on|off`。omp 的界面上没有慢速模式的状态节点，状态按它的 toast（"Slow mode on: …" / "Slow mode off: …"）记。
+    /// `/slow on|off`。omp 的界面上没有慢速模式的状态节点，状态按它的回话（"Slow mode on: …" / "Slow mode off: …"）记。
     pub fn set_slow_mode(&self, enabled: bool) -> Result<(), String> {
         let text = self.run_slash(
             if enabled { "/slow on" } else { "/slow off" },
             Some(slow_mode_toast),
-            false,
+            None,
         )?;
         self.host
             .set_slow_enabled(slow_mode_enabled(&text) == Some(true));
@@ -333,9 +351,7 @@ impl TspCommands {
             .host
             .session()
             .ok_or_else(|| "the omp process exited".to_string())?;
-        let toasts_before = session.probe(status_toast_texts)?;
-        let errors_before = session.probe(error_lines)?;
-        let warnings_before = session.probe(warning_lines)?;
+        let before = session.probe(reply_mark)?;
         session
             .send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": "/delete" }));
         let deadline = Instant::now() + Duration::from_millis(DELETE_TIMEOUT_MS);
@@ -347,13 +363,12 @@ impl TspCommands {
                 return Err("the omp process exited".into());
             }
             let failure = session.probe({
-                let errors = errors_before.clone();
-                let warnings = warnings_before.clone();
-                let toasts = toasts_before.clone();
+                let before = before.clone();
                 move |document: &TspDocument| {
-                    new_error_line(document, &errors)
-                        .or_else(|| new_warning_line(document, &warnings))
-                        .or_else(|| fresh_toast_texts(document, &toasts))
+                    fresh_replies(document, &before)
+                        .into_iter()
+                        .find(|reply| reply.tone != ReplyTone::Info)
+                        .map(|reply| reply.text)
                 }
             })?;
             if let Some(failure) = failure {
@@ -390,9 +405,7 @@ impl TspCommands {
             .ok_or_else(|| "the omp process exited".to_string())?;
         let before = session.probe(compaction_mark)?;
         let errors_before = session.probe(error_lines)?;
-        let warnings_before = session.probe(warning_lines)?;
-        let toasts_before = session.probe(status_toast_texts)?;
-        let notes_before = session.probe(status_note_occurrences)?;
+        let replies_before = session.probe(reply_mark)?;
         session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
         let check = move |document: &TspDocument| -> Option<CompactionOutcome> {
             if let Some(outcome) = compaction_outcome(document, &before) {
@@ -405,22 +418,10 @@ impl TspCommands {
             {
                 return Some(CompactionOutcome::Failed(notice));
             }
-            if let Some(notice) = new_warning_line(document, &warnings_before)
-                .filter(|notice| compaction_terminal_notice(notice))
-            {
-                return Some(CompactionOutcome::Failed(notice));
-            }
-            if let Some(notice) = fresh_toast_texts(document, &toasts_before)
-                .filter(|notice| compaction_terminal_notice(notice))
-            {
-                return Some(CompactionOutcome::Failed(notice));
-            }
-            status_note_occurrences(document)
+            fresh_replies(document, &replies_before)
                 .into_iter()
-                .find(|occurrence| {
-                    !notes_before.contains(occurrence) && compaction_terminal_notice(&occurrence.1)
-                })
-                .map(|(_, notice)| CompactionOutcome::Failed(notice))
+                .find(|reply| compaction_terminal_notice(&reply.text))
+                .map(|reply| CompactionOutcome::Failed(reply.text))
         };
         let outcome = session.wait_for(
             check,
@@ -459,27 +460,29 @@ impl TspCommands {
         Ok(())
     }
 
-    /// 会话级斜杠命令：发 `text`，等 omp 的状态 toast，返回它的原文。
-    /// `success` 给定时只认满足它的 toast，出现新的、不满足的 toast 就当失败（原文抛出）。
+    /// 会话级斜杠命令：发 `text`，等 omp 的回话（18.x 的 toast、19.x 的 notice 行），返回它的原文。
+    /// `success` 判定哪句回话算成功；没给时第一句新回话就是结果，除非它是拒绝（warning / error 行），那就原文抛出。
+    /// 给了 `success` 而出现新的、不满足它的回话就当失败，原文抛出。
     pub fn run_session_command(
         &self,
         text: &str,
         success: Option<ToastTest>,
     ) -> Result<String, String> {
-        self.run_slash(text, success, false)
+        self.run_slash(text, success, None)
     }
 
     /// 扩展注册的斜杠命令（`/workflows …`）用 `ctx.ui.notify` 回应：成功是 `omp.notice.info`
     /// 行、失败是 warning / error 行，不是状态 toast。这里同时看 toast 和 notice 行。
     pub fn run_notice_command(&self, text: &str, success: ToastTest) -> Result<String, String> {
-        self.run_slash(text, Some(success), true)
+        self.run_slash(text, Some(success), None)
     }
 
+    /// `done`：omp 成功时可能一句话都不说、只改状态节点的命令（19.x 的 `/goal pause`、`/fast on`）用它按文档判成功，返回 ""。
     fn run_slash(
         &self,
         text: &str,
         success: Option<ToastTest>,
-        include_notices: bool,
+        done: Option<Arc<dyn Fn(&TspDocument) -> bool + Send + Sync>>,
     ) -> Result<String, String> {
         self.host.start()?;
         let target = self.host.await_composer()?;
@@ -487,52 +490,64 @@ impl TspCommands {
             .host
             .session()
             .ok_or_else(|| "the omp process exited".to_string())?;
-        let before = session.probe(status_toast_texts)?;
-        let notices_before: Vec<String> = if include_notices {
-            session
-                .probe(notice_lines)?
-                .into_iter()
-                .map(|(key, _, _)| key)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let before = session.probe(reply_mark)?;
         session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
         let check = {
             let before = before.clone();
-            let notices_before = notices_before.clone();
-            move |document: &TspDocument| -> Option<SlashOutcome> {
-                slash_outcome(document, &before, &notices_before, include_notices, success)
+            let done = done.clone();
+            move |document: &TspDocument| -> Option<Result<String, String>> {
+                let fresh = fresh_replies(document, &before);
+                if let Some(success) = success {
+                    if let Some(hit) = fresh.iter().find(|reply| success(&reply.text)) {
+                        return Some(Ok(hit.text.clone()));
+                    }
+                }
+                if let Some(first) = fresh.first() {
+                    if success.is_some() || is_refusal(first) {
+                        return Some(Err(first.text.clone()));
+                    }
+                    return Some(Ok(first.text.clone()));
+                }
+                if done.as_ref().is_some_and(|done| done(document)) {
+                    return Some(Ok(String::new()));
+                }
+                None
             }
         };
-        match session.wait_for(
+        session.wait_for(
             check,
             Duration::from_millis(CONFIRM_TIMEOUT_MS),
             &format!("omp did not confirm {text}"),
-        )? {
-            SlashOutcome::Hit(text) => Ok(text),
-            SlashOutcome::Failed(error) => Err(error),
-        }
+        )?
     }
 
-    /// 成功时 omp 不发 toast、出错才发的会话命令（`/jobs kill`、`/retry`）：观察 1.5 秒，没出现新 toast 算成功。
-    pub fn run_quiet_command(&self, text: &str) -> Result<String, String> {
+    /// 成功时 omp 可能什么都不说的会话命令（`/jobs kill <id>|all`、`/retry`、`/modelpreset` 改配置）。
+    /// 发出后观察 `QUIET_SETTLE_MS`：满足 `success` 的回话原文返回；其余新的 toast 或 warning / error 行以原文 reject；
+    /// info 行是 omp 的普通回话，原文返回（界面弹出来）；什么都没有算成功，返回 ""。
+    pub fn run_quiet_command(
+        &self,
+        text: &str,
+        success: Option<ToastTest>,
+    ) -> Result<String, String> {
         self.host.start()?;
         let target = self.host.await_composer()?;
         let session = self
             .host
             .session()
             .ok_or_else(|| "the omp process exited".to_string())?;
-        let before = session.probe(status_toast_texts)?;
+        let before = session.probe(reply_mark)?;
         session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
         let deadline = Instant::now() + Duration::from_millis(QUIET_SETTLE_MS);
         loop {
             let fresh = session.probe({
                 let before = before.clone();
-                move |document| fresh_toast_texts(document, &before)
+                move |document| fresh_replies(document, &before).into_iter().next()
             })?;
-            if let Some(fresh) = fresh {
-                return Err(fresh);
+            if let Some(reply) = fresh {
+                if reply.tone == ReplyTone::Info || success.is_some_and(|test| test(&reply.text)) {
+                    return Ok(reply.text);
+                }
+                return Err(reply.text);
             }
             if Instant::now() >= deadline {
                 return Ok(String::new());
@@ -559,7 +574,10 @@ impl TspCommands {
                 } else {
                     goal_resumed
                 };
-                self.run_session_command(&format!("/goal {op}"), Some(test))?;
+                let paused = op == "pause";
+                let done: Arc<dyn Fn(&TspDocument) -> bool + Send + Sync> =
+                    Arc::new(move |doc| goal_settled(doc, paused));
+                self.run_slash(&format!("/goal {op}"), Some(test), Some(done))?;
                 Ok(self.host.goal().unwrap_or(Value::Null))
             }
             "drop" => {
@@ -577,20 +595,20 @@ impl TspCommands {
             .host
             .session()
             .ok_or_else(|| "the omp process exited".to_string())?;
-        let before = session.probe(status_toast_texts)?;
+        let before = session.probe(reply_mark)?;
         let had_goal = self.host.goal().is_some();
         self.host.expect_goal_objective(text);
         session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": format!("/goal {text}") }));
         let check = move |document: &TspDocument| -> Option<Result<(), String>> {
-            if let Some(fresh) = fresh_toast_texts(document, &before) {
-                return Some(Err(fresh));
-            }
             if !had_goal
                 && crate::tsp::goal::derive_goal_fact(document)
                     .flatten()
                     .is_some()
             {
                 return Some(Ok(()));
+            }
+            if let Some(fresh) = fresh_replies(document, &before).into_iter().next() {
+                return Some(Err(fresh.text));
             }
             None
         };
@@ -624,7 +642,7 @@ impl TspCommands {
             .host
             .session()
             .ok_or_else(|| "the omp process exited".to_string())?;
-        let before = session.probe(status_toast_texts)?;
+        let before = session.probe(reply_mark)?;
         session.send_event(
             json!({ "ev": "send", "sf": target.0, "id": target.1, "text": "/goal drop" }),
         );
@@ -633,7 +651,10 @@ impl TspCommands {
                 if let Some(prompt) = crate::tsp::goal::find_goal_drop_prompt(document) {
                     return Some(Ok(prompt));
                 }
-                fresh_toast_texts(document, &before).map(Err)
+                fresh_replies(document, &before)
+                    .into_iter()
+                    .next()
+                    .map(|reply| Err(reply.text))
             },
             Duration::from_millis(PICKER_TIMEOUT_MS),
             "omp did not ask to confirm dropping the goal",
@@ -670,8 +691,12 @@ impl TspCommands {
                 Ok(String::new())
             }
             "todo" => self.run_todo_command(&text),
-            // 成功时 omp 没有 toast，只有出错才发。
-            "jobsKill" | "retry" => self.run_quiet_command(&text),
+            // 成功时 omp 可能什么都不说；/jobs kill 的 info 回话是 omp 的普通回话，原文返回。
+            "jobsKill" | "retry" => self.run_quiet_command(&text, None),
+            // 预设命令里改配置的几种（switch / clear / save / delete），19.6.1 成功时什么都不发；失败是 warning 行。
+            "modelPreset" if !matches!(cmd.get("op").and_then(Value::as_str), Some("list")) => {
+                self.run_quiet_command(&text, Some(model_preset_done))
+            }
             // 模式命令是切换：发之前看当前模式，发出后等模式变成预期的样子或 omp 弹确认。
             "plan" => self.run_mode_command(crate::tsp::facts::ModeOp::Plan, &text),
             "planReview" => self.run_mode_command(crate::tsp::facts::ModeOp::PlanReview, &text),
@@ -689,7 +714,8 @@ impl TspCommands {
         }
     }
 
-    /// `/todo <动词>`：成功 = 一条新的状态 toast，失败 = 对话里新增一行 `Error: …`（原文抛出）。
+    /// `/todo <动词>`：18.x 成功 = 一条新回话（`Appended to Alpha: …` / `Started: …` …），返回它的原文；
+    /// 19.6.1 成功时不说话，只改 HUD 待办（`omp.hud.todo`），返回 ""。失败是新增 error 行，原文抛出。
     fn run_todo_command(&self, text: &str) -> Result<String, String> {
         self.host.start()?;
         let target = self.host.await_composer()?;
@@ -697,14 +723,12 @@ impl TspCommands {
             .host
             .session()
             .ok_or_else(|| "the omp process exited".to_string())?;
-        let toasts_before = session.probe(status_toast_texts)?;
+        let before = session.probe(reply_mark)?;
         let errors_before = session.probe(error_lines)?;
+        let phases_before = session.probe(crate::tsp::facts::todo_phases)?;
         session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
         let check = move |document: &TspDocument| -> Option<Result<String, String>> {
-            if let Some(error) = new_error_line(document, &errors_before) {
-                return Some(Err(error));
-            }
-            fresh_toast_texts(document, &toasts_before).map(Ok)
+            todo_outcome(document, &before, &errors_before, &phases_before)
         };
         session.wait_for(
             check,
@@ -875,6 +899,7 @@ fn model_switch_outcome(
     marker: &str,
     name_before: Option<&str>,
     errors_before: &[(String, String)],
+    replies_before: &HashSet<String>,
 ) -> Option<ModelOutcome> {
     if let Some(error) = new_error_line(document, errors_before) {
         return Some(ModelOutcome::Settled(Err(error)));
@@ -882,9 +907,9 @@ fn model_switch_outcome(
     if find_picker(document).is_some() {
         return None;
     }
-    let confirmed = status_toast_texts(document)
+    let confirmed = fresh_replies(document, replies_before)
         .iter()
-        .any(|text| text.contains(marker));
+        .any(|reply| reply.text.contains(marker));
     let renamed = derive_composer_info(document).and_then(|info| info.model_name);
     let changed = renamed.as_deref().is_some() && renamed.as_deref() != name_before;
     if confirmed || changed {
@@ -896,51 +921,17 @@ fn model_switch_outcome(
     Some(ModelOutcome::Settled(Ok(())))
 }
 
-enum SlashOutcome {
-    Hit(String),
-    Failed(String),
-}
-
-fn slash_outcome(
-    document: &TspDocument,
-    toasts_before: &[String],
-    notices_before: &[String],
-    include_notices: bool,
-    success: Option<ToastTest>,
-) -> Option<SlashOutcome> {
-    let texts = status_toast_texts(document);
-    if let Some(success) = success {
-        if let Some(hit) = texts.iter().find(|candidate| success(candidate)) {
-            return Some(SlashOutcome::Hit(hit.clone()));
-        }
+/// `/modelpreset` 成功时的回话（omp 19.6.1 源码 `doe` / `iMn`；save 被项目配置盖住时句子更长，不算成功）。
+fn model_preset_done(text: &str) -> bool {
+    if text.starts_with("Switched to preset ")
+        || text.starts_with("Left model preset")
+        || text.starts_with("Deleted model preset ")
+    {
+        return true;
     }
-    if let Some(fresh) = fresh_toast_texts(document, toasts_before) {
-        return Some(if success.is_some() {
-            SlashOutcome::Failed(fresh)
-        } else {
-            SlashOutcome::Hit(fresh)
-        });
-    }
-    if include_notices {
-        let Some(success) = success else {
-            return None;
-        };
-        let fresh: Vec<(String, String)> = notice_lines(document)
-            .into_iter()
-            .filter(|(key, _, _)| !notices_before.iter().any(|known| known == key))
-            .map(|(_, role, text)| (role, text))
-            .collect();
-        if let Some((_, text)) = fresh.iter().find(|(_, text)| success(text)) {
-            return Some(SlashOutcome::Hit(text.clone()));
-        }
-        if let Some((_, text)) = fresh
-            .iter()
-            .find(|(role, _)| role == NOTICE_WARNING_ROLE || role == NOTICE_ERROR_ROLE)
-        {
-            return Some(SlashOutcome::Failed(text.clone()));
-        }
-    }
-    None
+    text.strip_prefix("Saved model preset \"")
+        .and_then(|rest| rest.strip_suffix('"'))
+        .is_some_and(|name| !name.contains('"'))
 }
 
 struct OpenedContext {
@@ -971,12 +962,6 @@ fn slow_mode_enabled(text: &str) -> Option<bool> {
     }
 }
 
-/// omp 自己冒出来、和刚发的命令无关的状态 toast：新进程起来约一秒后的 MCP 挂载通知、后台作业结束。
-fn is_ambient_toast(text: &str) -> bool {
-    text.starts_with("xdev: ")
-        || (text.starts_with("Background task ") && text.ends_with(" completed"))
-}
-
 /// 和 shared/tsp/queue-submit.ts 的 queuedSubmitTarget 一致：主会话输入框空着、没有排队图片、
 /// 没有聚焦子代理，消息目标是没有审批的输入框（提问 / 面板 / 审批都不提交）。
 pub(crate) fn queued_submit_target(doc: &TspDocument) -> Option<(String, String)> {
@@ -995,13 +980,6 @@ pub(crate) fn queued_submit_target(doc: &TspDocument) -> Option<(String, String)
     Some((sf, id))
 }
 
-/// 发送后新出现的、不是 omp 自发通知的状态 toast。
-fn fresh_toast_texts(document: &TspDocument, before: &[String]) -> Option<String> {
-    status_toast_texts(document)
-        .into_iter()
-        .find(|text| !before.contains(text) && !is_ambient_toast(text))
-}
-
 // ───── 错误行、压缩结局 ─────
 
 fn notice_text(surface: &DocSurface, node: &DocNode) -> String {
@@ -1011,31 +989,6 @@ fn notice_text(surface: &DocSurface, node: &DocNode) -> String {
         .filter(|child| child.k == "text")
         .map(plain_text)
         .collect()
-}
-
-/// 文档里所有 `omp.notice.*` 行（`ctx.ui.notify` 的信息 / 警告 / 错误提示）：
-/// `<surface>/<节点 id>` → (role, 文字)。和状态 toast 不是同一类节点。
-fn notice_lines(document: &TspDocument) -> Vec<(String, String, String)> {
-    let mut lines = Vec::new();
-    for surface in live_surfaces(document) {
-        for node in tree_nodes(surface, &surface.id) {
-            if node.k != "row" {
-                continue;
-            }
-            let Some(role) = node.role().filter(|role| role.starts_with("omp.notice.")) else {
-                continue;
-            };
-            let text = notice_text(surface, node);
-            if !text.is_empty() {
-                lines.push((
-                    format!("{}/{}", surface.id, node.id),
-                    role.to_string(),
-                    text,
-                ));
-            }
-        }
-    }
-    lines
 }
 
 /// 文档里所有 omp 错误行（文档顺序）：`<surface>/<节点 id>` → 文字。
@@ -1076,32 +1029,6 @@ fn error_lines(document: &TspDocument) -> Vec<(String, String)> {
 /// `before` 里没有的第一条错误文字。
 fn new_error_line(document: &TspDocument, before: &[(String, String)]) -> Option<String> {
     error_lines(document)
-        .into_iter()
-        .find(|(key, _)| !before.iter().any(|(known, _)| known == key))
-        .map(|(_, text)| text)
-}
-
-/// 文档里所有 omp 警告行（`row role=omp.notice.warning`，文档顺序）：`<surface>/<节点 id>` → 文字。
-/// vibe 模式下发 `/delete` 是 `Exit vibe mode first.`（omp 18.18.6 实测）。
-fn warning_lines(document: &TspDocument) -> Vec<(String, String)> {
-    let mut lines = Vec::new();
-    for surface in live_surfaces(document) {
-        for node in tree_nodes(surface, &surface.id) {
-            if node.k != "row" || node.role() != Some(NOTICE_WARNING_ROLE) {
-                continue;
-            }
-            let text = notice_text(surface, node);
-            if !text.is_empty() {
-                lines.push((format!("{}/{}", surface.id, node.id), text));
-            }
-        }
-    }
-    lines
-}
-
-/// `before` 里没有的第一条警告文字。
-fn new_warning_line(document: &TspDocument, before: &[(String, String)]) -> Option<String> {
-    warning_lines(document)
         .into_iter()
         .find(|(key, _)| !before.iter().any(|(known, _)| known == key))
         .map(|(_, text)| text)
@@ -1918,7 +1845,7 @@ pub fn task_command_text(cmd: &Value) -> Result<String, String> {
         "modelPreset" => {
             let op = text("op")?;
             match op.as_str() {
-                "list" => "/modelpreset list".into(),
+                "list" | "clear" => format!("/modelpreset {op}"),
                 "save" | "switch" | "delete" => {
                     format!("/modelpreset {op} {}", preset_name(&op, &text("name")?)?)
                 }
@@ -2305,6 +2232,10 @@ mod tests {
                 .unwrap(),
             "/modelpreset switch my preset"
         );
+        assert_eq!(
+            task_command_text(&json!({"kind":"modelPreset","op":"clear"})).unwrap(),
+            "/modelpreset clear"
+        );
         assert!(
             task_command_text(&json!({"kind":"modelPreset","op":"save","name":"my preset"}))
                 .is_err()
@@ -2414,16 +2345,20 @@ mod tests {
         let doc = replay_lines(PICKER, 17);
         let picker = find_picker(&doc).expect("picker");
         let errors = error_lines(&doc);
+        let replies = HashSet::new();
         let name_before = derive_composer_info(&doc).and_then(|info| info.model_name);
         let marker = "Session-only model: deepseek/deepseek-v4-flash";
-        assert!(model_switch_outcome(&doc, marker, name_before.as_deref(), &errors).is_none());
+        assert!(
+            model_switch_outcome(&doc, marker, name_before.as_deref(), &errors, &replies).is_none()
+        );
 
         let mut closed = doc.clone();
         closed.apply(&super::super::document::DocMessage::Frame(json!({
             "sf":"s:1","s":99,"ops":[["del", picker.id]]
         })));
-        let outcome = model_switch_outcome(&closed, marker, name_before.as_deref(), &errors)
-            .expect("picker closed without an error");
+        let outcome =
+            model_switch_outcome(&closed, marker, name_before.as_deref(), &errors, &replies)
+                .expect("picker closed without an error");
         assert!(matches!(outcome, ModelOutcome::Settled(Ok(()))));
     }
 
@@ -2432,6 +2367,7 @@ mod tests {
         let doc = replay_lines(PICKER, 17);
         let picker = find_picker(&doc).expect("picker");
         let errors = error_lines(&doc);
+        let replies = HashSet::new();
         let name_before = derive_composer_info(&doc).and_then(|info| info.model_name);
         let marker = "Session-only model: deepseek/deepseek-v4-flash";
         let mut compacting = doc.clone();
@@ -2444,16 +2380,23 @@ mod tests {
                 }]
             ]
         })));
-        let outcome = model_switch_outcome(&compacting, marker, name_before.as_deref(), &errors)
-            .expect("compaction is observed");
+        let outcome = model_switch_outcome(
+            &compacting,
+            marker,
+            name_before.as_deref(),
+            &errors,
+            &replies,
+        )
+        .expect("compaction is observed");
         assert!(matches!(outcome, ModelOutcome::Compacting));
 
         let mut done = compacting.clone();
         done.apply(&super::super::document::DocMessage::Frame(json!({
             "sf":"s:1","s":100,"ops":[["del","compact"]]
         })));
-        let outcome = model_switch_outcome(&done, marker, name_before.as_deref(), &errors)
-            .expect("compaction finished");
+        let outcome =
+            model_switch_outcome(&done, marker, name_before.as_deref(), &errors, &replies)
+                .expect("compaction finished");
         assert!(matches!(outcome, ModelOutcome::Settled(Ok(()))));
     }
 
@@ -2461,6 +2404,7 @@ mod tests {
     fn model_switch_reports_new_error_line_even_while_picker_is_open() {
         let mut doc = replay_lines(PICKER, 17);
         let errors = error_lines(&doc);
+        let replies = HashSet::new();
         let name_before = derive_composer_info(&doc).and_then(|info| info.model_name);
         doc.apply(&super::super::document::DocMessage::Frame(json!({
             "sf":"s:1","s":99,"ops":[
@@ -2478,6 +2422,7 @@ mod tests {
             "Session-only model: provider/model",
             name_before.as_deref(),
             &errors,
+            &replies,
         )
         .expect("error settles");
         assert!(
@@ -2498,7 +2443,7 @@ mod tests {
     }
 
     #[test]
-    fn slash_outcome_matches_extension_notice_rows() {
+    fn fresh_replies_matches_notice_rows_and_filters_existing_ones() {
         let mut document = TspDocument::new();
         document.apply(&super::super::document::DocMessage::Open(
             json!({"id":"s:1","mode":"inline","title":"omp","role":"omp.session"}),
@@ -2513,27 +2458,24 @@ mod tests {
                 ["add","bad/t","bad",null,{"id":"bad/t","k":"text","p":{"text":"Resume not available for run-2 yet"}}]
             ]
         })));
-        let success: ToastTest = |text| text.starts_with("Resumed ");
-        let hit = slash_outcome(&document, &[], &[], true, Some(success));
-        assert!(matches!(hit, Some(SlashOutcome::Hit(text)) if text == "Resumed run-1"));
-        let hit = slash_outcome(
-            &document,
-            &[],
-            &["s:1/bad".to_string()],
-            true,
-            Some(success),
-        );
-        assert!(matches!(hit, Some(SlashOutcome::Hit(text)) if text == "Resumed run-1"));
-        let hit = slash_outcome(&document, &[], &[], false, Some(success));
-        assert!(hit.is_none());
-        document.apply(&super::super::document::DocMessage::Frame(json!({
-            "sf":"s:1","s":2,
-            "ops":[["del","ok"]]
-        })));
-        let failed = slash_outcome(&document, &[], &[], true, Some(success));
-        assert!(
-            matches!(failed, Some(SlashOutcome::Failed(text)) if text == "Resume not available for run-2 yet")
-        );
+        let fresh = fresh_replies(&document, &HashSet::new());
+        assert_eq!(fresh.len(), 2);
+        assert_eq!(fresh[0].tone, ReplyTone::Info);
+        assert!(is_refusal(&fresh[1]));
+        let mark = reply_mark(&document);
+        assert!(fresh_replies(&document, &mark).is_empty());
+    }
+
+    #[test]
+    fn recognises_model_preset_success_replies() {
+        assert!(model_preset_done("Switched to preset work"));
+        assert!(model_preset_done("Left model preset"));
+        assert!(model_preset_done("Saved model preset \"work\""));
+        assert!(model_preset_done("Deleted model preset work"));
+        assert!(!model_preset_done(
+            "Saved model preset \"work\" (overridden by project config)"
+        ));
+        assert!(!model_preset_done("Unknown preset work"));
     }
 
     const HUB_STEER: &str = include_str!("../../../fixtures/tsp/hub-steer.jsonl");
@@ -2560,10 +2502,53 @@ mod tests {
     }
 
     #[test]
-    fn skips_ambient_toasts() {
+    fn reads_replies_from_replay() {
         let document = replay(PICKER);
-        let fresh = fresh_toast_texts(&document, &[]).expect("toast");
-        assert!(fresh.starts_with("Session-only model:"));
+        let replies = crate::tsp::command_reply::command_replies(&document);
+        assert!(replies
+            .iter()
+            .any(|reply| reply.text.starts_with("Session-only model:")));
+    }
+
+    #[test]
+    fn goal_pause_and_todo_success_settle_without_a_reply() {
+        let fixture = include_str!("../../../fixtures/tsp/status-replies-19.jsonl");
+        let mut saw_active = false;
+        let mut saw_paused = false;
+        for lines in 1..=fixture.lines().count() {
+            let document = replay_lines(fixture, lines);
+            if goal_settled(&document, true) {
+                assert!(!goal_settled(&document, false));
+                saw_paused = true;
+                break;
+            }
+            saw_active |= goal_settled(&document, false);
+        }
+        assert!(saw_active);
+        assert!(saw_paused);
+        assert!(goal_settled(&replay(fixture), true));
+        let empty = TspDocument::new();
+        let phases = crate::tsp::facts::todo_phases(&empty);
+        assert_eq!(todo_outcome(&empty, &HashSet::new(), &[], &phases), None);
+        let mut started = empty.clone();
+        started.apply(&super::super::document::DocMessage::Open(
+            json!({"id":"s:1","mode":"inline","title":"omp","role":"omp.session"}),
+        ));
+        started.apply(&super::super::document::DocMessage::Frame(json!({
+            "sf":"s:1","s":1,
+            "ops":[
+                ["add","main","s:1",null,{"id":"main","k":"col"}],
+                ["add","dock","s:1",null,{"id":"dock","k":"col"}],
+                ["add","todo","dock",null,{"id":"todo","k":"checklist","p":{
+                    "role":"omp.hud.todo",
+                    "phases":[{"title":"Alpha","items":[{"text":"First task","status":"active"}]}]
+                }}]
+            ]
+        })));
+        assert_eq!(
+            todo_outcome(&started, &HashSet::new(), &[], &phases),
+            Some(Ok(String::new()))
+        );
     }
 
     #[test]
@@ -2613,6 +2598,38 @@ fn ensure_model_picker(
     wait_refresh()
         .filter(|picker| picker.items.iter().any(|item| item == id))
         .ok_or_else(|| format!("model {id} is not available in omp"))
+}
+
+/// `/goal pause|resume` 成功时可能不回话，只看输入框上的目标事实行有没有变成预期状态（19.x）。
+fn goal_settled(document: &TspDocument, paused: bool) -> bool {
+    let Some(Some(fact)) = crate::tsp::goal::derive_goal_fact(document) else {
+        return false;
+    };
+    if paused {
+        fact.status == "paused"
+    } else {
+        fact.status != "paused"
+    }
+}
+
+/// `/todo` 的结局：新 error 行 = 失败；新回话 = 成功（拒绝行 = 失败）；19.6.1 成功不回话、只改 HUD 待办 = 成功（""）。
+fn todo_outcome(
+    document: &TspDocument,
+    replies_before: &HashSet<String>,
+    errors_before: &[(String, String)],
+    phases_before: &[Value],
+) -> Option<Result<String, String>> {
+    if let Some(error) = new_error_line(document, errors_before) {
+        return Some(Err(error));
+    }
+    if let Some(reply) = fresh_replies(document, replies_before).into_iter().next() {
+        return Some(if is_refusal(&reply) {
+            Err(reply.text)
+        } else {
+            Ok(reply.text)
+        });
+    }
+    (crate::tsp::facts::todo_phases(document) != phases_before).then(|| Ok(String::new()))
 }
 
 fn goal_paused(text: &str) -> bool {
@@ -2740,10 +2757,11 @@ fn find_tree_label_input(doc: &TspDocument) -> Option<TreeLabelInput> {
     })
 }
 
-fn has_navigated_toast(doc: &TspDocument) -> bool {
-    status_toast_texts(doc)
+/// `before`（回溯前记下的回话）之后 omp 回了 "Navigated to selected point"（回溯完成的信号之一；输入框预填可能晚一帧）。
+fn has_navigated(doc: &TspDocument, before: &HashSet<String>) -> bool {
+    fresh_replies(doc, before)
         .iter()
-        .any(|text| text.starts_with("Navigated to selected point"))
+        .any(|reply| reply.text.starts_with("Navigated to selected point"))
 }
 
 /// 回溯完成后等 omp 的输入框预填/toast 的上限（等不到不算失败）。
@@ -2840,6 +2858,7 @@ impl TspCommands {
             session.send_keys(ESC_KEY.to_string());
             return Err("omp's session tree does not offer that".into());
         }
+        let replies_before = session.probe(reply_mark)?;
         if summarize {
             session.send_event(
                 json!({ "ev": "select", "sf": picker.sf, "id": picker.id, "item": entry_id }),
@@ -2896,10 +2915,10 @@ impl TspCommands {
                 Ok(_) => {}
             }
         }
-        // 选择器关了；输入框的预填（或 toast）可能晚一帧到。等不到不算失败：文字取自会话文件。
+        // 选择器关了；输入框的预填（或回话）可能晚一帧到。等不到不算失败：文字取自会话文件。
         if let Err(error) = session.wait_for(
-            |doc| {
-                (has_navigated_toast(doc)
+            move |doc| {
+                (has_navigated(doc, &replies_before)
                     || find_composer_editor_any(doc).is_some_and(|editor| !editor.text.is_empty()))
                 .then_some(())
             },
@@ -3028,11 +3047,14 @@ impl TspCommands {
         if let Some(blocker) = crate::tsp::facts::mode_command_blocker(op, before.as_ref()) {
             return Err(blocker.into());
         }
-        let toasts_before = session.probe(status_toast_texts)?;
+        let replies_before = session.probe(reply_mark)?;
         session.send_event(json!({ "ev": "send", "sf": target.0, "id": target.1, "text": text }));
         let before_check = before.clone();
         let check = move |document: &TspDocument| -> Option<Result<Option<String>, String>> {
-            let toast = fresh_toast_texts(document, &toasts_before);
+            let toast = fresh_replies(document, &replies_before)
+                .into_iter()
+                .next()
+                .map(|reply| reply.text);
             let facts = crate::tsp::facts::composer_facts(document);
             let now = if facts.composer {
                 facts.mode

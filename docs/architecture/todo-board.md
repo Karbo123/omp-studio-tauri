@@ -14,7 +14,7 @@
 | `/todo expand` / `collapse` | 无反馈，HUD 无变化 | |
 | `/todo bogus` | — | `Error: Unknown /todo verb "bogus".` + 用法清单 |
 
-- 成功是 `omp.toast.status`，失败是 main 里新增的 `Error: ` 文字行（无 toast）：`shared/tsp/error-lines.ts`，`TspRunner.runTodoCommand` 二者择一。
+- 成功判据（`TspCommands::run_todo_command`，`src-tauri/src/tsp/commands.rs`）：omp 18.x 成功是一条新回话（toast；返回原文）；omp 19.6.1 成功时不回话，只改 dock 里 `omp.hud.todo` 待办阶段，主进程比较操作前后的 `todo_phases`，变了就算成功返回 ""。失败是新增 error 行（18 的 `Error: ` 文字行或 19 的 `omp.notice.error` 行），原文抛出。回话统一经 `src-tauri/src/tsp/command_reply.rs` 读。
 - `append` 按空白切词（`"…"` 内不切，`\` 转义）：只有一个词时是任务，多词时第一个词是阶段。所以 TaskCommand 把阶段和任务都加引号。
 - 全部做完 / 放弃后 HUD 阶段带 `collapsed:true`，条目状态 `done` / `dropped`；阶段标题在出现第二个阶段后才带罗马数字。
 - 备注：HUD 条目 `note` = `notes.at(-1)`（omp 19.2.1 `ui/dock/todo.tsx`，读源码）；18.12.6 的 todo 工具和 `/todo` 都不写 notes，没录到带备注的真实帧，单测用真实帧形状 + 补 `note`。
@@ -30,7 +30,7 @@
 
 ## 作业
 
-`/jobs` 弹窗行 `Running · bash · bg_1`（18.12.6 实测）。类型 bash / eval / task；id 有 `agent` 节点的是子代理（`agent`），药丸不计。hud 里 bash 与 eval 的 id 都是 `bg_N`，只能靠弹窗区分（eval 未录到真实帧）。
+`/jobs` 弹窗行 `Running · bash · bg_1`（18.12.6 实测）。类型 bash / eval / task；id 有 `agent` 节点的是子代理（`agent`），药丸不计。hud 里 bash 与 eval 的 id 都是 `bg_N`，只能靠弹窗区分（eval 未录到真实帧）。omp 19.8（`fixtures/tsp/jobs-19.jsonl`）胶囊标题只剩数量，运行中的作业改由 dock 里 `omp.hud.job` 行（`ref` = 作业 id，`actions.click = jobs.open=<id>`）给出， `/jobs` 弹窗改成 `omp.jobs.tabs` 页签；主进程在 TSP hello 里声明 `jobs` 特性（`tsp/session.rs`），渲染进程的 `shared/tsp/jobs.ts` 两种形状都读（id 是 `bg_N` 或 `sh-N`）。`/jobs kill` 的 info 回话（如 `No running background job with id "…"`）按原文返回界面，不再当成功吞掉。
 
 ## 输入框前缀
 

@@ -33,7 +33,7 @@
 ## 结构化编辑与模型角色
 
 - `modelRoles`、`retry.fallbackChains` 用结构化编辑（`StructuredEditors.tsx`）：候选按角色或备用链 key 能用的模型类别筛，和模型角色页同一份（`login.md`「角色和备用模型的候选」）；列表里没有的值原样保留；每项可选思考强度（`login.md`「备用模型」）；值的形状不符时退回 JSON 对话框。
-- `getDefaultModel()` / `defaultModel` 事件：服务进程 `get_state` 读新任务实际会用的模型和思考强度；改了 modelRoles、defaultThinkingLevel 等之后稍等重读并推事件（`src/main/service/default-model.ts`）。
+- `getDefaultModel()` / `defaultModel` 事件：主进程读新任务实际会用的模型和思考强度；omp 19.6.1 起按配置 `modelPreset` 指向的生效预设计算（`read_model_defaults` 套预设的 `modelRoles` / `defaultThinkingLevel`），并在 `modelPreset`、`modelPresets`、`modelRoles`、`defaultThinkingLevel` 等变化后重读（`src-tauri/src/features/omp_config.rs` 的监听键）。
 - **角色值的格式**（2026-10-23 实测，omp 18.x，临时 `PI_CODING_AGENT_DIR`）：`omp config set modelRoles '{"default":"anthropic/claude-opus-5-5:xhigh","smol":"anthropic/claude-haiku-4-5"}'` 之后 `omp config get modelRoles` 和 config.yml 原样是 `provider/model-id[:档位]`。坑：
   - 写入必须带档位：只写 `provider/modelId` 会在给已有 `:xhigh` 的角色换模型时把后缀丢掉。`setModelRole(role, model, thinking)` 带档位写（`omp-config/model-defaults.ts`，`test/model-defaults.test.ts`），拆 / 拼在 `shared/ui/role-value.ts`（`test/role-value.test.ts`）。
   - 显示：带 `:xhigh` 后缀的值不等于模型目录项，按目录匹配显示名会退回原文；所以主模型下拉一律显示 `provider/模型 id`，档位是同格里单独一个下拉（spec §4.19）。

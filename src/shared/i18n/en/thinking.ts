@@ -10,4 +10,5 @@ export const thinking = {
   high: "High",
   xhigh: "XHigh",
   max: "Max",
+  persistent: "Persistent",
 } satisfies Record<keyof typeof zhCN, MessageEntry>;
