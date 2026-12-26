@@ -1,0 +1,29 @@
+import { dictionaries } from "../src/shared/i18n/index.ts";
+import { enumLabel } from "../src/shared/ui/config-labels.ts";
+import { describe, expect, it } from "vitest";
+
+describe("omp 枚举设置的可选值文案", () => {
+  it("审批模式和输入框审批胶囊用同一套文案", () => {
+    for (const locale of ["zh-CN", "en"] as const) {
+      const approval = dictionaries[locale]["approval"] as Record<string, string>;
+      expect(enumLabel(locale, "tools.approvalMode", "always-ask")).toBe(approval["alwaysAsk"]);
+      expect(enumLabel(locale, "tools.approvalMode", "write")).toBe(approval["write"]);
+      expect(enumLabel(locale, "tools.approvalMode", "yolo")).toBe(approval["yolo"]);
+    }
+  });
+
+  it("思考强度档位和 thinking 命名空间同源，中文界面也写英文", () => {
+    expect(enumLabel("zh-CN", "defaultThinkingLevel", "high")).toBe("High");
+    expect(enumLabel("zh-CN", "task.maxEffort", "xhigh")).toBe("XHigh");
+    // auto 也是思考强度的一档（输入框胶囊里能选），和其它档位一样写英文，设置页和胶囊同一个写法。
+    expect(enumLabel("zh-CN", "defaultThinkingLevel", "auto")).toBe("Auto");
+  });
+
+  it("按键翻译，其次通用词，都没有就原样显示", () => {
+    expect(enumLabel("zh-CN", "interruptMode", "wait")).toBe("等待");
+    expect(enumLabel("zh-CN", "completion.notify", "off")).toBe("关闭");
+    expect(enumLabel("en", "completion.notify", "on")).toBe("On");
+    expect(enumLabel("zh-CN", "tools.format", "hermes")).toBe("hermes");
+    expect(enumLabel("zh-CN", "tools.approvalMode", "something-new")).toBe("something-new");
+  });
+});

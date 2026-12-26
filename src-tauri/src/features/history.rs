@@ -625,23 +625,63 @@ fn compress_chat_graph_lines(
     Ok(json!({ "results": results }))
 }
 
+fn share_listed_value<'a>(listed: &'a Value, key: &str) -> Option<&'a Value> {
+    listed.get(key).and_then(|entry| entry.get("value"))
+}
+
+fn share_store(listed: &Value) -> String {
+    share_listed_value(listed, "share.store")
+        .and_then(Value::as_str)
+        .filter(|store| !store.is_empty())
+        .unwrap_or("blob")
+        .to_string()
+}
+
+/// 确认框要显示的分享设置；`secrets.enabled=off` 时 omp 整个脱敏都不做，`share.redactSecrets` 开着也没用。
+fn share_settings_from_listed(listed: &Value) -> Value {
+    let server_url = share_listed_value(listed, "share.serverUrl")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+        .unwrap_or("https://my.omp.sh/s");
+    let redact = share_listed_value(listed, "share.redactSecrets")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let secrets_off =
+        share_listed_value(listed, "secrets.enabled").and_then(Value::as_str) == Some("off");
+    json!({
+        "serverUrl": server_url,
+        "store": share_store(listed),
+        "redactSecrets": redact && !secrets_off,
+    })
+}
+
 fn share_settings(state: &AppState, task_id: &Value) -> Result<Value, String> {
     let id = parse_string(task_id, "taskId", 200)?;
     let cwd = pool(state)?.task_cwd(&id)?;
     let listed = crate::features::omp_config::config_service::config_list(state, Some(&cwd))?;
-    let value = |key: &str| listed.get(key).and_then(|entry| entry.get("value"));
-    let server_url = value("share.serverUrl")
-        .and_then(Value::as_str)
-        .filter(|url| !url.is_empty())
-        .unwrap_or("https://my.omp.sh/s");
-    let store = value("share.store")
-        .and_then(Value::as_str)
-        .filter(|store| !store.is_empty())
-        .unwrap_or("blob");
-    let redact = value("share.redactSecrets")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    Ok(json!({ "serverUrl": server_url, "store": store, "redactSecrets": redact }))
+    Ok(share_settings_from_listed(&listed))
+}
+
+/// omp 选存储是 `--gist ? "gist" : share.store`，没有 `--blob`：配置是 gist 而用户没勾时，用全局 `--config <覆盖文件>`
+/// （必须放在子命令前）把 share.store 盖成 blob，否则界面说传服务器、实际却传了 gist。
+fn share_args(
+    session_file: &str,
+    gist: bool,
+    configured_store: &str,
+    overlay: &Path,
+) -> Vec<String> {
+    if gist {
+        vec!["share".into(), session_file.into(), "--gist".into()]
+    } else if configured_store == "gist" {
+        vec![
+            "--config".into(),
+            overlay.to_string_lossy().into_owned(),
+            "share".into(),
+            session_file.into(),
+        ]
+    } else {
+        vec!["share".into(), session_file.into()]
+    }
 }
 
 fn share_task(state: &AppState, task_id: &Value, gist: &Value) -> Result<Value, String> {
@@ -653,16 +693,38 @@ fn share_task(state: &AppState, task_id: &Value, gist: &Value) -> Result<Value, 
     })?;
     let cwd = pool.task_cwd(&id)?;
     let ready = crate::features::omp_config::omp_ready(state)?;
-    let mut args = vec!["share".to_string(), session_file];
-    if gist {
-        args.push("--gist".into());
+    // 没勾 gist 时要知道配置的存储是不是 gist（是的话得强制 blob），所以在同一目录下再读一次设置。
+    let configured_store = if gist {
+        "gist".to_string()
+    } else {
+        let listed = crate::features::omp_config::config_service::config_list(state, Some(&cwd))?;
+        share_store(&listed)
+    };
+    // 覆盖文件放临时目录，跑完即删。
+    let mut scratch: Option<PathBuf> = None;
+    let mut overlay = PathBuf::new();
+    if !gist && configured_store == "gist" {
+        let dir = std::env::temp_dir().join(format!("omp-studio-share-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("creating the share config overlay failed: {error}"))?;
+        overlay = dir.join("share-blob.yml");
+        if let Err(error) = std::fs::write(&overlay, "share:\n  store: blob\n") {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("writing the share config overlay failed: {error}"));
+        }
+        scratch = Some(dir);
     }
-    let output = crate::features::omp_config::run_omp(
+    let args = share_args(&session_file, gist, &configured_store, &overlay);
+    let result = crate::features::omp_config::run_omp(
         &ready.path,
         Path::new(&cwd),
         args,
         std::time::Duration::from_secs(120),
-    )?;
+    );
+    if let Some(dir) = scratch {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let output = result?;
     if output.code != 0 {
         let stderr = output.stderr_text();
         let message = share_error_message(&stderr);
@@ -855,7 +917,49 @@ fn take_utf16(text: &str, max_units: usize) -> String {
 
 #[cfg(test)]
 mod share_tests {
-    use super::{parse_share_output, share_error_message};
+    use super::{parse_share_output, share_args, share_error_message, share_settings_from_listed};
+    use serde_json::json;
+    use std::path::Path;
+
+    #[test]
+    fn share_settings_treat_secrets_off_as_unredacted() {
+        let settings = share_settings_from_listed(&json!({
+            "share.serverUrl": { "value": "https://example.test/s" },
+            "share.store": { "value": "gist" },
+            "share.redactSecrets": { "value": true },
+            "secrets.enabled": { "value": "off" }
+        }));
+        assert_eq!(settings["serverUrl"], "https://example.test/s");
+        assert_eq!(settings["store"], "gist");
+        assert_eq!(settings["redactSecrets"], false);
+
+        let defaults = share_settings_from_listed(&json!({}));
+        assert_eq!(defaults["serverUrl"], "https://my.omp.sh/s");
+        assert_eq!(defaults["store"], "blob");
+        assert_eq!(defaults["redactSecrets"], true);
+    }
+
+    #[test]
+    fn share_args_force_blob_only_when_not_gist_and_store_is_gist() {
+        let overlay = Path::new("/tmp/share-blob.yml");
+        assert_eq!(
+            share_args("/s/session.jsonl", true, "blob", overlay),
+            vec!["share", "/s/session.jsonl", "--gist"]
+        );
+        assert_eq!(
+            share_args("/s/session.jsonl", false, "gist", overlay),
+            vec![
+                "--config",
+                "/tmp/share-blob.yml",
+                "share",
+                "/s/session.jsonl"
+            ]
+        );
+        assert_eq!(
+            share_args("/s/session.jsonl", false, "blob", overlay),
+            vec!["share", "/s/session.jsonl"]
+        );
+    }
 
     #[test]
     fn parses_share_links() {

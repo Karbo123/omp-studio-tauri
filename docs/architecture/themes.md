@@ -2,6 +2,10 @@
 
 设置 → 通用 → 外观。界面规则见 `docs/design/spec.md` §2.1、§4.19。
 
+## 字号
+
+`StudioSettings.fontSize`（界面字号，默认 15pt）是整页缩放（主进程 `setZoomFactor` / Tauri `webview.set_zoom`），间距、图标、控件一起等比变。对话字号 `chatFontSize`（null 跟随界面）和输入框字号 `composerFontSize`（null 跟随对话）只缩放字，不缩放间距和控件：`tokens.css` 的 `--fs-*` / `--lh-*` = 基准 × `--text-scale`，整页已按界面字号缩放，`App.tsx` 把「那一处的字号 / 界面字号」写到根上的 `--chat-scale` / `--composer-scale`，对话区 `.tsp-view`（`data-text-scale="chat"`）和输入框 `.composer-field-wrap`（`data-text-scale="composer"`）各取一个；字号变量注册成 `<length>`（`@property`），`getComputedStyle` 读到算好的 px。改对话字号时 `TspView` 要按新的等宽字宽重算 TSP 列数发给 omp（界面字号是整页缩放，列数不变）。两个字段持久化在 `settings.json`，旧文件缺字段或值非法回落 `null`；主进程校验只收 `fontSizeSteps` 之一或 null。
+
 ## 主题
 
 - 登记表 `src/shared/themes.ts`：主题名（= 设置里存的值，也是 `<html data-theme>` 的值）、深浅、顶栏色（`--bg-sidebar`）、三键符号色（`--text`）、遮罩色（`--bg-scrim`）、有没有插图。排列顺序就是主题画廊的顺序。主进程和渲染进程都 import 它。

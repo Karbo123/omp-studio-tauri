@@ -5,13 +5,14 @@ import { useT } from "../../i18n/use-t.ts";
 import { GithubMark } from "../../icons.tsx";
 import { useAppInfo, useUpdateState } from "../../store/index.ts";
 import { describeError, reportError } from "../../ui/errors.ts";
-import { Button, IconButton, Row, SectionHead } from "../../ui/controls.tsx";
+import { Button, IconButton, SectionHead } from "../../ui/controls.tsx";
 import { Changelog } from "./Changelog.tsx";
 import { OmpSection } from "./OmpSection.tsx";
 import { TroubleshootCard } from "./TroubleshootCard.tsx";
 import { updateStatusText } from "./update-status.ts";
 import { useAsyncAction } from "./use-async-action.ts";
 import { useInstallUpdate } from "./use-install-update.tsx";
+import { VersionRow } from "./VersionRow.tsx";
 
 /** 项目主页（GitHub 仓库）：标签右边的图标按钮用系统浏览器打开。 */
 const repoUrl = "https://github.com/DawnJson/omp-studio";
@@ -57,7 +58,7 @@ function StudioUpdate() {
     </span>
   );
 
-  if (info === null || state === null) return <Row label={label}>{() => null}</Row>;
+  if (info === null || state === null) return <VersionRow label={label} />;
 
   const canCheck =
     state.phase !== "downloaded" &&
@@ -70,8 +71,10 @@ function StudioUpdate() {
   const disabledWhy = state.phase === "disabled" ? status : undefined;
 
   return (
-    <Row label={label} testId="about-info">
-      {() => (
+    <VersionRow
+      label={label}
+      testId="about-info"
+      head={
         <>
           <span className="st-mono" data-testid="app-version">
             {info.version}
@@ -81,6 +84,10 @@ function StudioUpdate() {
               {status}
             </span>
           )}
+        </>
+      }
+      actions={
+        <>
           {state.phase === "downloaded" ? (
             <Button
               variant="primary"
@@ -122,7 +129,7 @@ function StudioUpdate() {
           )}
           {installing.dialog}
         </>
-      )}
-    </Row>
+      }
+    />
   );
 }

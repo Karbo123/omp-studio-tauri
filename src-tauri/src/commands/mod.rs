@@ -357,6 +357,8 @@ pub fn dispatch(
         "chooseBackdropImage" => app::choose_backdrop_image(app, state),
         "setGlass" => app::set_glass(app, state, &at(args, 0)),
         "setFontSize" => app::set_font_size(app, state, &at(args, 0)),
+        "setChatFontSize" => app::set_chat_font_size(app, state, &at(args, 0)),
+        "setComposerFontSize" => app::set_composer_font_size(app, state, &at(args, 0)),
         "setProxy" => app::set_proxy(app, state, &at(args, 0)),
         "setReduceMotion" => app::set_reduce_motion(app, state, &at(args, 0)),
         "setEnterWhileRunning" => app::set_enter_while_running(app, state, &at(args, 0)),

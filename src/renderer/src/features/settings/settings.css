@@ -308,17 +308,44 @@
 .st-cells .ui-row-control > .ui-field:not(.ui-number, .ui-select) {
   width: 100%;
 }
-/* 关于页的版本（omp-studio、omp 各一格）：最多两列（每列至少半宽）；内容宽（版本 + 徽标 + 说明 + 按钮），放不下时在控件列里折行。
-   两格左右并排、不上下叠，标签列不用对齐，按标签自己的宽，内容紧跟标签（版本号不推到格子最右）。 */
+/* 关于页的版本（omp-studio、omp 各一格，VersionRow.tsx）：最多两列（每列至少半宽），窄时一列。每格两行（#39 的提议）：
+   第一行 名称 | 版本 + 状态 + 徽标（放不下在这一行里折行，状态不截断）；第二行 按钮，从格子左边起。
+   每格占容器的两行（subgrid），并排时两格的第二行同高，两个"检查更新"上下对齐。这两格不归 Cells.tsx 排。 */
 .st-cells.st-pair {
-  --st-label-min: 0px;
   grid-template-columns: repeat(auto-fill, minmax(max(min(var(--cell-min), 100%), calc(50% - var(--space-6))), 1fr));
 }
 .st-cells.st-pair .ui-row {
-  grid-template-columns: max-content auto minmax(0, 1fr);
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: var(--space-2);
+  column-gap: var(--space-2);
+  align-items: center;
 }
 .st-cells.st-pair .ui-row > .ui-row-control {
-  justify-self: start;
+  display: contents;
+}
+.st-version-head {
+  grid-area: 1 / 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.st-version-actions {
+  grid-area: 2 / 1 / 3 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  align-self: start;
+}
+/* 进度条、出错说明另起一行占满整宽 */
+.st-version-actions > .st-update-bar,
+.st-version-actions > .cfg-note {
+  flex-basis: 100%;
 }
 
 /* 模型页的角色表（ModelsSection）：一行两个角色格，按阅读顺序从左到右填；分隔线和格子一样。默认思考强度不在表里，是表上面的一格普通设置。
@@ -787,12 +814,15 @@
 }
 
 .st-toc .ui-count {
+  flex-shrink: 0;
   margin-left: auto;
 }
 
 .st-toc-group {
-  height: var(--control-h-sm);
-  padding: 0 var(--space-2);
+  min-height: var(--control-h-sm);
+  padding: var(--space-0-5) var(--space-2);
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
   font-size: var(--fs-base);
   color: var(--text-2);
   border-radius: var(--radius-md);
@@ -809,9 +839,10 @@
 
 .st-toc .st-toc-item {
   width: calc(100% - var(--space-2));
-  height: 26px;
+  min-height: 26px;
   margin-left: var(--space-2);
-  padding: 0 var(--space-2) 0 var(--space-3);
+  padding: var(--space-0-5) var(--space-2) var(--space-0-5) var(--space-3);
+  overflow-wrap: anywhere;
   font-size: var(--fs-xs);
   color: var(--text-2);
   border-left: 1px solid var(--border);
