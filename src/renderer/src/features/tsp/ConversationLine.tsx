@@ -2,6 +2,8 @@
 // 视口里正在读的那一轮（最后一条顶边在视口上 1/3 以上的消息）的刻度加深、加长。少于 2 条消息不画。
 // 消息来自 TSP 文档（omp.user 卡片，shared/tsp/user-messages.ts），页面里按 `[data-id]` 找到卡片：每次消息列表变化后各找一次，
 // 元素换掉（重挂载）了再找；滚动时按顶边二分（卡片在页面里按发送顺序排，顶边递增），每帧只读 O(log n) 个矩形。
+// 消息过密时按时间缩并（owner request，2026-12-26）：none → 按天 → 按周 → 按月，见 conversation-line-groups.ts；
+// 合并后的圆角矩形按消息数占高度，太扁时退化成原来的短横线；悬停大纲仍逐条列出全部消息，点圆角矩形按纵向位置跳到组内对应消息。
 // 大纲（2026-11-09）：悬停或键盘聚焦对话线时，刻度左边展开一张大纲，每条消息一行（序号 + 第一行文字），点行同点刻度；
 // 离开 300ms 收起，Esc 收起回到刻度。上一轮 / 下一轮（Ctrl Shift ↑/↓，use-shortcuts → studio 命令）和命令面板"对话大纲"也在这里处理。
 import {
@@ -24,10 +26,11 @@ import {
   userMessages,
   type UserMessage,
 } from "../../../../shared/tsp/user-messages.ts";
-import { useT } from "../../i18n/use-t.ts";
+import { useLocale, useT } from "../../i18n/use-t.ts";
 import { clearMessageFocus, onMessageFocusRequest, pendingMessageFocus } from "../conversation/focus-message.ts";
 import { requestLeaveBottom } from "../conversation/scroll-bus.ts";
 import { onStudioCommand } from "../palette/studio-command.ts";
+import { layoutConversationLine } from "./conversation-line-groups.ts";
 import { holdLanding, LANDING_MS } from "./landing.ts";
 import { TspParkedCtx } from "./tsp-context.ts";
 import { useSettings } from "../../store/settings-store.ts";
@@ -103,6 +106,7 @@ function moveFocus(event: KeyboardEvent<HTMLElement>, container: HTMLElement | n
 
 export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scroller: RefObject<HTMLElement | null> }) {
   const t = useT();
+  const locale = useLocale();
   // 对话线 / 大纲挂到主区面板上：高度覆盖整块主区（包括下方输入框），不受过程区滚动区高度限制。
   const [host, setHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -122,10 +126,36 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
       if (node.kind !== "user") continue;
       const text = node.text.trim();
       if (text === "" || live.has(text)) continue;
-      history.push({ id: `history:${node.entryId}`, text });
+      history.push({ id: `history:${node.entryId}`, text, at: node.timestamp });
     }
     return history.length === 0 ? tspMessages : [...history, ...tspMessages];
   }, [historyNodes, showHistory, tspMessages]);
+  /** 对话线实际可见高度（portal 到主区面板后上下各留 --space-4）；按它决定是否进入缩并模式和层级。 */
+  const [railHeight, setRailHeight] = useState(0);
+  const layout = useMemo(() => layoutConversationLine(messages, railHeight), [messages, railHeight]);
+  const dayFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { year: "numeric", month: "short", day: "numeric" }),
+    [locale],
+  );
+  const monthFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { year: "numeric", month: "long" }),
+    [locale],
+  );
+  const groupLabels = useMemo(() => {
+    if (layout.level === "none") return null;
+    return layout.marks.map((mark) => {
+      if (mark.at === null) return t("scroll.lineUndated", { n: mark.count });
+      if (layout.level === "day") return t("scroll.lineDay", { date: dayFormat.format(mark.at), n: mark.count });
+      if (layout.level === "week") {
+        return t("scroll.lineWeek", {
+          start: dayFormat.format(mark.at),
+          end: dayFormat.format(mark.endAt ?? mark.at),
+          n: mark.count,
+        });
+      }
+      return t("scroll.lineMonth", { date: monthFormat.format(mark.at), n: mark.count });
+    });
+  }, [dayFormat, layout, monthFormat, t]);
   const [current, setCurrent] = useState(0);
   const stopLanding = useRef<(() => void) | null>(null);
   /** 刚跳到的那条和跳完的 scrollTop：滚动位置没变时它就是"正在读的"（短对话滚不到让它在顶上，按位置算会算成最后一条）。 */
@@ -149,6 +179,20 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
     pinned.current = null;
     shown.current = 0;
   }, [messages]);
+
+  const lineVisible = messages.length >= 2 && host !== null;
+  useLayoutEffect(() => {
+    const navEl = nav.current;
+    if (!lineVisible || navEl === null) return;
+    const sync = () => {
+      const next = navEl.clientHeight;
+      setRailHeight((previous) => (Math.abs(previous - next) > 0.5 ? next : previous));
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(navEl);
+    return () => observer.disconnect();
+  }, [host, lineVisible]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -299,7 +343,7 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
     }
   }, [open, focusRow, current]);
 
-  if (messages.length < 2 || host === null) return null;
+  if (!lineVisible) return null;
 
   const hoverOn = () => {
     clearTimeout(closeTimer.current);
@@ -328,7 +372,10 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
     event.stopPropagation();
     clearTimeout(closeTimer.current);
     setDismissed(true);
-    nav.current?.querySelectorAll<HTMLButtonElement>("button")[current]?.focus();
+    (
+      nav.current?.querySelector<HTMLButtonElement>('[aria-current="location"]') ??
+      nav.current?.querySelector<HTMLButtonElement>("button")
+    )?.focus();
     return true;
   };
 
@@ -367,6 +414,7 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
       <nav
         ref={nav}
         className="tsp-convline"
+        data-level={layout.level}
         aria-label={t("scroll.line")}
         data-testid="conversation-line"
         onPointerEnter={hoverOn}
@@ -377,20 +425,47 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
           if (!closeToTick(event)) moveFocus(event, nav.current);
         }}
       >
-        {messages.map((message, index) => {
-          const label = t("scroll.lineItem", { n: index + 1, text: preview(message.text) });
-          return (
-            <button
-              key={message.id}
-              type="button"
-              className="tsp-convline-tick"
-              aria-label={label}
-              aria-current={index === current ? "location" : undefined}
-              data-testid="conversation-line-tick"
-              onClick={() => jump(index)}
-            />
-          );
-        })}
+        {layout.level === "none"
+          ? messages.map((message, index) => {
+              const label = t("scroll.lineItem", { n: index + 1, text: preview(message.text) });
+              return (
+                <button
+                  key={message.id}
+                  type="button"
+                  className="tsp-convline-tick"
+                  aria-label={label}
+                  aria-current={index === current ? "location" : undefined}
+                  data-testid="conversation-line-tick"
+                  onClick={() => jump(index)}
+                />
+              );
+            })
+          : layout.marks.map((mark, markIndex) => {
+              const label = groupLabels?.[markIndex] ?? "";
+              const inGroup = current >= mark.start && current < mark.end;
+              return (
+                <button
+                  key={mark.key}
+                  type="button"
+                  className="tsp-convline-tick tsp-convline-block"
+                  style={{ flexGrow: mark.count }}
+                  data-shape={mark.shape}
+                  data-testid="conversation-line-group"
+                  aria-label={label}
+                  aria-current={inGroup ? "location" : undefined}
+                  onClick={(event) => {
+                    // 点击圆角矩形的纵向位置对应组内第几条消息；键盘（detail 0）跳组内第一条。
+                    let offset = 0;
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    if (event.detail !== 0 && rect.height > 0) {
+                      const ratio = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
+                      offset = Math.min(mark.count - 1, Math.floor(ratio * mark.count));
+                    }
+                    jump(mark.start + offset);
+                  }}
+                />
+              );
+            })}
       </nav>
     </>,
     host,

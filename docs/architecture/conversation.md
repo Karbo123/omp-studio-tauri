@@ -36,6 +36,8 @@
   - 当前显示且处于对话页的 inline 对话把 `.osb` 一并 `createPortal` 到主区面板（`OverlayScrollbar` 的 `portalHost`，由 `InlineSurface` 的 `showPanelScrollbar = active && !parked && !screen` 控制），CSS `.osb[data-panel]` 与 `.panel > .tsp-convline` 同高：上下各留 `--space-4`，轨道跨过输入框直到面板底边。滑块高度按 `clientHeight / scrollHeight * 轨道高度` 计算，滚动映射仍作用于 `.tsp-scroller`；滚到底时滑块底边贴面板底边，而不是停在输入框上方。screen surface、隐藏任务和其他 OverlayScrollbar 宿主保持原宿主内定位。
 - 对话线 `features/tsp/ConversationLine.tsx`（spec §4.15）：用户消息从 TSP 文档取（`shared/tsp/user-messages.ts` 的 `userMessages`，main 里 `card role=omp.user`，id 是卡片的节点 id），页面里按 `[data-id]` 找卡片（消息列表变了才重找，元素被换掉时补找）。点刻度直接改 `scrollTop`（不走 `scrollIntoView`，免得连带滚外层），上滚就按"用户主动上滚"脱离吸底；之后短时间内对话列尺寸一变（落点附近的块从估计高度换成实际高度）就把落点放回原处，用户滚轮 / 按下 / 按键即停。当前刻度在滚动和尺寸变化时每帧至多算一次，按卡片顶边二分。omp 压缩后只留压缩点之后的消息（`omp.compaction` 之前的 `omp.user` 不再发），所以对话线也只有这些。
 
+- **对话线时间缩并（2026-12-26，所有者要求）**：消息过密时按时间合并刻度，共 4 级：`none`（每条用户消息一个短横线）→ `day`（同一本地日期）→ `week`（同一起始周一）→ `month`（同一本地月份）。触发条件是相邻刻度均分轨道高度的间距 `min(12, railHeight / 消息数)` 小于 8px；层级从按天开始试，组数必须少于消息数且不超过 `floor(railHeight / 8)`，否则依次升级到周、月；月仍放不下时用最粗的月级（轨道可滚动）。每个合并块按组内消息数占高度（`flex-grow`，组间 2px），圆角矩形高不足 6px 时退化成原来的短横线形状（`data-shape="line"`）。时间来自 TSP `omp.user.time` 标题 `YYYY/M/D HH:mm:ss`（`shared/tsp/user-messages.ts` 解析为 `UserMessage.at`）和压缩前历史的 `timestamp`；没有时间的消息单独成组、不参与合并。点合并块按纵向点击位置跳到组内对应消息（键盘 Enter 跳第一条），悬停大纲仍逐条列出全部消息；当前消息所在块高亮。纯逻辑在 `features/tsp/conversation-line-groups.ts`，单测 `test/conversation-line-groups.test.ts`；高度用 `ResizeObserver` 跟随主区面板（含输入框）变化实时重算。
+
 ## Markdown（`markdown/`）
 
 `md` 节点的 `p.text` 是 markdown 原文，由这里渲染（`features/tsp/nodes/text.tsx`），子代理面板、旁路提问、文件预览、omp 更新日志也用它。

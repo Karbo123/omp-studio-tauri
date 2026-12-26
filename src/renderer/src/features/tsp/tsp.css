@@ -491,6 +491,8 @@
 
 /* 对话线：贴对话区右缘（覆盖式滚动条左边），每条用户消息一个横刻度，从上往下排，整列在对话区上下各留 --space-6 的高度里竖直居中；
  * 消息多时刻度间距压缩（最小 3px），压到最小还放不下就在线里滚动（不显示滚动条；safe center 让溢出时从第一条排起）。
+ * 消息过密时按时间缩并（owner request，2026-12-26）：按天 / 周 / 月分组，组是圆角矩形（按消息数占高度），太扁时退化成原来的短横线；
+ * 轨道高度和触发阈值见 ConversationLine.tsx / conversation-line-groups.ts。
  * 刻度平时 --border-strong 短线，悬停 --text-2，正在读的那一条 --text 且更长。宽 8（2026-10-29 从 12 收窄）：对话列贴满留白（--gutter 24）时，
  * 刻度和气泡右缘之间还留 4px，不再贴着用户气泡；
  * 刻度之外的空白不接点击，点得到下面的对话。 */
@@ -558,6 +560,36 @@
   outline: 3px solid var(--focus-ring);
   outline-offset: 0;
   border-radius: var(--radius-xs);
+}
+/* 按时间缩并后的合并块：flex-grow 由消息数内联给出，和轨道里其它块按消息数分高度；块间距和 JS 的 RAIL_GROUP_GAP 一致。
+ * 高度足够时是 8px 宽的圆角矩形；高度不足 6px 时 data-shape="line"，退化成和原刻度同样的 2px 短横线。 */
+.tsp-convline[data-level="day"],
+.tsp-convline[data-level="week"],
+.tsp-convline[data-level="month"] {
+  gap: var(--space-0-5);
+}
+.tsp-convline-block {
+  flex-basis: 0;
+  flex-shrink: 0;
+  min-height: 2px;
+}
+.tsp-convline-block::after {
+  height: 100%;
+  border-radius: var(--radius-xs);
+  transform: none;
+}
+.tsp-convline-block[data-shape="line"]::after {
+  height: 2px;
+  border-radius: 1px;
+  transform: scaleX(0.75);
+}
+.tsp-convline-block[data-shape="line"]:hover::after {
+  transform: none;
+  background: var(--text-2);
+}
+.tsp-convline-block[data-shape="line"][aria-current]::after {
+  transform: none;
+  background: var(--text);
 }
 
 /* 对话大纲（ConversationLine）：悬停 / 聚焦对话线时在刻度左边展开，竖直居中，高不超过对话区（上下各留 --space-6），内部滚动。

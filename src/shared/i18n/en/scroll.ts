@@ -5,5 +5,9 @@ export const scroll = {
   latest: "Jump to latest",
   line: "Conversation outline",
   lineItem: "Message {n}: {text}",
+  lineDay: "{date}, {n} messages",
+  lineWeek: "{start}–{end}, {n} messages",
+  lineMonth: "{date}, {n} messages",
+  lineUndated: "{n} messages",
   outline: "Turns",
 } satisfies Record<keyof typeof zhCN, MessageEntry>;
