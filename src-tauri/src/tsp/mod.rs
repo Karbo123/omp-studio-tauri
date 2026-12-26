@@ -2,6 +2,7 @@
 pub mod agent_hub;
 pub mod btw;
 pub mod btw_history;
+pub mod command_reply;
 pub mod commands;
 pub mod composer;
 pub mod dirs;

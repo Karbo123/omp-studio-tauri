@@ -193,6 +193,7 @@ function RenameInput({
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.nativeEvent.isComposing) finish(event.currentTarget.value);
             else if (event.key === "Escape") {
+              event.preventDefault();
               event.stopPropagation();
               finish(null);
             }

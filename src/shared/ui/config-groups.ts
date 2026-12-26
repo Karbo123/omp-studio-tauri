@@ -168,6 +168,7 @@ const rules: readonly (readonly [ConfigGroup, readonly Matcher[]])[] = [
       "steeringMode",
       "followUpMode",
       "interruptMode",
+      "steeringTarget",
       "loop",
       "magicKeywords",
       "ask",

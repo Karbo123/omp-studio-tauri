@@ -87,13 +87,16 @@ const TSP_DECLARED_KINDS: [&str; 49] = [
     "shell",
 ];
 
-const TSP_TERMINAL_FEATURES: [&str; 6] = [
+// `jobs`（omp 19.8）：omp 在 dock 里给每个后台作业发一行 `omp.hud.job`（`ref` 是作业 id）。19.8 的作业胶囊标题只剩数量，
+// 不声明时药丸和 `/jobs` 都不知道有哪些作业（shared/tsp/jobs.ts）；行本身 studio 不画（node-blank.ts）。
+const TSP_TERMINAL_FEATURES: [&str; 7] = [
     "blobs",
     "settle",
     "adopt",
     "dock",
     "reduce-motion",
     "scroll",
+    "jobs",
 ];
 
 #[derive(Clone, Debug)]

@@ -12,6 +12,7 @@ export const thinkingLabel: Partial<Record<ConfiguredThinkingLevel, MessageKey>>
   high: "thinking.high",
   xhigh: "thinking.xhigh",
   max: "thinking.max",
+  persistent: "thinking.persistent",
 };
 
 /** Alt T：在同一份列表里循环到下一档（auto 也是一档）；当前档不在列表里（或没有）从第一档开始。 */

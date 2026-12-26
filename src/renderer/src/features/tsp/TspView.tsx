@@ -24,10 +24,12 @@ import { quoteCodeIntoDraft } from "../composer/insert-into-draft.ts";
 import { openSnippetPreview } from "../file-preview/index.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { reportErrorNow } from "../../ui/errors.ts";
+import { sendOmpKeys } from "../../ui/esc-guard.ts";
 import { OverlayScrollbar } from "../../ui/OverlayScrollbar.tsx";
 import { usePresence } from "../../ui/presence.ts";
 import { useStickToBottom } from "../conversation/use-stick-to-bottom.ts";
 import { ColumnResizer, columnsHeld, onColumnsReleased } from "./ColumnResizer.tsx";
+import { watchLayoutTransitions } from "./layout-transition.ts";
 import { ConversationFind } from "./ConversationFind.tsx";
 import { ConversationLine } from "./ConversationLine.tsx";
 import type { TspContext } from "./node-props.ts";
@@ -182,7 +184,7 @@ function useSurfaceContext(taskId: TaskId, sf: string): TspContext {
         window.studio.sendTspEvent(taskId, event).catch((error: unknown) => reportErrorNow(error));
       },
       keys: (data) => {
-        window.studio.sendTspKeys(taskId, data).catch((error: unknown) => reportErrorNow(error));
+        sendOmpKeys(taskId, data).catch((error: unknown) => reportErrorNow(error));
       },
     }),
     [taskId, sf],
@@ -458,6 +460,8 @@ export const TspView = memo(function TspView({
     [taskId],
   );
 
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => (root.current === null ? undefined : watchLayoutTransitions(root.current)), []);
   // 会话本体是最后一个 inline surface（关掉以后留着的也画，对话还要能读）；screen 只画活的，盖在上面。
   const inline = surfaces.findLast((s) => s.mode === "inline");
   const firstInline = surfaces.find((s) => s.mode === "inline");
@@ -467,6 +471,7 @@ export const TspView = memo(function TspView({
   const inlineKey = inline === undefined || inline.id === firstInline?.id ? "first" : inline.id;
   return (
     <div
+      ref={root}
       className="tsp-view"
       data-testid="tsp-view"
       data-task-id={taskId}

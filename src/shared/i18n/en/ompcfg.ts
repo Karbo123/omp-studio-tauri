@@ -33,6 +33,9 @@ export const ompcfg = {
   "followUpMode.desc": "",
   "interruptMode.label": "When steering interrupts tools",
   "interruptMode.desc": "",
+  "steeringTarget.label": "Steering target",
+  "steeringTarget.desc":
+    "Messages you send while omp is working: steer passes them straight to omp; aside answers on the side and only forwards requests that need action",
 
   "ask.notify.label": "Notify when asked",
   "ask.notify.desc": "When waiting for your answer or approval and the window isn't focused",
@@ -252,6 +255,8 @@ export const ompcfg = {
   "followUpMode.opt.one-at-a-time": "One at a time",
   "interruptMode.opt.immediate": "Immediately",
   "interruptMode.opt.wait": "Wait",
+  "steeringTarget.opt.steer": "Steer",
+  "steeringTarget.opt.aside": "Answer aside",
   "tools.format.opt.native": "Native",
   "memory.backend.opt.local": "Local summary",
   "mnemopi.scoping.opt.global": "Global",

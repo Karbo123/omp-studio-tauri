@@ -58,6 +58,14 @@ layer.ov-<x>  overlay  role=omp.overlay.btwHistory  modal  head="BTW history"
 - 裸 `/btw` 仍开 `omp.overlay.btwHistory` 历史弹窗，结构和动作名和 18.12.5 相同，追问（select → follow-up → edit → send → close）照旧；追问期间对应的便签也跟着多一问。
 - 便签不是 modal，不占 Esc：没有被点成输入框目标（studio 从不点它）时，主轮的 Esc 照常停主轮。
 
+### 1.2 omp 19.8.12 实测：便签和运行中插话的旁路回答共用 `omp.btw.aside`
+
+录制 `fixtures/tsp/btw-19.8.jsonl`（/btw 便签）和 `fixtures/tsp/aside-19.jsonl`（运行中发消息，`steeringTarget: aside`）。根 role 都是 `omp.btw.aside`，头 `omp.btw.aside.head` / 收起的一行 `omp.btw.aside.folded`，问题 `omp.btw.aside.question`，回答 `md` 或 `omp.btw.aside.turn`，状态 `omp.btw.aside.note`。
+
+- 只有头节点的 `actions.click` 能分清两者：便签是 `btw-focus` 等 `btw-*` 动作，运行中插话的回答是 `aside-toggle` 或没有动作。便签照旧藏掉（studio 的 BtwPanel 显示），插话的回答照常画在对话里，也不进 `/btw` 话题。
+- 问题 span 把 omp 拆开的行内代码（`mono`）补回反引号，才能和发出去的原文对上；便签在第一个字到之前靠头里的 spinner 认成 running。回答里的 `<inject>` 块（要转给主会话的部分）显示成引用，不露标签；磁盘 `btw-history/entry-*.json` 的答案同样处理。
+- Rust 读文档在 `src-tauri/src/tsp/btw.rs`（`find_btw_notes`），磁盘解析在 `tsp/btw_history.rs`；渲染进程在 `shared/tsp/btw.ts`（`isBtwHiddenNode` / `findBtwNotes` / `parseBtwEntry`）。渲染进程在发送运行中消息时默认把 `steeringTarget` 配成 aside（omp 19.8 默认；设置里可搜 `steeringTarget`，中文/英文标签在 `i18n/*/ompcfg.ts`，所属分组在 `shared/ui/config-groups.ts`）。
+
 ## 2. 设计
 
 **数据**
@@ -65,7 +73,7 @@ layer.ov-<x>  overlay  role=omp.overlay.btwHistory  modal  head="BTW history"
 | 来源 | 用途 | 位置 |
 |---|---|---|
 | 文档里的弹窗 | 实时：问题、答案（流式）、状态、错误、可点的按钮 | `shared/tsp/btw.ts`（`findBtwView` 等纯函数） |
-| 会话旁边的 `btw-history/` | 话题 id、历史（含没有进程的任务、恢复的会话） | `main/tsp/btw-history.ts`（只读）+ `parseBtwEntry` / `mergeBtwDisk` |
+| 会话旁边的 `btw-history/` | 话题 id、历史（含没有进程的任务、恢复的会话） | `src-tauri/src/tsp/btw_history.rs`（只读）+ `shared/tsp/btw.ts` 的 `parseBtwEntry` / `mergeBtwDisk` |
 
 镜像 `TspBtw.#records`（`main/tasks/tsp-btw.ts`）是 `BtwHistoryRecord[]`，和 rpc 的一样；推给渲染进程用同一组 `BtwUiEvent`（`record` / `delta` / `records`），所以渲染进程的 `btw-store`、`BtwPanel` 不区分来源。
 
@@ -94,7 +102,7 @@ layer.ov-<x>  overlay  role=omp.overlay.btwHistory  modal  head="BTW history"
 
 出错一律以 omp 没有响应的具体步骤为错误文字 reject（`omp did not open the side question…`、`omp did not select the side-question topic`…），超时见 `BTW_OPEN_TIMEOUT_MS` / `BTW_STEP_TIMEOUT_MS`，不吞。本地先拒绝：空问题、不认识的话题（`Unknown /btw topic: <id>`）、已有一个在跑（`A /btw question is still running; cancel it first`，和 rpc 同一句）。
 
-**不画 omp 的弹窗和便签**：`TspChildren` 里按 role 不挂载 `omp.overlay.btwHistory` 和 `omp.btw.note` / `.active` / `.folded`（`isBtwHiddenNode`，同输入框卡片、待办药丸的做法）。弹窗的 Esc 处理器因此也不装。弹窗开着时 omp 的 Esc 落在弹窗上，所以**停止主轮**时 `TspRunner.stop()` 先让开弹窗（见下）；便签不占 Esc。
+**不画 omp 的弹窗和便签**：`TspChildren` 里按 role 不挂载 `omp.overlay.btwHistory`、`omp.btw.note` / `.active` / `.folded`，以及 `omp.btw.aside` 中头动作是 `btw-*` 的 `/btw` 便签（`isBtwHiddenNode`，同输入框卡片、待办药丸的做法）；运行中插话的旁路回答（`aside-toggle` 或无动作）照常画。弹窗的 Esc 处理器因此也不装。弹窗开着时 omp 的 Esc 落在弹窗上，所以**停止主轮**时 `TspRunner.stop()` 先让开弹窗（见下）；便签不占 Esc。
 
 **入口**：`/btw [问题]`（`studio-slash-table.ts`，`tsp: "studio"`）和命令面板“旁路提问（/btw）”；`App.tsx` 在 TSP 分支里挂 `BtwPanel`。
 
@@ -102,7 +110,7 @@ layer.ov-<x>  overlay  role=omp.overlay.btwHistory  modal  head="BTW history"
 
 ## 3. 依赖的 omp 约定（omp 升级时先看这里）
 
-role `omp.overlay.btwHistory` / `omp.btw.*` / `omp.btw.note*` / `omp.btn`、按钮动作名 `stop` `close` `follow-up` `send` `discard`、便签动作名 `btw-stop`、状态词 `Answering` `Cancelled` `Failed` `Interrupted`、`btw-history/entry-*.json` 的目录和形状。全部集中在 `shared/tsp/btw.ts` 和 `main/tsp/btw-history.ts`；`test/tsp-btw.test.ts` 用 18.12.5 和 19.0.1 的录制逐帧验证，omp 改了这里先红。解析不了的磁盘文件跳过并记日志；弹窗读不到按钮时以 `omp's side-question window has no <动作> button` reject。
+role `omp.overlay.btwHistory` / `omp.btw.*` / `omp.btw.note*` / `omp.btw.aside*` / `omp.btn`、按钮动作名 `stop` `close` `follow-up` `send` `discard`、便签动作名 `btw-stop`（便签）和 `aside-toggle`（插话回答）、状态词 `Answering` `Cancelled` `Failed` `Interrupted`、`btw-history/entry-*.json` 的目录和形状（答案里的 `<inject>` 块显示成引用）。全部集中在 `shared/tsp/btw.ts`、`src-tauri/src/tsp/btw.rs` 和 `src-tauri/src/tsp/btw_history.rs`；`test/tsp-19-8.test.ts` 和 `cargo test --lib tsp::btw` 用 19.8.12 的录制逐帧验证，omp 改了这里先红。解析不了的磁盘文件跳过并记日志；弹窗读不到按钮时以 `omp's side-question window has no <动作> button` reject。
 
 ## 4. 没做 / 已知限制
 
@@ -110,7 +118,7 @@ role `omp.overlay.btwHistory` / `omp.btw.*` / `omp.btw.note*` / `omp.btn`、按�
 - 终端里的 omp 在 studio 之外追问同一个话题（另一个进程）：磁盘上问答更多时以磁盘为准，实时流式看不到。
 - **停止**：弹窗开着时 Esc 只会落在弹窗上，停不了主轮（实测 omp 18.12.5，录制 `btw-stop.jsonl`；只发 Esc 时弹窗被关掉、主轮继续跑）。所以 `TspRunner.stop()` 在主轮 working 时先 `TspBtw.yieldToMain()`：回答中先 `action stop` → 等这一问收尾 → `action close`（`sync` 已自动发过就不重发）→ 等弹窗撤掉，然后才发 Esc、再走排队消息取回（`hasQueuedMessages` 在让开弹窗之后读）。实测这个顺序下主轮的助手消息 `stopReason: "aborted"`。让开失败（omp 没响应）只记日志，照常发 Esc。测试：`test/tsp-btw-driver.test.ts`（yieldToMain 事件和录制逐字相同）、`test/task-tsp-btw.test.ts`（stop 后 fake omp 收到的事件顺序）。
 - 没有实测 `Interrupted` 状态词（按 omp 文档推断，进程退出时 studio 自己也会标）。
-- omp 19 的便签：头上画的是 `record.title ?? 第一问`。带标题的话题（omp 的 `/sitrep` 这类命令开的）按文字对不上，回答中面板不实时更新，收尾后读磁盘才有。答案里的 `<inject>` 块（`btw.inject` 打开时）按普通文字读，没有实测。提问等的是**新出现**的便签或弹窗（`sf:id` / `overlayId` 和提问前比对，参考版 `#askNew`）：omp 超过 `BTW_OPEN_TIMEOUT_MS` 才画出来时提问已经报错、便签没有绑定，之后按文字找——镜像里恰好只有一条同样问题的记录时认它，多条就不读（等磁盘对齐），不会把旧话题盖掉。
+- omp 19 的便签：头上画的是 `record.title ?? 第一问`。带标题的话题（omp 的 `/sitrep` 这类命令开的）按文字对不上，回答中面板不实时更新，收尾后读磁盘才有。答案里的 `<inject>` 块（`btw.inject` 打开时）从 19.8 起显示成引用（`quoteInject`）。提问等的是**新出现**的便签或弹窗（`sf:id` / `overlayId` 和提问前比对，参考版 `#askNew`）：omp 超过 `BTW_OPEN_TIMEOUT_MS` 才画出来时提问已经报错、便签没有绑定，之后按文字找——镜像里恰好只有一条同样问题的记录时认它，多条就不读（等磁盘对齐），不会把旧话题盖掉。
 - **没有"丢弃话题"**：omp 的 `discard` 只丢掉追问输入框里还没发的草稿（studio 在追问前、让开弹窗前用它关掉残留的输入框，见 `#askFollowUp` / `yieldToMain`），**不删话题**，omp 也没有别的删除话题的按钮（实测 omp 18.12.6，2026-10-23：点 `discard` 后弹窗和话题都在，`btw-history/` 里的文件不变；`fixtures/tsp/btw.jsonl` 里 `discard` 同样只在追问输入框那一行出现）。studio 也不该直接删 omp 的话题文件（studio 不写 omp 的存档）。要的话只能做 studio 自己的"隐藏这个话题"（不动磁盘），没做，等仓库所有者决定。
 - **复制答案**：面板头部的按钮（`btw-copy-answer`）把当前话题最新一问的答案文字写进系统剪贴板（渲染进程 `navigator.clipboard`），出 `common.copied` toast；不驱动 omp 弹窗里的 `copy-answer` 按钮（那是 omp 往它自己的终端剪贴板写，studio 拿不到结果，而答案文字本来就在镜像里）。没有答案时按钮不出现。
 - **面板换模型的影响面**：omp 一个会话同时只有一个"当前模型"。选了别的模型提问时，提问期间主轮的下一次请求也会用这个模型（收尾换回后恢复），输入框上的胶囊在此期间显示临时模型；选的就是会话当前的模型和档位时什么都不换。

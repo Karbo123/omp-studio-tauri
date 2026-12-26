@@ -4,7 +4,7 @@ import type { DocNode } from "../../../../shared/tsp/document.ts";
 import type { NodeProps, TspContext } from "./node-props.ts";
 import { nodeRegistry } from "./registry.ts";
 import { TextFallback } from "./nodes/fallback.tsx";
-import { useHasTrailingErrorCard, useTspNode } from "./tsp-store.ts";
+import { peekTspNode, useHasTrailingErrorCard, useTspNode } from "./tsp-store.ts";
 import { getTask, useTaskValue } from "../../store/index.ts";
 import { neverDrawn } from "./node-blank.ts";
 import { ERROR_BANNER_ROLE, isOmpErrorDuplicate } from "../../../../shared/tsp/error-turn.ts";
@@ -14,7 +14,7 @@ import { ERROR_BANNER_ROLE, isOmpErrorDuplicate } from "../../../../shared/tsp/e
 
 export const TspNode = memo(function TspNode({ id, ctx }: { id: string; ctx: TspContext }) {
   const node = useTspNode(ctx.taskId, ctx.sf, id);
-  if (node === null || neverDrawn(node)) return null;
+  if (node === null || neverDrawn(node, (other) => peekTspNode(ctx.taskId, ctx.sf, other))) return null;
   // Studio 切模型时要在后台点开 omp 的模型选择器并 activate 目标项；那个浮层是内部操作，不画给用户。
   if (ctx.hideModelPicker === true && node.k === "picker") return null;
   if (isModelPicker(node)) return <ModelPickerGate node={node} ctx={ctx} />;

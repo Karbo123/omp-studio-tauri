@@ -389,38 +389,6 @@ pub fn find_picker(doc: &TspDocument) -> Option<Picker> {
     None
 }
 
-/// layer / main 里 omp 的状态 toast（role `omp.toast*`）的文字；切模型成功时是 "Session-only model: <id>. …"。
-/// 只读节点（和参考版 `statusToastTexts` 一致）；状态行另走 `status_note_occurrences`，按出现序号读新的。
-pub fn status_toast_texts(doc: &TspDocument) -> Vec<String> {
-    let mut texts = Vec::new();
-    for surface in live_surfaces(doc) {
-        for node in tree_nodes(surface, &surface.id) {
-            if node.k == "toast"
-                && node
-                    .role()
-                    .is_some_and(|role| role.starts_with("omp.toast"))
-            {
-                texts.push(plain_text(node));
-            }
-        }
-    }
-    texts
-}
-
-/// 文档里状态行的（出现序号, 文字）：`merge_status_notes` 只在新增 / 改文字（或按钮）时换号，
-/// 主进程据此只读新出现的那些（参考版 `#seenNotes` 的 WeakSet）。
-pub fn status_note_occurrences(doc: &TspDocument) -> Vec<(u64, String)> {
-    live_surfaces(doc)
-        .into_iter()
-        .flat_map(|surface| {
-            surface
-                .status_notes
-                .iter()
-                .map(|note| (note.occurrence, note.text.clone()))
-        })
-        .collect()
-}
-
 /// dock 里的 `omp.working` 行正在压缩上下文（有一个 `progress` 子节点）：切模型时 omp 先压缩再换。
 pub fn compaction_in_progress(doc: &TspDocument) -> bool {
     for surface in live_surfaces(doc) {
@@ -477,6 +445,8 @@ pub fn agent_hub_open(doc: &TspDocument) -> bool {
 /// - `{ overlay: true }`：layer 里一个 modal 的 `overlay`（`layer/extension`），`rows` 是它的子节点；
 /// - 不带 overlay：`rows` 换掉 dock 里 omp 输入框卡片所在的那一列（`dock/composer`）里的卡片。
 const EXTENSION_COMPOSER_COLUMN: &str = "dock/composer";
+/// omp 19.8（实测 19.8.12）扩展界面不再换掉输入框，在同一列里输入框上方加一个 `omp.dock.dialog`，`rows` 在它里面。
+const DOCK_DIALOG_ROLE: &str = "omp.dock.dialog";
 
 fn is_extension_view(node: &DocNode, parent: &DocNode) -> bool {
     if node.k != "rows" {
@@ -484,14 +454,20 @@ fn is_extension_view(node: &DocNode, parent: &DocNode) -> bool {
     }
     (parent.k == "overlay" && parent.p.get("modal").and_then(Value::as_bool) == Some(true))
         || parent.id == EXTENSION_COMPOSER_COLUMN
+        || parent.role() == Some(DOCK_DIALOG_ROLE)
 }
 
-/// 只看可能的两处父节点（layer 下的弹窗、dock 的输入框列），不扫整棵对话树。
+/// 只看可能的几处父节点（layer 下的弹窗、dock 的输入框列和它里面的对话框），不扫整棵对话树。
 pub fn has_extension_view(doc: &TspDocument) -> bool {
     for surface in live_surfaces(doc) {
         let mut parents: Vec<&DocNode> = Vec::new();
         if let Some(column) = surface.nodes.get(EXTENSION_COMPOSER_COLUMN) {
             parents.push(column);
+            for id in &column.c {
+                if let Some(child) = surface.nodes.get(id) {
+                    parents.push(child);
+                }
+            }
         }
         if let Some(layer) = surface.nodes.get("layer") {
             for id in &layer.c {
@@ -882,10 +858,10 @@ mod tests {
 
         let closed = replay(PICKER);
         assert!(find_picker(&closed).is_none());
-        let toasts = status_toast_texts(&closed);
-        assert!(toasts
-            .iter()
-            .any(|text| text.contains("Session-only model: deepseek/deepseek-v4-flash")));
+        let replies = crate::tsp::command_reply::command_replies(&closed);
+        assert!(replies.iter().any(|reply| reply
+            .text
+            .contains("Session-only model: deepseek/deepseek-v4-flash")));
     }
 
     #[test]

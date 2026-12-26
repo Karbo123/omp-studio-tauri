@@ -1,11 +1,12 @@
 // 应用内终端登录对话框的正文（docs/architecture/login.md "应用内登录"）：用过程区的 TSP 渲染器只画临时登录 omp 的 layer
-// （登录窗 `omp.overlay.login`：输入框、设备码、授权链接、Open / Copy / Continue 按钮），用户的点击、输入经现有的 sendTspEvent / sendTspKeys
+// （登录窗 `omp.overlay.login`：输入框、设备码、授权链接、Open / Copy / Continue 按钮），用户的点击、输入经现有的 sendTspEvent / sendOmpKeys
 // 回到主进程，主进程按固定 id（TERMINAL_LOGIN_ID）路由给临时 omp。对话区（main）、dock、toast 一概不画：登录对话框里只有登录窗。
 // 外链走 openHref → openExternal（只放行 http/https/mailto，主进程再校验一遍）。
 import { useEffect, useMemo } from "react";
 import { TERMINAL_LOGIN_ID } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { reportErrorNow } from "../../ui/errors.ts";
+import { sendOmpKeys } from "../../ui/esc-guard.ts";
 import type { TspContext } from "../tsp/node-props.ts";
 import { TspCtx } from "../tsp/tsp-context.ts";
 import { TspChildren } from "../tsp/TspChildren.tsx";
@@ -36,7 +37,7 @@ export function TerminalLoginBody() {
         window.studio.sendTspEvent(TERMINAL_LOGIN_ID, event).catch((error: unknown) => reportErrorNow(error));
       },
       keys: (data) => {
-        window.studio.sendTspKeys(TERMINAL_LOGIN_ID, data).catch((error: unknown) => reportErrorNow(error));
+        sendOmpKeys(TERMINAL_LOGIN_ID, data).catch((error: unknown) => reportErrorNow(error));
       },
     }),
     [sf],

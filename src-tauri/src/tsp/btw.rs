@@ -14,6 +14,18 @@ pub const BTW_NOTE_FOLDED_ROLE: &str = "omp.btw.note.folded";
 const NOTE_QUESTION_ROLE: &str = "omp.btw.note.question";
 const NOTE_TURN_ROLE: &str = "omp.btw.note.turn";
 const NOTE_STATUS_ROLE: &str = "omp.btw.note.status";
+/// omp 19.8.10 起便签和"运行中插话的旁路回答"共用 `omp.btw.aside`：只有头的点击动作能分清
+/// （便签是 `btw-*`，插话的回答是 `aside-toggle` 或没有动作）。
+const ASIDE_ROLE: &str = "omp.btw.aside";
+const ASIDE_HEAD_ROLES: [&str; 2] = ["omp.btw.aside.head", "omp.btw.aside.folded"];
+const ASIDE_HEAD_ROLE: &str = "omp.btw.aside.head";
+const ASIDE_QUESTION_ROLE: &str = "omp.btw.aside.question";
+const ASIDE_TURN_ROLE: &str = "omp.btw.aside.turn";
+const ASIDE_STATUS_ROLE: &str = "omp.btw.aside.note";
+const ASIDE_ERROR_ROLE: &str = "omp.btw.aside.error";
+const INJECT_ROLE: &str = "omp.btw.inject";
+const NOTE_LABEL: &str = "btw";
+const NOTE_ACT_PREFIX: &str = "btw-";
 const THREAD_ROLE: &str = "omp.btw.thread";
 const TURN_ROLE: &str = "omp.btw.turn";
 const QUESTION_ROLE: &str = "omp.btw.question";
@@ -385,11 +397,216 @@ fn read_note_turn(
     }
 }
 
+/// 问题的 span 拼回原文：omp 把行内代码拆成 `mono` 的 span、去掉了反引号，补回来才能和我们发出的问题对上。
+fn question_text(node: &DocNode, labelled: bool) -> String {
+    let spans = node
+        .p
+        .get("spans")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let start = if labelled {
+        spans
+            .iter()
+            .position(|span| span.get("t").and_then(Value::as_str) == Some(NOTE_LABEL))
+            .map(|index| index + 1)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let mut out = String::new();
+    for span in spans.iter().skip(start) {
+        let text = span.get("t").and_then(Value::as_str).unwrap_or("");
+        let mono = span
+            .get("s")
+            .and_then(Value::as_str)
+            .is_some_and(|style| style.split_whitespace().any(|word| word == "mono"));
+        if mono {
+            out.push('`');
+            out.push_str(text);
+            out.push('`');
+        } else {
+            out.push_str(text);
+        }
+    }
+    out.trim().to_string()
+}
+
+/// 回答里要转给主会话的那一段（omp 的 `<inject>` 块）：显示成引用。
+fn quote_inject(text: &str) -> String {
+    text.trim()
+        .split('\n')
+        .map(|line| format!("> {line}").trim_end().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `omp.btw.aside` 是 `/btw` 的便签（头的点击动作是 `btw-*`），不是运行中插话的回答。
+fn is_aside_note(surface: &DocSurface, children: &[String]) -> bool {
+    children.iter().any(|id| {
+        let Some(head) = surface.nodes.get(id) else {
+            return false;
+        };
+        let Some(role) = head.role() else {
+            return false;
+        };
+        ASIDE_HEAD_ROLES.contains(&role)
+            && action_click(head).is_some_and(|act| act.starts_with(NOTE_ACT_PREFIX))
+    })
+}
+
+fn read_aside_turn(
+    surface: &DocSurface,
+    turn: &DocNode,
+    first: String,
+    status: String,
+) -> BtwTurnView {
+    fn visit(
+        surface: &DocSurface,
+        node: &DocNode,
+        question: &mut Option<String>,
+        error: &mut Option<String>,
+        answers: &mut Vec<String>,
+    ) {
+        match node.role() {
+            Some(ASIDE_QUESTION_ROLE) => *question = Some(question_text(node, false)),
+            Some(ASIDE_ERROR_ROLE) => *error = Some(node_text(node)),
+            Some(INJECT_ROLE) => {
+                // 块里每行一个 text，最后一个是"发给主会话"的状态 / 按钮。
+                let count = node.c.len().saturating_sub(1);
+                let lines: Vec<String> = node
+                    .c
+                    .iter()
+                    .take(count)
+                    .filter_map(|id| surface.nodes.get(id))
+                    .map(node_text)
+                    .collect();
+                answers.push(quote_inject(&lines.join("\n")));
+            }
+            _ => {}
+        }
+        if node.role() == Some(INJECT_ROLE) {
+            return;
+        }
+        if node.k == "md" {
+            answers.push(node_text(node));
+        } else if node.k == "col" {
+            for id in &node.c {
+                if let Some(child) = surface.nodes.get(id) {
+                    visit(surface, child, question, error, answers);
+                }
+            }
+        }
+    }
+    let mut question = None;
+    let mut error = None;
+    let mut answers = Vec::new();
+    visit(surface, turn, &mut question, &mut error, &mut answers);
+    BtwTurnView {
+        kind: if question.is_none() {
+            "question".into()
+        } else {
+            "followUp".into()
+        },
+        question: question.unwrap_or(first),
+        status: if error.is_some() {
+            "error".into()
+        } else {
+            status
+        },
+        answer: answers
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        error,
+    }
+}
+
+/// 19.8.10 起的便签；不是便签（插话的回答）或收起了（没有问答）为 None。
+fn read_aside_note(surface: &DocSurface, note: &DocNode) -> Option<Vec<BtwTurnView>> {
+    if !is_aside_note(surface, &note.c) {
+        return None;
+    }
+    let children: Vec<&DocNode> = note
+        .c
+        .iter()
+        .filter_map(|id| surface.nodes.get(id))
+        .collect();
+    let head = children
+        .iter()
+        .copied()
+        .find(|node| node.role() == Some(ASIDE_HEAD_ROLE))?;
+    let head_parts: Vec<&DocNode> = head
+        .c
+        .iter()
+        .filter_map(|id| surface.nodes.get(id))
+        .collect();
+    let label = head_parts
+        .iter()
+        .copied()
+        .find(|node| node.role() == Some(ASIDE_QUESTION_ROLE))?;
+    let topic = question_text(label, true);
+    let latest = if head_parts.iter().any(|node| node.k == "spinner") {
+        "running".to_string()
+    } else {
+        children
+            .iter()
+            .filter(|node| node.role() == Some(ASIDE_STATUS_ROLE))
+            .map(|node| btw_status_from_meta(&node_text(node)))
+            .find(|status| status != "complete")
+            .unwrap_or_else(|| "complete".to_string())
+    };
+    let turns: Vec<&DocNode> = children
+        .iter()
+        .copied()
+        .filter(|node| node.role() == Some(ASIDE_TURN_ROLE))
+        .collect();
+    if turns.is_empty() {
+        return Some(vec![BtwTurnView {
+            kind: "question".into(),
+            question: topic,
+            status: latest,
+            answer: String::new(),
+            error: None,
+        }]);
+    }
+    let last = turns.len() - 1;
+    Some(
+        turns
+            .iter()
+            .enumerate()
+            .map(|(index, turn)| {
+                read_aside_turn(
+                    surface,
+                    turn,
+                    topic.clone(),
+                    if index == last {
+                        latest.clone()
+                    } else {
+                        "complete".into()
+                    },
+                )
+            })
+            .collect(),
+    )
+}
+
 pub fn find_btw_notes(doc: &TspDocument) -> Vec<BtwNote> {
     let mut notes = Vec::new();
     for surface in live_surfaces(doc) {
         for note in tree_nodes(surface, &surface.id) {
             let Some(role) = note.role() else { continue };
+            if role == ASIDE_ROLE {
+                if let Some(turns) = read_aside_note(surface, note) {
+                    notes.push(BtwNote {
+                        sf: surface.id.clone(),
+                        id: note.id.clone(),
+                        turns,
+                    });
+                }
+                continue;
+            }
             if !BTW_NOTE_ROLES.contains(&role) {
                 continue;
             }
@@ -480,6 +697,60 @@ mod tests {
             note[0].turns[0].question,
             "Reply with exactly the word: pong"
         );
+    }
+
+    #[test]
+    fn reads_19_8_aside_notes_but_not_steering_answers() {
+        let fixture = include_str!("../../../fixtures/tsp/btw-19.8.jsonl");
+        let mut first_running = None;
+        for lines in 1..=16 {
+            let notes = find_btw_notes(&replay(fixture, lines));
+            if !notes.is_empty() {
+                first_running = Some(notes);
+                break;
+            }
+        }
+        let first = first_running.expect("first aside note");
+        assert_eq!(first[0].turns[0].question, "Reply with exactly: pong");
+        assert_eq!(first[0].turns[0].status, "running");
+        assert_eq!(first[0].turns[0].answer, "");
+        let notes = find_btw_notes(&replay(fixture, 16));
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].turns[0].answer, "pong");
+        assert_eq!(notes[0].turns[0].status, "complete");
+        assert_eq!(
+            notes[1].turns[0].question,
+            "Write 60 numbered sentences about rivers."
+        );
+        assert_eq!(notes[1].turns[0].status, "cancelled");
+        let aside = find_btw_notes(&replay(
+            include_str!("../../../fixtures/tsp/aside-19.jsonl"),
+            44,
+        ));
+        assert!(aside.is_empty());
+    }
+
+    #[test]
+    fn restores_backticks_in_aside_questions() {
+        let mut props = serde_json::Map::new();
+        props.insert(
+            "spans".into(),
+            serde_json::json!([
+                {"s": "accent", "t": "btw"},
+                {"s": "muted", "t": "  "},
+                {"s": "muted", "t": "what does "},
+                {"s": "mono", "t": "ls -a"},
+                {"s": "muted", "t": " do"}
+            ]),
+        );
+        let node = DocNode {
+            id: "q".into(),
+            k: "text".into(),
+            p: props,
+            c: Vec::new(),
+            parent: None,
+        };
+        assert_eq!(question_text(&node, true), "what does `ls -a` do");
     }
 
     #[test]

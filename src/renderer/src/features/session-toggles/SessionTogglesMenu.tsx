@@ -1,6 +1,6 @@
 // 输入框工具行里的"会话开关"菜单（spec 4.14）：工具行里当前文件夹右边一颗滑杆图标按钮，弹出本会话的开关：技能清单、扩展上下文、
 // 电脑操作（开启要确认）、顾问模型、浏览器窗口（可见 / 后台）。快速 / 慢速和 Prewalk 在模型选择器里。
-// 状态来自 TaskState.sessionToggles（主进程读 omp 的状态 toast，用户自己在输入框敲的命令也同步）；
+// 状态来自 TaskState.sessionToggles（主进程读 omp 的回话，用户自己在输入框敲的命令也同步）；
 // 本会话没动过的开关显示配置默认值；和默认值不同的行有小圆点。只对本会话生效的开关改过后标"本会话"；
 // 扩展上下文和浏览器窗口 omp 直接写进配置（SAVED_TO_CONFIG），改完重读配置，不标"本会话"。
 import { useEffect, useRef, useState } from "react";
@@ -15,8 +15,10 @@ import {
 import { useT } from "../../i18n/use-t.ts";
 import { Bulb, Globe, Monitor, Rewind, Sliders, Sparkle, TextLines } from "../../icons.tsx";
 import { reportOmpError } from "../../ui/errors.ts";
-import { Button, Segmented } from "../../ui/controls.tsx";
+import { Button, IconButton, Segmented } from "../../ui/controls.tsx";
 import { Popover } from "../../ui/Popover.tsx";
+import { RoleIcon } from "../composer/RoleIcon.tsx";
+import { emitStudioCommand } from "../palette/studio-command.ts";
 import { ToggleRow } from "./ToggleRow.tsx";
 import { useSettings } from "../../store/settings-store.ts";
 import { ModeSection } from "./ModeSection.tsx";
@@ -73,7 +75,7 @@ export function SessionTogglesMenu({ taskId, task }: { taskId: TaskId; task: Tas
     setConfirming(false);
   };
 
-  // 同一时间只有一条命令在飞：omp 一条一条执行，连点会把状态 toast 搅在一起。
+  // 同一时间只有一条命令在飞：omp 一条一条执行，连点会把回话搅在一起。
   const run = (key: string, job: () => Promise<void>) => {
     if (busy !== null) return;
     setBusy(key);
@@ -156,6 +158,21 @@ export function SessionTogglesMenu({ taskId, task }: { taskId: TaskId; task: Tas
                   differs={view.differs}
                   busy={busy !== null}
                   onChange={(next) => onToggle(name, next)}
+                  action={
+                    // 顾问用 advisor 角色的模型（omp 配置 modelRoles.advisor）：直接打开模型选择器的角色范围、停在 advisor 上（#38）。
+                    name === "advisor" ? (
+                      <IconButton
+                        label={t("toggles.advisor.pick")}
+                        testId="toggle-advisor-model"
+                        onClick={() => {
+                          close();
+                          emitStudioCommand("model", { query: "advisor", scope: "roles" });
+                        }}
+                      >
+                        <RoleIcon role="advisor" />
+                      </IconButton>
+                    ) : undefined
+                  }
                 />
               );
             })}

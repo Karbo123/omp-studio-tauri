@@ -24,13 +24,40 @@ fn as_record(value: Option<&Value>) -> Map<String, Value> {
     }
 }
 
-pub fn read_model_defaults(state: &AppState, project: Option<&str>) -> Result<Value, String> {
-    let listed = config_list(state, project)?;
-    let role = value_of(&listed, "modelRoles")
-        .and_then(|roles| roles.get("default"))
+/// 套上生效预设（omp 19.6.1：配置 `modelPreset` 指着 `modelPresets` 里的一项时，预设 `modelRoles` 里列出的角色盖过
+/// `modelRoles`（值为 null = 去掉这个角色），预设的 `defaultThinkingLevel` 盖过全局的；指着不存在的预设时忽略）。
+/// `omp config list --json` 给的是原始值，不套预设，所以读默认值 / 角色表时在这里套（Electron 版 effectiveModelConfig）。
+fn effective_model_config(listed: &Value) -> (Map<String, Value>, Option<String>) {
+    let mut roles = as_record(value_of(listed, "modelRoles"));
+    let mut thinking = value_of(listed, "defaultThinkingLevel")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let thinking = value_of(&listed, "defaultThinkingLevel")
+    let preset_name = value_of(listed, "modelPreset").and_then(Value::as_str);
+    let presets = as_record(value_of(listed, "modelPresets"));
+    if let Some(preset) = preset_name
+        .and_then(|name| presets.get(name))
+        .and_then(Value::as_object)
+    {
+        for (role, value) in as_record(preset.get("modelRoles")) {
+            if value.is_null() {
+                roles.remove(&role);
+            } else {
+                roles.insert(role, value);
+            }
+        }
+        if let Some(level) = preset.get("defaultThinkingLevel").and_then(Value::as_str) {
+            thinking = Some(level.to_string());
+        }
+    }
+    roles.retain(|_, value| value.is_string());
+    (roles, thinking)
+}
+
+pub fn read_model_defaults(state: &AppState, project: Option<&str>) -> Result<Value, String> {
+    let listed = config_list(state, project)?;
+    let (roles, thinking) = effective_model_config(&listed);
+    let role = roles
+        .get("default")
         .and_then(Value::as_str)
         .map(str::to_string);
     Ok(json!({ "model": role, "thinkingLevel": thinking }))
@@ -38,14 +65,8 @@ pub fn read_model_defaults(state: &AppState, project: Option<&str>) -> Result<Va
 
 pub fn read_model_roles(state: &AppState, project: Option<&str>) -> Result<Value, String> {
     let listed = config_list(state, project)?;
-    let roles = as_record(value_of(&listed, "modelRoles"));
-    let mut out = Map::new();
-    for (role, value) in roles {
-        if let Value::String(text) = value {
-            out.insert(role, Value::String(text));
-        }
-    }
-    Ok(Value::Object(out))
+    let (roles, _) = effective_model_config(&listed);
+    Ok(Value::Object(roles))
 }
 
 /// 给任意角色指定模型和思考强度（`provider/model:level`；model 为 null = 去掉角色）。写全局。
@@ -278,6 +299,31 @@ pub fn handle_model_insights(state: &AppState, args: &[Value]) -> Result<Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applies_the_active_model_preset() {
+        let listed = json!({
+            "modelRoles": {"value": {"default": "anthropic/x:high", "smol": "openai/s", "task": "openai/t"}},
+            "defaultThinkingLevel": {"value": "medium"},
+            "modelPreset": {"value": "work"},
+            "modelPresets": {"value": {"work": {
+                "modelRoles": {"default": "deepseek/d:low", "smol": null},
+                "defaultThinkingLevel": "high"
+            }}}
+        });
+        let (roles, thinking) = effective_model_config(&listed);
+        assert_eq!(roles.get("default"), Some(&json!("deepseek/d:low")));
+        assert_eq!(roles.get("task"), Some(&json!("openai/t")));
+        assert!(!roles.contains_key("smol"));
+        assert_eq!(thinking.as_deref(), Some("high"));
+        let missing = json!({
+            "modelRoles": {"value": {"default": "a/b"}},
+            "modelPreset": {"value": "nope"},
+            "modelPresets": {"value": {}}
+        });
+        let (roles, _) = effective_model_config(&missing);
+        assert_eq!(roles.get("default"), Some(&json!("a/b")));
+    }
 
     #[test]
     fn reads_defaults_and_roles() {

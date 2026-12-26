@@ -26,7 +26,7 @@
 
 `TspRunner.start()`：状态机 `start` → worktree 目录还在吗（不在：`worktree_missing`）→ 会话文件还在吗（不在：`session_missing`）→ 有会话文件时问租约（被占：`session_in_use`，见下）→ 开始读新任务默认模型（`#loadNewTaskDefaults`，不等它）→ `assertCanStart`（应用正在退出时不再起）→ `buildLaunch`（`--resume=<会话文件>` 或 `--fork=<forkFrom>`、`--model`、`--thinking`、`--allow-home`，cwd = 任务目录，env = 进程环境 + `TERM_PROGRAM=tern` 等）→ `TspSession.start`（node-pty 起进程、回 `hello`、按信用值回 `ack`，细节见 [tsp-migration.md](tsp-migration.md) §7）→ 等握手 → 等默认模型读完 → 状态机 `ready`，随后立刻对当前文档同步一次状态（omp 可能在回复 hello 之前就已经发了第一批帧）。
 
-默认模型和 omp 启动同时进行，两段耗时不相加：冷启动拉模型目录约 0.6 秒，omp 到握手约 0.7 秒（omp 18.12.6 实测，新任务到输入框可发送约 1.05 秒）。默认模型只在新任务（记录里没有模型）时读，`--model` 不依赖它。
+默认模型和 omp 启动同时进行，两段耗时不相加：冷启动拉模型目录约 0.6 秒，omp 到握手约 0.7 秒（omp 18.12.6 实测，新任务到输入框可发送约 1.05 秒）。默认模型只在新任务（记录里没有模型）时读，`--model` 不依赖它。omp 19.6.1 起新任务默认模型和思考强度按生效预设计算：配置 `modelPreset` 指向存在的预设时，套预设的 `modelRoles`（值为 null 去掉该角色）和 `defaultThinkingLevel`，否则用原始值（`src-tauri/src/features/omp_config/model_roles.rs` 的 `effective_model_config`）；写角色仍只写原始 `modelRoles`，不把预设烤进去。
 
 输入框模型选择器（`listTaskModels`）每次打开都经 `PoolHost::model_catalog(true)` 现读 `omp models --json`：设置里新加的 provider、刚登录的模型立刻可选。现读失败（空结果）时沿用上一次的目录，不清空选择器；`refreshModels` 成功后也会作废旧目录并防抖重推默认模型。
 

@@ -8,6 +8,7 @@ use crate::tsp::run_status::{blocked_open, RunSignal};
 
 const ASK_ROLE_PREFIX: &str = "omp.editor.ask";
 const APPROVAL_ROLE: &str = "omp.editor.ask.approval";
+const APPROVAL_19_ROLE: &str = "omp.approval";
 const ASK_CARD_ROLE: &str = "omp.ask.card";
 const WORKING_ROLES: [&str; 3] = ["omp.working", "omp.working.stop", "omp.composer.stop"];
 const ASK_TITLE_ROLES: [&str; 5] = [
@@ -64,6 +65,11 @@ pub struct Waiting {
 pub struct ResolvedStatus {
     pub working: bool,
     pub waiting: Option<Waiting>,
+}
+
+/// dock 里的门（提问 / 审批）的根节点 role：18 的 `omp.editor.ask*`，19.8.2 审批改成 `omp.approval`。
+fn is_dock_gate_role(role: Option<&str>) -> bool {
+    role.is_some_and(|role| role.starts_with(ASK_ROLE_PREFIX) || role == APPROVAL_19_ROLE)
 }
 
 fn first_line(text: &str) -> String {
@@ -159,14 +165,13 @@ pub fn derive_task_status(doc: &TspDocument) -> TspStatusInfo {
         }
         if info.ask.is_none() {
             let node = find_node(surface, "dock", |candidate| {
-                candidate
-                    .role()
-                    .is_some_and(|role| role.starts_with(ASK_ROLE_PREFIX))
+                is_dock_gate_role(candidate.role())
             });
             if let Some(node) = node {
+                let role = node.role();
                 info.ask = Some(AskInfo {
                     title: ask_title(surface, node),
-                    approval: node.role() == Some(APPROVAL_ROLE),
+                    approval: role == Some(APPROVAL_ROLE) || role == Some(APPROVAL_19_ROLE),
                 });
             }
         }
@@ -300,6 +305,32 @@ mod tests {
         );
         let resolved = resolve_task_status(&info, &RunSignal::default());
         assert_eq!(resolved.waiting.unwrap().title, "Pick one?");
+    }
+
+    #[test]
+    fn approval_19_gate_in_dock_dialog() {
+        let doc = setup(json!([
+            ["add","main","s:1",null,{"id":"main","k":"col"}],
+            ["add","dock","s:1",null,{"id":"dock","k":"col"}],
+            ["add","dock/composer","dock",null,{"id":"dock/composer","k":"col"}],
+            ["add","composer","dock/composer",null,{"id":"composer","k":"col","p":{"role":"omp.editor"}}],
+            ["add","input","composer",null,{"id":"input","k":"editor","p":{"sendable":true}}],
+            ["add","dialog","dock/composer",null,{"id":"dialog","k":"col","p":{"role":"omp.dock.dialog"}}],
+            ["add","gate","dialog",null,{"id":"gate","k":"col","p":{"role":"omp.approval"}}],
+            ["add","title","gate",null,{"id":"title","k":"text","p":{"role":"omp.approval.title","text":"Allow tool: bash"}}]
+        ]));
+        let info = derive_task_status(&doc);
+        assert_eq!(
+            info.ask,
+            Some(AskInfo {
+                title: "Allow tool: bash".into(),
+                approval: true
+            })
+        );
+        assert!(matches!(
+            crate::tsp::composer::find_message_target(&doc),
+            crate::tsp::composer::MessageTarget::Ready { approval: true, .. }
+        ));
     }
 
     #[test]

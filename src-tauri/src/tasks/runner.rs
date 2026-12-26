@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 
 use crate::features::history::session_tree::LeafOverride;
+use crate::tsp::command_reply::{command_replies, fresh_replies, reply_mark};
 use crate::tsp::commands::{TspCommands, TspCommandsHost};
 use crate::tsp::composer::{
     catalog_thinking_levels, clear_editor_event, find_composer_editor_any, find_message_target,
@@ -456,9 +457,8 @@ pub struct TspRunner {
     workspace_dirs: Mutex<Vec<String>>,
     /// 本会话被 /命令改过的开关值（null = 没动过，界面用配置默认值补）。
     session_toggles: Mutex<Value>,
-    seen_toasts: Mutex<Vec<String>>,
-    /// 已读过的状态行出现序号（参考版 `#seenNotes` 的 WeakSet）。
-    seen_notes: Mutex<HashSet<u64>>,
+    /// 上一次读到的回话 key（参考版 `#replies` 的 key 集合）：只读新出现的那些。
+    seen_replies: Mutex<HashSet<String>>,
     goal_fact: Mutex<Option<crate::tsp::goal::GoalFact>>,
     goal_record: Mutex<Option<crate::tsp::goal::GoalRecord>>,
     goal: Mutex<Option<Value>>,
@@ -825,8 +825,7 @@ impl TspRunner {
                 "browser": Value::Null,
                 "prewalk": Value::Null,
             })),
-            seen_toasts: Mutex::new(Vec::new()),
-            seen_notes: Mutex::new(HashSet::new()),
+            seen_replies: Mutex::new(HashSet::new()),
             goal_fact: Mutex::new(None),
             goal_record: Mutex::new(None),
             goal: Mutex::new(None),
@@ -1612,8 +1611,7 @@ impl TspRunner {
             "browser": Value::Null,
             "prewalk": Value::Null,
         });
-        self.seen_toasts.lock().clear();
-        self.seen_notes.lock().clear();
+        self.seen_replies.lock().clear();
         *self.goal_fact.lock() = None;
         *self.goal_record.lock() = None;
         *self.goal.lock() = None;
@@ -2011,24 +2009,23 @@ impl TspRunner {
     }
 
     fn sync_session_toggles(&self, doc: &crate::tsp::document::TspDocument) {
-        use crate::tsp::toggles::{fresh_toasts, parse_toggle_toast, ToggleObservation};
-        // 两条路：状态 toast 节点按出现位置比较（参考版 `freshToasts`），状态行按出现序号（参考版 `#seenNotes`）。
-        let current = crate::tsp::composer::status_toast_texts(doc);
-        let notes = crate::tsp::composer::status_note_occurrences(doc);
-        let (fresh_texts, fresh_notes) = {
-            let mut seen = self.seen_toasts.lock();
-            let fresh_texts = fresh_toasts(&seen, &current);
-            *seen = current;
-            let mut seen_notes = self.seen_notes.lock();
-            let fresh_notes: Vec<String> = notes
-                .iter()
-                .filter(|(occurrence, _)| !seen_notes.contains(occurrence))
-                .map(|(_, text)| text.clone())
-                .collect();
-            *seen_notes = notes.iter().map(|(occurrence, _)| *occurrence).collect();
-            (fresh_texts, fresh_notes)
+        use crate::tsp::toggles::{parse_toggle_toast, ToggleObservation};
+        // omp 新的回话（18.x 的 toast、19.x 的 notice 行，shared/tsp/command-reply.ts 的 Rust 版）：
+        // 认得出的开关状态合进 `#toggles`（包括用户自己在输入框里敲的 `/skillful` 等）；变了才发布。
+        let replies = command_replies(doc);
+        let fresh: Vec<String> = {
+            let mut seen = self.seen_replies.lock();
+            let mut keys = HashSet::new();
+            let mut fresh = Vec::new();
+            for reply in replies {
+                keys.insert(reply.key.clone());
+                if !seen.contains(&reply.key) {
+                    fresh.push(reply.text);
+                }
+            }
+            *seen = keys;
+            fresh
         };
-        let fresh: Vec<String> = fresh_notes.into_iter().chain(fresh_texts).collect();
         if fresh.is_empty() {
             return;
         }
@@ -3105,17 +3102,30 @@ impl TspRunner {
                     let before = session
                         .probe(crate::tsp::composer::pending_image_count)
                         .unwrap_or(0);
+                    let replies_before = session.probe(reply_mark)?;
                     let file = files
                         .get(index)
                         .ok_or_else(|| "missing staged image".to_string())?;
                     session.send_keys(image_paste_keys(file));
-                    session.wait_for(
+                    let failure = Arc::new(Mutex::new(None::<String>));
+                    let failure_check = Arc::clone(&failure);
+                    let waited = session.wait_for(
                         move |doc| {
+                            // omp 读不了文件时只回一句话（"Image not found at …" 等），不会挂上图片。新回话不一定是这次粘贴的
+                            // （后台作业结束之类），所以只以挂上图片为准，等不到时再以最后一句新回话的原文报错。
+                            if let Some(reply) =
+                                fresh_replies(doc, &replies_before).into_iter().last()
+                            {
+                                *failure_check.lock() = Some(reply.text);
+                            }
                             (crate::tsp::composer::pending_image_count(doc) > before).then_some(())
                         },
                         Duration::from_millis(CONFIRM_TIMEOUT_MS),
                         "omp did not attach the image",
-                    )?;
+                    );
+                    if let Err(error) = waited {
+                        return Err(failure.lock().clone().unwrap_or(error));
+                    }
                 }
             }
         }

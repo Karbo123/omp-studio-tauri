@@ -2,7 +2,7 @@
 //
 // 依据是 omp 18.12.x 的实测录制（fixtures/tsp/{approval,ask,slash}.jsonl，test/tsp-gate.test.ts 逐帧验证），文档见
 // docs/architecture/tsp-migration.md §10.7「审批门与全屏面板(Agent Hub)时的输入框」：
-// - 审批：审批卡（`omp.editor.ask.approval`）插进 dock、在 composer（`omp.editor`）前面，composer 的编辑器一直是
+// - 审批：审批卡（18 的 `omp.editor.ask.approval`，19.8.2 的 `omp.approval`）插进 dock、在 composer（`omp.editor`）前面，composer 的编辑器一直是
 //   `sendable`。omp 文档（approval-mode.md）：有审批在等时发消息 = 拒绝所有待批的调用并把这条消息当插话，
 //   所以 `send` 事件原样发给 composer 就是"拒绝并说明理由"，和 TUI 里在输入框打字再回车一样。
 // - 提问：18 的提问卡（`omp.editor.ask`）把 composer 整个换掉（`del j`），没有可发的地方。19 的提问卡（`omp.ask.card`）在 main 里，
@@ -14,7 +14,7 @@
 import { isRecord } from "../type-guards.ts";
 import { COMPOSER_ROLE } from "./composer-state.ts";
 import { findNode, liveSurfaces, nodeRole, type DocNode, type TspDocument } from "./document.ts";
-import { deriveTaskStatus } from "./task-status.ts";
+import { APPROVAL_ROLE, deriveTaskStatus, isDockGateRole } from "./task-status.ts";
 
 /** 主进程为"在等用户"合成的门（TaskState.dialogs）的 id：审批和提问分开，输入框按它区分；`tsp-modal` 是 omp 的模态弹窗（`omp.overlay.hook-*` 等，task-status.ts）。 */
 export const TSP_ASK_DIALOG_ID = "tsp-ask";
@@ -29,11 +29,16 @@ export const GATE_ACTION_APPROVE = "approve";
 /**
  * 审批卡底栏的 Deny / Approve 按钮和上面选项列表里的 Approve / Deny 是同一件事，studio 不画这两个按钮（2026-10-22 仓库所有者：
  * "右下角怎么是单独的"）；Details 照画（放到标题那一行）。节点仍在文档里，Ctrl+Enter 批准照样找得到它（findGateButton）。
+ * 只限 18 的门（`omp.editor.ask.approval`，按钮在它的底栏行里）：19.8.2 的 `omp.approval` 选项里只剩"本会话都批准"这类授权，
+ * 批准一次 / 拒绝只有这两个按钮，必须画。`peek` 按 id 取节点（找按钮的祖父节点）。
  */
-export function isApprovalDuplicateButton(node: DocNode): boolean {
+export function isApprovalDuplicateButton(node: DocNode, peek: (id: string) => DocNode | null): boolean {
   if (nodeRole(node) !== BUTTON_ROLE || !isRecord(node.p.actions)) return false;
   const click = node.p.actions.click;
-  return click === GATE_ACTION_APPROVE || click === GATE_ACTION_DENY;
+  if (click !== GATE_ACTION_APPROVE && click !== GATE_ACTION_DENY) return false;
+  const row = node.parent === null ? null : peek(node.parent);
+  const gate = row?.parent == null ? null : peek(row.parent);
+  return gate !== null && nodeRole(gate) === APPROVAL_ROLE;
 }
 
 /**
@@ -87,19 +92,26 @@ function hasAgentHub(doc: TspDocument): boolean {
  * 按键要原样写进伪终端（扩展的 `handleInput` 收原始字节）。omp 19.4.9 实测，没有 `focus` 操作、也没有 role，只能看位置：
  * - `{ overlay: true }`：layer 里一个 modal 的 `overlay`（`layer/extension`），`rows` 是它的子节点；
  * - 不带 overlay（`fullscreen: true` 也一样）：`rows` 换掉 dock 里 omp 输入框卡片所在的那一列（`dock/composer`）里的卡片。
+ *   omp 19.8（实测 19.8.12）不再换掉输入框，在同一列里输入框上方加一个 `omp.dock.dialog`，`rows` 在它里面。
  * 扩展的小部件（`setWidget` 的 rows）在 dock 的别的列里，不拿键盘。
  */
 const EXTENSION_COMPOSER_COLUMN = "dock/composer";
+const DOCK_DIALOG_ROLE = "omp.dock.dialog";
 
 export function isExtensionView(node: DocNode, parent: DocNode | null): boolean {
   if (node.k !== "rows" || parent === null) return false;
-  return (parent.k === "overlay" && parent.p.modal === true) || parent.id === EXTENSION_COMPOSER_COLUMN;
+  return (
+    (parent.k === "overlay" && parent.p.modal === true) ||
+    parent.id === EXTENSION_COMPOSER_COLUMN ||
+    nodeRole(parent) === DOCK_DIALOG_ROLE
+  );
 }
 
-/** 只看可能的两处父节点（layer 下的弹窗、dock 的输入框列），不扫整棵对话树：面板状态每批消息都重算。 */
+/** 只看可能的几处父节点（layer 下的弹窗、dock 的输入框列和它里面的对话框），不扫整棵对话树：面板状态每批消息都重算。 */
 function hasExtensionView(doc: TspDocument): boolean {
   for (const surface of liveSurfaces(doc)) {
-    const parents = [surface.nodes.get(EXTENSION_COMPOSER_COLUMN)];
+    const column = surface.nodes.get(EXTENSION_COMPOSER_COLUMN);
+    const parents = [column, ...(column?.c ?? []).map((id) => surface.nodes.get(id))];
     for (const id of surface.nodes.get("layer")?.c ?? []) parents.push(surface.nodes.get(id));
     for (const parent of parents) {
       if (parent === undefined) continue;
@@ -139,7 +151,7 @@ export function findMessageTarget(doc: TspDocument): TspMessageTarget {
 export function findGateButton(doc: TspDocument, act: string): { sf: string; id: string } | null {
   for (const surface of liveSurfaces(doc)) {
     if (!surface.nodes.has("dock")) continue;
-    const gate = findNode(surface, (node) => nodeRole(node)?.startsWith("omp.editor.ask") === true, "dock");
+    const gate = findNode(surface, (node) => isDockGateRole(nodeRole(node)), "dock");
     if (!gate) continue;
     const button = findNode(
       surface,
