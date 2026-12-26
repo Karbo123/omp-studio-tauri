@@ -13,6 +13,19 @@ How to write it:
 ### Added
 
 - The Git menu below the input box can switch branches: search local and remote branches, or type a new name to create one from the current commit; if uncommitted changes would be overwritten, it doesn't switch and says why.
+- The sidebar's folder view supports pinned folders and an Older section: right-click a folder to pin or unpin it, with independent drag order for each section; folders inactive for 14 days fold into Older by default, and collapsed folders still mark running, waiting or unread tasks inside.
+- Advanced settings are grouped into user-facing categories and sections with Chinese labels and descriptions (covering advanced omp 19.6.1 options); UI, conversation and composer font sizes can now be set independently.
+- The model picker shows readable model names alongside `provider/id` and offers Copy model ID in its context menu; answers render Markdown callouts, `<details>` folds, standalone `<iframe>` links and embedded web cards, and very long sessions render in chunks for smoother scrolling.
+
+### Fixed
+
+- Compatible with omp 19.6.1 / 19.8.2 command replies, model presets, approval cards and overlay closing; pressing Esc twice quickly no longer stops a running task by accident.
+- Fixed UI sizing and rendering glitches in some WebView2 environments.
+- Fixed a starting task disappearing when its sidebar fork is collapsed, and swipe cards occasionally retaining a drag state.
+
+### Changed
+
+- The Git summary below the input box now uses readable text (changed / untracked / ahead counts) instead of `*N ?N ↑N` symbols.
 
 ## [0.13.25] - 2026-12-25
 
