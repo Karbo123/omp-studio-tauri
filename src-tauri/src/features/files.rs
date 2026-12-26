@@ -37,6 +37,7 @@ pub fn dispatch(
         "listProjectFiles" => list_project_files(state, &args[0], &args[1]),
         "readPreviewFile" => read_preview_file(state, &args[0], &args[1]),
         "readLinkedPreviewFile" => read_linked_preview_file(state, &args[0], &args[1]),
+        "openLinkedHtml" => open_linked_html(state, &args[0], &args[1]),
         "previewFileVersion" => preview_file_version(state, &args[0], &args[1], args.get(2)),
         "readLinkedImage" => read_linked_image(state, &args[0], &args[1]),
         "readDroppedImages" => read_dropped_images(&arg(args, 0)),
@@ -1143,14 +1144,10 @@ fn release_html_preview(state: &AppState, token: &Value) -> Result<Value, String
     Ok(Value::Null)
 }
 
-fn read_linked_preview_file(
-    state: &AppState,
-    task_id: &Value,
-    input: &Value,
-) -> Result<Value, String> {
-    let roots = task_roots(state, task_id)?;
+/// 链接路径的输入：Windows 上模型常把 file URL 的路径部分原样写出来（`/C:/x`、`\C:\x` 都是 `C:\x`），
+/// 对话里的路径也可能被 URL 编码过（`%20` 之类）；只收本机路径。
+fn linked_requested_path(input: &Value) -> Result<String, String> {
     let mut requested = string_arg(input, "path", 1024)?;
-    // 模型常把 file URL 的路径部分原样写出来：`/C:/x`、`\C:\x` 都是 `C:\x`。
     if cfg!(windows) {
         let bytes = requested.as_bytes();
         if bytes.len() >= 4
@@ -1162,7 +1159,6 @@ fn read_linked_preview_file(
             requested = requested[1..].to_string();
         }
     }
-    // 对话里的路径可能被 URL 编码过（`%20` 之类）；解不开就保留原文。
     if requested.contains('%') {
         if let Ok(decoded) = percent_encoding::percent_decode_str(&requested).decode_utf8() {
             requested = decoded.into_owned();
@@ -1172,6 +1168,45 @@ fn read_linked_preview_file(
     if has_drive_relative(&requested) {
         return Err("file preview only supports local absolute paths".into());
     }
+    Ok(requested)
+}
+
+fn has_html_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+        .unwrap_or(false)
+}
+
+/// 回答里内嵌的本地网页（web 节点）用系统浏览器打开（所有者要求，2026-12-18）：只认 .html / .htm 的本机普通文件，
+/// 解析符号链接后再查一次，别的类型（exe、脚本）一律拒绝，免得借这里让系统去"打开"任意文件。
+/// 路径规则同 readLinkedPreviewFile（可以在任务目录外；只验证任务和本机路径）。只在用户点按钮时调。
+fn open_linked_html(state: &AppState, task_id: &Value, input: &Value) -> Result<Value, String> {
+    let roots = task_roots(state, task_id)?;
+    let requested = linked_requested_path(input)?;
+    let cwd = Path::new(&roots[0]);
+    let file = if Path::new(&requested).is_absolute() {
+        PathBuf::from(&requested)
+    } else {
+        cwd.join(&requested)
+    };
+    let real = std::fs::canonicalize(&file).map_err(|_| "file does not exist".to_string())?;
+    let real_text = crate::omp::strip_verbatim(&real.to_string_lossy());
+    assert_local_path(&real_text)?;
+    if !has_html_extension(&real) || !real.is_file() {
+        return Err("only local .html files are opened".into());
+    }
+    open::that(Path::new(&real_text)).map_err(|error| error.to_string())?;
+    Ok(Value::Null)
+}
+
+fn read_linked_preview_file(
+    state: &AppState,
+    task_id: &Value,
+    input: &Value,
+) -> Result<Value, String> {
+    let roots = task_roots(state, task_id)?;
+    let requested = linked_requested_path(input)?;
     let cwd = Path::new(&roots[0]);
     let file = if Path::new(&requested).is_absolute() {
         PathBuf::from(&requested)
@@ -1852,6 +1887,24 @@ mod tests {
         assert!(resolve_inside(root, "src/../../outside.txt").is_err());
         assert!(resolve_inside(root, "C:/Windows/system.ini").is_err());
         assert!(resolve_inside(root, "/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn linked_requested_path_rejects_network_and_drive_relative_paths() {
+        assert_eq!(
+            linked_requested_path(&json!("report.html")).expect("relative"),
+            "report.html"
+        );
+        assert!(linked_requested_path(&json!("//server/share/page.html")).is_err());
+        assert!(linked_requested_path(&json!("C:page.html")).is_err());
+    }
+
+    #[test]
+    fn open_linked_html_accepts_only_html_extensions() {
+        assert!(has_html_extension(Path::new("page.html")));
+        assert!(has_html_extension(Path::new("page.HTM")));
+        assert!(!has_html_extension(Path::new("page.html.exe")));
+        assert!(!has_html_extension(Path::new("page")));
     }
 
     #[test]

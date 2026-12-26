@@ -1867,6 +1867,8 @@ export interface StudioInvokeApi {
   readPreviewFile(target: ProjectFilesTarget, relPath: string): Promise<PreviewFile>;
   /** 显式文件链接直接预览本机文件，不弹选择或授权；目录外只读，不改变文件树及自动图片的工作区限制。 */
   readLinkedPreviewFile(taskId: TaskId, path: string): Promise<PreviewFile>;
+  /** 用系统默认浏览器打开回答里内嵌的本地网页（`.html` / `.htm`，可以在任务目录外；路径规则同 readLinkedPreviewFile）。只在用户点按钮时调。 */
+  openLinkedHtml(taskId: TaskId, path: string): Promise<void>;
   /**
    * 查看已预览文件在磁盘上的当前大小和修改时间（不读内容），供 PDF 阅读器提示「有更新版本」。
    * target / path 用打开时的同一组参数；fromLink 对应用 readLinkedPreviewFile 打开的链接（path 是返回的绝对路径）。
@@ -2551,6 +2553,7 @@ export const invokeNames = {
   openTaskFolder: true,
   readPreviewFile: true,
   readLinkedPreviewFile: true,
+  openLinkedHtml: true,
   previewFileVersion: true,
   readLinkedImage: true,
   resolvePathLinks: true,

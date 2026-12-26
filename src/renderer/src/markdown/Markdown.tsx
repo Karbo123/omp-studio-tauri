@@ -18,6 +18,9 @@ import { renderBlock, type RenderContext } from "./render.ts";
 import { prepareUserImages } from "./user-images.ts";
 import "./markdown.css";
 
+/** 画带舰队字段的标记（子代理 / 后台任务状态胶囊）；返回的节点要带 key。 */
+export type RenderMark = (mark: TextMark, key: number) => ReactNode;
+
 // ───────── KaTeX 按需加载 ─────────
 // KaTeX 的 JS 和 CSS 不进首屏包：第一次遇到公式 token 才 import()（同源分包，CSP 允许）；加载完前公式按原文显示（render.ts）。
 
@@ -63,6 +66,7 @@ function useKatex(needed: boolean, t: TFunction): KatexApi | null {
 function createContext(
   t: TFunction,
   marks: readonly TextMark[] | undefined,
+  renderMark: RenderMark | undefined,
   katex: KatexApi | null,
   openFile: ((href: string) => void) | undefined,
   loadImage: ((href: string) => Promise<string | null>) | undefined,
@@ -85,6 +89,16 @@ function createContext(
                   label={t("composer.attachment.image", { n: image.number })}
                   taskId={pathTaskId}
                 />
+              );
+            }
+            if (piece.fleet !== undefined && renderMark !== undefined) {
+              return renderMark(
+                {
+                  t: piece.text,
+                  ...(piece.className !== undefined ? { className: piece.className } : {}),
+                  fleet: piece.fleet,
+                },
+                index,
               );
             }
             return piece.className === undefined ? (
@@ -137,6 +151,7 @@ const Block = memo(
     block,
     t,
     marks,
+    renderMark,
     katex,
     openFile,
     loadImage,
@@ -145,14 +160,15 @@ const Block = memo(
     block: MarkdownBlock;
     t: TFunction;
     marks: readonly TextMark[] | undefined;
+    renderMark: RenderMark | undefined;
     katex: KatexApi | null;
     openFile: ((href: string) => void) | undefined;
     loadImage: ((href: string) => Promise<string | null>) | undefined;
     pathTaskId: TaskId | undefined;
   }) {
     const context = useMemo(
-      () => createContext(t, marks, katex, openFile, loadImage, pathTaskId),
-      [t, marks, katex, openFile, loadImage, pathTaskId],
+      () => createContext(t, marks, renderMark, katex, openFile, loadImage, pathTaskId),
+      [t, marks, renderMark, katex, openFile, loadImage, pathTaskId],
     );
     return (
       <PathLinkSuppressions.Provider value={block.suppressedPaths}>
@@ -166,6 +182,7 @@ const Block = memo(
   (prev, next) =>
     prev.t === next.t &&
     prev.marks === next.marks &&
+    prev.renderMark === next.renderMark &&
     prev.openFile === next.openFile &&
     prev.loadImage === next.loadImage &&
     prev.pathTaskId === next.pathTaskId &&
@@ -176,6 +193,7 @@ const Block = memo(
 
 /**
  * `marks`：文字里的字面标记（要传稳定引用，变了所有块重画）。
+ * `renderMark`：带舰队字段的标记怎么画（TSP 的子代理 / 后台任务状态胶囊；稳定引用）；不给时按普通标记包 span。
  * `openFile`：本地文件链接（`file:` 或相对路径）点了交给它（同样要稳定引用）；不给时这类链接按纯文字显示。
  * `loadImage`：本地图片（`![alt](路径)`）读成图片地址（读不到给 null 或失败）；和 openFile 都给了才显示本地图片（LocalImage），否则按文件链接显示。
  */
@@ -183,6 +201,7 @@ export function Markdown({
   source,
   streaming = false,
   marks,
+  renderMark,
   openFile,
   loadImage,
   pathTaskId,
@@ -190,6 +209,7 @@ export function Markdown({
   source: string;
   streaming?: boolean;
   marks?: readonly TextMark[] | undefined;
+  renderMark?: RenderMark | undefined;
   openFile?: ((href: string) => void) | undefined;
   loadImage?: ((href: string) => Promise<string | null>) | undefined;
   pathTaskId?: TaskId | undefined;
@@ -224,6 +244,7 @@ export function Markdown({
           block={block}
           t={t}
           marks={prepared.marks}
+          renderMark={renderMark}
           katex={katex}
           openFile={openFile}
           loadImage={loadImage}

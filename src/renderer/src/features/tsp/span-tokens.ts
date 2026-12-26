@@ -1,7 +1,7 @@
 // 样式片段的 token 解析（纯函数，不依赖 React / window）：`s` 里的语义 token 和 omp 主题 token → 语义 token / tsp-t-* 类。
 // omp 的主题 token 按规范 Text 那张映射表落到最近的语义 token；调色板（t 消息）不参与着色，原因见 tsp.css 顶部注释。
 
-import type { ImageMark, TextMark } from "../../markdown/marks.ts";
+import type { FleetMark, ImageMark, TextMark } from "../../markdown/marks.ts";
 import { imagePathFromHref } from "../../../../shared/tsp/image-placeholders.ts";
 import { isRecord } from "../../../../shared/type-guards.ts";
 
@@ -149,10 +149,41 @@ export function mdMarks(value: unknown): TextMark[] | undefined {
     if (typeof mark.t !== "string") return [];
     const text = cleanGlyphs(mark.t).trim();
     if (text === "") return [];
+    const fleet = fleetOf(mark.href, mark.status);
+    if (fleet !== null) {
+      const tone = FLEET_STATUS[fleet.status ?? ""]?.[1] ?? "accent";
+      return [{ t: text, className: `tsp-fleet tsp-t-${tone}`, fleet }];
+    }
     const className = spanClass(typeof mark.s === "string" ? mark.s : undefined);
     const image = markImage(mark, text);
     if (className === undefined && image === undefined) return [];
     return [{ t: text, ...(className !== undefined ? { className } : {}), ...(image !== undefined ? { image } : {}) }];
   });
   return marks.length === 0 ? undefined : marks;
+}
+
+const FLEET_HREF = /^(agent|job):\/\/(.+)$/;
+
+/** 舰队标记（omp 的 `agent://<id>` / `job://<id>` 提及）：记下种类、id、href 和状态。 */
+function fleetOf(href: unknown, status: unknown): FleetMark | null {
+  if (typeof href !== "string") return null;
+  const match = FLEET_HREF.exec(href);
+  if (!match) return null;
+  const kind = match[1] as FleetMark["kind"];
+  const id = match[2]!;
+  if (id === "") return null;
+  return typeof status === "string" ? { kind, id, href, status } : { kind, id, href };
+}
+
+/** TspTrayStatus → 图标名（icon-names.ts 的规范别名）和词色（tsp-t-*）。 */
+const FLEET_STATUS: Readonly<Record<string, readonly [icon: string, tone: string]>> = {
+  running: ["running", "info"],
+  queued: ["pending", "muted"],
+  done: ["done", "success"],
+  failed: ["failed", "error"],
+  stopped: ["aborted", "muted"],
+};
+
+export function fleetStatusIcon(status: string | undefined): string {
+  return FLEET_STATUS[status ?? ""]?.[0] ?? "activity";
 }

@@ -10,6 +10,16 @@ export interface ImageMark {
   readonly height: number | null;
 }
 
+/** 舰队标记（omp 的 `agent://` / `job://` 提及）：命中时由 Markdown 的 renderMark 画成状态胶囊。 */
+export interface FleetMark {
+  readonly kind: "agent" | "job";
+  /** 子代理 / 后台任务的 id（也是标记文字）。 */
+  readonly id: string;
+  readonly href: string;
+  /** TspTrayStatus；omp 没给时为 undefined。 */
+  readonly status?: string | undefined;
+}
+
 export interface TextMark {
   /** 要匹配的字面文字。 */
   readonly t: string;
@@ -17,6 +27,8 @@ export interface TextMark {
   readonly className?: string | undefined;
   /** 命中时画成图片芯片（带缩略图 + #N）而不是文字 span。 */
   readonly image?: ImageMark | undefined;
+  /** 舰队标记：命中时交给 Markdown 的 renderMark 画成状态胶囊。 */
+  readonly fleet?: FleetMark | undefined;
 }
 
 export interface MarkPiece {
@@ -25,11 +37,13 @@ export interface MarkPiece {
   readonly className?: string | undefined;
   /** 命中图片标记时的图片信息。 */
   readonly image?: ImageMark | undefined;
+  /** 命中的舰队标记（状态胶囊）。 */
+  readonly fleet?: FleetMark | undefined;
 }
 
 export function splitMarks(text: string, marks: readonly TextMark[]): MarkPiece[] {
   const live = marks
-    .filter((mark) => mark.t !== "" && (mark.className !== undefined || mark.image !== undefined))
+    .filter((mark) => mark.t !== "" && (mark.className !== undefined || mark.image !== undefined || mark.fleet !== undefined))
     .sort((a, b) => b.t.length - a.t.length);
   if (live.length === 0 || text === "") return [{ text }];
   const pieces: MarkPiece[] = [];
@@ -45,7 +59,11 @@ export function splitMarks(text: string, marks: readonly TextMark[]): MarkPiece[
     pieces.push(
       hit.image !== undefined
         ? { text: hit.t, image: hit.image }
-        : { text: hit.t, className: hit.className },
+        : {
+            text: hit.t,
+            ...(hit.className !== undefined ? { className: hit.className } : {}),
+            ...(hit.fleet !== undefined ? { fleet: hit.fleet } : {}),
+          },
     );
     at += hit.t.length;
     plainFrom = at;

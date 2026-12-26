@@ -236,7 +236,17 @@
     "renderer/src/features/tsp/labels.ts": "Owner request: collapse label for the left fold rail.",
     "renderer/src/features/tsp/use-unfold.ts": "Owner request: top-down unfold animation for expanded tools / thinking sections / tool groups via Web Animations API.",
     "renderer/src/features/tsp/nodes/work.tsx": "Owner request: wait card defaults expanded and collapses body on header/rail click; remove redundant tool collapse chevron; fold state shown by icon and clickable rail; group rail on run children.",
-    "spec/4.11-process-area.md": "Owner request: wait card collapses its body on click while defaulting expanded."
+    "spec/4.11-process-area.md": "Owner request: wait card collapses its body on click while defaulting expanded.",
+    "renderer/src/features/composer/ModelPicker.tsx": "Owner request: model rows show the readable model name first with dim provider/id after it, search matches provider/id, right-click copies the model ID, and role rows show their bound model's readable name with the same copy-ID menu.",
+    "renderer/src/features/composer/PiWriteMark.tsx": "Performance: draw the thinking π on a canvas at device pixels instead of animating 26 CSS opacity cells, reducing per-frame style work during streaming.",
+    "renderer/src/features/conversation/use-stick-to-bottom.ts": "Reading anchors treat MainFlow content-visibility chunks as outermost anchor groups and descend into the chunk when it spans the viewport top.",
+    "renderer/src/features/tsp/nodes/web.css": "Padding for the compact external local-page web card.",
+    "renderer/src/markdown/html-image.ts": "Render a standalone <iframe> line as a safe Markdown link instead of raw HTML or an embedded page.",
+    "renderer/src/markdown/index.ts": "Export the RenderMark callback type used by TSP fleet mention pills.",
+    "renderer/styles/tokens.css": "Removed the obsolete --dur-write token after PiWriteMark moved to canvas frames.",
+    "shared/tsp/flow-chunks.ts": "Helper that groups top-level conversation blocks into stable content-visibility chunks for long conversation performance.",
+    "shared/i18n/en/model.ts": "Added the Copy model ID label for the model picker context menu.",
+    "shared/i18n/zh-CN/model.ts": "Added the Copy model ID label for the model picker context menu."
   },
   "invoke": {
     "setDynamicWorkflowEnabled": "Port feature: Dynamic Workflow toggle; reference has no equivalent command.",
@@ -273,7 +283,8 @@
     "restoreLeftSession": "Owner request: settings session management — restore a rewind old session file as a history session.",
     "deleteManagedSession": "Owner request: settings session management — delete a managed main session through omp and clean up leftSessionFiles references.",
     "trashOrphanSessionArtifacts": "Owner request: settings session management — move orphaned auxiliary folders (no main session file) to the system recycle bin.",
-    "previewFileVersion": "Owner request: built-in PDF viewer detects when the file on disk has a newer version."
+    "previewFileVersion": "Owner request: built-in PDF viewer detects when the file on disk has a newer version.",
+    "openLinkedHtml": "Owner request: open an embedded local .html/.htm page in the system browser after the readLinkedPreviewFile path validation, canonicalize, and local-file checks."
   },
   "events": {
     "titleBarDimmed": "Tauri-only event for the self-drawn window controls (reference uses native titleBarOverlay).",

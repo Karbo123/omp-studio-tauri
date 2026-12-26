@@ -27,7 +27,9 @@ import type {
 } from "../../../../shared/ipc.ts";
 import { clampThinkingLevel, thinkingLevelOptions } from "../../../../shared/ui/new-task-default.ts";
 import { useT } from "../../i18n/use-t.ts";
-import { ArrowLeft, Plus, Search, Check, ChevronRight } from "../../icons.tsx";
+import { ArrowLeft, Plus, Search, Check, ChevronRight, CopyIcon } from "../../icons.tsx";
+import { Menu, type MenuAnchor } from "../../ui/Menu.tsx";
+import { pushToast } from "../dialogs/index.ts";
 import { Badge, Button, IconButton, TextField } from "../../ui/controls.tsx";
 import { Dialog } from "../../ui/Dialog.tsx";
 import { Skeleton } from "../../ui/Skeleton.tsx";
@@ -41,7 +43,9 @@ import { keepRoleLevel } from "../../../../shared/ui/role-value.ts";
 import { saveOmpModelRole } from "../settings/config-store.ts";
 import {
   filterRoles,
+  fullModelId,
   groupModels,
+  hasReadableModelName,
   modelContextCell,
   modelItemId,
   modelPriceCell,
@@ -148,6 +152,8 @@ function ModelPickerBody(props: ModelPickerProps & { open: boolean }) {
   // 给谁选模型：null = 用于此任务；某个角色 = 给它指定模型，写进全局 omp 配置。
   const [roles, setRoles] = useState<Record<string, string> | null>(null);
   const [roleTab, setRoleTab] = useState<string | null>(null);
+  // 模型行的右键菜单：复制 `provider/id`（行上只显示可读名时也能拿到确切的 id）。
+  const [idMenu, setIdMenu] = useState<{ anchor: MenuAnchor; id: string } | null>(null);
   // "常用"在打开时定下来：选了模型之后当前模型会变，但行不跟着往上跳。
   const [pinned, setPinned] = useState<ModelKey[] | null>(null);
   const report = useCallback((error: unknown) => reportError(t, error), [t]);
@@ -398,11 +404,16 @@ function ModelPickerBody(props: ModelPickerProps & { open: boolean }) {
         data-testid={item.kind === "role" ? "model-role-option" : "model-option"}
         data-role={item.kind === "role" ? item.role : undefined}
         data-current={isCurrent || undefined}
-        title={
-          item.kind === "role"
-            ? roleTitle(roleLabel(item.role), item.role)
-            : `${item.option.name}\n${item.option.key.provider}/${item.option.key.modelId}`
-        }
+        title={item.kind === "role" ? roleTitle(roleLabel(item.role), item.role) : fullModelId(item.option)}
+        onContextMenu={(event) => {
+          // 角色行复制它绑定的模型；没绑定或指到列表外的值时没有菜单。
+          if (option === null) return;
+          event.preventDefault();
+          setIdMenu({
+            anchor: { x: event.clientX, y: event.clientY, returnFocus: searchRef.current },
+            id: fullModelId(option),
+          });
+        }}
         onClick={(event) => {
           if (event.detail <= 1) firstClick.current = item.id;
           if (item.kind === "role") applyRole(item.role);
@@ -418,19 +429,31 @@ function ModelPickerBody(props: ModelPickerProps & { open: boolean }) {
                 <RoleIcon role={item.role} />
               </span>
               <span className="mp-id-name">@{item.role}</span>
-              {/* 指到列表外的值（别名、带后缀、没登录的 provider）照原文显示，不说成"未指定" */}
-              <span className="mp-id-dim">
-                {option === null
-                  ? (roles?.[item.role] ?? t("model.roleUnset"))
-                  : `${option.key.provider}/${option.key.modelId}`}
-              </span>
+              {/* 绑定的模型和模型行一样先写可读名、provider/id 小一号跟后；指到列表外的值（别名、带后缀、没登录的 provider）照原文显示，不说成"未指定" */}
+              {option === null ? (
+                <span className="mp-id-dim">{roles?.[item.role] ?? t("model.roleUnset")}</span>
+              ) : hasReadableModelName(option) ? (
+                <span className="mp-id-dim">
+                  {option.name}
+                  <span className="mp-id-key">{fullModelId(option)}</span>
+                </span>
+              ) : (
+                <span className="mp-id-dim">{fullModelId(option)}</span>
+              )}
             </>
           ) : (
             <>
-              <span className="mp-id">
-                <span className="mp-id-dim">{item.option.key.provider}/</span>
-                <span className="mp-id-name">{item.option.key.modelId}</span>
-              </span>
+              {hasReadableModelName(item.option) ? (
+                <span className="mp-id">
+                  <span className="mp-id-name">{item.option.name}</span>
+                  <span className="mp-id-dim mp-id-key">{fullModelId(item.option)}</span>
+                </span>
+              ) : (
+                <span className="mp-id">
+                  <span className="mp-id-dim">{item.option.key.provider}/</span>
+                  <span className="mp-id-name">{item.option.key.modelId}</span>
+                </span>
+              )}
               {(view.badges.get(modelItemId(item.option.key)) ?? []).map((role) => (
                 <span
                   key={role}
@@ -708,6 +731,26 @@ function ModelPickerBody(props: ModelPickerProps & { open: boolean }) {
           )}
         </div>
       </div>
+      {idMenu !== null && (
+        <Menu
+          anchor={idMenu.anchor}
+          label={t("model.copyId")}
+          testId="model-id-menu"
+          onClose={() => setIdMenu(null)}
+          items={[
+            {
+              id: "copyId",
+              label: t("model.copyId"),
+              icon: <CopyIcon />,
+              testId: "model-copy-id",
+              onSelect: () =>
+                void navigator.clipboard
+                  .writeText(idMenu.id)
+                  .then(() => pushToast({ message: t("common.copied") }), report),
+            },
+          ]}
+        />
+      )}
     </Dialog>
   );
 }

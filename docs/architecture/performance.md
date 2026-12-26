@@ -21,6 +21,7 @@
 - **查空闲占 CPU**：不在页面里挂 `requestAnimationFrame` 数帧，它本身就让主线程每帧都跑，会把真正逼主线程出帧的东西盖住。用 CDP `Tracing` 不加任何输入录 3 秒，数 `ProxyMain::BeginMainFrame`，再看 invalidationTracking 里每帧是谁失效（2026-10-28：设置页上每秒 400 多个主线程帧，来源是停着的对话里一个转圈的工具卡）。
 - 循环动画的目标必须是 HTML 元素：SVG 里的元素和 `<svg>` 自己的 transform / opacity 动画在 Electron 44 里都交不给合成器（trace 里 `compositeFailed`），只把 transform 从 `<circle>` 挪到 `<svg>` 上没用。放在 `content-visibility: hidden` 里的循环动画同样交不给合成器。这一条没有检查脚本，评审时看。
 - 例外：图标形变（`ui/MorphIcon.tsx`，morphicons）在主线程逐帧改 SVG `<path>` 的 `d`，只在状态切换后的几百毫秒里跑。所有图标共用 morphicons 模块里的一个 `requestAnimationFrame` 循环（同时在变的图标都在这一帧里写），最后一个停下就取消，空闲时不出帧。不要拿它做循环或常驻的动画。
+- 交给合成器的动画也不是免费的：渲染进程只要出一帧（流式输出时每帧都出），每个在跑的 CSS 动画元素都要重算一次样式。状态行的 π（`PiWriteMark`）改成一张 canvas 按设备像素每帧重画（每格不透明度按时间算，只在帧号变化时画；减少动效时画满格静态），不再让 26 格各自做 opacity 动画；骨架占位的扫光（`ui/Skeleton` / `.ui-skeleton-list`）只扫 8 遍后停住，读失败时骨架一直留着也不持续占合成器。Electron 版 2026-12-11 实测 π 改 canvas 后短对话流式渲染进程 CPU 降约 20%、样式重算降约 60%；Tauri 版沿用同一思路。
 - 单个 DOM 改动的代价：Playwright + CDP `Performance.getMetrics` 看样式 / 排版耗时，再对改动强制读一次 `offsetHeight` 计时。
 - 侧栏、面板的开合不要过渡 `width`：主区每帧变宽，整段对话每帧重排（1100 宽的窗口里一次开合排版 60ms+）。
 - 主进程限速、合批或逐帧动画不写 `setTimeout(16)` / `setInterval(16)`：Windows 上按系统时钟格（约 15.6ms）对齐，实际要等约 31ms。合批用 `src/main/platform/batch-timer.ts`，逐帧动画写 10ms。动画"不明显"时先把每一帧的时间和值打出来看。

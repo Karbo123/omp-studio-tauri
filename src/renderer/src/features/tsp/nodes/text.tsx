@@ -12,11 +12,13 @@ import {
 } from "react";
 import type { TspDiffHunk, TspSpan } from "../../../../../shared/tsp/tsp.generated.ts";
 import { labels } from "../labels.ts";
-import { Markdown } from "../../../markdown/index.ts";
+import { Markdown, type RenderMark } from "../../../markdown/index.ts";
 import { useHighlighted } from "../../../markdown/highlight.ts";
 import { tokenProps, type HighlightToken } from "../../../markdown/highlight-tokens.ts";
 import { codeLanguage, Tokens } from "../use-highlighted.tsx";
-import { loadImageHref, openHref } from "../actions.ts";
+import { loadImageHref, openHref, showFleetJobOutput } from "../actions.ts";
+import { openAgentsPanel } from "../../agents/agents-store.ts";
+import { openTspJobs } from "../../composer/tsp-jobs-store.ts";
 import { parseAnsi, parseAnsiStream, type AnsiParse, type AnsiRun } from "../ansi.ts";
 import { Clamp } from "../Clamp.tsx";
 import {
@@ -39,7 +41,8 @@ import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps } from "../node-props.ts";
 import { plainText, cleanGlyphs, spansHaveLink, TspSpans } from "../spans.tsx";
 import { planSpanPathRuns, wholeSpanPathText } from "../span-paths.ts";
-import { mdMarks } from "../span-tokens.ts";
+import { fleetStatusIcon, mdMarks } from "../span-tokens.ts";
+import { reportErrorNow } from "../../../ui/errors.ts";
 import { asArray, previewToLines } from "../props-util.ts";
 import { codeLineNumbers, codeRows } from "../../../../../shared/tsp/code-rows.ts";
 import { isRecord } from "../../../../../shared/type-guards.ts";
@@ -144,17 +147,50 @@ export function Md(props: NodeProps) {
   const p = props.node.p;
   const text = typeof p.text === "string" ? cleanGlyphs(p.text) : "";
   const marks = useMemo(() => mdMarks(p.marks), [p.marks]);
-  const { taskId } = props.ctx;
+  const { taskId, sf } = props.ctx;
   // 文件链接（`file://`、相对路径）和工具卡上的路径一样在右侧预览打开；终端版 omp 也只把这两种画成可点的链接。
   // 本地图片（`![alt](路径)`）任务目录里的经主进程读出来直接显示（终端版 omp 只印说明文字），读不到的显示成文件链接。
   const openFile = useCallback((href: string) => openHref(href, { taskId }), [taskId]);
   const loadImage = useCallback((href: string) => loadImageHref(href, { taskId }), [taskId]);
+  // 子代理 / 后台任务提及（omp 的 fleet 标记）：状态图标 + id 的胶囊；点子代理开右栏子代理面板并选中它，
+  // 点后台任务先定位原工具卡输出，找不到再打开 omp 作业弹窗（Studio 不把 fleet.thread 直接丢给 omp）。
+  const renderMark = useCallback<RenderMark>(
+    (mark, key) => {
+      const fleet = mark.fleet;
+      if (fleet === undefined) return mark.t;
+      return (
+        <button
+          key={key}
+          type="button"
+          className={mark.className}
+          data-status={fleet.status}
+          data-fleet={fleet.kind}
+          title={fleet.status === undefined ? fleet.href : `${fleet.href} · ${fleet.status}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (fleet.kind === "agent") {
+              openAgentsPanel(taskId, fleet.id);
+              return;
+            }
+            void showFleetJobOutput(taskId, sf, fleet.id).then((found) => {
+              if (!found) void openTspJobs(taskId, fleet.id).catch((error: unknown) => reportErrorNow(error));
+            });
+          }}
+        >
+          <TspIcon name={fleetStatusIcon(fleet.status)} size={12} />
+          {mark.t}
+        </button>
+      );
+    },
+    [taskId, sf],
+  );
   return (
     <div {...nodeDomProps(props, "tsp-md")}>
       <Markdown
         source={text}
         streaming={p.stream === true}
         marks={marks}
+        renderMark={renderMark}
         openFile={openFile}
         loadImage={loadImage}
         pathTaskId={taskId}

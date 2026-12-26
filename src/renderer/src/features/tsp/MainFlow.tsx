@@ -5,9 +5,11 @@
 // 多出的收进和工具输出一样的"N more lines"。
 // 连续的工具调用合成一组（设置 groupToolCalls，默认开；shared/tsp/tool-runs.ts、ToolRun.tsx）：组的第一张卡前插组头，
 // 收起时组员不画（组头和卡片都是 main 下的兄弟：不另包一层 DOM，卡片不换父元素、不重挂载）；挂在组员后面的状态行照常画。
+// inline 对话区把连着的块分段（shared/tsp/flow-chunks.ts），每段一个 `.tsp-chunk`，离屏的段整段不排版、不绘制；用户消息不进段。
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import type { StatusNote } from "../../../../shared/tsp/status-notes.ts";
+import { chunkFlow, type FlowItem } from "../../../../shared/tsp/flow-chunks.ts";
 import {
   sameToolRunsBySurface,
   TOOL_RUN_NODES,
@@ -22,12 +24,14 @@ import { cleanGlyphs } from "./span-tokens.ts";
 import { ToolRunHead, useToolRunStates } from "./ToolRun.tsx";
 import { ToolRunChildContext, type ToolRunChildInfo } from "./tool-run-context.ts";
 import { TspNode } from "./TspChildren.tsx";
-import { useTspDerived, useTspNode, useTspStatusNotes } from "./tsp-store.ts";
+import { peekTspNode, useTspDerived, useTspNode, useTspStatusNotes } from "./tsp-store.ts";
 import { useReducedMotion } from "./use-clock.ts";
 import { unfoldElement } from "./use-unfold.ts";
 
 const STATUS_NOTE_LINES = 2;
 const NO_RUNS: readonly ToolRun[] = [];
+/** 一段最多几个块：段在视口附近时整段排版，太大则流式时每帧的排版变多，太小则离屏的对象又多起来。 */
+const CHUNK_SIZE = 20;
 /** Alt+Up / queue.edit 取回排队消息时 omp 的内部状态行；Studio 自己把消息放进输入框或队列操作时不需要它占一行。 */
 const INTERNAL_QUEUE_RESTORE_NOTE = "Restored last queued message to editor";
 
@@ -58,7 +62,17 @@ function StatusLine({ note, ctx }: { note: StatusNote; ctx: TspContext }) {
 }
 
 // memo：外层（SurfaceBody）每次重渲染都新建 header / tail 等元素，这里的 props（任务、surface、memo 过的 ctx）不变就不重建整条对话。
-export const MainFlow = memo(function MainFlow({ taskId, sf, ctx }: { taskId: TaskId; sf: string; ctx: TspContext }) {
+export const MainFlow = memo(function MainFlow({
+  taskId,
+  sf,
+  ctx,
+  chunked,
+}: {
+  taskId: TaskId;
+  sf: string;
+  ctx: TspContext;
+  chunked: boolean;
+}) {
   const main = useTspNode(taskId, sf, "main");
   const notes = useTspStatusNotes(taskId, sf);
   const grouping = useSettings()?.groupToolCalls ?? true;
@@ -66,6 +80,7 @@ export const MainFlow = memo(function MainFlow({ taskId, sf, ctx }: { taskId: Ta
   const runs = grouping ? (bySurface?.get(sf) ?? NO_RUNS) : NO_RUNS;
   const states = useToolRunStates(taskId, sf, runs);
   const reducedMotion = useReducedMotion();
+  const starts = useRef<ReadonlySet<string>>(new Set());
   const openByHead = new Map<string, boolean>();
   for (const run of runs) {
     const headId = run.members[0];
@@ -120,10 +135,13 @@ export const MainFlow = memo(function MainFlow({ taskId, sf, ctx }: { taskId: Ta
     });
   }
   const out: ReactNode[] = atStart.map((note, i) => <StatusLine key={`s-start-${i}`} note={note} ctx={ctx} />);
+  const items: FlowItem[] = atStart.map((_, i) => ({ key: `s-start-${i}`, standalone: false }));
   for (const id of main.c) {
     const head = heads.get(id);
-    if (head !== undefined)
+    if (head !== undefined) {
       out.push(<ToolRunHead key={`run-${id}`} run={head.run} open={head.open} onToggle={head.toggle} />);
+      items.push({ key: `run-${id}`, standalone: false });
+    }
     const child = runChildren.get(id);
     if (child !== undefined) {
       out.push(
@@ -131,10 +149,30 @@ export const MainFlow = memo(function MainFlow({ taskId, sf, ctx }: { taskId: Ta
           <TspNode id={id} ctx={ctx} />
         </ToolRunChildContext.Provider>,
       );
+      items.push({ key: id, standalone: peekTspNode(taskId, sf, id)?.p.role === "omp.user" });
     } else if (!folded.has(id)) {
       out.push(<TspNode key={id} id={id} ctx={ctx} />);
+      items.push({ key: id, standalone: peekTspNode(taskId, sf, id)?.p.role === "omp.user" });
     }
-    (after.get(id) ?? []).forEach((note, i) => out.push(<StatusLine key={`s-${id}-${i}`} note={note} ctx={ctx} />));
+    (after.get(id) ?? []).forEach((note, i) => {
+      out.push(<StatusLine key={`s-${id}-${i}`} note={note} ctx={ctx} />);
+      items.push({ key: `s-${id}-${i}`, standalone: false });
+    });
   }
-  return <>{out}</>;
+  if (!chunked) return <>{out}</>;
+  const flow = chunkFlow(items, starts.current, CHUNK_SIZE);
+  starts.current = flow.starts;
+  return (
+    <>
+      {flow.segments.map((segment) =>
+        segment.kind === "item" ? (
+          out[segment.index]
+        ) : (
+          <div key={`chunk-${segment.key}`} className="tsp-chunk" data-anchor-group="">
+            {out.slice(segment.from, segment.to)}
+          </div>
+        ),
+      )}
+    </>
+  );
 });
