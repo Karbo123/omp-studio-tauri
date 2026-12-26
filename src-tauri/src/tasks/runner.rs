@@ -1365,13 +1365,6 @@ impl TspRunner {
     fn start_locked(self: &Arc<Self>, closed_at: u64) -> Result<(), String> {
         self.apply(MachineInput::Start);
         self.publish();
-        if self.catalog.lock().is_empty() {
-            let catalog = self.host.model_catalog(false);
-            if !catalog.is_empty() {
-                *self.catalog.lock() = catalog;
-                self.publish();
-            }
-        }
 
         let mut record = self.record.lock().clone();
         if record
@@ -1421,17 +1414,51 @@ impl TspRunner {
                 *self.record.lock() = record.clone();
             }
         }
-        // 新任务默认值：输入框出现之前 TaskState 就要有模型；任务记录已有模型时不需要。
-        if record.model.is_none() {
-            if let Some(defaults) = self.host.new_task_defaults(&self.project) {
-                let catalog = self.catalog.lock().clone();
-                let (model, thinking_level) = resolve_new_task_defaults(&defaults, &catalog);
-                *self.new_task_default.lock() = Some(NewTaskDefaultResolved {
-                    model,
-                    thinking_level,
-                });
-                self.publish();
-            }
+        // 模型目录 / 新任务默认值（都要起 `omp` 子命令）放后台并发读，不能挡住任务进程启动：
+        // 有的机器上 `omp models --json` 很慢甚至卡住，之前新开每个会话都停在"启动中"。
+        // 读到后补进状态并发布；任务本身按记录里的模型（没有就由 omp 自选）先启动。
+        let need_catalog = self.catalog.lock().is_empty();
+        let need_defaults = record.model.is_none();
+        if need_catalog || need_defaults {
+            let weak = Arc::downgrade(self);
+            let host = Arc::clone(&self.host);
+            let project = self.project.clone();
+            std::thread::spawn(move || {
+                let catalog = if need_catalog {
+                    host.model_catalog(false)
+                } else {
+                    Vec::new()
+                };
+                let defaults = if need_defaults {
+                    host.new_task_defaults(&project)
+                } else {
+                    None
+                };
+                let Some(runner) = weak.upgrade() else {
+                    return;
+                };
+                // 任务在后台读取期间被关掉 / 换了一轮启动：不要把旧结果写回新状态。
+                if runner.closed_at.load(Ordering::SeqCst) != closed_at {
+                    return;
+                }
+                let mut changed = false;
+                if !catalog.is_empty() {
+                    *runner.catalog.lock() = catalog;
+                    changed = true;
+                }
+                if let Some(defaults) = defaults {
+                    let catalog = runner.catalog.lock().clone();
+                    let (model, thinking_level) = resolve_new_task_defaults(&defaults, &catalog);
+                    *runner.new_task_default.lock() = Some(NewTaskDefaultResolved {
+                        model,
+                        thinking_level,
+                    });
+                    changed = true;
+                }
+                if changed {
+                    runner.publish();
+                }
+            });
         }
         // omp 的启动默认值（goal 自动推进、首次引导）要在任务进程用到它之前写完。
         self.host.await_startup_defaults(Duration::from_secs(15));
@@ -6173,6 +6200,51 @@ mod runtime_tests {
 
     fn make_runner(session_file: Option<String>) -> Arc<TspRunner> {
         TspRunner::new(task_record(session_file), project(), Arc::new(Host))
+    }
+
+    /// 模型目录慢的机器：启动任务进程前不能同步等 `omp models --json`。
+    struct SlowCatalogHost;
+    impl RunnerHost for SlowCatalogHost {
+        fn persist(&self, _id: &str, _patch: Value) -> Result<TaskRecord, String> {
+            Err("persist is not used in these tests".into())
+        }
+        fn is_foreground(&self, _id: &str) -> bool {
+            false
+        }
+        fn on_state(&self, _state: Value) {}
+        fn on_batch(&self, _batch: Value) {}
+        fn on_btw(&self, _payload: Value) {}
+        fn on_notice(&self, _notice: Value) {}
+        fn on_composer_prefill(&self, _draft: Value) {}
+        fn build_launch(
+            &self,
+            _record: &TaskRecord,
+            _project: &Project,
+        ) -> Result<LaunchSpec, String> {
+            Err("launch failed in this test".into())
+        }
+        fn model_catalog(&self, _refresh: bool) -> Vec<Value> {
+            std::thread::sleep(Duration::from_millis(500));
+            Vec::new()
+        }
+        fn assert_can_start(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn appearance(&self) -> (bool, bool) {
+            (true, false)
+        }
+    }
+
+    #[test]
+    fn start_does_not_wait_for_a_slow_model_catalog() {
+        let runner = TspRunner::new(task_record(None), project(), Arc::new(SlowCatalogHost));
+        let started = std::time::Instant::now();
+        assert!(runner.start().is_err());
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(250),
+            "task start waited for the model catalog: {elapsed:?}"
+        );
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {

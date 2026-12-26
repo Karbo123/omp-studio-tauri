@@ -484,6 +484,8 @@ fn run_isolated_config(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    #[cfg(unix)]
+                    crate::process::terminate_tree(child.id());
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(format!("{program} timed out after {timeout:?}"));
@@ -493,12 +495,10 @@ fn run_isolated_config(
             Err(error) => return Err(format!("waiting for {program} failed: {error}")),
         }
     };
-    let stdout = stdout_reader
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_reader
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
+    // 后代（例如 omp 的共享 daemon）可能继承 stdout/stderr 管道一直不关；收尾最多等 2 秒，不能无界 join。
+    let drain_deadline = Instant::now() + Duration::from_secs(2);
+    let (stdout, _) = crate::process::join_reader(stdout_reader, drain_deadline);
+    let (stderr, _) = crate::process::join_reader(stderr_reader, drain_deadline);
     Ok(CommandOutput {
         code: status.code().unwrap_or(-1),
         stdout,

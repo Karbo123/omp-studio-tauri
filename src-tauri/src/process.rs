@@ -321,7 +321,7 @@ pub fn terminate_tree(pid: u32) {
 }
 
 /// 等读者线程，最多到截止时间；管道仍被后代持有时放弃尾部，不能无界 join。
-fn join_reader(
+pub(crate) fn join_reader(
     handle: Option<std::thread::JoinHandle<Vec<u8>>>,
     deadline: Instant,
 ) -> (Vec<u8>, bool) {

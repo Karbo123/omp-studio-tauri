@@ -22,6 +22,7 @@ How to write it:
 - Compatible with omp 19.6.1 / 19.8.2 command replies, model presets, approval cards and overlay closing; pressing Esc twice quickly no longer stops a running task by accident.
 - Fixed UI sizing and rendering glitches in some WebView2 environments.
 - Fixed a starting task disappearing when its sidebar fork is collapsed, and swipe cards occasionally retaining a drag state.
+- Fixed sessions getting stuck on “Starting…” on some machines when the model-catalog probe (`omp models --json`) left a descendant holding its output pipes; the model catalog and new-task defaults now load concurrently in the background instead of blocking session startup.
 
 ### Changed
 

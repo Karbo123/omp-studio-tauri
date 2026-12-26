@@ -928,8 +928,7 @@ fn run_models_json(
     timeout: Duration,
     what: &str,
 ) -> Result<Value, String> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     let ready = super::omp_ready(state)?;
     let cwd = super::service_cwd(state)?;
@@ -939,7 +938,21 @@ fn run_models_json(
         .args(&args)
         .current_dir(&cwd)
         .env("NO_COLOR", "1")
-        .env("FORCE_COLOR", "0")
+        .env("FORCE_COLOR", "0");
+    run_json_command(command, timeout, what)
+}
+
+fn run_json_command(
+    mut command: std::process::Command,
+    timeout: Duration,
+    what: &str,
+) -> Result<Value, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -949,9 +962,19 @@ fn run_models_json(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // 一次探测自己成组：超时 / 收齐 JSON 时能把后代的管道持有者一起收掉。
+        command.process_group(0);
+    }
+    let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .spawn()
-        .map_err(|error| format!("failed to start {}: {error}", ready.path))?;
+        .map_err(|error| format!("failed to start {program}: {error}"))?;
+    let pid = child.id();
+    #[cfg(windows)]
+    let job = crate::tsp::session::assign_to_own_job(pid);
     let stdout = child
         .stdout
         .take()
@@ -960,7 +983,7 @@ fn run_models_json(
         .stderr
         .take()
         .ok_or_else(|| format!("{what} has no stderr"))?;
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         let mut reader = stdout;
         let mut buffer = [0u8; 64 * 1024];
@@ -982,19 +1005,47 @@ fn run_models_json(
             }
         }
     });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = std::io::BufReader::new(stderr).read_to_string(&mut text);
-        text
-    });
-    let deadline = std::time::Instant::now() + timeout;
+    // stderr 只按需收集，不 join：后代（如 omp 的共享 daemon）可能一直握着管道。
+    let stderr_buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let (stderr_done_tx, stderr_done_rx) = mpsc::channel::<()>();
+    {
+        let stderr_buffer = Arc::clone(&stderr_buffer);
+        std::thread::spawn(move || {
+            let mut reader = stderr;
+            let mut buffer = [0u8; 4096];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => stderr_buffer.lock().extend_from_slice(&buffer[..read]),
+                    Err(_) => break,
+                }
+            }
+            let _ = stderr_done_tx.send(());
+        });
+    }
+    let stop_child = |child: &mut std::process::Child| {
+        #[cfg(windows)]
+        if let Some(job) = job.as_ref() {
+            let _ = job.terminate();
+        }
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+        let _ = child.kill();
+        #[cfg(windows)]
+        if job.is_none() {
+            crate::process::terminate_tree(pid);
+        }
+        let _ = wait_for_child(child, Duration::from_secs(1));
+    };
+    let deadline = Instant::now() + timeout;
     let mut collected: Vec<u8> = Vec::new();
     let mut complete = false;
     loop {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop_child(&mut child);
             return Err(format!("{what} timed out after {:?}", timeout));
         }
         match rx.recv_timeout(remaining) {
@@ -1003,24 +1054,29 @@ fn run_models_json(
                 collected.extend_from_slice(&chunk);
                 if is_complete_json_object(&chunk, &collected) {
                     complete = true;
-                    let _ = child.kill();
+                    stop_child(&mut child);
                     break;
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                let _ = child.kill();
-                let _ = child.wait();
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                stop_child(&mut child);
                 return Err(format!("{what} timed out after {:?}", timeout));
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    let status = child.wait().map_err(|error| error.to_string())?;
-    let stderr_text = stderr_thread.join().unwrap_or_default();
     if complete {
         return serde_json::from_slice(&collected)
             .map_err(|error| format!("{what} returned invalid JSON: {error}"));
     }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let Some(status) = wait_for_child(&mut child, remaining) else {
+        stop_child(&mut child);
+        return Err(format!("{what} timed out after {:?}", timeout));
+    };
+    // 根进程退出后给 stderr 一点收尾时间；后代仍握着管道也照样返回。
+    let _ = stderr_done_rx.recv_timeout(Duration::from_millis(150));
+    let stderr_text = String::from_utf8_lossy(&stderr_buffer.lock()).into_owned();
     if status.code() != Some(0) {
         let code = status.code().unwrap_or(-1);
         let tail = super::stderr_tail(&stderr_text);
@@ -1032,6 +1088,22 @@ fn run_models_json(
     }
     serde_json::from_slice(&collected)
         .map_err(|error| format!("{what} returned invalid JSON: {error}"))
+}
+
+fn wait_for_child(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// 输入框模型选择器的目录：`omp models --json`。refresh = false 时 30 秒内复用上次结果。
@@ -1116,4 +1188,50 @@ pub fn handle_runner_models(state: &AppState) -> Result<Value, String> {
         })
         .unwrap_or_default();
     Ok(Value::Array(models))
+}
+
+#[cfg(test)]
+mod models_json_command_tests {
+    use super::*;
+    use std::process::Command;
+    use std::time::Instant;
+
+    /// 复现 omp 19 有的机器上 `omp models --json` 打印完 JSON 后不退出 / 后代还占着 stderr：
+    /// 收齐 JSON 后不能无界等子进程退出或 reader 线程 EOF，否则任务永远停在"启动中"。
+    #[test]
+    fn complete_json_returns_even_when_a_descendant_keeps_stderr_open() {
+        let suffix = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4());
+        #[cfg(windows)]
+        let (script, mut command) = {
+            let script = std::env::temp_dir().join(format!("omp-models-{suffix}.cmd"));
+            std::fs::write(
+                &script,
+                "@echo off\r\nstart \"\" /B cmd.exe /C \"ping -n 6 127.0.0.1 1>&2\"\r\necho {\"models\":[]}\r\n",
+            )
+            .expect("write fake omp script");
+            let mut command = Command::new("cmd.exe");
+            command.arg("/D").arg("/C").arg(&script);
+            (script, command)
+        };
+        #[cfg(unix)]
+        let (script, mut command) = {
+            let script = std::env::temp_dir().join(format!("omp-models-{suffix}.sh"));
+            std::fs::write(&script, "sleep 4 >&2 &\nprintf '%s\\n' '{\"models\":[]}'\n")
+                .expect("write fake omp script");
+            let mut command = Command::new("sh");
+            command.arg(&script);
+            (script, command)
+        };
+
+        let started = Instant::now();
+        let value = run_json_command(command, Duration::from_secs(10), "omp models")
+            .expect("complete JSON should parse");
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_file(&script);
+        assert_eq!(value["models"], json!([]));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "complete JSON waited for the descendant pipe holder: {elapsed:?}"
+        );
+    }
 }
