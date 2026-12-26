@@ -13,6 +13,11 @@ export const flatLimitKey = "\u0000flat";
 
 export const folderNavId = (folder: SidebarFolder) => `folder:${folder.key}`;
 export const moreNavId = (key: string) => `more:${key}`;
+/** "项目"底部"更早"分组头的导航 id。 */
+export const olderNavId = "older";
+
+/** 路径视图里文件夹所在的段：默认文件夹固定第一，其余分置顶 / 中间 / 更早。 */
+export type FolderSectionKind = "default" | "pinned" | "recent" | "older";
 
 /** 语义视图的键：文件夹 / 未分类的展开状态、行数上限和导航 id 共用前缀，和路径文件夹的 key 分开。 */
 export const semanticFolderKey = (id: string) => `sem:${id}`;

@@ -23,6 +23,7 @@ const shellStore = createStore<ShellUiState>({
   sidebarFlatten: false,
   conversationWidth: null,
   folderOrder: [],
+  pinnedFolders: [],
   sidebarFilesOpen: true,
   sidebarFilesShare: null,
   openTabs: [],
@@ -96,6 +97,12 @@ export function setSidebarFlatten(sidebarFlatten: boolean): void {
 export function setFolderOrder(folderOrder: string[]): void {
   update({ folderOrder });
   persist({ folderOrder });
+}
+
+/** 路径视图里置顶的文件夹（sidebar-model 的 togglePinnedFolder / moveFolder 算好的整份列表）。 */
+export function setPinnedFolders(pinnedFolders: string[]): void {
+  update({ pinnedFolders });
+  persist({ pinnedFolders });
 }
 
 /** 侧栏下半的文件区展开 / 收起。 */

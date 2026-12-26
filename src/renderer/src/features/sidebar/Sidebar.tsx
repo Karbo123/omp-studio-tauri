@@ -10,6 +10,7 @@ import type { ProjectId, SessionSummary, TaskId, TaskState } from "../../../../s
 import {
   defaultSidebarFilesShare,
   setFolderOrder,
+  setPinnedFolders,
   setSidebarFlatten,
   setSidebarView,
   useShellValue,
@@ -45,6 +46,7 @@ import {
   initialFlat,
   initialPerFolder,
   moreNavId,
+  olderNavId,
   semanticFolderKey,
   semanticFolderNavId,
   semanticUnclassifiedKey,
@@ -71,6 +73,7 @@ import {
   pinTarget,
   projectLabels,
   rangeKeys,
+  sectionFolders,
   semanticOrderGroup,
   semanticUnclassifiedOrderGroup,
   sessionIdOfItem,
@@ -87,6 +90,7 @@ import {
   type SidebarInput,
   type SidebarItem,
 } from "../../../../shared/ui/sidebar-model.ts";
+import { useCoarseClock } from "./task-time.ts";
 import type { RowHandlers, SelectModifiers } from "./TaskRow.tsx";
 import { refreshHistorySessions, useHistorySessions, useHistorySessionsLoaded } from "./use-history-sessions.ts";
 import { useSidebarMenus } from "./use-sidebar-menus.tsx";
@@ -122,6 +126,8 @@ export function Sidebar() {
   const [collapsedForks, setCollapsedForks] = useState<ReadonlySet<string>>(() => new Set());
   // 语义文件夹的收起状态：默认全部展开；只在内存。
   const [semanticCollapsed, setSemanticCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  // 路径视图底部的"更早"展开着：和文件夹的展开一样只在内存，默认收起。
+  const [olderOpen, setOlderOpen] = useState(false);
   const [createFolderSignal, setCreateFolderSignal] = useState(0);
   const [tabStop, setTabStop] = useState("");
   const [renamingId, setRenamingId] = useState<TaskState["id"] | null>(null);
@@ -167,6 +173,7 @@ export function Sidebar() {
   const filesOpen = useShellValue("sidebarFilesOpen");
   const filesShare = useShellValue("sidebarFilesShare") ?? defaultSidebarFilesShare;
   const folderOrder = useShellValue("folderOrder");
+  const pinnedFolders = useShellValue("pinnedFolders");
   const shellLoaded = useShellValue("loaded");
   const sessions = useHistorySessions(searching, historyKey);
   const sessionsLoaded = useHistorySessionsLoaded();
@@ -245,9 +252,21 @@ export function Sidebar() {
     const next = adoptNewFolders(folderOrder, folders);
     if (next !== null) setFolderOrder(next);
   }, [ready, searching, folderOrder, folders]);
+
+  // 置顶段（ShellState.pinnedFolders）在最上面，很久没动的收进底部的"更早"（2026-12-18）。"现在"按小时取，时钟每跳一次不重算。
+  const hourNow = useCoarseClock((now) => Math.floor(now / 3_600_000)) * 3_600_000;
+  const sections = useMemo(
+    () => sectionFolders(folders, pinnedFolders, hourNow, selectedTaskId, searching),
+    [folders, pinnedFolders, hourNow, selectedTaskId, searching],
+  );
+  const defaultFolder = useMemo(() => folders.find((folder) => folder.isDefault) ?? null, [folders]);
+  // 只在同一段里挪：置顶段改 pinnedFolders，中间和"更早"改 folderOrder（别的段的文件夹在存储里原地不动）。
   const onMoveFolder = useCallback(
-    (folder: SidebarFolder, to: number) => setFolderOrder(moveFolder(folderOrder, folders, folder.key, to)),
-    [folderOrder, folders],
+    (folder: SidebarFolder, section: readonly SidebarFolder[], to: number) =>
+      pinnedFolders.includes(folder.key)
+        ? setPinnedFolders(moveFolder(pinnedFolders, section, folder.key, to))
+        : setFolderOrder(moveFolder(folderOrder, section, folder.key, to)),
+    [folderOrder, pinnedFolders],
   );
   const waiting = useMemo(
     () => waitingTasks(tasksState.list, projectsState.list, hidden),
@@ -365,7 +384,7 @@ export function Sidebar() {
   // ───── 当前视图的可见行（roving tabindex / 范围选择 / 显示更多） ─────
   const navIds = useMemo(() => {
     if (effectiveView === "path") {
-      return folders.flatMap((folder) => {
+      const folderNav = (folder: SidebarFolder) => {
         if (!isOpen(folder)) return [folderNavId(folder)];
         const limit = searching ? Infinity : (limits[folder.key] ?? initialPerFolder);
         const { shown, remaining } = visibleItems(folder.items, limit, selectedTaskId, foldedForks);
@@ -374,7 +393,13 @@ export function Sidebar() {
           ...shown.map((item) => item.key),
           ...(remaining > 0 ? [moreNavId(folder.key)] : []),
         ];
-      });
+      };
+      return [
+        ...(defaultFolder !== null ? folderNav(defaultFolder) : []),
+        ...[...sections.pinned, ...sections.recent].flatMap(folderNav),
+        ...(sections.older.length > 0 ? [olderNavId] : []),
+        ...(olderOpen ? sections.older.flatMap(folderNav) : []),
+      ];
     }
     if (effectiveView === "semantic") {
       const ids: string[] = [];
@@ -411,7 +436,9 @@ export function Sidebar() {
     return [...shown.map((item) => item.key), ...(remaining > 0 ? [moreNavId(flatLimitKey)] : [])];
   }, [
     effectiveView,
-    folders,
+    defaultFolder,
+    sections,
+    olderOpen,
     isOpen,
     searching,
     limits,
@@ -613,7 +640,7 @@ export function Sidebar() {
     confirmDeleteMany(items.map(deleteTargetOf));
   };
 
-  const { menu, openTaskMenu, openSessionMenu, openProjectMenu, openBatchMenu } = useSidebarMenus({
+  const { menu, openTaskMenu, openSessionMenu, openFolderMenu, openBatchMenu } = useSidebarMenus({
     t,
     selectedTaskId,
     sessions,
@@ -906,10 +933,13 @@ export function Sidebar() {
     const under = document.elementFromPoint(event.clientX, event.clientY);
     if (active.kind === "path") {
       const section = under?.closest<HTMLElement>(".sb-folder[data-folder-key]") ?? null;
+      const sourceSection = active.element.getAttribute("data-folder-section");
       if (
         section === null ||
         section === active.element ||
-        section.hasAttribute("data-default")
+        section.hasAttribute("data-default") ||
+        sourceSection === null ||
+        section.getAttribute("data-folder-section") !== sourceSection
       ) {
         clearFolderDrop();
         return;
@@ -1019,12 +1049,15 @@ export function Sidebar() {
       if (drop.kind !== "path") return;
       const moving = folders.find((folder) => folder.key === folderKey);
       if (moving === undefined || moving.isDefault) return;
-      const movable = folders.filter((folder) => !folder.isDefault).map((folder) => folder.key);
-      const rest = movable.filter((key) => key !== folderKey);
+      const section = [sections.pinned, sections.recent, sections.older].find((candidate) =>
+        candidate.some((folder) => folder.key === folderKey),
+      );
+      if (section === undefined || !section.some((folder) => folder.key === drop.targetKey)) return;
+      const rest = section.filter((folder) => folder.key !== folderKey).map((folder) => folder.key);
       const at = rest.indexOf(drop.targetKey);
       if (at === -1) return;
       const to = at + (drop.edge === "after" ? 1 : 0);
-      setFolderOrder(moveFolder(folderOrder, folders, folderKey, to));
+      onMoveFolder(moving, section, to);
       return;
     }
     if (drop.kind !== "semantic") return;
@@ -1458,7 +1491,10 @@ export function Sidebar() {
           )}
           {effectiveView === "path" && (
             <FolderList
-              folders={folders}
+              defaultFolder={defaultFolder}
+              sections={sections}
+              olderOpen={olderOpen}
+              onToggleOlder={setOlderOpen}
               searching={searching}
               isOpen={isOpen}
               limits={limits}
@@ -1477,7 +1513,7 @@ export function Sidebar() {
                 if (folder.isDefault && folder.project === null) startDraft(null);
                 else void startDraftInFolder(folder, t);
               }}
-              onOpenProjectMenu={openProjectMenu}
+              onOpenFolderMenu={openFolderMenu}
               onMoveFolder={onMoveFolder}
             />
           )}

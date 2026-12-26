@@ -356,6 +356,28 @@ pub fn get_shell_state(state: &AppState) -> Result<Value, String> {
     serde_json::to_value(state.shell.lock().get()).map_err(|error| error.to_string())
 }
 
+/// folderOrder / pinnedFolders 共用：非空、不超过 4096 个 UTF-16 码元、不重复，最多 500 个。
+fn parse_folder_keys(value: &Value, field: &str) -> Result<Vec<String>, String> {
+    let list = value
+        .as_array()
+        .ok_or_else(|| format!("{field} 必须是数组"))?;
+    let mut keys: Vec<String> = Vec::new();
+    for (index, item) in list.iter().enumerate() {
+        let key = arg::string(item, &format!("{field}[{index}]"))?;
+        if key.is_empty() || arg::utf16_len(&key) > 4096 {
+            return Err(format!("{field} 里有空项或过长项"));
+        }
+        if keys.contains(&key) {
+            return Err(format!("{field} 有重复项"));
+        }
+        keys.push(key);
+    }
+    if keys.len() > 500 {
+        return Err(format!("{field} 必须是不超过 500 项的数组"));
+    }
+    Ok(keys)
+}
+
 /// 渲染进程只发它负责的字段；每个字段单独校验，坏字段整个调用失败（和 Electron 版一致）。
 pub fn set_shell_state(state: &AppState, value: &Value) -> Result<Value, String> {
     let record = value.as_object().ok_or("shellState 必须是对象")?;
@@ -400,22 +422,10 @@ pub fn set_shell_state(state: &AppState, value: &Value) -> Result<Value, String>
         };
     }
     if let Some(value) = record.get("folderOrder") {
-        let list = value.as_array().ok_or("folderOrder 必须是数组")?;
-        let mut order = Vec::new();
-        for (index, item) in list.iter().enumerate() {
-            let key = arg::string(item, &format!("folderOrder[{index}]"))?;
-            if key.is_empty() || arg::utf16_len(&key) > 4096 {
-                return Err("folderOrder 里有空项或过长项".into());
-            }
-            if order.contains(&key) {
-                return Err("folderOrder 有重复项".into());
-            }
-            order.push(key);
-        }
-        if order.len() > 500 {
-            return Err("folderOrder 必须是不超过 500 项的数组".into());
-        }
-        shell.folder_order = order;
+        shell.folder_order = parse_folder_keys(value, "folderOrder")?;
+    }
+    if let Some(value) = record.get("pinnedFolders") {
+        shell.pinned_folders = parse_folder_keys(value, "pinnedFolders")?;
     }
     if let Some(value) = record.get("sidebarFilesOpen") {
         shell.sidebar_files_open = arg::boolean(value, "sidebarFilesOpen")?;
@@ -753,6 +763,44 @@ mod tests {
         assert_eq!(current["sidebarView"], "semantic");
         assert_eq!(current["sidebarFlatten"], true);
         assert_eq!(current["historyOrder"], "chats");
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn shell_state_validates_pinned_folders() {
+        let temp =
+            std::env::temp_dir().join(format!("omp-studio-shell-pinned-{}", uuid::Uuid::new_v4()));
+        let paths = crate::paths::Paths {
+            user_data: temp.join("data"),
+            home: temp.clone(),
+            omp_agent_dir: temp.join(".omp"),
+            chats_dir: temp.join("chats"),
+            logs_dir: temp.join("logs"),
+        };
+        let state = AppState::new(paths, "test".into(), false);
+        let saved = set_shell_state(
+            &state,
+            &json!({
+                "folderOrder": ["c:/work/app"],
+                "pinnedFolders": ["c:/work/lib", "d:/notes"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["folderOrder"], json!(["c:/work/app"]));
+        assert_eq!(saved["pinnedFolders"], json!(["c:/work/lib", "d:/notes"]));
+
+        assert!(set_shell_state(&state, &json!({ "pinnedFolders": "c:/work/lib" })).is_err());
+        assert!(set_shell_state(&state, &json!({ "pinnedFolders": ["a", "a"] })).is_err());
+        assert!(set_shell_state(&state, &json!({ "pinnedFolders": [""] })).is_err());
+        assert!(set_shell_state(&state, &json!({ "pinnedFolders": [1] })).is_err());
+        assert!(set_shell_state(&state, &json!({ "pinnedFolders": ["a".repeat(4097)] })).is_err());
+        let many: Vec<String> = (0..=500).map(|index| format!("k{index}")).collect();
+        assert!(set_shell_state(&state, &json!({ "pinnedFolders": many })).is_err());
+
+        // 失败不落地：已保存值保持不变
+        let current = get_shell_state(&state).unwrap();
+        assert_eq!(current["folderOrder"], json!(["c:/work/app"]));
+        assert_eq!(current["pinnedFolders"], json!(["c:/work/lib", "d:/notes"]));
         let _ = std::fs::remove_dir_all(&temp);
     }
 

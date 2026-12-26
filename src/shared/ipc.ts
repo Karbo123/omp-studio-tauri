@@ -1524,6 +1524,8 @@ export interface ShellState {
   conversationWidth: number | null;
   /** 侧栏"按文件夹"排列里文件夹的顺序（文件夹 key：小写、正斜杠、无尾斜杠的路径），用户拖出来的；最多 limits.folderOrderMax 个。 */
   folderOrder: string[];
+  /** 路径视图里置顶的文件夹（文件夹 key，同 folderOrder），从上到下；移出列表的也留着，再打开还是置顶。最多 limits.folderOrderMax 个。 */
+  pinnedFolders: string[];
   /** 侧栏下半的文件区展开着（默认展开）；收起时只剩标题行。 */
   sidebarFilesOpen: boolean;
   /** 文件区占侧栏列表 + 文件区总高的百分比（limits.sidebarFilesShareRange，整数）；null = 默认 50。 */
@@ -2411,7 +2413,7 @@ export const limits = {
   backdropMaxBytes: 20 * 1024 * 1024,
   /** 预览网页（registerHtmlPreview）的最大字符数。 */
   htmlPreviewMaxChars: 20 * 1024 * 1024,
-  /** 侧栏文件夹顺序（ShellState.folderOrder）：最多记多少个、每个 key 多长。 */
+  /** 侧栏文件夹顺序 / 置顶（ShellState.folderOrder / pinnedFolders）：最多记多少个、每个 key 多长。 */
   folderOrderMax: 500,
   folderKeyMaxChars: 4096,
   /** 任务标签（ShellState.openTabs）只是防坏数据的上限，界面不限制个数。 */

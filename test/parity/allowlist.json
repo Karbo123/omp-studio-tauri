@@ -107,6 +107,7 @@
     "renderer/src/features/sidebar/ItemRow.tsx": "Owner request: sidebar organize/multiselect — selection circle, row tag icon, selection-mode row menu routing.",
     "renderer/src/features/sidebar/SemanticFolders.tsx": "Owner request: sidebar organize — nested semantic folder tree with inline create/rename/delete and per-folder limits.",
     "renderer/src/features/sidebar/Sidebar.tsx": "Owner request: sidebar organize/multiselect — path/semantic/tags/recent/archive views, flatten, refresh, pointer row reordering, selection mode and batch actions.",
+    "renderer/src/features/sidebar/StatusDot.tsx": "Owner request: sidebar folder pin / older — RunningMark shows a spinning running indicator on collapsed folders.",
     "renderer/src/features/sidebar/TagBar.tsx": "Owner request: sidebar organize — tag filter bar with content-hashed, theme-adaptive tag shapes for the tags view.",
     "renderer/src/features/sidebar/TagChips.tsx": "Owner request: outlined tag shapes (pointed tip + rounded body + refined dot, no #) with content-hash offsets inside the theme accent hue range, wrapping across multiple lines, shared by rows, the filter bar and the tag editor.",
     "renderer/src/features/sidebar/TaskRow.tsx": "Owner request: sidebar organize/multiselect — selection circle, colored multi-line tag chips, reorder drag metadata.",
