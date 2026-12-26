@@ -121,7 +121,7 @@ omp 的角色（读源码 omp 18.12.6 `packages/coding-agent/src/config/model-ro
 - 临时 omp：`buildTspLaunch({ cwd, noSession: true })`，同一个 omp 可执行文件和 PATH，多一个 `--no-session`（不在用户会话目录留文件；探针跑完 `~/.omp/agent/sessions` 没有新目录）。cwd 是 `userData/login-cwd`（studio 自己的空目录，omp 读不到项目配置）。**`PI_CODING_AGENT_DIR` 不动**：凭据要由 omp 自己写进用户真实的 agent 目录（[omp-boundaries.md](omp-boundaries.md)「`~/.omp`」）。首次运行引导（`startup.setupWizard`）照任务的做法等启动默认写完再起。
 - 进程管理全部复用 `TspSession`：node-pty 自带 ConPTY（`useConptyDll`）、`assignToOwnJob`（主进程被强杀时系统回收）、关闭时 `taskkill /T /F` 等退出事件再 `pty.kill()`、spawn / kill 都在 `withPtyLock` 里。退出入口：对话框取消、被新登录顶掉、应用退出（`registerShutdownHook`，经 `window/shutdown.ts`）。`start` 的 Promise 在进程关掉**之后**才 resolve。
 - 同一时间一个登录：`start` 遇到没结束的旧登录先结束它（渲染进程重载后旧对话框没了，不能被挡住）。
-- 启动：等握手（超时 `TspHandshakeError`）→ 等输入框就绪（`findMessageTarget` 是 `ready`；首次运行引导没关时永远不会就绪，所以有超时）→ 发 `send` 事件 `/login <providerId>`（和任务发话同一路径）→ 每次文档变化用 `deriveLoginFlow` 判断。omp 在握手前退出：失败，原因是终端最后几行或退出码。
+- 启动：等握手（超时 `TspHandshakeError`）→ 等输入框就绪（`findMessageTarget` 是 `ready`；首次运行引导没关时永远不会就绪，所以有超时）→ 发 `send` 事件 `/login <providerId>`（和任务发话同一路径）→ 每次文档变化用 `deriveLoginFlow` 判断。omp 在握手前退出：失败，原因是终端最后几行或退出码。omp 19.6 起 `showStatus` 的命令回话改在 notice 行而不是 status toast，登录流程同时读取两种来源（`shared/tsp/command-reply.ts`），旧录制仍兼容。
 - 成功后 `reloadServiceModels()`：凭据是别的进程写的，服务进程里 omp 缓存的认证状态是旧的，关掉它并作废缓存的模型目录和默认模型；界面随后重读 provider、账号和模型。已经在跑的任务进程要下次启动才用上新凭据（和终端版一样）。
 
 ### 渲染进程怎么画、怎么交互
