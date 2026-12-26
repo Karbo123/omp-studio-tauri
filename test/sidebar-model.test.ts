@@ -27,11 +27,13 @@ import {
   moveFolder,
   moveKeyInOrder,
   nextWaitingTask,
+  OLDER_FOLDER_DAYS,
   orderKeyOfItem,
   pathOrderGroup,
   pinTarget,
   projectLabels,
   rangeKeys,
+  sectionFolders,
   semanticOrderGroup,
   sessionDotKind,
   sessionIdForTask,
@@ -42,6 +44,7 @@ import {
   tagHueOffset,
   tagKey,
   toggleKey,
+  togglePinnedFolder,
   usedTags,
   waitingTasks,
   visibleItems,
@@ -329,7 +332,7 @@ describe("路径视图（buildPathFolders）", () => {
     expect(buildPathFolders(busier).map((f) => f.label)).toEqual(["chats", "fresh", "empty", "lib", "app"]);
   });
 
-  it("新文件夹记进顺序的最前面（不含默认文件夹）；拖动只重排显示着的非默认文件夹，藏着的保持原位接在后面", () => {
+  it("新文件夹记进顺序的最前面（不含默认文件夹）；拖动只重排显示着的非默认文件夹，藏着的留在原位", () => {
     const chats = project("pc", "C:\\Users\\me\\omp-studio\\chats", "chats");
     const defaultCwd = "C:/Users/me/omp-studio/chats";
     const shown = buildPathFolders(
@@ -345,15 +348,102 @@ describe("路径视图（buildPathFolders）", () => {
     const adopted = adoptNewFolders(stored, shown);
     expect(adopted).toEqual(["d:/fresh", ...stored]);
     expect(adoptNewFolders(adopted!, shown)).toBeNull();
-    // 把 empty 拖到最前；c:/gone 没显示，接在后面；默认文件夹不算可移动项。
+    // 把 empty 拖到最前；c:/gone 没显示，留在原来的位置；默认文件夹不算可移动项。
     expect(moveFolder(adopted!, shown, "c:/work/empty", 0)).toEqual([
       "c:/work/empty",
       "d:/fresh",
+      "c:/gone",
       "e:/other/lib",
       "c:/work/app",
-      "c:/gone",
     ]);
     expect(moveFolder(adopted!, shown, "c:/users/me/omp-studio/chats", 0)).toEqual(adopted);
+  });
+
+  describe("置顶和更早（sectionFolders）", () => {
+    const day = 24 * 60 * 60 * 1000;
+    const now = 100 * day;
+    const stale = now - (OLDER_FOLDER_DAYS + 1) * day;
+    const sectionProjects = [
+      project("pa", "C:\\a", "a"),
+      project("pb", "C:\\b", "b"),
+      project("pc", "C:\\c", "c"),
+      project("pd", "C:\\d", "d"),
+      project("pchats", "C:\\chats", "chats"),
+    ];
+    const folderOrder = ["c:/a", "c:/b", "c:/c", "c:/d"];
+    const build = (tasks: TaskState[], patch: Partial<SidebarInput> = {}) =>
+      buildPathFolders(
+        input({
+          projects: sectionProjects,
+          tasks,
+          folderOrder,
+          defaultCwd: "C:/chats",
+          ...patch,
+        }),
+      );
+    const keys = (folders: readonly { key: string }[]) => folders.map((folder) => folder.key);
+    const staleTasks = (patch: Record<string, Partial<TaskState>> = {}) => [
+      task("ta", "pa", { updatedAt: stale, ...patch["ta"] }),
+      task("tb", "pb", { updatedAt: now - day, ...patch["tb"] }),
+      task("tc", "pc", { updatedAt: stale, ...patch["tc"] }),
+    ];
+
+    it("置顶的按置顶顺序排最前；超过 14 天没动的进更早，空文件夹留在中间；默认文件夹不进任何一段", () => {
+      const sections = sectionFolders(build(staleTasks()), ["c:/c", "c:/b"], now, null, false);
+      expect(keys(sections.pinned)).toEqual(["c:/c", "c:/b"]);
+      expect(keys(sections.recent)).toEqual(["c:/d"]);
+      expect(keys(sections.older)).toEqual(["c:/a"]);
+      const withDefaultPinned = sectionFolders(
+        build(staleTasks()),
+        ["c:/chats", "c:/c"],
+        now,
+        null,
+        false,
+      );
+      expect(keys(withDefaultPinned.pinned)).toEqual(["c:/c"]);
+      expect(keys(withDefaultPinned.recent)).toEqual(["c:/b", "c:/d"]);
+      expect(keys(withDefaultPinned.older)).toEqual(["c:/a"]);
+    });
+
+    it("有在跑 / 等你确认的任务、或含选中任务的旧文件夹不进更早；搜索时不分更早", () => {
+      const busy = staleTasks({ ta: { status: "running" }, tc: { status: "needs_you" } });
+      expect(keys(sectionFolders(build(busy), [], now, null, false).older)).toEqual([]);
+      const folders = build(staleTasks());
+      expect(keys(sectionFolders(folders, [], now, null, false).older)).toEqual(["c:/a", "c:/c"]);
+      expect(keys(sectionFolders(folders, [], now, "tc" as TaskId, false).older)).toEqual(["c:/a"]);
+      const searching = sectionFolders(folders, [], now, null, true);
+      expect(keys(searching.recent)).toEqual(folderOrder);
+      expect(searching.older).toEqual([]);
+    });
+
+    it("更早里的有了活动回到中间原来的位置；中间拖动不挪更早里的存储位置", () => {
+      const before = sectionFolders(build(staleTasks()), [], now, null, false);
+      expect(keys(before.recent)).toEqual(["c:/b", "c:/d"]);
+      // 把 d 拖到中间最前：a、c 在存储里原地不动。
+      const order = moveFolder(folderOrder, before.recent, "c:/d", 0);
+      expect(order).toEqual(["c:/a", "c:/d", "c:/c", "c:/b"]);
+      const after = sectionFolders(
+        build(staleTasks({ ta: { updatedAt: now } }), { folderOrder: order }),
+        [],
+        now,
+        null,
+        false,
+      );
+      expect(keys(after.recent)).toEqual(["c:/a", "c:/d", "c:/b"]);
+      expect(keys(after.older)).toEqual(["c:/c"]);
+    });
+
+    it("置顶接在置顶段最后，取消置顶拿掉；置顶段里拖动只改置顶顺序，移出列表的留在原位", () => {
+      const pinned = togglePinnedFolder(togglePinnedFolder([], "c:/a"), "c:/b");
+      expect(pinned).toEqual(["c:/a", "c:/b"]);
+      expect(togglePinnedFolder(pinned, "c:/a")).toEqual(["c:/b"]);
+      const stored = ["c:/gone", ...pinned];
+      const sections = sectionFolders(build(staleTasks()), stored, now, null, false);
+      expect(moveFolder(stored, sections.pinned, "c:/b", 0)).toEqual(["c:/gone", "c:/b", "c:/a"]);
+      // 超过上限时丢弃末尾。
+      const full = Array.from({ length: 500 }, (_, index) => `k${index}`);
+      expect(togglePinnedFolder(full, "overflow")).toEqual(full);
+    });
   });
 
   it("文件夹重名时标签带上级目录；归档的任务、已挂任务的会话、指向未知项目的任务都不出现", () => {

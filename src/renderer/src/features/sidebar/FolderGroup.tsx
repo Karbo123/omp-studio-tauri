@@ -1,9 +1,11 @@
 // 文件夹分组（spec §4.3）：头部 [名称][箭头] + 任务和历史会话混排的行。头部右侧常驻 +（在这个文件夹新建任务，纯历史文件夹会先把它加成项目）；
-// + 左边同一个位置：折叠时是行数（组内有等待任务再加一个琥珀菱形；没有等待、但有跑完还没看的任务时加一个 accent 小圆点），
-// 展开时换成 ⋯ 项目菜单（只有 studio 项目才有），两者交叉淡入淡出。
-// 文件夹的顺序由用户定（spec §4.5）：拖头部换位置（pointer 事件，插入线画在落点那个文件夹的上边或下边），焦点在头部时 Alt+↑ / Alt+↓ 上下移一格。
+// + 左边同一个位置：折叠时是行数（组内有等待任务再加一个琥珀菱形；没有等待、但有在跑的任务时加一个转动的弧；
+// 都没有、但有跑完还没看的任务时加一个 accent 小圆点），展开时换成 ⋯ 项目菜单（只有 studio 项目才有），两者交叉淡入淡出。
+// 置顶的文件夹名后面一个图钉，右键菜单里置顶 / 取消置顶（spec §4.5）。
+// 文件夹的顺序由用户定（spec §4.5）：拖头部换位置（pointer 事件，插入线画在落点那个文件夹的上边或下边），焦点在头部时 Alt+↑ / Alt+↓ 上下移一格；
+// 只在同一段里挪（置顶段、中间、"更早"）。
 import { useRef } from "react";
-import type { Project, TaskId } from "../../../../shared/ipc.ts";
+import type { TaskId } from "../../../../shared/ipc.ts";
 import {
   dotKind,
   pathOrderGroup,
@@ -11,7 +13,7 @@ import {
   type SidebarFolder,
   type SidebarItem,
 } from "../../../../shared/ui/sidebar-model.ts";
-import { ChatGraph, Dots, Plus } from "../../icons.tsx";
+import { ChatGraph, Dots, Pin, Plus } from "../../icons.tsx";
 import { openChatGraph } from "../chat-graph/chat-graph-store.ts";
 import { IconButton } from "../../ui/controls.tsx";
 import { anchorBelow, type MenuAnchor } from "../../ui/Menu.tsx";
@@ -19,12 +21,15 @@ import { Reveal } from "../../ui/Reveal.tsx";
 import { useFlip } from "../../ui/flip.ts";
 import { ChevronIcon } from "./icons.tsx";
 import { ItemRow } from "./ItemRow.tsx";
-import { folderNavId, moreNavId, showMoreStep } from "./list-view.ts";
+import { folderNavId, moreNavId, showMoreStep, type FolderSectionKind } from "./list-view.ts";
+import { RunningMark } from "./StatusDot.tsx";
 import type { RowHandlers } from "./TaskRow.tsx";
 
 interface FolderGroupProps {
   folder: SidebarFolder;
   open: boolean;
+  /** 在路径视图的哪一段：默认文件夹固定第一，置顶段显示图钉；也决定侧栏拖拽只在同段内生效。 */
+  section: FolderSectionKind;
   /** 展开时先显示的行数上限（"显示更多"每次 +20）。 */
   limit: number;
   /** 收起了分叉的行（key）；搜索时是空集合。 */
@@ -41,7 +46,7 @@ interface FolderGroupProps {
   onToggle(folder: SidebarFolder, open: boolean): void;
   onShowMore(folder: SidebarFolder): void;
   onNewTask(folder: SidebarFolder): void;
-  onOpenProjectMenu(project: Project, anchor: MenuAnchor): void;
+  onOpenFolderMenu(folder: SidebarFolder, anchor: MenuAnchor): void;
   /** 键盘：上移（-1）/ 下移（+1）一格。 */
   onMoveBy(delta: -1 | 1): void;
 }
@@ -50,10 +55,13 @@ export function FolderGroup(props: FolderGroupProps) {
   const { folder, open, rows } = props;
   const { t } = rows;
   const { project } = folder;
+  const pinned = props.section === "pinned";
   const label = folder.isDefault ? t("empty.defaultFolder") : folder.label;
   const navId = folderNavId(folder);
   const hasWaiting = folder.items.some((item) => item.kind === "task" && item.task.status === "needs_you");
-  const hasUnread = !hasWaiting && folder.items.some((item) => item.kind === "task" && dotKind(item.task) === "unread");
+  const hasRunning = !hasWaiting && folder.items.some((item) => item.kind === "task" && dotKind(item.task) === "running");
+  const hasUnread =
+    !hasWaiting && !hasRunning && folder.items.some((item) => item.kind === "task" && dotKind(item.task) === "unread");
   const { shown, remaining, forks } = visibleItems(
     folder.items,
     props.limit,
@@ -72,13 +80,14 @@ export function FolderGroup(props: FolderGroupProps) {
       data-testid="sidebar-folder"
       data-default={folder.isDefault || undefined}
       data-folder-key={folder.key}
+      data-folder-section={props.section}
     >
       <div
         className="sb-group-head"
         onContextMenu={(event) => {
-          if (project === null) return;
+          if (project === null && folder.isDefault) return;
           event.preventDefault();
-          props.onOpenProjectMenu(project, {
+          props.onOpenFolderMenu(folder, {
             x: event.clientX,
             y: event.clientY,
             returnFocus: event.currentTarget.querySelector<HTMLElement>(".sb-group-toggle") ?? event.currentTarget,
@@ -114,12 +123,24 @@ export function FolderGroup(props: FolderGroupProps) {
           }}
         >
           <span className="sb-group-name">{label}</span>
+          {pinned && (
+            <span
+              className="sb-group-pin"
+              role="img"
+              aria-label={t("sidebar.folderPinned")}
+              title={t("sidebar.folderPinned")}
+              data-testid="sidebar-folder-pinned"
+            >
+              <Pin size={12} />
+            </span>
+          )}
           <span className="sb-chevron">
             <ChevronIcon />
           </span>
-          {!open && (hasWaiting || hasUnread) && (
+          {!open && (hasWaiting || hasRunning || hasUnread) && (
             <span className="sb-group-marks">
               {hasWaiting && <span className="sb-waiting-diamond" role="img" aria-label={t("sidebar.waitingHere")} />}
+              {hasRunning && <RunningMark t={t} />}
               {hasUnread && (
                 <span
                   className="sb-unread-dot"
@@ -151,7 +172,7 @@ export function FolderGroup(props: FolderGroupProps) {
             aria-hidden={!open || undefined}
             label={t("sidebar.projectMenu")}
             aria-haspopup="menu"
-            onClick={(event) => props.onOpenProjectMenu(project, anchorBelow(event.currentTarget))}
+            onClick={(event) => props.onOpenFolderMenu(folder, anchorBelow(event.currentTarget))}
           >
             <Dots />
           </IconButton>

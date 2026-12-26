@@ -2,15 +2,18 @@
 // 任务菜单和顶栏 ⋯ 是同一份（task-menu.tsx）；批量菜单只提供置顶 / 归档 / 删除。
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
-import type { Project, SessionSummary, TaskId, TaskState } from "../../../../shared/ipc.ts";
+import type { SessionSummary, TaskId, TaskState } from "../../../../shared/ipc.ts";
 import { errorDetail } from "../../../../shared/ui/errors.ts";
 import {
   canPinItems,
   pinTarget,
   sessionTitle,
   taskTitle,
+  togglePinnedFolder,
+  type SidebarFolder,
   type SidebarItem,
 } from "../../../../shared/ui/sidebar-model.ts";
+import { setPinnedFolders, useShellValue } from "../../app/shell-store.ts";
 import { Branch, Close, CopyIcon, Folder, Pin, Restart, Trash } from "../../icons.tsx";
 import { Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
 import { pushToast } from "../dialogs/index.ts";
@@ -161,10 +164,11 @@ export function useSidebarMenus({
   menu: ReactNode;
   openTaskMenu(task: TaskState, anchor: MenuAnchor, explicitSessionId?: string | null): void;
   openSessionMenu(session: SessionSummary, anchor: MenuAnchor): void;
-  openProjectMenu(project: Project, anchor: MenuAnchor): void;
+  openFolderMenu(folder: SidebarFolder, anchor: MenuAnchor): void;
   openBatchMenu(items: readonly SidebarItem[], anchor: MenuAnchor): void;
 } {
   const [open, setOpen] = useState<OpenMenu | null>(null);
+  const pinnedFolders = useShellValue("pinnedFolders");
   const close = useCallback(() => setOpen(null), []);
   const taskSessions = useMemo(() => {
     const byTask = new Map<TaskId, SessionSummary>();
@@ -227,11 +231,23 @@ export function useSidebarMenus({
     });
   };
 
-  const openProjectMenu = (project: Project, anchor: MenuAnchor) =>
-    setOpen({
-      anchor,
-      label: t("sidebar.projectMenu"),
-      items: [
+  // 文件夹头：置顶 / 取消置顶（所有非默认文件夹都有，2026-12-18）；studio 项目再加打开位置、清理工作树、从列表移除。
+  const openFolderMenu = (folder: SidebarFolder, anchor: MenuAnchor) => {
+    const { project } = folder;
+    const pinned = pinnedFolders.includes(folder.key);
+    const items: MenuEntry[] = [];
+    if (!folder.isDefault) {
+      items.push({
+        id: "pin",
+        label: t(pinned ? "sidebar.unpinFolder" : "sidebar.pinFolder"),
+        icon: <Pin />,
+        testId: "sidebar-folder-pin",
+        onSelect: () => setPinnedFolders(togglePinnedFolder(pinnedFolders, folder.key)),
+      });
+    }
+    if (project !== null) {
+      if (items.length > 0) items.push({ kind: "separator", id: "sep-pin" });
+      items.push(
         {
           id: "reveal",
           label: t("project.reveal"),
@@ -246,7 +262,7 @@ export function useSidebarMenus({
         },
         { kind: "separator", id: "sep-remove" },
         {
-          // 只藏起来：任务不归档、在跑的照跑；再打开这个文件夹就回来（issue #9）。
+          // 只藏起来：任务不归档、在跑的照跑；再打开这个文件夹就回来（issue #9）。置顶留着，再打开还在置顶段。
           id: "remove",
           label: t("project.remove"),
           // × 而不是垃圾桶：只是从列表里拿掉，什么都不删。
@@ -257,8 +273,11 @@ export function useSidebarMenus({
               await refreshProjects();
             }),
         },
-      ],
-    });
+      );
+    }
+    if (items.length === 0) return;
+    setOpen({ anchor, label: t("sidebar.projectMenu"), items });
+  };
 
   const menu =
     open === null ? null : (
@@ -270,5 +289,5 @@ export function useSidebarMenus({
         onClose={close}
       />
     );
-  return { menu, openTaskMenu, openSessionMenu, openProjectMenu, openBatchMenu };
+  return { menu, openTaskMenu, openSessionMenu, openFolderMenu, openBatchMenu };
 }

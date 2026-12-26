@@ -1,13 +1,14 @@
 // 侧栏的"任务"列表（spec §4.2–§4.5）：studio 任务和 omp 里还没挂在任务上的会话合在这一个列表里。
 // 标题右边换成视图按钮（路径 / 语义 / 标签 / 最近，有归档时加归档）+ 刷新按钮 + 展平开关；多选模式下整行换成批量操作头。
-// 列表主体：路径视图按真实文件夹分组（FolderList）；标签 / 最近 / 归档是平铺或分叉嵌套的一列（FlatList）；
+// 列表主体：路径视图按真实文件夹分组（FolderList；置顶段在最上面、更早默认收起在底部）；标签 / 最近 / 归档是平铺或分叉嵌套的一列（FlatList）；
 // 语义视图由 SemanticFolders 自己画。分叉缩进在原会话下面，原会话行可收起分叉；搜索时只列匹配的行。
 import { useState } from "react";
-import type { Project, SidebarView, TaskId } from "../../../../shared/ipc.ts";
+import type { SidebarView, TaskId } from "../../../../shared/ipc.ts";
 import type { MenuAnchor } from "../../ui/Menu.tsx";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import {
   visibleItems,
+  type FolderSections,
   type SidebarFolder,
   type SidebarItem,
 } from "../../../../shared/ui/sidebar-model.ts";
@@ -16,8 +17,16 @@ import { IconButton } from "../../ui/controls.tsx";
 import { Menu, anchorBelowEnd, type MenuEntry } from "../../ui/Menu.tsx";
 import { FolderGroup } from "./FolderGroup.tsx";
 import { ItemRow } from "./ItemRow.tsx";
-import { ArchiveIcon, FolderTreeIcon, ListFlatIcon, RefreshIcon, SessionIcon } from "./icons.tsx";
-import { flatLimitKey, initialFlat, initialPerFolder, moreNavId, showMoreStep } from "./list-view.ts";
+import { ArchiveIcon, ChevronIcon, FolderTreeIcon, ListFlatIcon, RefreshIcon, SessionIcon } from "./icons.tsx";
+import {
+  flatLimitKey,
+  initialFlat,
+  initialPerFolder,
+  moreNavId,
+  olderNavId,
+  showMoreStep,
+  type FolderSectionKind,
+} from "./list-view.ts";
 import type { RowHandlers } from "./TaskRow.tsx";
 
 export type SidebarEffectiveView = SidebarView | "archived";
@@ -309,7 +318,13 @@ export function FlatList(props: FlatListProps) {
 }
 
 interface FolderListProps {
-  folders: readonly SidebarFolder[];
+  /** 默认文件夹（固定排第一）；没有为 null。 */
+  defaultFolder: SidebarFolder | null;
+  /** 路径视图的其余文件夹分成置顶 / 中间 / "更早"三段。 */
+  sections: FolderSections;
+  /** "更早"展开着（只在内存，默认收起）。 */
+  olderOpen: boolean;
+  onToggleOlder(open: boolean): void;
   searching: boolean;
   isOpen(folder: SidebarFolder): boolean;
   limits: Readonly<Record<string, number>>;
@@ -325,48 +340,94 @@ interface FolderListProps {
   onToggle(folder: SidebarFolder, open: boolean): void;
   onShowMore(key: string): void;
   onNewTask(folder: SidebarFolder): void;
-  onOpenProjectMenu(project: Project, anchor: MenuAnchor): void;
-  onMoveFolder(folder: SidebarFolder, to: number): void;
+  onOpenFolderMenu(folder: SidebarFolder, anchor: MenuAnchor): void;
+  /** 把文件夹移到它所在段的第 to 个（不含它自己，0 起），见 sidebar-model 的 moveFolder。 */
+  onMoveFolder(folder: SidebarFolder, section: readonly SidebarFolder[], to: number): void;
 }
 
-/** 路径视图：默认文件夹固定第一（不可拖），其余文件夹可拖动 / Alt+↑↓ 重排。 */
+/** 路径视图：默认文件夹固定第一（不可拖），其余按置顶 / 中间 / "更早"三段；拖动 / Alt+↑↓ 只在同一段里重排。 */
 export function FolderList(props: FolderListProps) {
-  const { rows, searching } = props;
+  const { rows, searching, sections } = props;
   const { t } = rows;
-  const movable = props.folders.filter((folder) => !folder.isDefault);
+  const { pinned, recent, older } = sections;
+  const olderShown = props.olderOpen && older.length > 0;
+  const noMatches =
+    searching && props.defaultFolder === null && pinned.length === 0 && recent.length === 0 && older.length === 0;
 
   return (
     <>
-      {props.folders.map((folder) => (
-        <FolderGroup
-          key={folder.key}
-          folder={folder}
-          open={props.isOpen(folder)}
-          limit={searching ? Infinity : (props.limits[folder.key] ?? initialPerFolder)}
-          collapsedForks={props.collapsedForks}
-          selectedTaskId={props.selectedTaskId}
-          tabStopId={props.tabStopId}
-          renamingId={props.renamingId}
-          selectionMode={props.selectionMode}
-          reorderable={props.reorderable}
-          checkedKeys={props.checkedKeys}
-          tagsOfItem={props.tagsOfItem}
-          rows={rows}
-          onToggle={props.onToggle}
-          onShowMore={(target) => props.onShowMore(target.key)}
-          onNewTask={props.onNewTask}
-          onOpenProjectMenu={props.onOpenProjectMenu}
-          onMoveBy={(delta) => {
-            const at = movable.indexOf(folder);
-            if (at !== -1) props.onMoveFolder(folder, at + delta);
-          }}
-        />
-      ))}
-      {props.folders.length === 0 && searching && (
+      {props.defaultFolder !== null && renderFolder(props.defaultFolder, [props.defaultFolder], "default")}
+      {pinned.map((folder) => renderFolder(folder, pinned, "pinned"))}
+      {pinned.length > 0 && recent.length + older.length > 0 && <hr className="sb-folder-sep" />}
+      {recent.map((folder) => renderFolder(folder, recent, "recent"))}
+      {older.length > 0 && (
+        <div className="sb-group-head sb-older-head">
+          <button
+            type="button"
+            className="sb-group-toggle"
+            data-nav={olderNavId}
+            data-collapsed={!olderShown}
+            data-testid="sidebar-older"
+            tabIndex={props.tabStopId === olderNavId ? 0 : -1}
+            aria-expanded={olderShown}
+            onFocus={() => rows.onFocusItem(olderNavId)}
+            onClick={() => props.onToggleOlder(!olderShown)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowLeft" && olderShown) {
+                event.preventDefault();
+                props.onToggleOlder(false);
+              } else if (event.key === "ArrowRight" && !olderShown) {
+                event.preventDefault();
+                props.onToggleOlder(true);
+              }
+            }}
+          >
+            <span className="sb-group-name">{t("sidebar.olderFolders")}</span>
+            <span className="sb-chevron">
+              <ChevronIcon />
+            </span>
+            <span className="sb-group-count" data-shown>
+              {older.length}
+            </span>
+          </button>
+        </div>
+      )}
+      {olderShown && older.map((folder) => renderFolder(folder, older, "older"))}
+      {noMatches && (
         <p className="sb-note" role="status">
           {t("sidebar.searchNone")}
         </p>
       )}
     </>
   );
+
+  function renderFolder(folder: SidebarFolder, section: readonly SidebarFolder[], kind: FolderSectionKind) {
+    return (
+      <FolderGroup
+        key={folder.key}
+        folder={folder}
+        section={kind}
+        open={props.isOpen(folder)}
+        limit={searching ? Infinity : (props.limits[folder.key] ?? initialPerFolder)}
+        collapsedForks={props.collapsedForks}
+        selectedTaskId={props.selectedTaskId}
+        tabStopId={props.tabStopId}
+        renamingId={props.renamingId}
+        selectionMode={props.selectionMode}
+        reorderable={props.reorderable}
+        checkedKeys={props.checkedKeys}
+        tagsOfItem={props.tagsOfItem}
+        rows={rows}
+        onToggle={props.onToggle}
+        onShowMore={(target) => props.onShowMore(target.key)}
+        onNewTask={props.onNewTask}
+        onOpenFolderMenu={props.onOpenFolderMenu}
+        onMoveBy={(delta) => {
+          if (folder.isDefault) return;
+          const at = section.indexOf(folder);
+          if (at !== -1) props.onMoveFolder(folder, section, at + delta);
+        }}
+      />
+    );
+  }
 }

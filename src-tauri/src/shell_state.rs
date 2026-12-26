@@ -13,6 +13,8 @@ pub const CONVERSATION_WIDTH_RANGE: (f64, f64) = (10.0, 100.0);
 pub const SIDEBAR_FILES_SHARE_RANGE: (i64, i64) = (15, 85);
 pub const SIDEBAR_VIEWS: [&str; 4] = ["path", "semantic", "tags", "recent"];
 const LEGACY_DEFAULT_SIDEBAR_WIDTH: i64 = 264;
+const FOLDER_KEYS_MAX: usize = 500;
+const FOLDER_KEY_MAX_BYTES: usize = 4096;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +27,7 @@ pub struct ShellState {
     pub sidebar_flatten: bool,
     pub conversation_width: Option<f64>,
     pub folder_order: Vec<String>,
+    pub pinned_folders: Vec<String>,
     pub sidebar_files_open: bool,
     pub sidebar_files_share: Option<i64>,
     pub open_tabs: Vec<String>,
@@ -43,6 +46,7 @@ impl Default for ShellState {
             sidebar_flatten: false,
             conversation_width: None,
             folder_order: Vec::new(),
+            pinned_folders: Vec::new(),
             sidebar_files_open: true,
             sidebar_files_share: None,
             open_tabs: Vec::new(),
@@ -129,17 +133,10 @@ fn sanitize(raw: &Value) -> ShellState {
         }
     }
     if let Some(keys) = record.get("folderOrder").and_then(Value::as_array) {
-        let mut seen = std::collections::HashSet::new();
-        for key in keys.iter().filter_map(Value::as_str) {
-            if key.is_empty() || key.len() > 4096 || !seen.insert(key.to_owned()) {
-                shell.folder_order.clear();
-                break;
-            }
-            shell.folder_order.push(key.to_owned());
-        }
-        if shell.folder_order.len() > 500 {
-            shell.folder_order.clear();
-        }
+        shell.folder_order = sanitize_folder_keys(keys).unwrap_or_default();
+    }
+    if let Some(keys) = record.get("pinnedFolders").and_then(Value::as_array) {
+        shell.pinned_folders = sanitize_folder_keys(keys).unwrap_or_default();
     }
     if let Some(open) = record.get("sidebarFilesOpen").and_then(Value::as_bool) {
         shell.sidebar_files_open = open;
@@ -179,6 +176,23 @@ fn sanitize(raw: &Value) -> ShellState {
     shell
 }
 
+/// 侧栏文件夹 key 列表（folderOrder / pinnedFolders）：非空、不超过 limits 里的长度、不重复，最多 500 个；
+/// 任一项不合法就整份丢掉（回到默认空列表）。旧 window-state.json 没有 pinnedFolders 时保持空列表。
+fn sanitize_folder_keys(keys: &[Value]) -> Option<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for key in keys.iter().filter_map(Value::as_str) {
+        if key.is_empty() || key.len() > FOLDER_KEY_MAX_BYTES || !seen.insert(key.to_owned()) {
+            return None;
+        }
+        out.push(key.to_owned());
+    }
+    if out.len() > FOLDER_KEYS_MAX {
+        return None;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +205,68 @@ mod tests {
         assert_eq!(shell.history_order, "folder");
         assert_eq!(shell.sidebar_view, "path");
         assert!(!shell.sidebar_flatten);
+        assert!(shell.folder_order.is_empty());
+        assert!(shell.pinned_folders.is_empty());
+    }
+
+    #[test]
+    fn pinned_folders_are_sanitized_and_old_files_still_load() {
+        let shell = sanitize(&json!({
+            "folderOrder": ["c:/work/app"],
+            "pinnedFolders": ["c:/work/lib", "d:/notes"]
+        }));
+        assert_eq!(shell.folder_order, vec!["c:/work/app"]);
+        assert_eq!(shell.pinned_folders, vec!["c:/work/lib", "d:/notes"]);
+
+        // 旧 window-state.json 没有 pinnedFolders：置顶为空，文件夹顺序照旧。
+        let old = sanitize(&json!({ "folderOrder": ["c:/work/app"] }));
+        assert_eq!(old.folder_order, vec!["c:/work/app"]);
+        assert!(old.pinned_folders.is_empty());
+
+        // 坏的置顶整份丢掉，不影响 folderOrder。
+        let duplicates = sanitize(&json!({
+            "folderOrder": ["a"],
+            "pinnedFolders": ["a", "a"]
+        }));
+        assert_eq!(duplicates.folder_order, vec!["a"]);
+        assert!(duplicates.pinned_folders.is_empty());
+
+        assert!(sanitize(&json!({ "pinnedFolders": [""] })).pinned_folders.is_empty());
+        assert!(sanitize(&json!({ "pinnedFolders": ["a".repeat(FOLDER_KEY_MAX_BYTES + 1)] }))
+            .pinned_folders
+            .is_empty());
+        let many: Vec<String> = (0..=FOLDER_KEYS_MAX).map(|index| format!("k{index}")).collect();
+        assert!(sanitize(&json!({ "pinnedFolders": many })).pinned_folders.is_empty());
+        assert!(sanitize(&json!({ "pinnedFolders": "c:/work/app" }))
+            .pinned_folders
+            .is_empty());
+    }
+
+    #[test]
+    fn pinned_folders_round_trip_and_preserve_window_state() {
+        let dir = std::env::temp_dir().join(format!("omp-studio-shell-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_file = dir.join("old-window-state.json");
+        std::fs::write(
+            &old_file,
+            r#"{ "shell": { "folderOrder": ["c:/work/app"] }, "bounds": { "x": 1 } }"#,
+        )
+        .unwrap();
+        let mut store = ShellStore::load(old_file.clone());
+        assert_eq!(store.get().folder_order, vec!["c:/work/app"]);
+        assert!(store.get().pinned_folders.is_empty());
+
+        let mut state = store.get();
+        state.pinned_folders = vec!["c:/work/lib".into()];
+        store.set(state);
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&old_file).unwrap()).unwrap();
+        assert_eq!(raw["shell"]["pinnedFolders"], json!(["c:/work/lib"]));
+        assert_eq!(raw["bounds"], json!({ "x": 1 }));
+        assert_eq!(
+            ShellStore::load(old_file).get().pinned_folders,
+            vec!["c:/work/lib"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
