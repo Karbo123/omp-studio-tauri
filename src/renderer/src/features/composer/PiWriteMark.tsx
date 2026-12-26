@@ -77,14 +77,24 @@ export function PiWriteMark({ className }: { className?: string }) {
       paint(context, element.width, element.height, frame);
     };
     const observer = new ResizeObserver(([entry]) => {
-      const size = entry?.devicePixelContentBoxSize[0];
-      if (size === undefined) return;
-      element.width = size.inlineSize;
-      element.height = size.blockSize;
+      if (entry === undefined) return;
+      // devicePixelContentBoxSize 是 Chromium 的；不支持它的 WebView（macOS WKWebView、Linux WebKitGTK）按 CSS 尺寸 × 设备像素比算。
+      const size = entry.devicePixelContentBoxSize?.[0];
+      const dpr = window.devicePixelRatio || 1;
+      const width = size === undefined ? Math.round(entry.contentRect.width * dpr) : size.inlineSize;
+      const height = size === undefined ? Math.round(entry.contentRect.height * dpr) : size.blockSize;
+      if (width <= 0 || height <= 0) return;
+      element.width = width;
+      element.height = height;
       shown = -1;
       draw();
     });
-    observer.observe(element, { box: "device-pixel-content-box" });
+    try {
+      observer.observe(element, { box: "device-pixel-content-box" });
+    } catch {
+      // 不认这个 box 选项的 WebView：退回默认的 content-box 观察。
+      observer.observe(element);
+    }
     const timer = reduced ? undefined : setInterval(draw, CYCLE_MS / FRAMES);
     return () => {
       observer.disconnect();

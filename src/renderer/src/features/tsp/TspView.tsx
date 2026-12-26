@@ -67,7 +67,20 @@ const charWidths = new Map<string, number>();
 /** 等宽字（--font-mono，--fs-code）一个字符的宽度。 */
 function monoCharWidth(el: HTMLElement): number {
   const style = getComputedStyle(el);
-  const font = `${style.getPropertyValue("--fs-code").trim() || "13px"} ${style.getPropertyValue("--font-mono").trim() || "monospace"}`;
+  const mono = style.getPropertyValue("--font-mono").trim() || "monospace";
+  let size = style.getPropertyValue("--fs-code").trim();
+  // 不支持 @property 的 WebView（较旧的 macOS WKWebView / Linux WebKitGTK）读到的是 calc(...) 原文：
+  // 用临时元素让浏览器算出实际 px，列数才不会按错误字宽算（WebView2 读到已算好的 px，不走这里）。
+  if (size === "" || /calc\(|var\(/.test(size)) {
+    const probe = document.createElement("span");
+    probe.style.cssText = "position: absolute; visibility: hidden; pointer-events: none";
+    probe.style.fontFamily = mono;
+    probe.style.fontSize = "var(--fs-code)";
+    el.appendChild(probe);
+    size = getComputedStyle(probe).fontSize || "13px";
+    probe.remove();
+  }
+  const font = `${size} ${mono}`;
   const cached = charWidths.get(font);
   if (cached !== undefined) return cached;
   const context = document.createElement("canvas").getContext("2d");
