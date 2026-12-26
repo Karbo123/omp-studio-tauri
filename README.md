@@ -21,7 +21,7 @@
 > [!IMPORTANT]
 > **移植基线是官方 omp-studio [`v0.13.4`](https://github.com/DawnJson/omp-studio/releases/tag/v0.13.4)（`f679973a370`，2026-12-08）。**
 > 以官方 `d735985f`（v0.13.4 之后 36 个提交，v0.13.5 之前的快照）为基线；本移植版的界面和契约增量登记在 `test/parity/allowlist.json`。
-> 本仓库的 `0.13.26` 是独立发版序列，不是官方版本号；官方仓库目前最新为 `0.15.8`（截至 2026-12-26），这些后续版本尚未同步。
+> 本仓库的 `0.13.27` 是独立发版序列，不是官方版本号；官方仓库目前最新为 `0.15.8`（截至 2026-12-26），这些后续版本尚未同步。
 
 omp-studio 是 [oh-my-pi（omp）](https://github.com/can1357/oh-my-pi) 的桌面端。每个任务启动一个真正的 omp 进程，窗口只负责按 TSP 协议画它发来的节点树；登录、设置、会话文件沿用 `~/.omp` 和官方桌面版的 userData 格式。这个仓库保留同一套 React 界面和 `window.studio` 契约，把主进程从 Electron/Node 换成 Rust + Tauri 2 + WebView2。
 
@@ -57,7 +57,7 @@ omp-studio 是 [oh-my-pi（omp）](https://github.com/can1357/oh-my-pi) 的桌�
 | 移植基线 | 官方 omp-studio **v0.13.4**，commit `f679973a370`（2026-12-08） |
 | 当前对照快照 | 官方 `d735985f`（v0.13.4 后 36 个提交，2026-12-12；v0.13.5 之前） |
 | 官方当前版本 | `0.15.8`（截至 2026-12-26，未同步） |
-| 本仓库版本 | `0.13.26`（独立发版序列） |
+| 本仓库版本 | `0.13.27`（独立发版序列） |
 | 运行时 | Rust + Tauri 2 + WebView2（官方为 Electron + Node） |
 | 发布物 | NSIS 安装包 + portable exe + 签名自动更新 feed |
 
@@ -67,7 +67,7 @@ omp-studio 是 [oh-my-pi（omp）](https://github.com/can1357/oh-my-pi) 的桌�
 |---|---|
 | **官方上游新增（已同步，不是本仓库发明）** | 会话图改版（共享前缀、分支、改名、自动布局）、上下文详情全文与复制、压缩前历史默认保留、文件预览行号、工作流触发编辑、路径链接、子代理/工作流转录样式、项目级会话图等。 |
 | **本移植版新增** | Rust/Tauri 原生宿主和单文件 portable；**Dynamic Workflow 插件随应用打包**，设置里一键启用（官方版需要另行安装插件）；**plan → build 的新会话在会话图上连回 plan 分支**；**会话图画布编辑**：框选多选、精确删除选中分支记录（有剩余分支时保留同文件其他内容，没有剩余线条时删除整个会话文件；确认框列出会话标题）、合并分支、按 omp 全部压缩方式压缩成摘要节点，压缩和合并默认保留源会话并保留消息标签；正交电路风格的 Dynamic Workflow 执行图与主题自适应标签配色；上下文详情高度固定、按子类显示比例；每个会话独立的自动压缩阈值（5%–100% / 不压缩 / 跟随全局）；侧栏路径 / 语义 / 标签 / 最近分类、展平、多选批量操作、列表刷新与行拖序、哈希彩色多行标签片；**设置 → 会话管理**：按用途盘点全局会话、孤立附属目录与附属记录，支持恢复隐藏项目 / 回溯旧版本、经 omp 删除会话和把孤立附属目录移入回收站；omp 的 `:::` 提示卡 / 折叠 / 标签页 / 分栏 / 步骤 / 统计 / 树块按 Studio 组件渲染；用户消息图片占位缩略图卡片；后台任务与子代理完成收据（本地化状态、任务 ID、用途 / 结果和可用的查看输出 / 查看子代理 / 重新运行动作）；多标签 Studio 风格内置终端；自然语言 Studio 命令（只认用户明确指令，支持口语化模型与推理强度说法）；队列消息序号 / 移除 / 拖拽重排 / 立即发送与折叠溢出；任务标签中键关闭与菜单图标统一；过程区可点击引导线折叠、展开动画、wait 卡片收起和动态思考图标；每个子代理独立的模型 / 思考档位与工作流图节点标注、工作流中断自动 / 手动恢复、待发送消息的模型与思考档位快照；输入框 Git 菜单支持搜索 / 切换 / 新建分支并保护未提交改动；侧栏路径视图置顶文件夹与「更早」分段；高级设置中文分类及界面 / 对话 / 输入框独立字号；模型选择器可读模型名与右键复制模型 ID；Markdown 提示框、`<details>` 折叠、`<iframe>` 链接与内嵌网页卡片、超长会话分块渲染；兼容 omp 19.6.1 / 19.8.2。 |
-| **本移植版修复** | 模型选择器实时刷新、BTW 追问发送、子代理完成后等待卡片及时更新，以及逐项 parity 审计中确认的移植缺口（如事件订阅、文件拖放、进程收尾、更新交接等）；用户消息操作按钮常显与重复编辑按钮、提示卡 / 标签片 / Git 状态样式、过程区竖线对齐和实时思考小点；同名模型切换、上下文窗口热同步、历史图片重试、绝对路径文件链接与压缩前历史操作、扩展面板终端样式及滚动溢出修复；omp 19.6.1 / 19.8.2 命令回话、模型预设、审批卡片和弹窗关闭兼容（连按 Esc 不再误停任务）；部分 WebView2 环境尺寸 / 渲染回退；侧栏收起分叉时正在启动任务被藏与滑动卡片残留拖动状态；部分机器模型目录探测的子进程占住输出管道导致新会话一直停在「启动中…」。完整清单和仍未验证的平台边界见 [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md)。 |
+| **本移植版修复** | 模型选择器实时刷新、BTW 追问发送、子代理完成后等待卡片及时更新，以及逐项 parity 审计中确认的移植缺口（如事件订阅、文件拖放、进程收尾、更新交接等）；用户消息操作按钮常显与重复编辑按钮、提示卡 / 标签片 / Git 状态样式、过程区竖线对齐和实时思考小点；同名模型切换、上下文窗口热同步、历史图片重试、绝对路径文件链接与压缩前历史操作、扩展面板终端样式及滚动溢出修复；omp 19.6.1 / 19.8.2 命令回话、模型预设、审批卡片和弹窗关闭兼容（连按 Esc 不再误停任务）；部分 WebView2 环境尺寸 / 渲染回退；侧栏收起分叉时正在启动任务被藏与滑动卡片残留拖动状态；部分机器模型目录探测的子进程占住输出管道导致新会话一直停在「启动中…」；没有 Tern 的 Windows 机器上系统 ConPTY 会吞掉 TSP 消息并卡住会话启动、报 `omp did not start the TSP handshake`（应用改为自带新版 ConPTY 并回应启动光标查询）。完整清单和仍未验证的平台边界见 [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md)。 |
 
 > “上游新增”是官方在 v0.13.4 之后、v0.13.5 之前已经合入的功能，随快照一起移植；它们不列为本仓库的原创功能。
 
@@ -172,7 +172,7 @@ node test/parity/audit.mjs
 - **浏览器面板的帧内 Esc/CDP 注入目前是 Windows 实现**，非 Windows 没有等价的原生 relay。
 - **portable exe 不参与自动更新。**
 - 第三方 OAuth、生产环境 NSIS 安装和真实模型请求只在有限环境验证；完整证据和平台边界见 [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md)。
-- 版本号 `0.13.26` 是本仓库自己的发版序列，不代表官方 omp-studio 的版本。
+- 版本号 `0.13.27` 是本仓库自己的发版序列，不代表官方 omp-studio 的版本。
 
 ## 文档
 
@@ -189,6 +189,7 @@ node test/parity/audit.mjs
 - [Tern](https://docs.stencil.so/tern/protocol/)：TSP 协议
 - [Tauri](https://tauri.app/) / [WebView2](https://learn.microsoft.com/microsoft-edge/webview2/)
 - [portable-pty](https://github.com/wez/wezterm/tree/main/pty)：伪终端
+- [node-pty](https://github.com/microsoft/node-pty) / [Windows Terminal](https://github.com/microsoft/terminal)：Windows 版内置的 ConPTY（MIT，见 `src-tauri/resources/conpty/THIRD_PARTY_NOTICES.txt`）
 - [xterm.js](https://xtermjs.org/)：内置终端
 - [markdown-it](https://github.com/markdown-it/markdown-it)、[KaTeX](https://katex.org/)、[Shiki](https://shiki.style/)：Markdown、公式和代码高亮
 - [Geist](https://vercel.com/font)：界面字体（SIL OFL 1.1）
