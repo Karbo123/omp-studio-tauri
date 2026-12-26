@@ -29,6 +29,8 @@ function swipeSide(dx: number, dy: number): SwipeSide {
 const DRAG_START_PX = 6;
 const SNAP_MS = 180;
 const FLY_MS = 220;
+/** 每个元素上未结束的拖动清理函数：未捕获指针就移出元素时，下一次按下能先收掉残留监听。 */
+const activeSwipes = new WeakMap<HTMLElement, (stale?: boolean) => void>();
 /** 动作发出后节点还在（omp 没接这次动作）就放回原位，免得卡片停在界面外。 */
 const RESTORE_MS = 1500;
 
@@ -67,6 +69,7 @@ export function startSwipe(
   if (event.button !== 0 || !event.isPrimary) return;
   const el = event.currentTarget;
   if (startsOnControl(event.target, el) || el.dataset["swiping"] === "fly") return;
+  activeSwipes.get(el)?.(true);
   const pointerId = event.pointerId;
   const startX = event.clientX;
   const startY = event.clientY;
@@ -103,11 +106,16 @@ export function startSwipe(
     el.style.transform = `translate(${dx}px, ${dy}px) rotate(${tilt}deg)`;
   };
 
-  const end = (e: PointerEvent) => {
-    if (e.pointerId !== pointerId) return;
+  const cleanup = (stale = false) => {
     el.removeEventListener("pointermove", move);
     el.removeEventListener("pointerup", end);
     el.removeEventListener("pointercancel", end);
+    if (activeSwipes.get(el) === cleanup) activeSwipes.delete(el);
+    if (stale || (!dragging && el.dataset["swiping"] === "drag")) reset(el);
+  };
+  const end = (e: PointerEvent) => {
+    if (e.pointerId !== pointerId) return;
+    cleanup();
     if (!dragging) return;
     if (el.hasPointerCapture(pointerId)) el.releasePointerCapture(pointerId);
     // 拖完松手时浏览器还会补一个 click：吞掉，不让卡片里可点的东西被触发。
@@ -132,6 +140,7 @@ export function startSwipe(
       if (el.dataset["swiping"] === "drag") reset(el);
     }, SNAP_MS);
   };
+  activeSwipes.set(el, cleanup);
   el.addEventListener("pointermove", move);
   el.addEventListener("pointerup", end);
   el.addEventListener("pointercancel", end);
