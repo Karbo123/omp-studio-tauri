@@ -21,6 +21,7 @@ import type { ThemePreference } from "./themes.ts";
 import type { WorkflowRunView, WorkflowTriggerSettings } from "./workflows.ts";
 import type {
   DraftGitInfo,
+  GitBranches,
   GitCommitMessageResult,
   GitCommitResult,
   GitChangeStat,
@@ -35,6 +36,8 @@ import type {
   GitPullRequestResult,
   GitPushResult,
   GitStatus,
+  GitSwitchResult,
+  GitSwitchTarget,
   ReviewComment,
   TaskWorktreeInfo,
   WorktreeCleanupResult,
@@ -2297,6 +2300,10 @@ export interface StudioInvokeApi {
   setPromptEnhanceSettings(patch: Partial<PromptEnhanceSettings>): Promise<void>;
   /** 推送当前分支（需要时设置 upstream），从不强推。 */
   pushGit(taskId: TaskId): Promise<GitPushResult>;
+  /** 任务目录仓库的本地分支（按最近提交排）和本地没有的远端分支。 */
+  listGitBranches(taskId: TaskId): Promise<GitBranches>;
+  /** `git switch` 到 target（不带 force）；worktree 任务、omp 正在干活时 reject。 */
+  switchGitBranch(taskId: TaskId, target: GitSwitchTarget): Promise<GitSwitchResult>;
   /** `gh pr create`，基分支是任务的 worktreeBase（没有 worktree 时由 gh 决定）。 */
   createPullRequest(taskId: TaskId, input: GitPullRequestInput): Promise<GitPullRequestResult>;
   /** 用系统浏览器打开任务当前分支的 PR 页面（PR 号来自 omp 标题后缀 `TaskState.prNumber`，地址由分支的 remote 推出，只开 https）；没有 PR 或推不出地址时 reject。 */
@@ -2705,6 +2712,8 @@ export const invokeNames = {
   cancelEnhancePrompt: true,
   setPromptEnhanceSettings: true,
   pushGit: true,
+  listGitBranches: true,
+  switchGitBranch: true,
   createPullRequest: true,
   openTaskPullRequest: true,
 } satisfies Record<keyof StudioInvokeApi, true>;
