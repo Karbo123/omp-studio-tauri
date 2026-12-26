@@ -7,6 +7,7 @@ export const model = {
   pinned: "常用",
   thinking: "思考强度",
   addProvider: "添加 provider…",
+  copyId: "复制模型 ID",
   title: "切换模型",
   list: "模型列表",
   context: "Context",

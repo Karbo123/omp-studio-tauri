@@ -44,6 +44,7 @@ Rust 实现：`src-tauri/src/features/files.rs`（命令）、`src-tauri/src/pre
 - 返回路径始终是解析后的绝对路径；已加入的根保留 `root`，目录外内容标记 `external: true`、`canOpen: false`。不加入工作区、不枚举父目录、不保存授权缓存，预览工具栏不提供目录外文件的系统默认打开和定位。切换文件或关闭面板时忽略旧的异步结果。
 - 原 `readPreviewFile`、`listDirectory` 和自动本地图片读取仍限制在工作区内。显式预览允许读取目录外单文件，不给 agent 新增工作区，也不自动读取兄弟文件或邻近资源。
 - HTML 继续使用原有隔离协议与 sandbox，Markdown/HTML 不能借预览读取旁边的资源。
+- **回答里的本地网页用系统浏览器打开**：`openLinkedHtml(taskId, path)` 复用 `readLinkedPreviewFile` 的路径规则（相对路径按任务目录解析、拒绝网络 / 设备 / 盘符相对路径和 NUL），`canonicalize` 后再查一次本机路径，只接受扩展名为 `.html` / `.htm` 的普通文件，交 `open::that` 给系统默认浏览器；其它类型拒绝。只在用户点 web 卡片上的浏览器按钮时调用；不读内容、不加入工作区。Rust 单测 `linked_requested_path_rejects_network_and_drive_relative_paths` 守着链接路径校验。
 
 文件树缓存按任务和根下标保存；普通界面移除目录或 `/remove-dir` 会重置所选根。若 omp 独立重排目录、但根下标未变，文件树可能需要手动刷新。
 

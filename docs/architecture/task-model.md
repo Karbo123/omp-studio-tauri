@@ -30,6 +30,8 @@
 
 输入框模型选择器（`listTaskModels`）每次打开都经 `PoolHost::model_catalog(true)` 现读 `omp models --json`：设置里新加的 provider、刚登录的模型立刻可选。现读失败（空结果）时沿用上一次的目录，不清空选择器；`refreshModels` 成功后也会作废旧目录并防抖重推默认模型。
 
+模型选择对话框每行先写可读的模型名（`name` 为空或等于 id 时只写 `provider/id`），`provider/id` 小一档淡色跟后；搜索按名称和完整 `provider/id` 匹配。右键模型行可"复制模型 ID"（Studio 的 `Menu` + 剪贴板 toast，保留双击切换 / ^v / 菜单键盘操作）；角色行显示它绑定模型的可读名和 id（指到模型目录外的值照原文），绑定模型存在时右键同样可复制 ID。纯函数在 `features/composer/model-groups.ts`（`fullModelId`、`hasReadableModelName`），单测 `test/model-groups.test.ts`。
+
 **恢复前看租约**（issue #11，仓库所有者批准，2026-11-12）：`--resume` 已有会话文件之前，`TspRunner` 问一次 `omp session lease --json -- <id>`（`TspRunnerHost.sessionInUse` ← `PoolDeps.sessionInUse`，`runtime.ts` 接 `history/session-lease.ts`，和删除会话同一个函数）。别的 omp 进程占着就不起进程，任务进 error（`session_in_use`），输入框占位写原因（`error.sessionHeld`）；用户在那边退出后发消息、重开会话或再点开任务都会重新查。原因：omp 不让两个进程写同一个会话，后写的那个第一次写盘时悄悄搬到新的兄弟文件（新 id，`parentSession` 指向原会话），见 omp 文档 `omp://session.md`「Persistence Guarantees and Failure Model」；studio 这边就成了侧栏里又一条同名会话。
 - 检查本身失败（低于最低版本的 omp 没有这个子命令：它仍可能装在机器上，界面只禁用发送；超时；输出认不出）记 WARN、照常起（仓库所有者定，2026-11-12）。
 - 这个任务自己的上一个进程不算进去：只有 stopped / error 的任务才走到 `#start`，`close()` 等进程退出才返回；omp 的租约是内核对象（Windows 命名 mutex、Linux 抽象 socket、macOS `flock`），进程一退出就释放（omp 18.19.0 文档）。

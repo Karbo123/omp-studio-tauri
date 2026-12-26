@@ -189,7 +189,7 @@
     "renderer/src/features/git/git.css": "Owner request: readable git status counters spacing and contrast; Git menu branch switching (official commit 083d591) adds the scrollable branch list in the dialog.",
     "shared/i18n/en/git.ts": "Owner request: short readable labels for changed / untracked / ahead git status counters; Git menu branch switching strings (official commit 083d591).",
     "shared/i18n/zh-CN/git.ts": "Owner request: short readable labels for changed / untracked / ahead git status counters; Git menu branch switching strings (official commit 083d591).",
-    "shared/git.ts": "Git menu branch switching (official commit 083d591): GitBranches / GitSwitchTarget / GitSwitchResult contract types.",
+    "shared/git.ts": "Git menu branch switching (official commit 083d591): GitBranches / GitSwitchTarget / GitSwitchResult contract types; review discardRemovesFile shared by the main process and confirmation dialog so copy matches whether discarding deletes the file.",
     "renderer/src/features/review/CommentQueue.tsx": "Owner request: unified menu icons — review comment rows carry icons.",
     "renderer/src/features/review/ViewControls.tsx": "Owner request: unified menu icons — review layout/scope/wrap/ignore-space controls carry icons.",
     "renderer/src/features/session-toggles/ModeSection.tsx": "Owner request: unified menu icons — plan/vibe/loop mode rows carry icons.",
@@ -254,12 +254,11 @@
     "renderer/src/features/composer/usage.css": "Usage dialog: reserve the overlay scrollbar hit area so quota values and bars stay clear of the thumb.",
     "renderer/src/features/review/FileDiffView.tsx": "Review: discard confirmation says the file is deleted from disk when discardRemovesFile (uncommitted or newly staged file).",
     "renderer/src/features/review/ReviewView.tsx": "Review: pass whether the repository has commits to FileDiffView for the discard confirmation copy.",
-    "renderer/styles/tokens.css": "Font sizes: --fs-*/--lh-* derive from *-base × --text-scale for independent chat/composer font sizes; @property registers computed px.",
+    "renderer/styles/tokens.css": "Font sizes: --fs-*/--lh-* derive from *-base × --text-scale for independent chat/composer font sizes; @property registers computed px; removed the obsolete --dur-write token after PiWriteMark moved to canvas frames.",
     "shared/i18n/omp-settings/en.ts": "Settings advanced page: English labels for all omp settings (omp 19.6.1); no Electron reference equivalent.",
     "shared/i18n/omp-settings/index.ts": "Settings advanced page: setting text lookup with FNV-1a omp-description fingerprint fallback; no Electron reference equivalent.",
     "shared/i18n/omp-settings/zh-CN.ts": "Settings advanced page: Chinese labels and descriptions for all omp settings (omp 19.6.1); no Electron reference equivalent.",
     "shared/ui/config-sections.ts": "Settings advanced page: category and section classification rules for omp settings; no Electron reference equivalent.",
-    "shared/git.ts": "Review: discardRemovesFile shared by the main process and confirmation dialog so copy matches whether discarding deletes the file.",
     "shared/i18n/en/approval.ts": "Copy: Write approval mode also auto-runs MCP tools (omp 19.6.1 behavior).",
     "shared/i18n/en/notify.ts": "Copy: waiting notification body says 'Waiting for you' (questions and prompts also notify).",
     "shared/i18n/en/ompcfg.ts": "Settings advanced page: category/section/enum/special texts and omp 19.6.1 approval mode description.",
@@ -274,7 +273,16 @@
     "shared/i18n/zh-CN/toast.ts": "Copy: needs-you toast says 等你处理.",
     "shared/ui/config-groups.ts": "Settings: modelPreset belongs to the models group (omp 19.6.1).",
     "shared/ui/config-labels.ts": "Settings advanced page: removed prefixTitle (replaced by config-sections category/section titles).",
-    "shared/ui/review-model.ts": "Review: carry the staged-side change kind on each review entry so discard confirmation can use discardRemovesFile."
+    "shared/ui/review-model.ts": "Review: carry the staged-side change kind on each review entry so discard confirmation can use discardRemovesFile.",
+    "renderer/src/features/composer/ModelPicker.tsx": "Owner request: model rows show the readable model name first with dim provider/id after it, search matches provider/id, right-click copies the model ID, and role rows show their bound model's readable name with the same copy-ID menu.",
+    "renderer/src/features/composer/PiWriteMark.tsx": "Performance: draw the thinking π on a canvas at device pixels instead of animating 26 CSS opacity cells, reducing per-frame style work during streaming.",
+    "renderer/src/features/conversation/use-stick-to-bottom.ts": "Reading anchors treat MainFlow content-visibility chunks as outermost anchor groups and descend into the chunk when it spans the viewport top.",
+    "renderer/src/features/tsp/nodes/web.css": "Padding for the compact external local-page web card.",
+    "renderer/src/markdown/html-image.ts": "Render a standalone <iframe> line as a safe Markdown link instead of raw HTML or an embedded page.",
+    "renderer/src/markdown/index.ts": "Export the RenderMark callback type used by TSP fleet mention pills.",
+    "shared/tsp/flow-chunks.ts": "Helper that groups top-level conversation blocks into stable content-visibility chunks for long conversation performance.",
+    "shared/i18n/en/model.ts": "Added the Copy model ID label for the model picker context menu.",
+    "shared/i18n/zh-CN/model.ts": "Added the Copy model ID label for the model picker context menu."
   },
   "invoke": {
     "setDynamicWorkflowEnabled": "Port feature: Dynamic Workflow toggle; reference has no equivalent command.",
@@ -315,7 +323,8 @@
     "listGitBranches": "Owner request: Git menu branch switching — local branches by recent commit plus remote branches not present locally.",
     "switchGitBranch": "Owner request: Git menu branch switching — git switch (no force, no stash) to a local / remote-tracking / new branch; rejects worktree and busy tasks.",
     "setChatFontSize": "Settings: independent chat font size (null follows interface); reference has no equivalent.",
-    "setComposerFontSize": "Settings: independent input font size (null follows chat); reference has no equivalent."
+    "setComposerFontSize": "Settings: independent input font size (null follows chat); reference has no equivalent.",
+    "openLinkedHtml": "Owner request: open an embedded local .html/.htm page in the system browser after the readLinkedPreviewFile path validation, canonicalize, and local-file checks."
   },
   "events": {
     "titleBarDimmed": "Tauri-only event for the self-drawn window controls (reference uses native titleBarOverlay).",

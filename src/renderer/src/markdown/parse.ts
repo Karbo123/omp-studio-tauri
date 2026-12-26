@@ -71,13 +71,18 @@ function pathCandidatesOfTokens(tokens: readonly Token[]): PathCandidate[] {
   return found;
 }
 
-const fenceClose = /^ {0,3}(`{3,}|~{3,})\s*$/;
+// 嵌在列表、引用、omp 的块里的围栏，闭合行前面还有缩进或 `>`。
+const fenceClose = /^[\s>]*(`{3,}|~{3,})\s*$/;
 
-function fenceClosed(src: string, markup: string): boolean {
-  const lines = src.replace(/\n$/, "").split("\n");
-  if (lines.length < 2) return false;
-  const last = fenceClose.exec(lines[lines.length - 1] ?? "");
-  return last !== null && (last[1]?.length ?? 0) >= markup.length && last[1]?.[0] === markup[0];
+/** 给每个 fence token 记上 meta.closed（它的最后一行是不是够长的同种闭合行）。lines 是 token.map 所指的原文行。 */
+function markFences(tokens: readonly Token[], lines: readonly string[]): void {
+  for (const token of tokens) {
+    if (token.type !== "fence" || !token.map) continue;
+    const [start, end] = token.map;
+    const last = end - start >= 2 ? fenceClose.exec(lines[end - 1] ?? "") : null;
+    const closed = last !== null && (last[1]?.length ?? 0) >= token.markup.length && last[1]?.[0] === token.markup[0];
+    token.meta = { closed };
+  }
 }
 
 const taskMarker = /^\[([ xX])\]\s+/;
@@ -130,6 +135,7 @@ function parseFrom(source: string, line: number, offset: number): { blocks: Mark
   const tokens = md.parse(text, env);
   extractTaskMarkers(tokens);
   const lines = text.split("\n");
+  markFences(tokens, lines);
   const blocks: MarkdownBlock[] = [];
   const starts: BlockStart[] = [];
   // 按行前进的游标：块首行号递增，顺带算出块首的字符偏移。
@@ -153,7 +159,7 @@ function parseFrom(source: string, line: number, offset: number): { blocks: Mark
     blocks.push({
       src,
       tokens: own,
-      closed: first.type === "fence" ? fenceClosed(src, first.markup) : true,
+      closed: own.every((token) => token.type !== "fence" || token.meta?.["closed"] === true),
       math: hasMath(own),
       references: env.references,
       suppressedPaths: suppressedPathPrefixes(pathCandidatesOfTokens(own)),
@@ -188,6 +194,7 @@ export function blockTokens(block: MarkdownBlock): Token[] {
   if (block.tokens !== null) return block.tokens;
   const tokens = md.parse(block.src, block.references === undefined ? {} : { references: block.references });
   extractTaskMarkers(tokens);
+  markFences(tokens, block.src.split("\n"));
   return tokens;
 }
 

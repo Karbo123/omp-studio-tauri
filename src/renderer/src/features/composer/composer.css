@@ -1334,44 +1334,15 @@ button.usage-context:hover,
   width: var(--icon-lg);
   height: var(--icon-lg);
 }
-/* 13×16 的画布居中放在方框里（同原来 SVG 的 viewBox + meet），每格按百分比绝对定位 */
+/* 13×16 的画布居中放在方框里（同原来 SVG 的 viewBox + meet） */
 .pi-write {
   display: flex;
   justify-content: center;
 }
+/* canvas，PiWriteMark 按设备像素逐帧画 */
 .pi-write-box {
-  position: relative;
   height: 100%;
   aspect-ratio: 13 / 16;
-}
-.pi-cell,
-.pi-dot {
-  position: absolute;
-}
-.pi-dot {
-  width: 50%;
-  height: 25%;
-}
-/* 每格同一段 keyframes，起点按笔画序号（--pi-step，0–1）错开整轮的 36%：前 36% 依次写出，全亮停一会儿，
- * 第 56% 起依次褪成淡影，最后 4% 再亮回来。0% 帧是亮着的，减少动效时停在这里就是完整的 π。 */
-.pi-cell {
-  /* 变化的两段各约 100ms：每段 3 格约每秒 30 帧（tokens.css 的 --tick-*） */
-  animation: pi-write var(--dur-write) steps(3) infinite backwards;
-  animation-delay: calc(var(--pi-step) * var(--dur-write) * 0.36);
-  animation-play-state: var(--play-state);
-}
-@keyframes pi-write {
-  0%,
-  56% {
-    opacity: 1;
-  }
-  60%,
-  96% {
-    opacity: 0.12;
-  }
-  100% {
-    opacity: 1;
-  }
 }
 .run-mark-waiting {
   background: radial-gradient(circle, var(--st-waiting) 0 3px, transparent 3.5px);
@@ -2035,7 +2006,7 @@ button.usage-context:hover,
   gap: var(--space-2);
   min-width: 0;
 }
-/* 模型名是行里的主信息：--fs-base 正文色，provider/ 前缀 --text-3；角色行里绑定的模型是辅助信息 --fs-xs */
+/* 模型名是行里的主信息：--fs-base 正文色，provider/id 淡色小一档跟后；角色行里绑定的模型是辅助信息 --fs-xs */
 .mp-id {
   min-width: 0;
   overflow: hidden;
@@ -2058,6 +2029,11 @@ button.usage-context:hover,
 }
 .mp-id-name {
   color: var(--text);
+}
+/* 可读名后面的 provider/id：小一档，和名字隔一个间距，一起在 .mp-id 里省略 */
+.mp-id-key {
+  margin-left: var(--space-2);
+  font-size: var(--fs-xs);
 }
 .mp-num {
   font-size: var(--fs-xs);

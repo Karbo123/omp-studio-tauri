@@ -8,6 +8,7 @@ export const model = {
   pinned: "Frequent",
   thinking: "Thinking",
   addProvider: "Add a provider…",
+  copyId: "Copy model ID",
   title: "Switch model",
   list: "Models",
   context: "Context",

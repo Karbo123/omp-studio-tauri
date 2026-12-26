@@ -489,7 +489,8 @@ function renderBlockNode(
     case "code_block": {
       const lang = token.type === "fence" ? (token.info.trim().split(/\s+/)[0] ?? "") : "";
       const code = token.content.replace(/\n$/, "");
-      const closed = token.type === "fence" ? closedFence : true;
+      const perToken = token.meta !== null && typeof token.meta?.["closed"] === "boolean";
+      const closed = token.type === "fence" ? (perToken ? (token.meta!["closed"] as boolean) : closedFence) : true;
       if (ctx.renderCode) return h("div", { key }, ctx.renderCode({ code, lang, closed }));
       return h("pre", { key }, h("code", null, code));
     }

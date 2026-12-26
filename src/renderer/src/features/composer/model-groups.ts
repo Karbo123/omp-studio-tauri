@@ -15,6 +15,15 @@ export interface ModelRows {
 
 export const sameModel = (a: ModelKey, b: ModelKey) => a.provider === b.provider && a.modelId === b.modelId;
 
+/** 模型的完整 ID：`provider/modelId`（复制 / 搜索 / 悬停提示共用）。 */
+export const fullModelId = (option: ModelOption): string => `${option.key.provider}/${option.key.modelId}`;
+
+/** 有可读名（不空、不是 id 本身——不在模型目录里时 omp 拿 id 充名字）时行上名字在前、`provider/id` 淡色在后；否则只写一次 id。 */
+export function hasReadableModelName(option: ModelOption): boolean {
+  const name = option.name.trim();
+  return name !== "" && name !== option.key.modelId && name !== fullModelId(option);
+}
+
 const price = (value: number) => String(Number(value.toFixed(3)));
 
 /** 表格里的价格列："$0.3·1.2"（输入·输出，美元/百万 token）；价格全 0（免费或未标价）为 null。 */
@@ -68,7 +77,7 @@ export function groupModels(
   const filtered = models.filter(
     (model) =>
       (provider === null || model.key.provider === provider) &&
-      matches(`${model.name} ${model.key.provider} ${model.key.modelId}`.toLowerCase()),
+      matches(`${model.name} ${model.key.provider}/${model.key.modelId}`.toLowerCase()),
   );
   const pinnedRows =
     needle === "" && provider === null

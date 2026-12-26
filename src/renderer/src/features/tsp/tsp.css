@@ -162,22 +162,26 @@
 .tsp-surface[data-mode="inline"]:has(> .tsp-dock:not([data-blank])) > .tsp-scroller {
   --tsp-fade: var(--space-4);
 }
-/* 对话里的顶层块（main 的子节点，node-dom.ts 给它们 data-anchor）：离屏时不排版、不绘制，长会话的样式 / 排版 / 绘制只算视口附近。
- * 没画过的块按估计高度占位，画过一次后记住实际尺寸（auto）；估计值和实际的差由 useStickToBottom 按阅读锚点补偿、
+/* 对话里的顶层块分段（MainFlow，shared/tsp/flow-chunks.ts）：每段至多 20 个块，离屏的段整段不排版、不绘制，长会话的样式 / 排版 / 绘制
+ * 只算视口附近。按段而不是按块：上千个块各自 content-visibility 时，浏览器每帧算可见性、预绘制、合成的对象就有上千个。
+ * 没画过的段按估计高度占位，画过一次后记住实际尺寸（auto）；估计值和实际的差由 useStickToBottom 按阅读锚点补偿、
  * 对话线跳转后按落点补偿（浏览器的滚动锚定关着，见上面 .tsp-scroller）。只给 inline 对话区：screen 页面短，不值得。
- * 注意 content-visibility: auto 自带 contain: layout paint style：块的后代画到块外会被裁掉，点击也落不到（块自己的描边、阴影不受影响），
- * fixed 定位以块为参照，所以弹层（菜单、放大图）都放在 TspHosts / layer 里，不要放进节点。用户消息不加：气泡下方的悬停按钮行
+ * 注意 content-visibility: auto 自带 contain: layout paint style：段里的后代画到段外会被裁掉，点击也落不到，
+ * fixed 定位以段为参照，所以弹层（菜单、放大图）都放在 TspHosts / layer 里，不要放进节点。用户消息不进段：气泡下方的悬停按钮行
  * 和悬停桥（omp.user.tools、::before，top: 100%）在块外；加 overflow-clip-margin 后 e2e 里照样点不到（2026-10-27 实测）。
- * 压缩前历史的用户消息同理：右下角的操作行也绝对定位在气泡下沿外侧。 */
-.tsp-surface[data-mode="inline"]
-  .tsp-column
-  > [data-anchor]:not([data-role="omp.user"]):not([data-role="studio.history.user"]):not(.tsp-run-child) {
+ * 卡片、组头往列外伸 --space-3（悬停底色、出错的红底，见 .tsp-tool.card），焦点框还要再出去一点：段自己的盒子用内边距 + 负外边距
+ * 往四周撑出 --space-4，里面的块位置不变，伸出去的部分才不被裁（2026-12-14 出错的 eval 卡片红底两边被裁齐、字贴着底色边）。 */
+.tsp-chunk {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  margin: calc(-1 * var(--space-4));
   content-visibility: auto;
-  contain-intrinsic-block-size: auto 160px;
+  contain-intrinsic-block-size: auto 2000px;
   contain-intrinsic-inline-size: auto none;
 }
-/* 连续工具组展开后的组员：缩进挂在组头下面，左侧引导线由组员自己的 FoldRail 画（点它收起整组）。
-   组员不套 content-visibility：引导线要跨过块间距画出连续的一条。 */
+/* 连续工具组展开后的组员：缩进挂在组头下面，左侧引导线由组员自己的 FoldRail 画（点它收起整组）。 */
 .tsp-tool.card.tsp-run-child {
   margin-inline-start: var(--space-2);
   --tsp-run-rail-x: calc(-1 * var(--space-0-5));
@@ -1126,6 +1130,22 @@
 }
 .tsp-t-info {
   color: var(--tsp-c-info);
+}
+/* 子代理 / 后台任务提及（md 的 fleet 标记）：状态图标 + id 的胶囊，词色来自 tsp-t-*。 */
+.tsp-fleet {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1);
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--bg-sunken);
+  font: inherit;
+  vertical-align: baseline;
+  cursor: pointer;
+}
+.tsp-fleet:hover {
+  text-decoration: underline;
 }
 .tsp-t-code {
   padding: 0 var(--space-1);
@@ -3139,11 +3159,17 @@ button.tsp-sh-fold:focus-visible {
   background: none;
   box-shadow: inset 0 0 0 var(--tsp-stroke) currentColor;
 }
+/* 行窄了先让任务说明收成省略号，再收模型名，最后收子代理名；不往外顶出右端的展开箭头（窄对话列里箭头被挤到卡片外，2026-12-14） */
 .tsp-agent-name {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: var(--fw-medium);
 }
 .tsp-agent-task {
+  flex-shrink: 1000;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3156,7 +3182,8 @@ button.tsp-sh-fold:focus-visible {
 }
 .tsp-agent-stats {
   display: inline-flex;
-  flex: none;
+  flex: 0 10 auto;
+  min-width: 0;
   align-items: center;
   gap: var(--space-2-5);
   color: var(--text-3);
@@ -3164,12 +3191,24 @@ button.tsp-sh-fold:focus-visible {
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
 }
-.tsp-agent-stats .model {
+.tsp-agent-stats > * {
+  flex: none;
+}
+.tsp-agent-stats > .model {
   display: inline-flex;
+  flex: 0 1 auto;
   align-items: center;
   gap: var(--space-1);
+  min-width: 0;
+}
+.tsp-agent-stats .model .m {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .tsp-agent-stats .model .dot {
+  flex: none;
   width: var(--space-1-5);
   height: var(--space-1-5);
   border-radius: var(--radius-pill);
@@ -3521,18 +3560,6 @@ button.tsp-sh-fold:focus-visible {
 /* 助手回答：无框，思考折叠 + 正文 */
 .tsp-col[data-role="omp.assistant"] {
   gap: var(--space-2);
-}
-/* 顶层助手列开了 content-visibility: auto（自带 paint containment）：把 border box 向两侧各扩 12px，再用 padding
-   补回内容宽度。这样思考行的 -12px 悬停底 / 图标底能像卡片工具一样向外伸，圆角不会被裁成直角、左右边距也对齐。 */
-.tsp-surface[data-mode="inline"] .tsp-column > .tsp-col[data-role="omp.assistant"][data-anchor]:not(.tsp-run-child) {
-  margin-inline: calc(-1 * var(--space-3));
-  padding-inline: var(--space-3);
-}
-/* 单张 inline 工具（不在一串工具里）同样是顶层 data-anchor + paint containment：border box 两侧各扩 12px，
-   和思考行 / 卡片工具一样给标题行的悬停底色留出整段外扩区（padding 补回，内容列不变）。 */
-.tsp-surface[data-mode="inline"] .tsp-column > .tsp-tool.inline[data-anchor]:not(.tsp-run-child) {
-  margin-inline: calc(-1 * var(--space-3));
-  padding-inline: var(--space-3);
 }
 .tsp-section[data-role^="omp.thinking"] {
   color: var(--text-2);
