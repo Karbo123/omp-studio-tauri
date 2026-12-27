@@ -137,6 +137,21 @@ describe("line/range/column selectors", () => {
     expect(candidate).toMatchObject({ text: path, ...expected });
   });
 
+  it("supports standalone :raw after a path without a line number", () => {
+    expect(parsePathSelector(":raw")).toEqual({ selector: ":raw" });
+    const raw = "~/dev-omp-studio-dynamic-workflows/omp-studio-tauri/test/conversation-line-groups.test.ts:raw";
+    const file = "~/dev-omp-studio-dynamic-workflows/omp-studio-tauri/test/conversation-line-groups.test.ts";
+    expect(findWholePathCandidate(raw)).toMatchObject({ text: file, selector: ":raw" });
+    expect(findPathCandidates(`Read ${raw} now`)[0]).toMatchObject({ text: file, selector: ":raw" });
+    expect(splitPathSelector(raw)).toEqual({
+      path: file,
+      selector: { selector: ":raw" },
+    });
+    expect(stripPathSelector(raw)).toBe(file);
+    expect(findPathCandidates("notes2.md:raw")[0]).toMatchObject({ text: "notes2.md", selector: ":raw" });
+    expect(findPathCandidates("src/a.ts:12:30:45")[0]).toMatchObject({ text: "src/a.ts:12:30:45" });
+  });
+
   it("reads a colon pair as line:column, not as a line range", () => {
     expect(parsePathSelector(":1:80")).toMatchObject({ line: 1, column: 80 });
     expect(parsePathSelector(":1:80")?.endLine).toBeUndefined();

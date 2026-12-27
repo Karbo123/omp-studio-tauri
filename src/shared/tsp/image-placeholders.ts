@@ -1,6 +1,7 @@
 // omp 19.6 把带图片的用户消息写进会话文件时，正文里是 `<IMG id="1" size="WxH" path="绝对路径"/>`（不是 Markdown 图片）。
 // 这里负责识别这种标签、在 Markdown 渲染前换成图片芯片，以及把 file:/// 或本地路径规范成可读路径。
 // 只看普通正文：围栏代码块和行内代码里的字面标签原样保留。
+import { isRecord } from "../type-guards.ts";
 
 export interface ImagePlaceholder {
   /** 会话文件里的完整标签，找不到图时按原文回退。 */
@@ -197,4 +198,37 @@ export function imagePathFromHref(href: string): string | null {
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value) && !/^[a-zA-Z]:[\\/]/.test(value)) return null;
   if (value.startsWith("//") || value.startsWith("\\\\")) return null;
   return value;
+}
+
+/** TSP md.marks 里带本地 href 的 `#N` 图片引用（omp 19.6）：图片路径、编号和悬停卡片里的像素尺寸。 */
+export interface TspImageMark {
+  readonly number: number;
+  readonly href: string;
+  readonly path: string;
+  readonly width: number | null;
+  readonly height: number | null;
+}
+
+/** 解析一条 md.marks 里的图片引用；不是本地图片引用返回 null。 */
+export function parseTspImageMark(raw: unknown): TspImageMark | null {
+  if (!isRecord(raw) || typeof raw.t !== "string" || typeof raw.href !== "string") return null;
+  const path = imagePathFromHref(raw.href);
+  if (path === null) return null;
+  const number = /#(\d+)/.exec(raw.t)?.[1];
+  if (number === undefined) return null;
+  let width: number | null = null;
+  let height: number | null = null;
+  const hover = isRecord(raw.hovercard) ? raw.hovercard : null;
+  const p = hover !== null && isRecord(hover.p) ? hover.p : null;
+  const spans = p !== null && Array.isArray(p.spans) ? p.spans : [];
+  for (const span of spans) {
+    if (!isRecord(span) || typeof span.t !== "string") continue;
+    const match = /^(\d+)\s*[×x]\s*(\d+)/.exec(span.t.trim());
+    if (match) {
+      width = Number(match[1]);
+      height = Number(match[2]);
+      break;
+    }
+  }
+  return { number: Number(number), href: raw.href, path, width, height };
 }

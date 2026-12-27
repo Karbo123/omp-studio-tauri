@@ -92,7 +92,7 @@ export const settings = {
   dynamicWorkflow: "Dynamic Workflow",
   "dynamicWorkflow.enabled": "启用 Dynamic Workflow",
   "dynamicWorkflow.desc":
-    "开启后自动安装并启用内置的 omp-dynamic-workflows 插件；关闭后右上角的 workflow 入口不再显示。",
+    "默认开启：内置的 omp-dynamic-workflows 插件会自动安装并启用；关闭后右上角的 workflow 入口不再显示。",
   pet: "桌面宠物",
   "pet.enabled": "显示宠物",
   "pet.talk": "说话",

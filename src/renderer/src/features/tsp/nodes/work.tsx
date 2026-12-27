@@ -37,8 +37,11 @@ import { tokenizeCommand } from "../shell-tokens.ts";
 import { resolveLanguage } from "../../../markdown/highlight-languages.ts";
 import { useHighlighted } from "../../../markdown/highlight.ts";
 import { Tokens } from "../use-highlighted.tsx";
-import { plainText, semanticOf, TspSpans } from "../spans.tsx";
+import { LinkifiedText, plainText, semanticOf, TspSpans } from "../spans.tsx";
 import { TspNode } from "../TspChildren.tsx";
+import { useTspContext } from "../tsp-context.ts";
+import { PathText } from "../../../markdown/PathText.tsx";
+import { splitPathSelector } from "../../../../../shared/path-links.ts";
 import { peekTspNode, useTspDerived } from "../tsp-store.ts";
 import { useTaskValue } from "../../../store/tasks-store.ts";
 import { useFold } from "../use-fold.ts";
@@ -105,10 +108,12 @@ function CommandText({ text, lang }: { text: string; lang: string | undefined })
     <>
       {tokenizeCommand(text).map((token, index) =>
         token.kind === "text" ? (
-          <Fragment key={index}>{token.text}</Fragment>
+          <Fragment key={index}>
+            <LinkifiedText text={token.text} />
+          </Fragment>
         ) : (
           <span key={index} className={token.kind}>
-            {token.text}
+            <LinkifiedText text={token.text} />
           </span>
         ),
       )}
@@ -116,7 +121,20 @@ function CommandText({ text, lang }: { text: string; lang: string | undefined })
   );
 }
 
+function PlainPathTarget({ value }: { value: string }) {
+  const { path, selector } = splitPathSelector(value);
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  return (
+    <>
+      <span className="dir">{path.slice(0, cut)}</span>
+      <span className="name">{path.slice(cut)}</span>
+      {selector !== null && <span className="ln">{selector.selector}</span>}
+    </>
+  );
+}
+
 function Target({ p }: { p: Readonly<Record<string, unknown>> }) {
+  const ctx = useTspContext();
   const target = p.target as TspText | undefined;
   if (target === undefined) return null;
   const kind = asString(p.targetKind) ?? "text";
@@ -124,17 +142,16 @@ function Target({ p }: { p: Readonly<Record<string, unknown>> }) {
   if (typeof target !== "string") body = <TspSpans text={target} />;
   else if (kind === "command") body = <CommandText text={target} lang={asString(p.lang)} />;
   else if (kind === "path") {
-    const match = /^(.*?)(:\d+(?:[-:]\d+)?)?$/.exec(target);
-    const path = match?.[1] ?? target;
-    const position = match?.[2];
-    const cut = path.lastIndexOf("/") + 1;
-    body = (
-      <>
-        <span className="dir">{path.slice(0, cut)}</span>
-        <span className="name">{path.slice(cut)}</span>
-        {position && <span className="ln">{position}</span>}
-      </>
-    );
+    body =
+      ctx === null ? (
+        <PlainPathTarget value={target} />
+      ) : (
+        <PathText
+          text={target}
+          taskId={ctx.taskId}
+          renderPlain={(value) => <PlainPathTarget value={value} />}
+        />
+      );
   } else if (kind === "pattern" || kind === "query") {
     body = (
       <>
@@ -143,7 +160,7 @@ function Target({ p }: { p: Readonly<Record<string, unknown>> }) {
         <span className="q">”</span>
       </>
     );
-  } else body = target;
+  } else body = <LinkifiedText text={target} />;
   return (
     <span className={`tsp-tool-target ${kind}`} title={asString(p.href)}>
       {body}

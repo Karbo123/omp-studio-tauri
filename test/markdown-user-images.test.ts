@@ -4,9 +4,12 @@ import {
   imagePathFromHref,
   listImagePlaceholders,
   parseImagePlaceholder,
+  parseTspImageMark,
   replaceImagePlaceholders,
   splitImagePlaceholders,
 } from "../src/shared/tsp/image-placeholders.ts";
+import type { TspDocument } from "../src/shared/tsp/document.ts";
+import { outlineLabel, outlineParts, userMessages } from "../src/shared/tsp/user-messages.ts";
 import { splitMarks } from "../src/renderer/src/markdown/marks.ts";
 import { prepareUserImages } from "../src/renderer/src/markdown/user-images.ts";
 import { mdMarks } from "../src/renderer/src/features/tsp/span-tokens.ts";
@@ -111,6 +114,120 @@ describe("omp image placeholders", () => {
     const plain = mdMarks([{ t: "\uF03E #1", s: "accent strong" }]);
     expect(plain?.[0]?.image).toBeUndefined();
     expect(plain?.[0]?.className).toBe("tsp-t-accent tsp-t-strong");
+  });
+
+  it("parses a TSP image mark with href and local dimensions", () => {
+    expect(
+      parseTspImageMark({
+        t: "\uF03E #2",
+        href: "file:///C:/Users/x/a%20b.webp",
+        hovercard: { k: "text", p: { spans: [{ t: "320×180 · ~/a b.webp" }] } },
+      }),
+    ).toEqual({
+      number: 2,
+      href: "file:///C:/Users/x/a%20b.webp",
+      path: "C:/Users/x/a b.webp",
+      width: 320,
+      height: 180,
+    });
+    expect(parseTspImageMark({ t: "\uF03E #1", href: "https://example.com/a.png" })).toBeNull();
+    expect(parseTspImageMark({ t: "#1" })).toBeNull();
+  });
+
+  it("turns outline rows into image + text parts without exposing IMG tags or tofu glyphs", () => {
+    expect(outlineParts(`${IMG} 界面右手边，当我的对话记录很长很长的时候`)).toEqual([
+      {
+        kind: "image",
+        number: 1,
+        path: "C:/Users/x/AppData/Local/Temp/shot.webp",
+        width: 989,
+        height: 256,
+      },
+      { kind: "text", text: "界面右手边，当我的对话记录很长很长的时候" },
+    ]);
+    expect(outlineLabel(`${IMG} **界面**右手边`)).toBe("界面右手边");
+    const images = [
+      {
+        number: 1,
+        href: "file:///C:/Users/x/shot.webp",
+        path: "C:/Users/x/shot.webp",
+        width: 989,
+        height: 256,
+      },
+    ];
+    expect(outlineParts("\uF03E #1 为什么这种没有识别为超链接", images)).toEqual([
+      { kind: "image", number: 1, path: "C:/Users/x/shot.webp", width: 989, height: 256 },
+      { kind: "text", text: "为什么这种没有识别为超链接" },
+    ]);
+    // 旧标记没有 href 时不把豆腐块漏到界面上，交给缩略图组件画图标占位。
+    expect(outlineParts("\uF03E #1 旧消息")).toEqual([
+      { kind: "image", number: 1, path: null, width: null, height: null },
+      { kind: "text", text: "旧消息" },
+    ]);
+    expect(outlineParts("[Image #2, 320x180] 排队中的消息")).toEqual([
+      { kind: "image", number: 2, path: null, width: null, height: null },
+      { kind: "text", text: "排队中的消息" },
+    ]);
+  });
+
+  it("extracts image paths from a user card's md marks for the outline", () => {
+    const surface = {
+      id: "s",
+      mode: "inline" as const,
+      title: null,
+      role: null,
+      nodes: new Map([
+        ["main", { id: "main", k: "col", p: {}, c: ["u1"], parent: null }],
+        ["u1", { id: "u1", k: "card", p: { role: "omp.user" }, c: ["md1"], parent: "main" }],
+        [
+          "md1",
+          {
+            id: "md1",
+            k: "md",
+            p: {
+              text: "\uF03E #1 为什么不能跳转",
+              marks: [
+                {
+                  t: "\uF03E #1",
+                  href: "file:///C:/Users/x/shot.webp",
+                  hovercard: { k: "text", p: { spans: [{ t: "989×256 · ~/shot.webp" }] } },
+                },
+              ],
+            },
+            c: [],
+            parent: "u1",
+          },
+        ],
+      ]),
+      focus: null,
+      reveal: null,
+      scrolls: [],
+      suspended: false,
+      lastFrame: 0,
+      statusNotes: [],
+      toolsExpanded: false,
+    };
+    const doc: TspDocument = {
+      surfaces: new Map([["s", surface]]),
+      live: new Set(["s"]),
+      blobs: new Map(),
+      revealSeq: 0,
+    };
+    const messages = userMessages(doc);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.images).toEqual([
+      {
+        number: 1,
+        href: "file:///C:/Users/x/shot.webp",
+        path: "C:/Users/x/shot.webp",
+        width: 989,
+        height: 256,
+      },
+    ]);
+    expect(outlineParts(messages[0]!.text, messages[0]!.images)).toEqual([
+      { kind: "image", number: 1, path: "C:/Users/x/shot.webp", width: 989, height: 256 },
+      { kind: "text", text: "为什么不能跳转" },
+    ]);
   });
 
   it("restores fork/branch text into draft image markers and falls back for unreadable files", async () => {

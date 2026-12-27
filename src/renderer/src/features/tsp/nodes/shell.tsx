@@ -8,6 +8,7 @@ import { Clamp } from "../Clamp.tsx";
 import { useFoldState } from "../fold-context.ts";
 import { nodeDomProps } from "../node-dom.ts";
 import type { NodeProps } from "../node-props.ts";
+import { LinkifiedText } from "../spans.tsx";
 import { shellView, type ShellLine } from "../shell-view.ts";
 import { usePreviewLines } from "./text.tsx";
 
@@ -67,7 +68,9 @@ const ShellRow = memo(
                 )}
                 {lead}
                 {node === null ? (
-                  <span {...attrs}>{core}</span>
+                  <span {...attrs}>
+                    <LinkifiedText text={core} />
+                  </span>
                 ) : (
                   <button type="button" {...attrs} onClick={() => fold(node)}>
                     {core}
@@ -137,7 +140,11 @@ export function Shell(props: NodeProps) {
   return (
     <div {...nodeDomProps(props, "tsp-shell")} data-view={view.view}>
       <div className="tsp-shell-body">
-        {cwd !== null && <div className="tsp-sh-cwd">{cwd}</div>}
+        {cwd !== null && (
+          <div className="tsp-sh-cwd">
+            <LinkifiedText text={cwd} />
+          </div>
+        )}
         {view.message !== null && <div className="tsp-sh-msg">{view.message}</div>}
         <Clamp
           lines={preview}

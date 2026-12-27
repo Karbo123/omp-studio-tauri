@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { layoutConversationLine } from "../src/renderer/src/features/tsp/conversation-line-groups.ts";
+import {
+  conversationLineDisplayHeight,
+  conversationLineMarkMessageAt,
+  conversationLineOutlineLayout,
+  conversationLineOutlineRange,
+  layoutConversationLine,
+  RAIL_MIN_BAR_HEIGHT,
+  RAIL_TICK_GAP,
+  RAIL_TICK_LINE_HEIGHT,
+} from "../src/renderer/src/features/tsp/conversation-line-groups.ts";
 import { applyMessage, createDocument } from "../src/shared/tsp/document.ts";
 import {
   parseUserTimeTitle,
@@ -57,117 +66,289 @@ describe("userMessages timestamps", () => {
   });
 });
 
+function occupiedHeight(layout: ReturnType<typeof layoutConversationLine>): number {
+  let total = 0;
+  for (const mark of layout.marks) total += mark.height;
+  if (layout.marks.length > 1) total += (layout.marks.length - 1) * RAIL_TICK_GAP;
+  return total;
+}
+
 describe("layoutConversationLine", () => {
-  it("stays ungrouped when the uniform tick pitch is at least 8px", () => {
-    const messages = Array.from({ length: 100 }, (_, index) =>
-      message(`m${index}`, at(2026, 1, 1 + index)),
-    );
-    const layout = layoutConversationLine(messages, 800); // 800 / 100 = 8px
+  it("uses a centered 75% display height and keeps all ticks when they fit", () => {
+    expect(conversationLineDisplayHeight(800)).toBe(600);
+    const messages = Array.from({ length: 50 }, (_, index) => message(`m${index}`, at(2026, 12, 1 + index)));
+    const layout = layoutConversationLine(messages, 800);
+    expect(layout.displayHeight).toBe(600);
     expect(layout.level).toBe("none");
-    expect(layout.marks).toHaveLength(100);
-    expect(layout.marks.every((mark) => mark.shape === "tick" && mark.count === 1)).toBe(true);
+    expect(layout.marks).toHaveLength(50);
+    expect(layout.marks.every((mark) => mark.kind === "tick" && mark.height === RAIL_TICK_LINE_HEIGHT)).toBe(true);
+    expect(occupiedHeight(layout)).toBe(590);
+    // 没有圆角矩形时整条 timeline 连续，悬停任意短横线都显示全部消息。
+    expect(conversationLineOutlineRange(layout, 17)).toEqual({ start: 0, end: 50 });
   });
 
-  it("merges by local day first once pitch drops below 8px", () => {
+  it("compresses the oldest days first and keeps recent turns as ticks", () => {
     const messages: UserMessage[] = [];
-    for (let day = 1; day <= 30; day += 1) {
-      for (let turn = 0; turn < 4; turn += 1) {
-        messages.push(message(`m${day}-${turn}`, at(2026, 12, day, 9 + turn)));
+    for (let day = 1; day <= 6; day += 1) {
+      for (let turn = 0; turn < 10; turn += 1) {
+        messages.push(message(`m${day}-${turn}`, at(2026, 12, day, 8 + turn)));
       }
     }
-    const layout = layoutConversationLine(messages, 800); // 800 / 120 = 6.67px
+    const layout = layoutConversationLine(messages, 800); // displayHeight 600，60 条全短横线需要 610
     expect(layout.level).toBe("day");
-    expect(layout.marks).toHaveLength(30);
-    expect(layout.marks.every((mark) => mark.count === 4 && mark.shape === "bar")).toBe(true);
-    expect(layout.marks[0]!.start).toBe(0);
-    expect(layout.marks[29]!.end).toBe(120);
-    for (let index = 1; index < layout.marks.length; index += 1) {
-      expect(layout.marks[index]!.start).toBe(layout.marks[index - 1]!.end);
-      expect(layout.marks[index]!.at!).toBeGreaterThan(layout.marks[index - 1]!.at!);
-    }
+    const bars = layout.marks.filter((mark) => mark.kind === "bar");
+    const ticks = layout.marks.filter((mark) => mark.kind === "tick");
+    // 最旧 2 天（各 10 条）压成圆角矩形，各分到 55px；其余 40 条保留短横线；所有间距统一 10px，总高正好 600。
+    expect(bars).toHaveLength(2);
+    expect(ticks).toHaveLength(40);
+    expect(layout.marks).toHaveLength(42);
+    expect(bars.every((bar) => bar.count === 10 && Math.abs(bar.height - 55) < 0.01)).toBe(true);
+    expect(bars[0]!.start).toBe(0);
+    expect(bars[1]!.end).toBe(20);
+    expect(ticks[0]!.start).toBe(20);
+    expect(occupiedHeight(layout)).toBeCloseTo(600, 4);
+    expect(conversationLineOutlineRange(layout, 0)).toEqual({ start: 0, end: 10 });
+    expect(conversationLineOutlineRange(layout, 2)).toEqual({ start: 20, end: 60 });
   });
 
-  it("skips day grouping when every day has only one message and groups by Monday-based week", () => {
-    // 2026-12-21 是周一：第一周 21–27 共 7 条，第二周 28–30 共 3 条。
-    const messages = Array.from({ length: 10 }, (_, index) =>
-      message(`m${index}`, at(2026, 12, 21 + index)),
-    );
-    const layout = layoutConversationLine(messages, 40); // pitch 4px, maxGroups 5
+  it("skips single-message days and escalates to Monday-based weeks", () => {
+    // 2026-01-05 是周一，连续 60 天：8 个完整周 + 最后 4 天。
+    const messages = Array.from({ length: 60 }, (_, index) => message(`m${index}`, at(2026, 1, 5 + index)));
+    const layout = layoutConversationLine(messages, 800);
     expect(layout.level).toBe("week");
-    expect(layout.marks.map((mark) => mark.count)).toEqual([7, 3]);
-    expect(layout.marks[0]!.start).toBe(0);
-    expect(layout.marks[1]!.end).toBe(10);
-    expect(layout.marks.every((mark) => mark.shape === "bar")).toBe(true);
+    expect(layout.marks[0]).toMatchObject({ kind: "bar", count: 7, start: 0, end: 7 });
+    expect(layout.marks[1]).toMatchObject({ kind: "bar", count: 7, start: 7, end: 14 });
+    expect(layout.marks[2]).toMatchObject({ kind: "tick", start: 14 });
+    expect(layout.marks).toHaveLength(48);
+    expect(layout.marks.at(-1)!.end).toBe(60);
+    expect(occupiedHeight(layout)).toBeCloseTo(600, 4);
   });
 
-  it("falls through day and week to month when coarser periods fit", () => {
-    const messages = [
-      message("a", at(2026, 11, 2)),
-      message("b", at(2026, 11, 16)),
-      message("c", at(2026, 12, 1)),
-      message("d", at(2026, 12, 15)),
-    ];
-    const layout = layoutConversationLine(messages, 16); // maxGroups 2
-    expect(layout.level).toBe("month");
-    expect(layout.marks.map((mark) => mark.count)).toEqual([2, 2]);
-    expect(layout.marks.map((mark) => mark.start)).toEqual([0, 2]);
-  });
-
-  it("keeps the coarsest month level if it still does not fit the rail", () => {
-    const messages = [
-      message("oct-1", at(2026, 10, 5)),
-      message("oct-2", at(2026, 10, 20)),
-      message("nov", at(2026, 11, 5)),
-      message("dec", at(2026, 12, 5)),
-    ];
-    const layout = layoutConversationLine(messages, 16); // month groups 3 > maxGroups 2, but < 4 messages
-    expect(layout.level).toBe("month");
-    expect(layout.marks.map((mark) => mark.count)).toEqual([2, 1, 1]);
-  });
-
-  it("degrades thin rounded blocks to short lines while keeping tall blocks as bars", () => {
+  it("escalates to local months when days and weeks have no mergeable pairs", () => {
     const messages: UserMessage[] = [];
-    for (let day = 0; day < 99; day += 1) {
-      messages.push(message(`single-${day}`, at(2026, 1, 1 + day)));
+    for (let month = 1; month <= 12; month += 1) {
+      messages.push(message(`m${month}-a`, at(2026, month, 1)));
+      messages.push(message(`m${month}-b`, at(2026, month, 20)));
     }
-    for (let turn = 0; turn < 11; turn += 1) {
-      messages.push(message(`dense-${turn}`, at(2026, 4, 10, 8 + turn)));
-    }
-    const layout = layoutConversationLine(messages, 800); // 100 day groups, 110 messages
-    expect(layout.level).toBe("day");
-    expect(layout.marks).toHaveLength(100);
-    expect(layout.marks.slice(0, 99).every((mark) => mark.count === 1 && mark.shape === "line")).toBe(true);
-    expect(layout.marks[99]!.count).toBe(11);
-    expect(layout.marks[99]!.shape).toBe("bar");
+    const layout = layoutConversationLine(messages, 320); // displayHeight 240，24 条全短横线需要 278
+    expect(layout.level).toBe("month");
+    expect(layout.marks.slice(0, 10).every((mark) => mark.kind === "bar" && mark.count === 2)).toBe(true);
+    expect(layout.marks.slice(10).every((mark) => mark.kind === "tick")).toBe(true);
+    expect(layout.marks[0]!.height).toBeCloseTo(10.2, 4);
+    expect(layout.marks).toHaveLength(14);
+    expect(occupiedHeight(layout)).toBeCloseTo(240, 4);
   });
 
-  it("does not merge messages without timestamps", () => {
+  it("distributes remaining height proportionally to group message counts", () => {
+    const messages: UserMessage[] = [];
+    const counts = [80, 120, 90];
+    counts.forEach((count, day) => {
+      for (let index = 0; index < count; index += 1) {
+        messages.push(message(`d${day}-${index}`, at(2026, 12, 1 + day, 8, index % 60)));
+      }
+    });
+    const layout = layoutConversationLine(messages, 800);
+    expect(layout.level).toBe("day");
+    expect(layout.marks.map((mark) => mark.kind)).toEqual(["bar", "bar", "bar"]);
+    const heights = layout.marks.map((mark) => mark.height);
+    // 3 块之间统一 10px 间距扣 20px，剩 580px 按 80:120:90 分。
+    expect(heights[0]!).toBeCloseTo((580 * 80) / 290, 4);
+    expect(heights[1]!).toBeCloseTo((580 * 120) / 290, 4);
+    expect(heights[2]!).toBeCloseTo((580 * 90) / 290, 4);
+    expect(occupiedHeight(layout)).toBeCloseTo(600, 4);
+    expect(conversationLineOutlineRange(layout, 1)).toEqual({ start: 80, end: 200 });
+  });
+
+  it("scopes a hovered tick to its contiguous tick run and prunes an illegal middle bar", () => {
+    const messages: UserMessage[] = [];
+    const counts = [100, 10, 100];
+    counts.forEach((count, day) => {
+      for (let index = 0; index < count; index += 1) {
+        messages.push(message(`d${day}-${index}`, at(2026, 12, 1 + day, 8, index % 60)));
+      }
+    });
+    const layout = layoutConversationLine(messages, 800);
+    expect(layout.level).toBe("day");
+    expect(layout.marks[0]).toMatchObject({ kind: "bar", start: 0, end: 100 });
+    expect(layout.marks[1]).toMatchObject({ kind: "tick", start: 100, end: 101 });
+    expect(layout.marks.at(-1)).toMatchObject({ kind: "bar", start: 110, end: 210 });
+    expect(layout.marks.filter((mark) => mark.kind === "tick")).toHaveLength(10);
+    expect(conversationLineOutlineRange(layout, 0)).toEqual({ start: 0, end: 100 });
+    expect(conversationLineOutlineRange(layout, 3)).toEqual({ start: 100, end: 110 });
+    expect(conversationLineOutlineRange(layout, layout.marks.length - 1)).toEqual({
+      start: 110,
+      end: 210,
+    });
+    expect(occupiedHeight(layout)).toBeCloseTo(600, 4);
+  });
+
+  it("falls back to all ticks when no group layout is legal", () => {
     const messages = Array.from({ length: 12 }, (_, index) => message(`m${index}`, null));
-    const layout = layoutConversationLine(messages, 32); // pitch 2.67px, but no periods can merge
+    const layout = layoutConversationLine(messages, 160); // displayHeight 120 < 134（全短横线所需高度）
     expect(layout.level).toBe("none");
     expect(layout.marks).toHaveLength(12);
-    expect(layout.marks.every((mark) => mark.shape === "tick")).toBe(true);
+    expect(layout.marks.every((mark) => mark.kind === "tick")).toBe(true);
+    expect(conversationLineOutlineRange(layout, 5)).toEqual({ start: 0, end: 12 });
   });
 
-  it("leaves undated messages as separate groups next to dated ones", () => {
-    const messages = [
-      message("mon-a", at(2026, 12, 21)),
-      message("no-time", null),
-      message("mon-b", at(2026, 12, 22)),
-      message("wed", at(2026, 12, 23)),
-      message("next-week", at(2026, 12, 28)),
-    ];
-    const layout = layoutConversationLine(messages, 39); // pitch 7.8px, maxGroups 4
-    expect(layout.level).toBe("week");
-    expect(layout.marks.map((mark) => mark.count)).toEqual([1, 1, 2, 1]);
-    expect(layout.marks.map((mark) => mark.at)).toEqual([
-      at(2026, 12, 21),
-      null,
-      at(2026, 12, 22),
-      at(2026, 12, 28),
-    ]);
-    expect(layout.marks[0]!.end).toBe(1);
-    expect(layout.marks[2]!.start).toBe(2);
-    expect(layout.marks[2]!.end).toBe(4);
+  it("never emits a bar shorter than 5x the visible tick line or overflows the display range", () => {
+    const messages: UserMessage[] = [];
+    for (let day = 1; day <= 40; day += 1) {
+      for (let turn = 0; turn < 3; turn += 1) {
+        messages.push(message(`m-${day}-${turn}`, at(2026, 10, day, 9 + turn)));
+      }
+    }
+    for (const railHeight of [400, 500, 600, 700, 800, 900, 1000]) {
+      const layout = layoutConversationLine(messages, railHeight);
+      const bars = layout.marks.filter((mark) => mark.kind === "bar");
+      expect(bars.every((bar) => bar.height >= RAIL_MIN_BAR_HEIGHT - 0.01)).toBe(true);
+      expect(occupiedHeight(layout)).toBeLessThanOrEqual(layout.displayHeight + 0.01);
+      if (bars.length > 0) expect(occupiedHeight(layout)).toBeCloseTo(layout.displayHeight, 3);
+      let cursor = 0;
+      for (const mark of layout.marks) {
+        expect(mark.start).toBe(cursor);
+        expect(mark.end).toBeGreaterThan(mark.start);
+        cursor = mark.end;
+      }
+      expect(cursor).toBe(messages.length);
+    }
+  });
+
+  it("maps pointer position to the hovered message inside ticks and rounded blocks", () => {
+    const tick = {
+      key: "t",
+      kind: "tick" as const,
+      start: 7,
+      end: 8,
+      count: 1,
+      at: null,
+      endAt: null,
+      height: RAIL_TICK_LINE_HEIGHT,
+    };
+    const bar = {
+      key: "b",
+      kind: "bar" as const,
+      start: 10,
+      end: 15,
+      count: 5,
+      at: null,
+      endAt: null,
+      height: 50,
+    };
+    expect(conversationLineMarkMessageAt(tick, 0.5)).toBe(7);
+    expect(conversationLineMarkMessageAt(bar, 0)).toBe(10);
+    expect(conversationLineMarkMessageAt(bar, 0.39)).toBe(11);
+    expect(conversationLineMarkMessageAt(bar, 0.99)).toBe(14);
+    expect(conversationLineMarkMessageAt(bar, 2)).toBe(14);
+    expect(conversationLineMarkMessageAt(bar, Number.NaN)).toBe(10);
+  });
+
+  it("places short outlines near the pointer and clamps them inside the host panel", () => {
+    const base = {
+      hostHeight: 800,
+      edge: 16,
+      contentHeight: 300,
+      rowTop: 100,
+      rowHeight: 28,
+      borderTop: 1,
+      borderBottom: 1,
+      paddingTop: 4,
+      paddingBottom: 4,
+    };
+    // 行中心在大纲内 115px；鼠标相对主机 y=400 → top=285，行中心正好对齐鼠标。
+    expect(conversationLineOutlineLayout({ ...base, pointerRelativeY: 400 })).toEqual({
+      top: 285,
+      maxHeight: 768,
+      scrollTop: 0,
+    });
+    // 鼠标靠上：夹在上边距 16。
+    expect(conversationLineOutlineLayout({ ...base, pointerRelativeY: 60 }).top).toBe(16);
+    // 鼠标靠下：面板底边停在 host 下边距上方（800-16-300=484）。
+    expect(conversationLineOutlineLayout({ ...base, pointerRelativeY: 700 }).top).toBe(484);
+  });
+
+  it("expands long outlines toward the side with content while keeping the row at the pointer", () => {
+    const base = {
+      hostHeight: 800,
+      edge: 16,
+      contentHeight: 1130,
+      rowHeight: 28,
+      borderTop: 1,
+      borderBottom: 1,
+      paddingTop: 4,
+      paddingBottom: 4,
+    };
+    // 内容第一行、指针 y=219：内容顶对齐，面板从高亮行位置 200 向下展开到 784（高 584）。
+    expect(conversationLineOutlineLayout({ ...base, pointerRelativeY: 219, rowTop: 4 })).toEqual({
+      top: 200,
+      maxHeight: 584,
+      scrollTop: 0,
+    });
+    // 指针靠上但高亮行在中间：不缩小成对称短面板；面板上沿贴 host 上边距、内部滚动把高亮行对到指针，
+    // 下方一直保留到 691（高 675，能看到二十多行），而不是只显示鼠标上方那几行。
+    const upperMid = conversationLineOutlineLayout({ ...base, pointerRelativeY: 140, rowTop: 564 });
+    expect(upperMid).toEqual({ top: 16, maxHeight: 675, scrollTop: 455 });
+    expect(1 + 564 + 14 - upperMid.scrollTop + upperMid.top).toBe(140);
+    expect(upperMid.top + upperMid.maxHeight).toBe(691);
+    // 指针居中、上下都滚得动：面板占满可用高度，高亮行仍精确贴住指针。
+    const mid = conversationLineOutlineLayout({ ...base, pointerRelativeY: 467, rowTop: 564 });
+    expect(mid).toEqual({ top: 16, maxHeight: 768, scrollTop: 128 });
+    expect(1 + 564 + 14 - mid.scrollTop + mid.top).toBe(467);
+    // 内容最后一行、指针 687：面板底边停在高亮行 + 尾部（706），向上展开到上边距（高 690）。
+    const bottomRowTop = 4 + 39 * 28;
+    const bottom = conversationLineOutlineLayout({
+      ...base,
+      pointerRelativeY: 687,
+      rowTop: bottomRowTop,
+    });
+    expect(bottom).toEqual({ top: 16, maxHeight: 690, scrollTop: 440 });
+    expect(1 + bottomRowTop + 14 - bottom.scrollTop + bottom.top).toBe(687);
+    // 第二行、指针 y=219：面板仍向下展开成 612 高的长列表（不缩成 3 行）；上一行可见、高亮行贴住指针。
+    const secondRowTop = 4 + 28;
+    const second = conversationLineOutlineLayout({ ...base, pointerRelativeY: 219, rowTop: secondRowTop });
+    expect(second).toEqual({ top: 172, maxHeight: 612, scrollTop: 0 });
+    expect(1 + secondRowTop + 14 - second.scrollTop + second.top).toBe(219);
+    expect(second.top + second.maxHeight).toBe(784);
+    expect(1 + 4 + 14 - second.scrollTop + second.top).toBe(191); // 第一行在上方仍可见
+    // 指针靠上（y=140）悬停第二行：面板 top=93 向下展开到 784（高 691，约 24 行），第一行仍在面板内。
+    const topSecond = conversationLineOutlineLayout({ ...base, pointerRelativeY: 140, rowTop: secondRowTop });
+    expect(topSecond).toEqual({ top: 93, maxHeight: 691, scrollTop: 0 });
+    expect(1 + secondRowTop + 14 - topSecond.scrollTop + topSecond.top).toBe(140);
+    expect(1 + 4 + 14 - topSecond.scrollTop + topSecond.top).toBe(112);
+    expect(topSecond.maxHeight).toBeGreaterThanOrEqual(3 * 28);
+    // 倒数第二行、指针 687：面板底边 734，最后一行（中心 715）仍留在面板内，向上展开 718 高。
+    const penultimateRowTop = 4 + 38 * 28;
+    const penultimate = conversationLineOutlineLayout({
+      ...base,
+      pointerRelativeY: 687,
+      rowTop: penultimateRowTop,
+    });
+    expect(penultimate).toEqual({ top: 16, maxHeight: 718, scrollTop: 412 });
+    expect(1 + penultimateRowTop + 14 - penultimate.scrollTop + penultimate.top).toBe(687);
+    expect(penultimate.top + penultimate.maxHeight).toBe(734);
+    const lastRowCenter = 1 + bottomRowTop + 14 - penultimate.scrollTop + penultimate.top;
+    expect(lastRowCenter).toBe(715);
+    expect(lastRowCenter).toBeLessThan(penultimate.top + penultimate.maxHeight);
+  });
+
+  it("recomputes immediately as new messages arrive", () => {
+    const messages: UserMessage[] = [];
+    for (let index = 0; index < 51; index += 1) {
+      messages.push(message(`m${index}`, at(2026, 12, 27, 9, index)));
+    }
+    const before = layoutConversationLine(messages, 800);
+    expect(before.level).toBe("day");
+    expect(before.marks).toHaveLength(1);
+    expect(before.marks[0]).toMatchObject({ kind: "bar", count: 51 });
+    expect(before.marks[0]!.height).toBeCloseTo(600, 4);
+
+    const next = [...messages, message("new-day", at(2026, 12, 28, 9))];
+    const after = layoutConversationLine(next, 800);
+    expect(after.level).toBe("day");
+    expect(after.marks.map((mark) => mark.kind)).toEqual(["bar", "tick"]);
+    expect(after.marks[0]).toMatchObject({ count: 51, start: 0, end: 51 });
+    expect(after.marks[1]).toMatchObject({ count: 1, start: 51, end: 52 });
+    expect(after.marks[0]!.height).toBeCloseTo(588, 4);
+    expect(occupiedHeight(after)).toBeCloseTo(600, 4);
   });
 });

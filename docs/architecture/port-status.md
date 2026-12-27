@@ -68,7 +68,7 @@
 - 图文发送：`editorClaims` / `takingEditor` 与通用回填互斥，先取走 omp 输入框再粘贴；`sendPromptImages` 加 `ui_lock`、`session_missing` 恢复、失败删暂存图。
 - stop：先让 `/btw` 回到主会话，3000ms 等 omp 写回排队消息，把文字和图片一起取回。
 - `whenBusy: "followUp"` 改由 runner 在 `start` 之后按 `working` 判断，发 `/queue`。
-- 暂存图片根目录对齐 `os.tmpdir()/omp-studio-images`，启动后清 24 小时前的，任务 dispose 时删自己的。
+- 暂存图片改放 `userData/staged-images/<任务 id>/`（旧 `%TEMP%/omp-studio-images` 启动时迁移并作为旧会话路径回落）；退出应用 / 归档 / dispose 不删（omp 19.6 的 `<IMG path>` 历史图片还引用它），只在任务删除时清，启动清理跳过现有任务目录。
 - 子代理唤醒监听、门通知、快照 LRU（10）、`agentStartedAt`、会话标题首次采纳 / OSC PR 号、`newTaskDefaults`、退出完整重置、`seq_base = final.seq + 1`。
 - 会话切换：从 `leftSessionFiles` 里移除新文件，切换时清 `forkFrom`；`SessionFileTakenError` 保持类型化。
 - 待删会话：不再直接进回收站；先查 `omp session lease`，再走活进程 / 临时进程的 `omp /delete`；有进程时标签走 `/tree`。
@@ -111,7 +111,7 @@
 - **会话写边界**：标签只经 omp 的 `/tree`（没有活进程就报错）；删除会话不再改 `session-pins.json`，studio 不再追加 JSONL 标签条目。
 - **退出 / 托盘 / 更新**：`begin_shutdown` 同步置 `shutting_down`；任务池并行 dispose（总上限 8s）；`TspRunner::close` 限时等 `start_lock`、启动线程建好进程后复查 `disposed`；强杀时不再握着 `child` 锁等待；OAuth 登录随退出取消；更新安装失败重建 runner；托盘只缓存成功应用的菜单签名。
 - **Workflow**：控制台会话 id 用会话头的前缀读取（首行是标题槽的真实会话也能拿到 id）；触发设置的嵌套块按插件语义顶层替换；时长回退用 `updatedAt - startedAt`。
-- **内嵌 Dynamic Workflow**：插件源码编译产物和运行时依赖放在 `src-tauri/resources/omp-dynamic-workflows/`，由 `features/dynamic_workflow.rs` 从 `build.rs` 生成的 zstd 资源包的解压结果安装；设置 → 通用新增默认关闭的开关。打开时先解包/启用，成功后才写设置并推事件；关闭时先写设置（图标和面板立即消失）再停用登记。已有插件目录不覆盖，安装失败时开关保持关闭。右上角入口同时受设置和 `workflowsAvailable` 门控，开关变化清任务可用性缓存。OMP 来源文案改成“单独管理的副本”，默认仍是用户自己安装的 omp。
+- **内嵌 Dynamic Workflow**：插件源码编译产物和运行时依赖放在 `src-tauri/resources/omp-dynamic-workflows/`，由 `features/dynamic_workflow.rs` 从 `build.rs` 生成的 zstd 资源包的解压结果安装；设置 → 通用新增默认开启的开关（2026-12-27 起；显式关闭后才不安装）。启动或打开时先解包/启用，设置开关成功后才写设置并推事件；关闭时先写设置（图标和面板立即消失）再停用登记。已有插件目录不覆盖，安装失败时开关保持关闭。右上角入口同时受设置和 `workflowsAvailable` 门控，开关变化清任务可用性缓存。OMP 来源文案改成“单独管理的副本”，默认仍是用户自己安装的 omp。
 - **omp 发现**：PATH 上没有 omp 但自管副本可用时直接用，不再误报"缺失"。
 - **HDiffPatch zstd**：补丁数据段支持 zstd（含 `windowLogMax=31` 长窗口），解压大小和结果 sha256 都要对上；未压缩补丁路径不变，解码失败仍回退整包下载。新增手写 HDIFFSF20+zstd 补丁测试。
 - **Git**：丢弃 worktree 前关掉占着目录的项目服务；父进程退出后最多等 2s 收 stdout/stderr，继承管道的孙进程不再拖住 git 命令和退出链。

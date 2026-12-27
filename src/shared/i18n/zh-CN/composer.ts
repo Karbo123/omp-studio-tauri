@@ -30,6 +30,7 @@ export const composer = {
   "attachment.remove": "移除",
   "attachment.paste": "粘贴的文字 #{n}",
   "attachment.image": "图片 #{n}",
+  "attachment.unavailable": "图片文件已不存在",
   "attachment.inline": "展开成文字",
   "chip.lines": "行",
   "chip.chars": "字符",

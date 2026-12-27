@@ -92,8 +92,8 @@ export const settings = {
   groupToolCalls: "Group consecutive tool calls",
   dynamicWorkflow: "Dynamic Workflow",
   "dynamicWorkflow.enabled": "Enable Dynamic Workflow",
-  "dynamicWorkflow.desc":
-    "Enabling installs and enables the bundled omp-dynamic-workflows plugin automatically. Disabling hides the workflow entry in the top bar.",
+"dynamicWorkflow.desc":
+"On by default: the bundled omp-dynamic-workflows plugin is installed and enabled automatically. Turning it off hides the workflow entry in the top bar.",
   pet: "Desktop pet",
   "pet.enabled": "Show pet",
   "pet.talk": "Talk",

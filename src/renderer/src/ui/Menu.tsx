@@ -68,6 +68,20 @@ export function anchorBelowEnd(button: HTMLElement): MenuAnchor {
   return { x: rect.right, y: rect.bottom + menuGap, flipY: rect.top - menuGap, align: "end", returnFocus: button };
 }
 
+/**
+ * 宽胶囊（输入框下方的 Git 状态栏）按鼠标点击的横向位置弹出；纵向仍贴按钮下方，底部状态栏放不下时翻到上方。
+ * 菜单靠右放不下会由 placeMenu 夹回窗口内；键盘触发没有鼠标坐标时退回按钮左缘。
+ */
+export function anchorBelowAtPointer(button: HTMLElement, clientX: number): MenuAnchor {
+  const rect = button.getBoundingClientRect();
+  return {
+    x: clientX > 0 ? clientX : rect.left,
+    y: rect.bottom + menuGap,
+    flipY: rect.top - menuGap,
+    returnFocus: button,
+  };
+}
+
 function isAction(entry: MenuEntry): entry is MenuAction {
   return !("kind" in entry);
 }

@@ -8,6 +8,22 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.28] - 2026-12-27
+
+### Fixed
+
+- Paths inside tool calls are now recognized and clickable: `~/.../file.ts:raw` and `~/.../file.ts:490-610:raw` in Read file chips, plus `C:/...` paths inside Bash commands / shell pieces render as path links (only when the file exists, with the same click behavior as prose paths).
+- The Git status-bar menu under the composer now opens upward at the mouse click position (clamped inside the window near the right edge) instead of always hugging the left edge of the wide chip.
+- Every gap between adjacent conversation-rail marks (ticks and rounded blocks alike) is now a uniform 10px; hovering highlights the conversation under the pointer, and the outline panel follows the pointer and expands toward the side with more content instead of staying centered or collapsing to two or three rows.
+- Historical images in user messages now live in the app data directory: quitting, closing a tab or archiving no longer deletes them, images still present in the old temp folder are migrated on startup, old session paths fall back to the durable copy, and clicking a missing image explains that the file is gone instead of failing generically.
+- The conversation outline renders message images as 20px thumbnails with a left-side hover preview instead of exposing raw `<IMG>` tags, tofu glyphs or bare `#N` references; thumbnails are vertically centered in their rows.
+- A tag typed in the tag editor is now saved together with the selected tags when you click Save without pressing Enter first.
+
+### Added
+
+- The conversation rail now lays out within a centered 75% display range: all turns stay as ticks when they fit; otherwise the oldest history is compressed first (day → week → month), rounded blocks share the remaining height proportionally and are at least 10px tall, hovering a block scopes the outline to its turns while hovering a tick scopes to its contiguous tick run, and new messages refresh it immediately.
+- Dynamic Workflow is now enabled by default: the bundled plugin is installed and enabled automatically on a fresh install (or when the setting is absent), while an explicit previous opt-out is preserved; it can still be toggled in Settings → General.
+
 ## [0.13.27] - 2026-12-26
 
 ### Added

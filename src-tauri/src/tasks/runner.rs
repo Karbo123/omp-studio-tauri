@@ -22,8 +22,7 @@ use crate::tsp::document::{DocBlob, DocumentSnapshot, TspDocument};
 use crate::tsp::goal::{GoalCompletionTracker, GOAL_COMPLETE_SETTLE_MS};
 use crate::tsp::image_paste::{
     append_editor_event, editor_draft, follow_up_image_key, image_paste_keys, image_paste_parts,
-    queued_follow_up_draft, remove_staged_images, staged_images_root, strip_queue_edit_prefix,
-    ImagePart,
+    queued_follow_up_draft, strip_queue_edit_prefix, ImagePart,
 };
 use crate::tsp::queue::{
     pop_order, queue_items, validate_reorder, without_item, QueuedItem, QueuedKind,
@@ -402,6 +401,10 @@ pub trait RunnerHost: Send + Sync {
     }
     /// 回溯换文件（含撤销回溯）时把离开的会话文件里的标签继承给新会话文件；默认不处理。
     fn inherit_session_tags(&self, _from_file: &str, _to_file: &str) {}
+    /// 带图 prompt 的图片根目录：会话里的 `<IMG path>` 会一直引用，正式任务用 userData 里的持久目录。
+    fn staged_images_root(&self) -> std::path::PathBuf {
+        crate::tsp::image_paste::legacy_staged_images_root()
+    }
     /// omp 的 `app.message.dequeue` 当前绑定的键序列（主进程操作排队消息时往伪终端写）；默认 Alt+Up。
     fn queue_dequeue_keys(&self) -> Vec<String> {
         vec!["\x1b[1;3A".to_string()]
@@ -1692,7 +1695,8 @@ impl TspRunner {
         self.close();
         self.revival.reset();
         *self.held_session_file.lock() = None;
-        let _ = remove_staged_images(&self.id);
+        // 不删 staged images：omp 19.6 的会话文件用 `<IMG path>` 引用这里的绝对路径，
+        // 退出应用 / 关标签后历史图片还要能打开；任务删除时才由任务池清理。
     }
 
     pub fn restart(self: &Arc<Self>) -> Result<(), String> {
@@ -2987,7 +2991,7 @@ impl TspRunner {
         use base64::Engine;
         let mut files = Vec::new();
         let result = (|| -> Result<(), String> {
-            let dir = staged_images_root().join(&self.id);
+            let dir = self.host.staged_images_root().join(&self.id);
             std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
             let stamp = now_ms();
             for (index, (mime, data)) in images.iter().enumerate() {

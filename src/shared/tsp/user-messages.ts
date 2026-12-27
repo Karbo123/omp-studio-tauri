@@ -5,6 +5,11 @@
 // 恢复的会话、草稿页发出的第一句、别处（终端版）发的消息都在里面；omp 只画压缩点之后的消息，更早的翻不到。
 // role 是 omp 自己的命名，不在 TSP 规范里：omp 改名后这里取不到（只剩 studio 内存里记的），所以判断集中在这里。
 import type { DocSurface, TspDocument } from "./document.ts";
+import {
+  listImagePlaceholders,
+  parseTspImageMark,
+  splitImagePlaceholders,
+} from "./image-placeholders.ts";
 import type { NodeDeps } from "./node-watch.ts";
 
 const USER_ROLE = "omp.user";
@@ -84,23 +89,67 @@ export function parseUserTimeTitle(title: string): number | null {
 /** userMessages 读的节点（NodeWatch）：用户消息卡片、正文和卡片里的时间行。 */
 export const USER_MESSAGE_NODES: NodeDeps = { roles: [USER_ROLE, USER_TIME_ROLE], children: true };
 
+export interface UserMessageImage {
+  /** 图片编号（第几张图，1 起）：正文里的 `#N` / `<IMG id="N">` 用它对应。 */
+  readonly number: number;
+  readonly href: string;
+  /** 本地绝对路径；`http(s)://` / `local://` 等远端引用不进入这里。 */
+  readonly path: string;
+  readonly width: number | null;
+  readonly height: number | null;
+}
+
 export interface UserMessage {
   /** omp.user 卡片的节点 id（页面里是 `[data-id]`）。 */
   id: string;
   text: string;
   /** 发送时间（毫秒，本地时区）：取卡片里 omp.user.time 的完整 title；没有时为 null。 */
   at: number | null;
+  /** 这条消息里带本地路径的图片（TSP md.marks 的 href 或正文 `<IMG>` 占位）；没有图片时省略。 */
+  images?: readonly UserMessageImage[];
 }
 
-function userText(surface: DocSurface, cardId: string): string {
+interface UserContent {
+  text: string;
+  images: UserMessageImage[];
+}
+
+function addUserImage(images: Map<number, UserMessageImage>, image: UserMessageImage): void {
+  if (!images.has(image.number)) images.set(image.number, image);
+}
+
+function userContent(surface: DocSurface, cardId: string): UserContent {
   const parts: string[] = [];
+  const images = new Map<number, UserMessageImage>();
   for (const id of surface.nodes.get(cardId)?.c ?? []) {
     const node = surface.nodes.get(id);
     if (node?.k !== "md") continue;
     const text = node.p["text"];
-    if (typeof text === "string" && text.trim() !== "") parts.push(text.trim());
+    if (typeof text !== "string" || text.trim() === "") continue;
+    parts.push(text.trim());
+    const marks = node.p["marks"];
+    if (Array.isArray(marks)) {
+      for (const raw of marks) {
+        const image = parseTspImageMark(raw);
+        if (image !== null) addUserImage(images, image);
+      }
+    }
+    for (const placeholder of listImagePlaceholders(text)) {
+      addUserImage(images, {
+        number: placeholder.id,
+        href: placeholder.path,
+        path: placeholder.path,
+        width: placeholder.width,
+        height: placeholder.height,
+      });
+    }
   }
-  return parts.join("\n\n");
+  const sorted = [...images.values()].sort((a, b) => a.number - b.number);
+  return { text: parts.join("\n\n"), images: sorted };
+}
+
+function userText(surface: DocSurface, cardId: string): string {
+  return userContent(surface, cardId).text;
 }
 
 /** 卡片里的完整时间（omp.user.time 的 title）；没有或认不出时为 null。 */
@@ -137,8 +186,15 @@ export function userMessages(doc: TspDocument | null): UserMessage[] {
     const node = session.nodes.get(id);
     if (node === undefined) return;
     if (node.p["role"] === USER_ROLE) {
-      const text = userText(session, id);
-      if (text !== "") messages.push({ id, text, at: userTime(session, id) });
+      const content = userContent(session, id);
+      if (content.text !== "") {
+        messages.push({
+          id,
+          text: content.text,
+          at: userTime(session, id),
+          ...(content.images.length > 0 ? { images: content.images } : {}),
+        });
+      }
       return;
     }
     for (const child of node.c) walk(child);
@@ -165,32 +221,211 @@ export function userCardText(doc: TspDocument | null, sf: string, nodeId: string
   return null;
 }
 
-export function sameUserMessages(a: readonly UserMessage[], b: readonly UserMessage[]): boolean {
+function sameUserImages(
+  a: readonly UserMessageImage[] | undefined,
+  b: readonly UserMessageImage[] | undefined,
+): boolean {
+  if (a === b) return true;
+  const left = a ?? [];
+  const right = b ?? [];
   return (
-    a.length === b.length &&
-    a.every((message, i) => message.id === b[i]!.id && message.text === b[i]!.text && message.at === b[i]!.at)
+    left.length === right.length &&
+    left.every(
+      (image, i) =>
+        image.number === right[i]!.number &&
+        image.href === right[i]!.href &&
+        image.path === right[i]!.path &&
+        image.width === right[i]!.width &&
+        image.height === right[i]!.height,
+    )
   );
 }
 
+export function sameUserMessages(a: readonly UserMessage[], b: readonly UserMessage[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (message, i) =>
+        message.id === b[i]!.id &&
+        message.text === b[i]!.text &&
+        message.at === b[i]!.at &&
+        sameUserImages(message.images, b[i]!.images),
+    )
+  );
+}
+
+export interface OutlineTextPart {
+  readonly kind: "text";
+  readonly text: string;
+}
+
+export interface OutlineImagePart {
+  readonly kind: "image";
+  readonly number: number;
+  readonly path: string | null;
+  readonly width: number | null;
+  readonly height: number | null;
+}
+
+export type OutlineMessagePart = OutlineTextPart | OutlineImagePart;
+
+interface MutableTextPart {
+  kind: "text";
+  text: string;
+}
+
+interface MutableImagePart {
+  kind: "image";
+  number: number;
+  path: string | null;
+  width: number | null;
+  height: number | null;
+}
+
+type OutlineToken = MutableTextPart | MutableImagePart;
+
+const OUTLINE_IMAGE_REF =
+  /(?:\uFFFC|[\uE000-\uF8FF\u{F0000}-\u{10FFFF}])[ \t]*#(\d+)|\[Image[ \t]*#(\d+)(?:[ \t]*,[^\]\n]*)?\]/gu;
+const OUTLINE_IMAGE_GLYPHS = /[\uE000-\uF8FF\u{F0000}-\u{10FFFF}\uFFFC]/gu;
+
+function pushOutlineText(tokens: OutlineToken[], text: string): void {
+  if (text === "") return;
+  const last = tokens[tokens.length - 1];
+  if (last?.kind === "text") last.text += text;
+  else tokens.push({ kind: "text", text });
+}
+
+function outlineImageToken(
+  byNumber: ReadonlyMap<number, UserMessageImage>,
+  number: number,
+): MutableImagePart {
+  const image = byNumber.get(number);
+  return {
+    kind: "image",
+    number,
+    path: image?.path ?? null,
+    width: image?.width ?? null,
+    height: image?.height ?? null,
+  };
+}
+
+function tokenizeOutline(text: string, images: readonly UserMessageImage[] | undefined): OutlineToken[] {
+  const byNumber = new Map((images ?? []).map((image) => [image.number, image]));
+  const tokens: OutlineToken[] = [];
+  for (const part of splitImagePlaceholders(text)) {
+    if (typeof part !== "string") {
+      const known = byNumber.get(part.id);
+      tokens.push({
+        kind: "image",
+        number: part.id,
+        path: part.path ?? known?.path ?? null,
+        width: part.width ?? known?.width ?? null,
+        height: part.height ?? known?.height ?? null,
+      });
+      continue;
+    }
+    let last = 0;
+    for (const match of part.matchAll(OUTLINE_IMAGE_REF)) {
+      const at = match.index ?? 0;
+      if (at > last) pushOutlineText(tokens, part.slice(last, at));
+      tokens.push(outlineImageToken(byNumber, Number(match[1] ?? match[2])));
+      last = at + match[0].length;
+    }
+    if (last < part.length) pushOutlineText(tokens, part.slice(last));
+  }
+  return tokens;
+}
+
+function cleanOutlineLine(line: string): string {
+  return line
+    .trim()
+    .replace(/^(>\s*)+/, "")
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|~~)(.+?)\1/g, "$2")
+    .replace(/(^|[^\w*])[*_](\S(?:.*?\S)?)[*_](?=[^\w*]|$)/g, "$1$2")
+    .replace(/`+([^`]*)`+/g, "$1")
+    .replace(OUTLINE_IMAGE_GLYPHS, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function outlineLineParts(tokens: readonly OutlineToken[]): OutlineMessagePart[] {
+  const images: OutlineImagePart[] = [];
+  let joined = "";
+  for (const token of tokens) {
+    if (token.kind === "image") {
+      const index = images.length;
+      images.push({
+        kind: "image",
+        number: token.number,
+        path: token.path,
+        width: token.width,
+        height: token.height,
+      });
+      joined += `\u0000${index}\u0000`;
+    } else {
+      joined += token.text.replace(/\u0000/g, "");
+    }
+  }
+  const trimmed = joined.trim();
+  if (trimmed === "" || /^(`{3,}|~{3,})/.test(trimmed)) return [];
+  const cleaned = cleanOutlineLine(joined);
+  if (cleaned === "") return [];
+  const result: OutlineToken[] = [];
+  let last = 0;
+  for (const match of cleaned.matchAll(/\u0000(\d+)\u0000/g)) {
+    const at = match.index ?? 0;
+    pushOutlineText(result, cleaned.slice(last, at).replace(/\s+/g, " ").trim());
+    const image = images[Number(match[1])];
+    if (image !== undefined) result.push({ ...image });
+    last = at + match[0].length;
+  }
+  pushOutlineText(result, cleaned.slice(last).replace(/\s+/g, " ").trim());
+  // 相邻文字块合并后可能夹着首尾空白：统一折好。
+  for (const token of result) {
+    if (token.kind === "text") token.text = token.text.replace(/\s+/g, " ").trim();
+  }
+  return result.filter((token) => token.kind === "image" || token.text !== "");
+}
+
 /**
- * 对话大纲里一条消息的标题：第一行非空文字（跳过代码围栏行），去掉 Markdown 标记（标题 #、引用 >、列表符号、
- * 强调 * _ ~、行内代码 `、链接和图片只留文字），空白折成一个空格。没有文字时为空串。
+ * 对话大纲一行的内容：第一行非空文字（跳过代码围栏行）拆成文字 / 图片片段。
+ * `<IMG>` 占位和 TSP 图片 mark（正文里的图标 + `#N`、`[Image #N]`）都变成图片片段，不再把 HTML 或豆腐块暴露在行里；
+ * 文字照旧去掉 Markdown 标记并折成单行。调用方按片段渲染小缩略图，悬停时再取大图预览。
+ */
+export function outlineParts(
+  text: string,
+  images?: readonly UserMessageImage[],
+): OutlineMessagePart[] {
+  const lines: OutlineToken[][] = [[]];
+  for (const token of tokenizeOutline(text, images)) {
+    if (token.kind === "image") {
+      lines[lines.length - 1]!.push(token);
+      continue;
+    }
+    const chunks = token.text.split(/\r?\n/);
+    chunks.forEach((chunk, index) => {
+      if (index > 0) lines.push([]);
+      if (chunk !== "") pushOutlineText(lines[lines.length - 1]!, chunk);
+    });
+  }
+  for (const line of lines) {
+    const parts = outlineLineParts(line);
+    if (parts.length > 0) return parts;
+  }
+  return [];
+}
+
+/**
+ * 对话大纲里一条消息的纯文字标题（不含图片片段）：第一行非空文字，去掉 Markdown 标记和图片引用。
+ * 没有文字时为空串。
  */
 export function outlineLabel(text: string): string {
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line === "" || /^(`{3,}|~{3,})/.test(line)) continue;
-    const plain = line
-      .replace(/^(>\s*)+/, "")
-      .replace(/^#{1,6}\s+/, "")
-      .replace(/^([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/, "")
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/(\*\*|__|~~)(.+?)\1/g, "$2")
-      .replace(/(^|[^\w*])[*_](\S(?:.*?\S)?)[*_](?=[^\w*]|$)/g, "$1$2")
-      .replace(/`+([^`]*)`+/g, "$1")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (plain !== "") return plain;
-  }
-  return "";
+  const parts = outlineParts(text);
+  return parts
+    .filter((part): part is OutlineTextPart => part.kind === "text")
+    .map((part) => part.text)
+    .join(" ");
 }

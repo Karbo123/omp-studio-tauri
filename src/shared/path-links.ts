@@ -30,18 +30,20 @@ const RANGE_SEPARATOR = String.raw`(?:[-~]|\.\.)`;
 // Keep one regex (and one parser below) so the renderer and the main process
 // can never drift apart; `stripPathSelector` is exported for the main process.
 const COLON_SELECTOR = String.raw`(?::raw)?:${POSITIVE}(?:(?:${RANGE_SEPARATOR}${POSITIVE}(?::${POSITIVE})?)|(?::${POSITIVE})(?:${RANGE_SEPARATOR}${POSITIVE}(?::${POSITIVE})?)?|\+${POSITIVE})?(?:[-~])?(?:,${POSITIVE}(?:${RANGE_SEPARATOR}${POSITIVE})?)*(?::raw)?`;
+/** omp 的 read 工具允许只写 `:raw`（不带行号）表示读取原始内容；它和带行号的选择器一样不属于路径。 */
+const RAW_SELECTOR = String.raw`:raw`;
 const HASH_SELECTOR = String.raw`#L${POSITIVE}(?:C${POSITIVE})?(?:-(?:L?${POSITIVE})?(?:C${POSITIVE})?)?`;
 const PAREN_SELECTOR = String.raw`\(${POSITIVE}(?:[,:-]${POSITIVE})*\)`;
 /**
  * A line/range/column suffix at the end of a path string: `:12`, `:12-120`,
  * `:12~120`, `:12..120`, `:12-`, `:12:7`, `:12:7-120:15`, `:12+30`,
- * `:12-120:raw`, `:raw:12-120`, `:4-12,17-24`, `#L12`, `#L12-L120`,
+ * `:12-120:raw`, `:raw:12-120`, `:raw`, `:4-12,17-24`, `#L12`, `#L12-L120`,
  * `#L12-120`, `#L12C5`, `#L12C5-L120C10`, `#L12-C5`, `(12)`, `(12,5)`,
  * `(12,5-20,8)` and `(12-120)`.
  */
-export const LINE_SUFFIX = new RegExp(`(?:${COLON_SELECTOR}|${HASH_SELECTOR}|${PAREN_SELECTOR})$`, "i");
+export const LINE_SUFFIX = new RegExp(`(?:${COLON_SELECTOR}|${RAW_SELECTOR}|${HASH_SELECTOR}|${PAREN_SELECTOR})$`, "i");
 /** A selector at the start of a string (used for a selector on the next line). */
-const SELECTOR_PREFIX = new RegExp(`^(?:${COLON_SELECTOR}|${HASH_SELECTOR})`, "i");
+const SELECTOR_PREFIX = new RegExp(`^(?:${COLON_SELECTOR}|${RAW_SELECTOR}|${HASH_SELECTOR})`, "i");
 const UNQUOTED = /[^\s"'`“”‘’，。；：！？、,;!?()[\]{}<>]+/g;
 
 function positiveInteger(value: string | undefined): number | undefined {
@@ -69,6 +71,8 @@ function selectorResult(selector: string, line: number, endLine?: number, column
 export function parsePathSelector(suffix: string): PathSelector | null {
   const selector = suffix.trim();
   if (selector === "") return null;
+  // `:raw` 可以单独跟在路径后面（`notes.md:raw`），没有行号。
+  if (/^:raw$/i.test(selector)) return { selector };
 
   const paren = /^\(\s*(\d+)(?:\s*,\s*(\d+))?(?:\s*-\s*(\d+)(?:\s*,\s*(\d+))?)?\s*\)$/.exec(selector);
   if (paren !== null) {
@@ -214,7 +218,14 @@ function parenSelectorAt(value: string, end: number): { selector: string; end: n
 function suffixMatch(raw: string): { selector: string; index: number } | null {
   const match = LINE_SUFFIX.exec(raw);
   if (match === null) return null;
-  if (match[0].startsWith(":") && /\d/.test(raw[match.index - 1] ?? "")) return null;
+  // 时间戳保护只针对带行号的 `:12:30:45`；单独的 `:raw` 不受前一个字符是不是数字影响。
+  if (
+    match[0].startsWith(":") &&
+    !/^:raw$/i.test(match[0]) &&
+    /\d/.test(raw[match.index - 1] ?? "")
+  ) {
+    return null;
+  }
   return { selector: match[0], index: match.index };
 }
 

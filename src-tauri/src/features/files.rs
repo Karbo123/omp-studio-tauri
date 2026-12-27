@@ -1208,11 +1208,22 @@ fn read_linked_preview_file(
     let roots = task_roots(state, task_id)?;
     let requested = linked_requested_path(input)?;
     let cwd = Path::new(&roots[0]);
-    let file = if Path::new(&requested).is_absolute() {
+    let mut file = if Path::new(&requested).is_absolute() {
         PathBuf::from(&requested)
     } else {
         cwd.join(&requested)
     };
+    // 旧版把带图消息的图片暂存在系统临时目录，会话里的 `<IMG path>` 仍指向旧路径。
+    // 启动时已把这些任务的图片复制到 userData/staged-images；旧临时文件被系统清理后从持久目录读。
+    if !file.is_file() {
+        let legacy_root = crate::tsp::image_paste::legacy_staged_images_root();
+        if let Ok(relative) = file.strip_prefix(&legacy_root) {
+            let durable = state.paths.staged_images_dir().join(relative);
+            if durable.is_file() {
+                file = durable;
+            }
+        }
+    }
     for (index, root) in roots.iter().enumerate() {
         if is_inside(Path::new(root), &file) {
             let mut preview = preview_at(state, Path::new(root), &file.to_string_lossy())?;
@@ -1391,16 +1402,38 @@ fn normalize_path_input(input: &str, cwd: &Path) -> Option<String> {
     }
 }
 
+/// 去掉路径末尾的 `:12`、`:12-20:raw`、`:raw`、`#L12C5`、`(12,5)` 等选择器；
+/// 语法与渲染端 `src/shared/path-links.ts` 的 `LINE_SUFFIX` 对齐。
+/// 时间戳 `:12:30:45` 不是选择器：匹配到带行号的后缀时，如果它前面紧挨着数字就保留原样。
 fn strip_selector(value: &str) -> String {
-    let re = regex::Regex::new(r"(?i)(?::\d+(?::\d+)?(?:-\d+)?|#L\d+(?:C\d+)?|\(\d+(?:,\d+)?\))$")
-        .unwrap();
-    re.replace(value, "").trim_end().to_string()
+    let re = regex::Regex::new(
+        r"(?i)(?:(?::raw)?:\d+(?:(?:(?:[-~]|\.\.)\d+(?::\d+)?)|(?::\d+)(?:(?:[-~]|\.\.)\d+(?::\d+)?)?|\+\d+)?(?:[-~])?(?:,\d+(?:(?:[-~]|\.\.)\d+)?)*(?::raw)?|:raw|#L\d+(?:C\d+)?(?:-(?:L?\d+)?(?:C\d+)?)?|\(\d+(?:[,:-]\d+)*\))$",
+    )
+    .unwrap();
+    let Some(found) = re.find(value) else {
+        return value.trim_end().to_string();
+    };
+    let raw_only = found.as_str().eq_ignore_ascii_case(":raw");
+    if !raw_only && found.as_str().starts_with(':') {
+        if let Some(previous) = value[..found.start()].chars().next_back() {
+            if previous.is_ascii_digit() {
+                return value.trim_end().to_string();
+            }
+        }
+    }
+    value[..found.start()].trim_end().to_string()
 }
 
 fn selector_fields(input: &str) -> (Option<u64>, Option<u64>, Option<u64>) {
-    let trimmed = input
+    let trimmed_input = input
         .trim()
         .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '“' | '”' | '‘' | '’'));
+    // `:raw` 可以单独跟在路径后面，也可以跟在行号范围后面（`:12-20:raw`）；解析行号前先去掉末尾的 `:raw`。
+    let trimmed = trimmed_input
+        .get(trimmed_input.len().saturating_sub(4)..)
+        .filter(|suffix| suffix.eq_ignore_ascii_case(":raw"))
+        .map(|_| &trimmed_input[..trimmed_input.len() - 4])
+        .unwrap_or(trimmed_input);
     let colon = regex::Regex::new(r"(?i):(\d+)(?::(\d+))?(?:-(\d+))?$").unwrap();
     if let Some(caps) = colon.captures(trimmed) {
         let line = caps.get(1).and_then(|m| m.as_str().parse().ok());
@@ -1933,6 +1966,21 @@ mod tests {
         assert_eq!(
             selector_fields("src/main.ts:12-20"),
             (Some(12), Some(20), None)
+        );
+        assert_eq!(
+            selector_fields("src/main.ts:490-610:raw"),
+            (Some(490), Some(610), None)
+        );
+        assert_eq!(
+            selector_fields("src/main.ts:raw:12:7"),
+            (Some(12), None, Some(7))
+        );
+        assert_eq!(selector_fields("src/main.ts:raw"), (None, None, None));
+        assert_eq!(strip_selector("src/main.ts:490-610:raw"), "src/main.ts");
+        assert_eq!(strip_selector("src/main.ts:raw"), "src/main.ts");
+        assert_eq!(
+            strip_selector("C:/work/a.ts:12:30:45"),
+            "C:/work/a.ts:12:30:45"
         );
         assert_eq!(
             selector_fields("src/main.ts#L12C5"),

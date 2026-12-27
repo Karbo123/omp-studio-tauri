@@ -64,7 +64,7 @@ const available = new Map<TaskId, boolean>();
  * 设置页不在对话视图里，入口组件这时是卸载的，所以改设置的地方用 applyDynamicWorkflowSetting 先作废缓存。
  */
 export function useDynamicWorkflowEnabled(): boolean {
-  return useSettings()?.dynamicWorkflowEnabled ?? false;
+  return useSettings()?.dynamicWorkflowEnabled ?? true;
 }
 
 /**

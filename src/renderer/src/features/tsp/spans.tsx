@@ -19,7 +19,7 @@ function keyId(text: string): string | null {
 }
 
 /** 纯文字里的 http(s) 网址和存在的文件路径画成链接（omp 的 text 节点不带 href，如 `/trace` 的地址）；都没有就是原文。 */
-function Linkified({ text }: { text: string }) {
+export function LinkifiedText({ text }: { text: string }) {
   const ctx = useTspContext();
   const pieces = splitUrls(text);
   const withPaths = (value: string, key: number | string) =>
@@ -72,16 +72,31 @@ function SpanView({ span }: { span: TspSpan }) {
   const classes = tokens.map((token) => `tsp-t-${token}`);
   if (span.fx === "shimmer" || span.fx === "pulse") classes.push(`tsp-fx-${span.fx}`);
   const plain = tokens.includes("path") || tokens.includes("key") || span.href !== undefined;
-  let content: ReactNode = plain ? text : <Linkified text={text} />;
+  let content: ReactNode = plain ? text : <LinkifiedText text={text} />;
   let title: string | undefined;
-  if (tokens.includes("path") && text.includes("/")) {
-    const cut = text.lastIndexOf("/") + 1;
-    content = (
-      <>
-        <span className="tsp-dir">{text.slice(0, cut)}</span>
-        {text.slice(cut)}
-      </>
-    );
+  if (tokens.includes("path")) {
+    const styledPath = (value: string) => {
+      const slash = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\")) + 1;
+      return slash > 0 ? (
+        <>
+          <span className="tsp-dir">{value.slice(0, slash)}</span>
+          {value.slice(slash)}
+        </>
+      ) : (
+        value
+      );
+    };
+    if (ctx !== null && span.href === undefined && findPathCandidates(text).length > 0) {
+      content = (
+        <PathText
+          text={text}
+          taskId={ctx.taskId}
+          renderPlain={(value) => <>{styledPath(value)}</>}
+        />
+      );
+    } else if (text.includes("/") || text.includes("\\")) {
+      content = styledPath(text);
+    }
   } else if (tokens.includes("key")) {
     const id = keyId(text);
     if (id !== null) {
@@ -145,7 +160,7 @@ export function TspSpans({ text }: { text: TspText | undefined }) {
   if (typeof text === "string") {
     return (
       <PathLinkSuppressions.Provider value={suppressed}>
-        <Linkified text={cleanGlyphs(text)} />
+        <LinkifiedText text={cleanGlyphs(text)} />
       </PathLinkSuppressions.Provider>
     );
   }
@@ -161,7 +176,7 @@ export function TspSpans({ text }: { text: TspText | undefined }) {
     nodes.push(
       <Fragment key={index}>
         {typeof span === "string" || span === undefined ? (
-          <Linkified text={cleanGlyphs(span ?? "")} />
+          <LinkifiedText text={cleanGlyphs(span ?? "")} />
         ) : (
           <SpanView span={span} />
         )}

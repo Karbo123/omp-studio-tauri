@@ -1,5 +1,6 @@
 // 带图片的一句话：把 studio 输入框里的 `[Image #N, …]` 拆成在 omp 输入框里依次执行的文字段 / 粘贴图片。
 // 对应 Electron 版 shared/tsp/image-paste.ts 和 tasks/staged-images.ts；omp 的 `send` 会丢掉待发送图片，所以带图时用 edit + 括号粘贴 + action submit。
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -79,14 +80,19 @@ pub fn image_paste_keys(file: &str) -> String {
     format!("\x1b[200~\"{}\"\x1b[201~", file.replace('\\', "/"))
 }
 
-/// 带图片的 prompt 落成的临时文件根目录（系统临时目录，按任务分子目录）。
-pub fn staged_images_root() -> PathBuf {
+/// omp 19.6 会把带图消息写成 `<IMG path="绝对路径"/>`，路径指向这里，历史消息会一直引用它。
+/// 旧版把图片放在系统临时目录；现在新任务的图片改放 userData/staged-images，这个旧根目录只用于兼容已有会话。
+pub fn legacy_staged_images_root() -> PathBuf {
     std::env::temp_dir().join("omp-studio-images")
 }
 
-/// 删掉 `root` 下修改时间早于 `now` 一天以上的子目录；根目录不在时什么也不做。
-/// 主进程崩溃或被强杀时（没走到 dispose）目录会留下，启动时清。
-pub fn prune_staged_images(root: &Path, now: SystemTime) -> Result<(), String> {
+/// 删掉 `root` 下修改时间早于 `now` 一天以上、且不属于现有任务（`keep`）的子目录；根目录不在时什么也不做。
+/// 任务自己的图片目录在任务存在期间一直保留：历史 `<IMG>` 还引用它，删除后历史图片就再也打不开。
+pub fn prune_staged_images(
+    root: &Path,
+    now: SystemTime,
+    keep: &HashSet<String>,
+) -> Result<(), String> {
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -94,9 +100,16 @@ pub fn prune_staged_images(root: &Path, now: SystemTime) -> Result<(), String> {
     };
     for entry in entries {
         let entry = entry.map_err(|error| error.to_string())?;
-        let dir = entry.path();
+        let path = entry.path();
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| keep.contains(name))
+        {
+            continue;
+        }
         // 另一个实例同时在清（或任务刚移除）时目录可能已经没了。
-        let Ok(metadata) = std::fs::metadata(&dir) else {
+        let Ok(metadata) = std::fs::metadata(&path) else {
             continue;
         };
         let Ok(modified) = metadata.modified() else {
@@ -109,22 +122,60 @@ pub fn prune_staged_images(root: &Path, now: SystemTime) -> Result<(), String> {
             continue;
         }
         let result = if metadata.is_dir() {
-            std::fs::remove_dir_all(&dir)
+            std::fs::remove_dir_all(&path)
         } else {
-            std::fs::remove_file(&dir)
+            std::fs::remove_file(&path)
         };
         match result {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("removing {} failed: {error}", dir.display())),
+            Err(error) => return Err(format!("removing {} failed: {error}", path.display())),
         }
     }
     Ok(())
 }
 
-/// 任务移除 / dispose 时删掉它自己的图片目录（粘贴时 omp 已读进会话，之后不再需要）。
-pub fn remove_staged_images(task_id: &str) -> Result<(), String> {
-    let dir = staged_images_root().join(task_id);
+/// 把旧临时目录里仍被现有任务引用的图片复制到持久目录（不删旧目录；旧会话文件里的绝对路径仍指向这里）。
+pub fn migrate_staged_images(
+    legacy_root: &Path,
+    durable_root: &Path,
+    keep: &HashSet<String>,
+) -> Result<(), String> {
+    for task_id in keep {
+        let source = legacy_root.join(task_id);
+        if !source.is_dir() {
+            continue;
+        }
+        let destination = durable_root.join(task_id);
+        std::fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
+        for entry in std::fs::read_dir(&source).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let file = entry.path();
+            if !file.is_file() {
+                continue;
+            }
+            let Some(name) = file.file_name() else {
+                continue;
+            };
+            let target = destination.join(name);
+            if target.exists() {
+                continue;
+            }
+            std::fs::copy(&file, &target).map_err(|error| {
+                format!(
+                    "copying staged image {} to {} failed: {error}",
+                    file.display(),
+                    target.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// 任务删除时删掉它自己的图片目录（任务存在期间不能删：历史 `<IMG>` 还引用它）。
+pub fn remove_staged_images(root: &Path, task_id: &str) -> Result<(), String> {
+    let dir = root.join(task_id);
     match std::fs::remove_dir_all(&dir) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -358,6 +409,38 @@ mod tests {
         assert_eq!(strip_queue_edit_prefix("箭头 => 文字"), "箭头 => 文字");
         assert_eq!(strip_queue_edit_prefix("=>foo"), "=>foo");
         assert_eq!(strip_queue_edit_prefix("=>"), "");
+    }
+
+    #[test]
+    fn staged_image_maintenance_keeps_task_images_and_migrates_legacy() {
+        let base =
+            std::env::temp_dir().join(format!("omp-studio-staged-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let legacy = base.join("legacy");
+        let durable = base.join("durable");
+        std::fs::create_dir_all(legacy.join("keep")).unwrap();
+        std::fs::create_dir_all(legacy.join("drop")).unwrap();
+        std::fs::write(legacy.join("keep/shot.webp"), b"image").unwrap();
+        std::fs::write(legacy.join("drop/old.webp"), b"old").unwrap();
+        let keep: HashSet<String> = ["keep".to_string()].into_iter().collect();
+
+        migrate_staged_images(&legacy, &durable, &keep).unwrap();
+        assert_eq!(
+            std::fs::read(durable.join("keep/shot.webp")).unwrap(),
+            b"image"
+        );
+
+        let future = SystemTime::now() + Duration::from_secs(10 * 24 * 60 * 60);
+        prune_staged_images(&legacy, future, &keep).unwrap();
+        assert!(legacy.join("keep/shot.webp").is_file());
+        assert!(!legacy.join("drop").exists());
+        prune_staged_images(&durable, future, &keep).unwrap();
+        assert!(durable.join("keep/shot.webp").is_file());
+
+        remove_staged_images(&durable, "keep").unwrap();
+        assert!(!durable.join("keep").exists());
+        remove_staged_images(&durable, "keep").unwrap();
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

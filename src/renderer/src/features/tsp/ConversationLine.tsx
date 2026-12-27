@@ -2,9 +2,12 @@
 // 视口里正在读的那一轮（最后一条顶边在视口上 1/3 以上的消息）的刻度加深、加长。少于 2 条消息不画。
 // 消息来自 TSP 文档（omp.user 卡片，shared/tsp/user-messages.ts），页面里按 `[data-id]` 找到卡片：每次消息列表变化后各找一次，
 // 元素换掉（重挂载）了再找；滚动时按顶边二分（卡片在页面里按发送顺序排，顶边递增），每帧只读 O(log n) 个矩形。
-// 消息过密时按时间缩并（owner request，2026-12-26）：none → 按天 → 按周 → 按月，见 conversation-line-groups.ts；
-// 合并后的圆角矩形按消息数占高度，太扁时退化成原来的短横线；悬停大纲仍逐条列出全部消息，点圆角矩形按纵向位置跳到组内对应消息。
+// 消息过密时的缩并（owner request，2026-12-27，算法见 conversation-line-groups.ts）：合法显示高度是轨道的 75% 并竖直居中；
+// 全部短横线放得下就不分组；溢出时优先压缩最旧历史（天 → 周 → 月），按组内消息数分高度，圆角矩形不少于短横线粗细的 5 倍；
+// 所有相邻块之间的间距统一（owner request，2026-12-28，短横线本体 2px + 统一 10px 间距，见 RAIL_TICK_GAP）；
+// 悬停圆角矩形只看组内消息，悬停短横线只看所在连续短横线区间（没有圆角矩形时是全部）；点圆角矩形按纵向位置跳到组内对应消息。
 // 大纲（2026-11-09）：悬停或键盘聚焦对话线时，刻度左边展开一张大纲，每条消息一行（序号 + 第一行文字），点行同点刻度；
+// 大纲高亮跟随鼠标当前指向的刻度 / 圆角矩形，面板竖直位置也贴近鼠标（靠边夹回主区面板内；命令面板打开时保持居中）；
 // 离开 300ms 收起，Esc 收起回到刻度。上一轮 / 下一轮（Ctrl Shift ↑/↓，use-shortcuts → studio 命令）和命令面板"对话大纲"也在这里处理。
 import {
   useContext,
@@ -20,7 +23,7 @@ import {
 import { createPortal } from "react-dom";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import {
-  outlineLabel,
+  outlineParts,
   sameUserMessages,
   USER_MESSAGE_NODES,
   userMessages,
@@ -30,8 +33,20 @@ import { useLocale, useT } from "../../i18n/use-t.ts";
 import { clearMessageFocus, onMessageFocusRequest, pendingMessageFocus } from "../conversation/focus-message.ts";
 import { requestLeaveBottom } from "../conversation/scroll-bus.ts";
 import { onStudioCommand } from "../palette/studio-command.ts";
-import { layoutConversationLine } from "./conversation-line-groups.ts";
+import {
+  conversationLineMarkMessageAt,
+  conversationLineOutlineLayout,
+  conversationLineOutlineRange,
+  layoutConversationLine,
+  RAIL_TICK_GAP,
+  type ConversationLineMark,
+} from "./conversation-line-groups.ts";
 import { holdLanding, LANDING_MS } from "./landing.ts";
+import {
+  OutlineImagePreview,
+  OutlineImageThumb,
+  type OutlineImagePreviewState,
+} from "./OutlineImages.tsx";
 import { TspParkedCtx } from "./tsp-context.ts";
 import { useSettings } from "../../store/settings-store.ts";
 import { usePreCompactionNodesCached } from "./pre-compaction-store.ts";
@@ -43,6 +58,16 @@ const PREVIEW_CHARS = 80;
 const LANDING_GAP = 16;
 /** 指针离开对话线 / 大纲后多久收起大纲：从刻度移到大纲要跨过中间的空隙。 */
 const OUTLINE_CLOSE_MS = 300;
+/** 大纲贴主区面板上下边缘的最小留白；运行时读 --space-4，读不到时用这个兜底（与 CSS max-height 对齐）。 */
+const OUTLINE_FALLBACK_EDGE = 16;
+
+/** 鼠标 / 刻度落在某一块（短横线或圆角矩形）上时对应的消息下标：短横线是那一条，圆角矩形按纵向位置比例。 */
+function markMessageIndexAt(mark: ConversationLineMark, clientY: number, element: HTMLElement): number {
+  if (mark.kind === "tick") return mark.start;
+  const rect = element.getBoundingClientRect();
+  if (rect.height <= 0) return mark.start;
+  return conversationLineMarkMessageAt(mark, (clientY - rect.top) / rect.height);
+}
 
 function preview(text: string): string {
   const line = text.replace(/\s+/g, " ").trim();
@@ -141,21 +166,18 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
     () => new Intl.DateTimeFormat(locale, { year: "numeric", month: "long" }),
     [locale],
   );
-  const groupLabels = useMemo(() => {
-    if (layout.level === "none") return null;
-    return layout.marks.map((mark) => {
-      if (mark.at === null) return t("scroll.lineUndated", { n: mark.count });
-      if (layout.level === "day") return t("scroll.lineDay", { date: dayFormat.format(mark.at), n: mark.count });
-      if (layout.level === "week") {
-        return t("scroll.lineWeek", {
-          start: dayFormat.format(mark.at),
-          end: dayFormat.format(mark.endAt ?? mark.at),
-          n: mark.count,
-        });
-      }
-      return t("scroll.lineMonth", { date: monthFormat.format(mark.at), n: mark.count });
-    });
-  }, [dayFormat, layout, monthFormat, t]);
+  const barLabel = (mark: (typeof layout.marks)[number]): string => {
+    if (mark.at === null) return t("scroll.lineUndated", { n: mark.count });
+    if (layout.level === "day") return t("scroll.lineDay", { date: dayFormat.format(mark.at), n: mark.count });
+    if (layout.level === "week") {
+      return t("scroll.lineWeek", {
+        start: dayFormat.format(mark.at),
+        end: dayFormat.format(mark.endAt ?? mark.at),
+        n: mark.count,
+      });
+    }
+    return t("scroll.lineMonth", { date: monthFormat.format(mark.at), n: mark.count });
+  };
   const [current, setCurrent] = useState(0);
   const stopLanding = useRef<(() => void) | null>(null);
   /** 刚跳到的那条和跳完的 scrollTop：滚动位置没变时它就是"正在读的"（短对话滚不到让它在顶上，按位置算会算成最后一条）。 */
@@ -167,10 +189,18 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
   const outline = useRef<HTMLDivElement>(null);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  /** 正在悬停 / 聚焦的刻度 key；null 表示从命令面板"对话大纲"打开，显示全部消息。 */
+  const [outlineKey, setOutlineKey] = useState<string | null>(null);
+  /** 鼠标当前指向的那条消息下标（大纲高亮 + 面板跟随鼠标位置）。 */
+  const [outlineHoverIndex, setOutlineHoverIndex] = useState<number | null>(null);
+  /** 鼠标 / 键盘聚焦刻度的屏幕纵坐标（clientY）；null = 居中（命令面板打开）。 */
+  const [outlineAnchorY, setOutlineAnchorY] = useState<number | null>(null);
   /** 打开后把焦点放进大纲的当前行（命令面板"对话大纲"）。 */
   const [focusRow, setFocusRow] = useState(false);
   /** Esc 收起之后：指针重新进来或焦点离开之前不再展开。 */
   const [dismissed, setDismissed] = useState(false);
+  /** 大纲缩略图悬停时的图片预览（只在指针停在缩略图上时存在）。 */
+  const [imagePreview, setImagePreview] = useState<OutlineImagePreviewState | null>(null);
   const closeTimer = useRef(0);
   const open = (hovered || focused) && !dismissed;
 
@@ -240,7 +270,16 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
     [],
   );
 
+  useEffect(() => {
+    if (!open) setImagePreview(null);
+  }, [open]);
+
+  useEffect(() => {
+    setImagePreview(null);
+  }, [outlineKey, outlineHoverIndex]);
+
   const jump = (index: number) => {
+    setImagePreview(null);
     const el = scroller.current;
     const message = messages[index];
     const target = el === null || message === undefined ? null : card(el, message.id);
@@ -321,6 +360,9 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
       onStudioCommand((command) => {
         if (messages.length < 2) return;
         if (command === "outline") {
+          setOutlineKey(null);
+          setOutlineHoverIndex(null);
+          setOutlineAnchorY(null);
           setDismissed(false);
           setFocused(true);
           setFocusRow(true);
@@ -333,15 +375,75 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
     [messages, parked],
   );
 
-  useEffect(() => {
+  const outlineMarkIndex =
+    outlineKey === null ? -1 : layout.marks.findIndex((mark) => mark.key === outlineKey);
+  const outlineRange =
+    outlineMarkIndex < 0
+      ? { start: 0, end: messages.length }
+      : conversationLineOutlineRange(layout, outlineMarkIndex);
+  const outlineRows = useMemo(() => {
+    const rows: { message: UserMessage; index: number; parts: ReturnType<typeof outlineParts> }[] = [];
+    for (let index = outlineRange.start; index < outlineRange.end; index += 1) {
+      const message = messages[index];
+      if (message !== undefined) {
+        rows.push({ message, index, parts: outlineParts(message.text, message.images) });
+      }
+    }
+    return rows;
+  }, [messages, outlineRange.start, outlineRange.end]);
+  /** 鼠标悬停的消息还在当前大纲范围内才用它高亮；否则退回正在读的那条（命令面板打开时）。 */
+  const outlineHoverValid =
+    outlineMarkIndex >= 0 &&
+    outlineHoverIndex !== null &&
+    outlineHoverIndex >= outlineRange.start &&
+    outlineHoverIndex < outlineRange.end
+      ? outlineHoverIndex
+      : null;
+  const outlineHighlight = outlineHoverValid ?? current;
+
+  useLayoutEffect(() => {
     if (!open) return;
-    const row = outline.current?.querySelector<HTMLElement>('[aria-current="location"]');
-    row?.scrollIntoView({ block: "nearest" });
+    const outlineEl = outline.current;
+    if (outlineEl === null) return;
+    const row = outlineEl.querySelector<HTMLElement>('[aria-current="location"]');
     if (focusRow) {
       row?.focus();
       setFocusRow(false);
     }
-  }, [open, focusRow, current]);
+    if (host === null || row === null || outlineAnchorY === null) {
+      // 命令面板打开（没有鼠标位置）：回到 CSS 默认竖直居中，并把当前行滚进大纲可见区。
+      outlineEl.style.removeProperty("top");
+      outlineEl.style.removeProperty("transform");
+      outlineEl.style.removeProperty("max-height");
+      row?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    const hostRect = host.getBoundingClientRect();
+    const computed = getComputedStyle(outlineEl);
+    const borderTop = parseFloat(computed.borderTopWidth) || 0;
+    const borderBottom = parseFloat(computed.borderBottomWidth) || 0;
+    const paddingTop = parseFloat(computed.paddingTop) || 0;
+    const paddingBottom = parseFloat(computed.paddingBottom) || 0;
+    const edge =
+      parseFloat(getComputedStyle(host).getPropertyValue("--space-4")) || OUTLINE_FALLBACK_EDGE;
+    const layout = conversationLineOutlineLayout({
+      hostHeight: hostRect.height,
+      pointerRelativeY: outlineAnchorY - hostRect.top,
+      edge,
+      contentHeight: outlineEl.scrollHeight + borderTop + borderBottom,
+      rowTop: row.offsetTop,
+      rowHeight: row.offsetHeight,
+      borderTop,
+      borderBottom,
+      paddingTop,
+      paddingBottom,
+    });
+    // 面板以鼠标为中心，长列表时滚动大纲让高亮行在面板中间；只有贴边 / 内容两端才退回贴边展开。
+    outlineEl.style.top = `${layout.top}px`;
+    outlineEl.style.transform = "none";
+    outlineEl.style.maxHeight = `${layout.maxHeight}px`;
+    outlineEl.scrollTop = layout.scrollTop;
+  }, [open, focusRow, outlineHighlight, outlineRows, outlineAnchorY, host, layout]);
 
   if (!lineVisible) return null;
 
@@ -352,7 +454,21 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
   };
   const hoverOff = () => {
     clearTimeout(closeTimer.current);
-    closeTimer.current = window.setTimeout(() => setHovered(false), OUTLINE_CLOSE_MS);
+    closeTimer.current = window.setTimeout(() => {
+      setHovered(false);
+      setOutlineKey(null);
+      setOutlineHoverIndex(null);
+      setOutlineAnchorY(null);
+    }, OUTLINE_CLOSE_MS);
+  };
+  /** 鼠标指向刻度 / 圆角矩形时更新大纲范围、高亮消息和面板纵向锚点。 */
+  const hoverMark = (
+    mark: ConversationLineMark,
+    event: { clientY: number; currentTarget: HTMLButtonElement },
+  ) => {
+    setOutlineKey(mark.key);
+    setOutlineHoverIndex(markMessageIndexAt(mark, event.clientY, event.currentTarget));
+    setOutlineAnchorY(event.clientY);
   };
   // 只认键盘带进来的焦点（:focus-visible）：鼠标点了行 / 刻度以后，指针离开照样收起。
   const focusIn = (event: FocusEvent) => {
@@ -396,20 +512,38 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
             if (!closeToTick(event)) moveFocus(event, outline.current);
           }}
         >
-          {messages.map((message, index) => (
+          {outlineRows.map(({ message, index, parts }) => (
             <button
               key={message.id}
               type="button"
               className="tsp-outline-row"
-              aria-current={index === current ? "location" : undefined}
+              aria-current={index === outlineHighlight ? "location" : undefined}
               data-testid="conversation-outline-row"
               onClick={() => jump(index)}
             >
               <span className="tsp-outline-n">{index + 1}</span>
-              <span className="tsp-outline-text">{outlineLabel(message.text)}</span>
+              <span className="tsp-outline-text">
+                {parts.map((part, partIndex) =>
+                  part.kind === "image" ? (
+                    <OutlineImageThumb
+                      key={`image-${partIndex}-${part.number}`}
+                      taskId={taskId}
+                      part={part}
+                      onPreview={setImagePreview}
+                    />
+                  ) : (
+                    <span key={`text-${partIndex}`} className="tsp-outline-caption">
+                      {part.text}
+                    </span>
+                  ),
+                )}
+              </span>
             </button>
           ))}
         </div>
+      )}
+      {open && imagePreview !== null && (
+        <OutlineImagePreview preview={imagePreview} outlineRef={outline} />
       )}
       <nav
         ref={nav}
@@ -425,47 +559,55 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
           if (!closeToTick(event)) moveFocus(event, nav.current);
         }}
       >
-        {layout.level === "none"
-          ? messages.map((message, index) => {
-              const label = t("scroll.lineItem", { n: index + 1, text: preview(message.text) });
-              return (
-                <button
-                  key={message.id}
-                  type="button"
-                  className="tsp-convline-tick"
-                  aria-label={label}
-                  aria-current={index === current ? "location" : undefined}
-                  data-testid="conversation-line-tick"
-                  onClick={() => jump(index)}
-                />
-              );
-            })
-          : layout.marks.map((mark, markIndex) => {
-              const label = groupLabels?.[markIndex] ?? "";
-              const inGroup = current >= mark.start && current < mark.end;
-              return (
-                <button
-                  key={mark.key}
-                  type="button"
-                  className="tsp-convline-tick tsp-convline-block"
-                  style={{ flexGrow: mark.count }}
-                  data-shape={mark.shape}
-                  data-testid="conversation-line-group"
-                  aria-label={label}
-                  aria-current={inGroup ? "location" : undefined}
-                  onClick={(event) => {
-                    // 点击圆角矩形的纵向位置对应组内第几条消息；键盘（detail 0）跳组内第一条。
-                    let offset = 0;
+        <div
+          className="tsp-convline-track"
+          data-testid="conversation-line-track"
+          style={{ gap: RAIL_TICK_GAP }}
+        >
+          {layout.marks.map((mark) => {
+            const isBar = mark.kind === "bar";
+            const label = isBar
+              ? barLabel(mark)
+              : t("scroll.lineItem", {
+                  n: mark.start + 1,
+                  text: preview(messages[mark.start]?.text ?? ""),
+                });
+            const inRange = current >= mark.start && current < mark.end;
+            return (
+              <button
+                key={mark.key}
+                type="button"
+                className={isBar ? "tsp-convline-tick tsp-convline-block" : "tsp-convline-tick"}
+                style={{ height: mark.height }}
+                data-testid={isBar ? "conversation-line-group" : "conversation-line-tick"}
+                aria-label={label}
+                aria-current={inRange ? "location" : undefined}
+                onPointerEnter={(event) => hoverMark(mark, event)}
+                onPointerMove={(event) => hoverMark(mark, event)}
+                onFocus={(event) => {
+                  if (event.currentTarget.matches(":focus-visible")) {
                     const rect = event.currentTarget.getBoundingClientRect();
-                    if (event.detail !== 0 && rect.height > 0) {
-                      const ratio = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
-                      offset = Math.min(mark.count - 1, Math.floor(ratio * mark.count));
-                    }
-                    jump(mark.start + offset);
-                  }}
-                />
-              );
-            })}
+                    setOutlineKey(mark.key);
+                    setOutlineHoverIndex(mark.start);
+                    setOutlineAnchorY(rect.top + rect.height / 2);
+                  }
+                }}
+                onClick={(event) => {
+                  if (!isBar) {
+                    jump(mark.start);
+                    return;
+                  }
+                  // 点击圆角矩形的纵向位置对应组内第几条消息；键盘（detail 0）跳组内第一条。
+                  const offset =
+                    event.detail === 0
+                      ? 0
+                      : markMessageIndexAt(mark, event.clientY, event.currentTarget) - mark.start;
+                  jump(mark.start + offset);
+                }}
+              />
+            );
+          })}
+        </div>
       </nav>
     </>,
     host,

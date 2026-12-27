@@ -13,6 +13,7 @@ import {
 import type { TspDiffHunk, TspSpan } from "../../../../../shared/tsp/tsp.generated.ts";
 import { labels } from "../labels.ts";
 import { Markdown, type RenderMark } from "../../../markdown/index.ts";
+import { PathText } from "../../../markdown/PathText.tsx";
 import { useHighlighted } from "../../../markdown/highlight.ts";
 import { tokenProps, type HighlightToken } from "../../../markdown/highlight-tokens.ts";
 import { codeLanguage, Tokens } from "../use-highlighted.tsx";
@@ -46,7 +47,9 @@ import { reportErrorNow } from "../../../ui/errors.ts";
 import { asArray, previewToLines } from "../props-util.ts";
 import { codeLineNumbers, codeRows } from "../../../../../shared/tsp/code-rows.ts";
 import { isRecord } from "../../../../../shared/type-guards.ts";
+import { findPathCandidates } from "../../../../../shared/path-links.ts";
 import { peekTspNode, useTspNode } from "../tsp-store.ts";
+import { useTspContext } from "../tsp-context.ts";
 
 // ───────── text ─────────
 
@@ -94,7 +97,10 @@ export function Text(props: NodeProps) {
     const isWholePath =
       typeof content === "string"
         ? wholeSpanPathText(cleanGlyphs(content)) !== null
-        : planSpanPathRuns(content).size > 0;
+        : planSpanPathRuns(content).size > 0 ||
+          wholeSpanPathText(
+            cleanGlyphs(content.map((span) => (typeof span === "string" ? span : span.t)).join("")),
+          ) !== null;
     if (isWholePath) {
       return (
         <div {...dom}>
@@ -223,6 +229,80 @@ export function usePreviewLines(preview: unknown): number | null {
 
 /** 代码行；折叠预览时只拿到头几行（code 也只是这几行），高亮也只做这几行。
  * nums 不连续时行号跳跃处画一条 `…` 间隔行：有行号栏画在栏里（同色 --text-3），没有就作为暗色正文。 */
+/** 把一行代码按语法 token 切片渲染；只切出 [from, to) 区间，保持每一段的原始着色。 */
+function tokenSlices(
+  tokens: readonly HighlightToken[] | undefined,
+  line: string,
+  from: number,
+  to: number,
+): ReactNode[] {
+  if (tokens === undefined) return [<Fragment key="raw">{line.slice(from, to)}</Fragment>];
+  const out: ReactNode[] = [];
+  let offset = 0;
+  for (let index = 0; index < tokens.length && offset < to; index += 1) {
+    const token = tokens[index]!;
+    const tokenEnd = offset + token.text.length;
+    const start = Math.max(from, offset);
+    const end = Math.min(to, tokenEnd);
+    if (start < end) {
+      out.push(
+        <span key={index} {...tokenProps(token)}>
+          {line.slice(start, end)}
+        </span>,
+      );
+    }
+    offset = tokenEnd;
+  }
+  return out;
+}
+
+/** Bash 命令里出现在行内的完整路径画成可点击路径（和正文同一套 PathText）。 */
+function CodeLineWithPaths({
+  tokens,
+  line,
+}: {
+  tokens: readonly HighlightToken[] | undefined;
+  line: string;
+}) {
+  const ctx = useTspContext();
+  const candidates = useMemo(
+    () => (ctx === null ? [] : findPathCandidates(line)),
+    [ctx, line],
+  );
+  if (ctx === null || candidates.length === 0) return <Tokens tokens={tokens} fallback={line} />;
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  for (const candidate of candidates) {
+    if (candidate.start < cursor) continue;
+    if (candidate.start > cursor) {
+      parts.push(
+        <Fragment key={`t${cursor}`}>{tokenSlices(tokens, line, cursor, candidate.start)}</Fragment>,
+      );
+    }
+    const suffixLength =
+      candidate.selector !== undefined && line.startsWith(candidate.selector, candidate.end)
+        ? candidate.selector.length
+        : 0;
+    const end = candidate.end + suffixLength;
+    const start = candidate.start;
+    parts.push(
+      <PathText
+        key={`p${start}`}
+        text={line.slice(start, end)}
+        taskId={ctx.taskId}
+        renderPlain={(value) => (
+          <>{tokenSlices(tokens, line, start, start + value.length)}</>
+        )}
+      />,
+    );
+    cursor = end;
+  }
+  if (cursor < line.length) {
+    parts.push(<Fragment key={`t${cursor}`}>{tokenSlices(tokens, line, cursor, line.length)}</Fragment>);
+  }
+  return <>{parts}</>;
+}
+
 function CodeLines({
   code,
   lines,
@@ -230,6 +310,7 @@ function CodeLines({
   lineNumbers,
   numbers,
   marks,
+  linkPaths,
 }: {
   code: string;
   lines: readonly string[];
@@ -237,6 +318,7 @@ function CodeLines({
   lineNumbers: readonly number[];
   numbers: boolean;
   marks: readonly Record<string, unknown>[];
+  linkPaths: boolean;
 }) {
   const tokens = useHighlighted(code, lang);
   return (
@@ -254,7 +336,11 @@ function CodeLines({
           <div key={row.index} className="tsp-ln" data-mark={row.mark}>
             {numbers && <span className="tsp-gut">{row.num}</span>}
             <span className="tsp-lt">
-              <Tokens tokens={tokens?.[row.index]} fallback={line} />
+              {linkPaths ? (
+                <CodeLineWithPaths tokens={tokens?.[row.index]} line={line} />
+              ) : (
+                <Tokens tokens={tokens?.[row.index]} fallback={line} />
+              )}
               {line === "" && tokens?.[row.index] === undefined ? "\u200b" : null}
             </span>
           </div>
@@ -276,6 +362,8 @@ export function Code(props: NodeProps) {
   const marks = asArray(p.marks).filter(isRecord);
   const preview = usePreviewLines(p.preview);
   const path = typeof p.path === "string" ? p.path : null;
+  const linkPaths =
+    typeof p.role === "string" && /^omp\.tool\.[a-z0-9_]+\.command$/i.test(p.role);
   // 行号栏按最大行号定宽（nums 严格递增，最大的就是最后一个）。
   const gutter = String(lineNumbers[lineNumbers.length - 1] ?? start).length;
   const body = (shown: number | null) => {
@@ -288,6 +376,7 @@ export function Code(props: NodeProps) {
         lineNumbers={lineNumbers}
         numbers={numbers}
         marks={marks}
+        linkPaths={linkPaths}
       />
     );
   };

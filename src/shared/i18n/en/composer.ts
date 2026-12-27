@@ -31,6 +31,7 @@ export const composer = {
   "attachment.remove": "Remove",
   "attachment.paste": "Pasted text #{n}",
   "attachment.image": "Image #{n}",
+  "attachment.unavailable": "The image file is no longer available",
   "attachment.inline": "Expand into text",
   "chip.lines": "lines",
   "chip.chars": "chars",

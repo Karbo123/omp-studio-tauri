@@ -37,6 +37,25 @@ describe("TSP span path runs", () => {
     ).toBe(0);
   });
 
+  it("keeps bare :raw suffix when path and selector are separate spans", () => {
+    const prefix = "~/dev-omp-studio-dynamic-workflows/omp-studio-tauri";
+    expect(
+      planSpanPathRuns([
+        { t: `${prefix}/src/renderer/src/features/tsp/tsp.css:490-610`, s: "dim" },
+        { t: ":raw", s: "dim" },
+      ]).get(0)?.text,
+    ).toBe(`${prefix}/src/renderer/src/features/tsp/tsp.css:490-610:raw`);
+    expect(
+      planSpanPathRuns([
+        { t: `${prefix}/test/conversation-line-groups.test.ts`, s: "dim" },
+        { t: ":raw", s: "dim" },
+      ]).get(0)?.text,
+    ).toBe(`${prefix}/test/conversation-line-groups.test.ts:raw`);
+    expect(wholeSpanPathText(`${prefix}/test/conversation-line-groups.test.ts:raw`)).toBe(
+      `${prefix}/test/conversation-line-groups.test.ts:raw`,
+    );
+  });
+
   it("does not merge unrelated adjacent spans", () => {
     expect(
       planSpanPathRuns([

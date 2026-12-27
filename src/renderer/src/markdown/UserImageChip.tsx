@@ -3,7 +3,9 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import type { TaskId } from "../../../shared/ipc.ts";
 import { imagePathFromHref, isAbsoluteLocalPath } from "../../../shared/tsp/image-placeholders.ts";
+import { useT } from "../i18n/use-t.ts";
 import { ImageIcon } from "../icons.tsx";
+import { pushToast } from "../features/dialogs/toast-store.ts";
 import { reportErrorNow } from "../ui/errors.ts";
 import { openZoom } from "../features/tsp/zoom-store.ts";
 
@@ -17,27 +19,32 @@ export interface UserImageChipProps {
   taskId?: TaskId | undefined;
 }
 
-/** 和输入框附件一样：缩略图 + #N + 可选尺寸。读不到缩略图时保留图片图标，点击仍按本地路径打开。 */
+/** 和输入框附件一样：缩略图 + #N + 可选尺寸。读不到缩略图时保留图片图标，点击说明图片文件已不存在。 */
 export function UserImageChip({ href, number, width, height, label, taskId }: UserImageChipProps) {
+  const t = useT();
   const path = imagePathFromHref(href);
-  const [loaded, setLoaded] = useState<{ href: string; src: string | null } | null>(null);
+  const [loaded, setLoaded] = useState<{ href: string; src: string | null; unavailable: boolean } | null>(null);
   useEffect(() => {
     if (taskId === undefined || path === null || typeof window === "undefined" || !("studio" in window)) return;
     let cancelled = false;
     setLoaded(null);
     window.studio.readLinkedPreviewFile(taskId, path).then(
       (file) => {
-        if (!cancelled) setLoaded({ href, src: file.kind === "image" ? (file.imageUrl ?? null) : null });
+        if (cancelled) return;
+        const next = file.kind === "image" ? (file.imageUrl ?? null) : null;
+        setLoaded({ href, src: next, unavailable: next === null });
       },
       () => {
-        if (!cancelled) setLoaded({ href, src: null });
+        if (!cancelled) setLoaded({ href, src: null, unavailable: true });
       },
     );
     return () => {
       cancelled = true;
     };
   }, [href, path, taskId]);
-  const src = loaded?.href === href ? loaded.src : null;
+  const current = loaded?.href === href ? loaded : null;
+  const src = current?.src ?? null;
+  const unavailable = current?.unavailable === true;
   const size =
     width !== undefined && width !== null && height !== undefined && height !== null ? `${width}×${height}` : null;
   const onClick = (event: MouseEvent<HTMLButtonElement>) => {
@@ -48,7 +55,11 @@ export function UserImageChip({ href, number, width, height, label, taskId }: Us
       openZoom([{ src, alt: label }], 0, reduced);
       return;
     }
-    if (path !== null && isAbsoluteLocalPath(path) && typeof window !== "undefined") {
+    if (unavailable) {
+      pushToast({ level: "error", message: t("composer.attachment.unavailable"), title: path ?? href });
+      return;
+    }
+    if (taskId === undefined && path !== null && isAbsoluteLocalPath(path) && typeof window !== "undefined") {
       window.studio.openPathWithSystem(path).catch(reportErrorNow);
     }
   };
@@ -59,8 +70,9 @@ export function UserImageChip({ href, number, width, height, label, taskId }: Us
       data-testid="md-user-image"
       data-n={number}
       data-loaded={src !== null ? "true" : undefined}
-      aria-label={label}
-      title={path ?? href}
+      data-unavailable={unavailable ? "true" : undefined}
+      aria-label={unavailable ? `${label} · ${t("composer.attachment.unavailable")}` : label}
+      title={unavailable ? t("composer.attachment.unavailable") : (path ?? href)}
       onClick={onClick}
     >
       <span className="md-user-image-thumb" aria-hidden="true">

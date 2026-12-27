@@ -11,7 +11,7 @@ import { PathLabel } from "../empty/ProjectLabel.tsx";
 import { useTask } from "../../store/index.ts";
 import { openReview } from "../../store/review-store.ts";
 import { reportError } from "../../ui/errors.ts";
-import { anchorBelow, Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
+import { anchorBelowAtPointer, Menu, type MenuAnchor, type MenuEntry } from "../../ui/Menu.tsx";
 import { mergeBack, pushBranch } from "./git-actions.ts";
 import { openGitDialog } from "./git-dialog-store.ts";
 import { useGitVersion, useTaskWorktree } from "./git-store.ts";
@@ -138,7 +138,7 @@ export function TaskPlace({ taskId, path }: { taskId: TaskId; path: string }) {
     return items;
   };
 
-  const openMenu = (button: HTMLElement) => setMenu(anchorBelow(button));
+  const openMenu = (button: HTMLElement, clientX: number) => setMenu(anchorBelowAtPointer(button, clientX));
 
   return (
     <>
@@ -151,7 +151,7 @@ export function TaskPlace({ taskId, path }: { taskId: TaskId; path: string }) {
         aria-expanded={menu !== null}
         aria-label={`${t("git.bar.menu")} · ${path} · ${summary}`}
         title={summary}
-        onClick={(event) => openMenu(event.currentTarget)}
+        onClick={(event) => openMenu(event.currentTarget, event.clientX)}
       >
         <PathLabel path={path} testId="composer-folder" />
         <Branch size={14} />

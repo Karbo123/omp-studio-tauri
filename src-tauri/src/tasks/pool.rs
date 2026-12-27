@@ -1,5 +1,5 @@
 // 任务池：项目、任务记录和运行时（TspRunner）的集合。和 Electron 版 src/main/tasks/task-pool.ts 对齐（核心生命周期）。
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -14,7 +14,9 @@ use crate::events;
 use crate::features::history::session_tree::LeafOverride;
 use crate::state::AppState;
 use crate::tasks::gate_notifier::{GateNotifier, GateNotifierHost, NotifyKind};
-use crate::tsp::image_paste::{prune_staged_images, remove_staged_images, staged_images_root};
+use crate::tsp::image_paste::{
+    legacy_staged_images_root, migrate_staged_images, prune_staged_images, remove_staged_images,
+};
 use crate::tsp::session::LaunchSpec;
 
 use super::registry::{path_key, Project, TaskRecord, TaskRegistry};
@@ -453,6 +455,13 @@ impl RunnerHost for PoolHost {
             }))
     }
 
+    fn staged_images_root(&self) -> std::path::PathBuf {
+        self.app
+            .try_state::<AppState>()
+            .map(|state| state.paths.staged_images_dir())
+            .unwrap_or_else(legacy_staged_images_root)
+    }
+
     fn inherit_session_tags(&self, from_file: &str, to_file: &str) {
         let (Some(from_id), Some(to_id)) =
             (session_id_of_file(from_file), session_id_of_file(to_file))
@@ -739,6 +748,7 @@ impl TaskPool {
     pub fn init(self: &Arc<Self>) {
         self.replace_console_titles();
         let records = self.registry.lock().list_tasks();
+        let keep_ids: HashSet<String> = records.iter().map(|record| record.id.clone()).collect();
         for record in records {
             if record.archived {
                 continue;
@@ -757,10 +767,21 @@ impl TaskPool {
                 .insert(runner.id.clone(), Arc::clone(&runner));
             self.emit_state(runner.state_json());
         }
-        let root = staged_images_root();
+        let legacy_root = legacy_staged_images_root();
+        let durable_root = self
+            .app
+            .try_state::<AppState>()
+            .map(|state| state.paths.staged_images_dir());
         std::thread::spawn(move || {
-            if let Err(error) = prune_staged_images(&root, SystemTime::now()) {
-                log::warn!("pruning staged images failed: {error}");
+            if let Some(durable) = durable_root.as_ref() {
+                if let Err(error) = migrate_staged_images(&legacy_root, durable, &keep_ids) {
+                    log::warn!("migrating staged images failed: {error}");
+                }
+            }
+            for root in std::iter::once(legacy_root).chain(durable_root) {
+                if let Err(error) = prune_staged_images(&root, SystemTime::now(), &keep_ids) {
+                    log::warn!("pruning staged images failed ({}): {error}", root.display());
+                }
             }
         });
         self.prune_missing_sessions();
@@ -1085,7 +1106,7 @@ impl TaskPool {
             *self.foreground.lock() = None;
         }
         self.gate.forget(id);
-        let _ = remove_staged_images(id);
+        self.cleanup_staged_images(id);
         crate::features::browser::close_task(id);
         self.cleanup_browser_overlay(id);
         self.cleanup_compaction_overlay(id);
@@ -1200,7 +1221,14 @@ impl TaskPool {
     }
 
     fn cleanup_staged_images(&self, id: &str) {
-        let _ = remove_staged_images(id);
+        let legacy = legacy_staged_images_root();
+        let _ = remove_staged_images(&legacy, id);
+        if let Some(state) = self.app.try_state::<AppState>() {
+            let durable = state.paths.staged_images_dir();
+            if durable != legacy {
+                let _ = remove_staged_images(&durable, id);
+            }
+        }
     }
 
     fn cleanup_browser_overlay(&self, id: &str) {
@@ -1254,7 +1282,7 @@ impl TaskPool {
             *self.foreground.lock() = None;
         }
         self.gate.forget(id);
-        self.cleanup_staged_images(id);
+        // 归档可以恢复：staged images 还要给历史 `<IMG>` 用，只在任务彻底删除时清理。
         crate::features::browser::close_task(id);
         self.cleanup_browser_overlay(id);
         self.cleanup_compaction_overlay(id);

@@ -8,7 +8,7 @@ import type { ProjectId } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { Branch, ChevronDown } from "../../icons.tsx";
 import { PathLabel } from "../empty/ProjectLabel.tsx";
-import { anchorBelow, Menu, type MenuAnchor } from "../../ui/Menu.tsx";
+import { anchorBelowAtPointer, Menu, type MenuAnchor } from "../../ui/Menu.tsx";
 import { setWorktreeOn, useWorktreeDraft } from "./git-store.ts";
 import "./git.css";
 
@@ -58,7 +58,7 @@ export function DraftPlace({ projectId, path }: { projectId: ProjectId; path: st
     .filter((line) => line !== null)
     .join("\n");
 
-  const openMenu = (button: HTMLElement) => setMenu(anchorBelow(button));
+  const openMenu = (button: HTMLElement, clientX: number) => setMenu(anchorBelowAtPointer(button, clientX));
 
   return (
     <>
@@ -71,7 +71,7 @@ export function DraftPlace({ projectId, path }: { projectId: ProjectId; path: st
         aria-expanded={menu !== null}
         aria-label={`${t("git.bar.menu")} · ${path} · ${title.replaceAll("\n", " · ")}`}
         title={title}
-        onClick={(event) => openMenu(event.currentTarget)}
+        onClick={(event) => openMenu(event.currentTarget, event.clientX)}
       >
         <PathLabel path={path} />
         <Branch size={14} />

@@ -389,7 +389,8 @@ pub fn set_enabled(state: &AppState, enabled: bool) -> Result<(), String> {
     set_enabled_at(&plugins_root(state), enabled)
 }
 
-/// 启动时如果设置是打开的，补齐上次没装成功的插件（例如用户目录被清理）。
+/// 默认启用（owner request，2026-12-27）：首次启动设置就是 true，启动时安装并启用内置插件；
+/// 已安装且未改动的副本按指纹跳过；用户显式关掉（false）时不安装。同时补齐上次没装成功的插件（例如用户目录被清理）。
 pub fn ensure_if_enabled(state: &AppState) -> Result<(), String> {
     if !state.settings.get().dynamic_workflow_enabled {
         return Ok(());

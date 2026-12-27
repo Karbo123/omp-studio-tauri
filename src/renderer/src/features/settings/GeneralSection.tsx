@@ -461,7 +461,7 @@ export function GeneralSection() {
           <Row label={t("settings.dynamicWorkflow.enabled")} info={t("settings.dynamicWorkflow.desc")}>
             {(labelId) => (
               <Switch
-                checked={settings?.dynamicWorkflowEnabled ?? false}
+                checked={settings?.dynamicWorkflowEnabled ?? true}
                 disabled={dynamicWorkflowPending}
                 labelledBy={labelId}
                 onChange={(next) => {

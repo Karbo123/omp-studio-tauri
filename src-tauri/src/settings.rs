@@ -121,7 +121,8 @@ impl Default for StudioSettings {
             tool_heads_only: false,
             group_tool_calls: true,
             show_pre_compaction_history: true,
-            dynamic_workflow_enabled: false,
+            // 内置插件默认启用（owner request，2026-12-27）；只有显式保存为 false 才关闭。
+            dynamic_workflow_enabled: true,
             terminal_shell: None,
             proxy: None,
             font_size: DEFAULT_FONT_SIZE,
@@ -492,7 +493,7 @@ mod tests {
         assert_eq!(settings.composer_font_size, None);
         assert_eq!(settings.theme, "system");
         assert!(settings.copy_on_select);
-        assert!(!settings.dynamic_workflow_enabled);
+        assert!(settings.dynamic_workflow_enabled);
         assert_eq!(settings.prompt_enhance.style, "polish");
     }
 
@@ -513,12 +514,20 @@ mod tests {
         assert_eq!(settings.composer_font_size, None);
         assert_eq!(settings.terminal_shell, None);
         assert_eq!(settings.proxy, None);
-        assert_eq!(settings.dynamic_workflow_enabled, false);
+        assert_eq!(settings.dynamic_workflow_enabled, true);
         assert_eq!(settings.prompt_enhance.style, "polish");
         assert_eq!(
             settings.prompt_enhance.custom_instruction.chars().count(),
             1000
         );
+    }
+
+    #[test]
+    fn dynamic_workflow_explicit_false_is_kept() {
+        let settings = sanitize(&json!({ "dynamicWorkflowEnabled": false }));
+        assert!(!settings.dynamic_workflow_enabled);
+        let missing = sanitize(&json!({ "dynamicWorkflowEnabled": "bad" }));
+        assert!(missing.dynamic_workflow_enabled);
     }
 
     #[test]

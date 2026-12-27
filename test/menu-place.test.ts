@@ -38,6 +38,19 @@ describe("placeMenu", () => {
     });
   });
 
+  it("bottom-bar pointer menus open above the clicked x and clamp inside the viewport", () => {
+    expect(placeMenu({ x: 700, y: 780, flipY: 740 }, 350, 360, { width: 1000, height: 800 })).toEqual({
+      left: 642,
+      top: 380,
+      maxHeight: undefined,
+    });
+    expect(placeMenu({ x: 120, y: 780, flipY: 740 }, 350, 360, { width: 1000, height: 800 })).toEqual({
+      left: 120,
+      top: 380,
+      maxHeight: undefined,
+    });
+  });
+
   it("button menus stay anchored below the button, then above it, then scroll", () => {
     expect(placeMenu({ x: 100, y: 100, flipY: 60 }, 200, 300, viewport)).toEqual({
       left: 100,

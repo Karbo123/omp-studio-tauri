@@ -111,9 +111,28 @@ function TagEditorDialog({
 
   const save = () => {
     if (saving) return;
-    setSaving(true);
+    // 输入框里还没回车的标签也算这次保存要添加的标签：用户输入后直接点“保存”不能把文字悄悄丢掉。
+    const pendingName = normalizeTag(draft);
+    const pendingKey = pendingName === "" ? null : tagKey(pendingName);
+    if (pendingKey !== null) {
+      if (pendingName.length > maxTagChars) {
+        setError(t("sidebar.tagsTooLong"));
+        return;
+      }
+      if (!selected.has(pendingKey) && selected.size >= maxSessionTags) {
+        setError(t("sidebar.tagsLimit"));
+        return;
+      }
+    }
+    const selectedKeys = new Set(selected);
+    if (pendingKey !== null) selectedKeys.add(pendingKey);
+    const withPending =
+      pendingKey !== null && !options.some((tag) => tagKey(tag) === pendingKey)
+        ? [...options, pendingName]
+        : options;
     // 按选项顺序（organize.tags 顺序 + 本地新标签）发送选中的显示名，后端规范化并复用已有名字。
-    const tags = options.filter((tag) => selected.has(tagKey(tag)));
+    const tags = withPending.filter((tag) => selectedKeys.has(tagKey(tag)));
+    setSaving(true);
     window.studio.setSessionTags(sessionId, tags).then(
       (snapshot) => {
         applySidebarOrganize(snapshot);
@@ -121,7 +140,6 @@ function TagEditorDialog({
       },
       (failure: unknown) => {
         setSaving(false);
-        setError(null);
         reportError(t, failure);
       },
     );

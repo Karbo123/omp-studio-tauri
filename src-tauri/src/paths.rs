@@ -64,4 +64,9 @@ impl Paths {
     pub fn sidebar_organize_file(&self) -> PathBuf {
         self.user_data.join("sidebar-organize.json")
     }
+
+    /// 带图 prompt 的图片目录根：会话文件里的 `<IMG path>` 会一直引用这里的绝对路径，不能放系统临时目录。
+    pub fn staged_images_dir(&self) -> PathBuf {
+        self.user_data.join("staged-images")
+    }
 }

@@ -489,10 +489,10 @@
   background-color: color-mix(in srgb, var(--st-waiting) 70%, transparent);
 }
 
-/* 对话线：贴对话区右缘（覆盖式滚动条左边），每条用户消息一个横刻度，从上往下排，整列在对话区上下各留 --space-6 的高度里竖直居中；
- * 消息多时刻度间距压缩（最小 3px），压到最小还放不下就在线里滚动（不显示滚动条；safe center 让溢出时从第一条排起）。
- * 消息过密时按时间缩并（owner request，2026-12-26）：按天 / 周 / 月分组，组是圆角矩形（按消息数占高度），太扁时退化成原来的短横线；
- * 轨道高度和触发阈值见 ConversationLine.tsx / conversation-line-groups.ts。
+/* 对话线：贴对话区右缘（覆盖式滚动条左边），每条用户消息一个横刻度，从上往下排。
+ * 合法显示范围是整条轨道的 75%（owner request，2026-12-27）：外层轨道全高、内层 track 占 75% 并竖直居中（上下各留 12.5%）。
+ * 所有相邻块之间的间距必须一致（owner request，2026-12-28）：短横线本体 2px、圆角矩形按组内消息数分剩余高度，
+ * 轨道的 flex gap 统一为 RAIL_TICK_GAP（10px，由 ConversationLine.tsx 内联设置）；轨道高度与算法见 conversation-line-groups.ts。
  * 刻度平时 --border-strong 短线，悬停 --text-2，正在读的那一条 --text 且更长。宽 8（2026-10-29 从 12 收窄）：对话列贴满留白（--gutter 24）时，
  * 刻度和气泡右缘之间还留 4px，不再贴着用户气泡；
  * 刻度之外的空白不接点击，点得到下面的对话。 */
@@ -505,11 +505,27 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  justify-content: safe center;
+  justify-content: center;
   width: var(--space-2);
+  overflow: visible;
+  pointer-events: none;
+}
+/* 合法显示区域：轨道高度的 75%，竖直居中；全部短横线时在合法区域里再居中，圆角矩形模式填满。
+ * 平时不接点击，只有按钮本身 pointer-events:auto。 */
+.tsp-convline-track {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: safe center;
+  gap: 10px;
+  width: 100%;
+  height: 75%;
   overflow-y: auto;
   scrollbar-width: none;
   pointer-events: none;
+}
+.tsp-convline-track::-webkit-scrollbar {
+  display: none;
 }
 /* 对话线 / 大纲 portal 到主区面板（ConversationLine.tsx）：高度覆盖整块主区（包括输入框 / 终端），
  * 不再被过程区滚动区的高度限制；层级在输入框栈（--z-sticky + 1）之上。 */
@@ -523,8 +539,8 @@
   z-index: calc(var(--z-sticky) + 3);
 }
 .tsp-convline-tick {
-  flex: 0 1 var(--space-3);
-  min-height: 3px;
+  position: relative;
+  flex: 0 0 auto;
   width: 100%;
   padding: 0;
   border: 0;
@@ -535,11 +551,21 @@
   cursor: pointer;
   pointer-events: auto;
 }
+/* 短横线本体只有 2px 高，用不可见伪元素把命中区扩到 12px（上下各 5px，正好和统一 10px 间距的相邻短横线相接），
+ * 圆角矩形本身就是完整命中区。所有布局高度和间距都由 JS 统一计算，DOM 里不再有额外的上下空白影响间距。 */
+.tsp-convline-tick::before {
+  content: "";
+  position: absolute;
+  inset: -5px 0;
+}
+.tsp-convline-block::before {
+  inset: 0;
+}
 /* 长短用 transform 缩放，不动 width：滚动时当前那一条一直在换，过渡 width 会让每一帧都重新排版、整个视口重画（2026-10-28 实测滚动卡顿的原因）。 */
 .tsp-convline-tick::after {
   content: "";
   width: var(--space-2);
-  height: 2px;
+  height: 100%;
   border-radius: 1px;
   background: var(--border-strong);
   transform: scaleX(0.75);
@@ -558,44 +584,26 @@
 }
 .tsp-convline-tick:focus-visible {
   outline: 3px solid var(--focus-ring);
-  outline-offset: 0;
+  outline-offset: 4px;
   border-radius: var(--radius-xs);
 }
-/* 按时间缩并后的合并块：flex-grow 由消息数内联给出，和轨道里其它块按消息数分高度；块间距和 JS 的 RAIL_GROUP_GAP 一致。
- * 高度足够时是 8px 宽的圆角矩形；高度不足 6px 时 data-shape="line"，退化成和原刻度同样的 2px 短横线。 */
-.tsp-convline[data-level="day"],
-.tsp-convline[data-level="week"],
-.tsp-convline[data-level="month"] {
-  gap: var(--space-0-5);
+.tsp-convline-block:focus-visible {
+  outline-offset: 0;
 }
-.tsp-convline-block {
-  flex-basis: 0;
-  flex-shrink: 0;
-  min-height: 2px;
-}
+/* 按时间缩并后的圆角矩形：高度由 JS 按「剩余高度 × 组内消息数 / 已压缩总消息数」算好内联给出（>= 10px）；
+ * 和短横线共用同一组统一间距，由轨道 flex gap 负责，不再有单独 margin。 */
 .tsp-convline-block::after {
   height: 100%;
   border-radius: var(--radius-xs);
   transform: none;
 }
-.tsp-convline-block[data-shape="line"]::after {
-  height: 2px;
-  border-radius: 1px;
-  transform: scaleX(0.75);
-}
-.tsp-convline-block[data-shape="line"]:hover::after {
-  transform: none;
-  background: var(--text-2);
-}
-.tsp-convline-block[data-shape="line"][aria-current]::after {
-  transform: none;
-  background: var(--text);
-}
 
-/* 对话大纲（ConversationLine）：悬停 / 聚焦对话线时在刻度左边展开，竖直居中，高不超过对话区（上下各留 --space-6），内部滚动。
- * 每行"序号 + 消息第一行"，单行省略；正在读的那条 --text 加粗。宽 min(--dialog-w-sm, 40%)：窄窗里不压住太多正文。 */
+/* 对话大纲（ConversationLine）：悬停 / 聚焦对话线时在刻度左边展开，默认居中，高不超过主区面板（上下各留 --space-4），内部滚动。
+ * 悬停 / 聚焦某个刻度时由 ConversationLine.tsx 内联 top / max-height 让面板以鼠标为中心、高亮行在面板中间（靠边自动夹回面板内）。
+ * 每行"序号 + 消息第一行"，单行省略；当前高亮行 --text 加粗。宽 min(--dialog-w-sm, 40%)：窄窗里不压住太多正文。 */
 .tsp-outline {
   position: absolute;
+  box-sizing: border-box;
   top: 50%;
   right: calc(var(--scrollbar-hit) + 2px + var(--space-2) + var(--space-1));
   z-index: var(--z-popover);
@@ -653,11 +661,69 @@
   text-align: right;
 }
 .tsp-outline-text {
+  display: flex;
   flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.tsp-outline-caption {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+/* 大纲行里的图片只画成很小的缩略图，避免 `<IMG>`、豆腐块或 `#N` 占满整行；悬停时在左侧弹大图。 */
+.tsp-outline-thumb {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0 3px;
+  overflow: hidden;
+  color: var(--text-2);
+  background: var(--bg-active);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 1px var(--border);
+}
+.tsp-outline-thumb > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tsp-outline-image-preview {
+  position: fixed;
+  z-index: var(--z-tooltip);
+  box-sizing: border-box;
+  padding: var(--space-1);
+  pointer-events: none;
+  background: var(--bg-overlay-glass);
+  backdrop-filter: var(--overlay-filter);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--overlay-edge), var(--shadow-2);
+}
+.tsp-outline-image-preview > img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(340px, calc(100vw - 34px));
+  max-height: min(260px, 60vh);
+  object-fit: contain;
+  border-radius: var(--radius-md);
+}
+.tsp-outline-image-missing {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  white-space: nowrap;
 }
 
 /* 对话列拖拽条（ColumnResizer）：命中区 8px，以对话列右缘为中线；left 和 .tsp-column 的宽度同一个式子（100% 是 surface 宽，等于滚动区宽）。
