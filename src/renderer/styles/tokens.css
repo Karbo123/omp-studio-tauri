@@ -45,6 +45,18 @@
   font-display: block;
   unicode-range: U+3000-312F, U+4E00-9FFF, U+FF00-FFEF;
 }
+/* Nerd Fonts Symbols Mono v3.4.0（Ryan L McIntyre，MIT，许可证 fonts/NerdFontsSymbols-LICENSE.txt）：
+   omp TUI 和各类 CLI 的 Nerd Font 图标（私有区 U+E000–F8FF、补充私用区 U+F0000+ 与 Powerline 补码）。
+   子集只保留图标和补码；unicode-range 让普通文字不加载这个字体。系统没装 Nerd Font 时，内置终端和代码块里的
+   图标也能显示，不再落成方框。 */
+@font-face {
+  font-family: "OMP Nerd Symbols";
+  src: url("./fonts/OmpNerdSymbols.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+  unicode-range: U+23FB-23FE, U+2B58, U+E000-F8FF, U+F0000-FFFFD, U+100000-10FFFD;
+}
 
 /* ───────────────────────── 非颜色 token（深浅共用） ───────────────────────── */
 :root {
@@ -59,8 +71,8 @@
     "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Segoe UI Emoji", "Apple Color Emoji",
     "Noto Color Emoji", sans-serif;
   --font-mono:
-    "Geist Mono", "Maple Mono CN", "Cascadia Code", "Cascadia Mono", Consolas, "SFMono-Regular", Menlo,
-    "Microsoft YaHei UI", "PingFang SC", "Noto Sans Mono CJK SC", "Segoe UI Emoji", "Apple Color Emoji",
+    "Geist Mono", "Maple Mono CN", "OMP Nerd Symbols", "Cascadia Code", "Cascadia Mono", Consolas, "SFMono-Regular",
+    Menlo, "Microsoft YaHei UI", "PingFang SC", "Noto Sans Mono CJK SC", "Segoe UI Emoji", "Apple Color Emoji",
     "Noto Color Emoji", monospace;
 
   /* 字号 / 行高的基准（px，行高用像素值，避免嵌套漂移）。用的时候用下面按 --text-scale 算好的 --fs-* / --lh-*，不直接用 *-base */

@@ -6,6 +6,8 @@ xterm.js + node-pty，每个任务的终端在它的有效目录（worktree 或�
 
 标注约定：**实测** = 本机亲手测的；**推测** = 没有证据，只是推断。实测环境：Windows 11（10.0.26300）、Electron 44.9.0、node-pty 1.1.0、@xterm/xterm 6.0.0、@xterm/addon-fit 0.11.0、PowerShell 7.6.7（`pwsh.exe`）。
 
+**字体（Nerd Font 图标）**：omp 的 TUI / 各类 CLI 会输出 Nerd Font 私有区图标；`Geist Mono`、`Maple Mono CN` 和系统等宽字体没有这些字形，会画成方框。Studio 在 `styles/tokens.css` 里内嵌 Nerd Fonts Symbols Mono v3.4.0 的 WOFF2 子集（`fonts/OmpNerdSymbols.woff2`，1.1MB，只含 PUA 图标与 Powerline 补码，unicode-range 限制为图标区段，普通文字不加载），以 `OMP Nerd Symbols` 插进 `--font-mono`（在 Geist Mono / Maple Mono CN 之后），因此内置终端和代码块在没装系统 Nerd Font 时也能显示图标；许可证在 `fonts/NerdFontsSymbols-LICENSE.txt`。Windows Terminal 等外部终端仍需用户安装 Nerd Font（推荐 Cascadia Code NF / JetBrainsMono Nerd Font Mono）并在终端配置里选用。
+
 ## 启动提示
 
 shell 起来后到第一个输出字节之间（pwsh 加载 profile 要 3–5 秒，期间只有一个光标），终端区域第一行下面显示淡色的"正在启动 shell…"（`role="status"`，不拦截点击和键盘）。第一个输出字节（含缓冲和复用时非空的 backlog）或 shell 退出就撤掉；重启时重新显示。

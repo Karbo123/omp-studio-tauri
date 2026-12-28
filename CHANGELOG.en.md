@@ -8,6 +8,13 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.29] - 2026-12-28
+
+### Fixed
+
+- The built-in terminal and code blocks now embed a WOFF2 subset of Nerd Fonts Symbols Mono v3.4.0 (Nerd Font icon / Powerline codepoint ranges only, loaded through unicode-range). omp TUI and CLI Nerd Font icons render on Windows without a system Nerd Font install instead of appearing as empty boxes; the license ships with the font.
+- The README demo animation was re-recorded as a 1280×854 / 12fps high-color GIF using a 256-color global palette with Sierra dithering. Night Sakura is now the main theme, the settings tour cycles through Sakura, Tokyo Night and Night Sakura, sidebar multi-select batch actions are demonstrated, and the browser preview page matches the theme.
+
 ## [0.13.28] - 2026-12-27
 
 ### Fixed

@@ -1224,7 +1224,7 @@ async function phaseSeed() {
         [extra.tests.taskId]: 2,
       },
     })})`);
-    await evaluate(`window.studio.setTheme("dark")`);
+    await evaluate(`window.studio.setTheme("night-sakura")`);
     await sleep(1500);
     const tabCount = await evaluate(`document.querySelectorAll('[data-testid="task-tab"]').length`);
     console.log(`[demo] open tabs visible: ${tabCount}`);
@@ -1278,10 +1278,10 @@ function startCapture() {
     while (!session.stopped) {
       const at = Date.now() - session.startedAt;
       try {
-        const shot = await call("Page.captureScreenshot", { format: "jpeg", quality: 86 });
-        if (session.stopped) break;
-        const index = session.frames.length + 1;
-        const file = `frame-${String(index).padStart(5, "0")}.jpg`;
+      const shot = await call("Page.captureScreenshot", { format: "jpeg", quality: 96 });
+      if (session.stopped) break;
+      const index = session.frames.length + 1;
+      const file = `frame-${String(index).padStart(5, "0")}.jpg`;
         fs.writeFileSync(path.join(FRAMES, file), Buffer.from(shot.data, "base64"));
         const frame = { at, file };
         if (session.child) {
@@ -1290,7 +1290,7 @@ function startCapture() {
             try {
               const childShot = await session.child.call("Page.captureScreenshot", {
                 format: "jpeg",
-                quality: 86,
+                quality: 96,
               });
               const childFile = `child-${String(index).padStart(5, "0")}.jpg`;
               fs.writeFileSync(path.join(FRAMES, childFile), Buffer.from(childShot.data, "base64"));
@@ -1430,45 +1430,45 @@ async function waitForRun(timeoutMs) {
   return false;
 }
 
-/** 本地看板预览页：窄面板下自动变成单列，颜色跟 tokyo-night 主题相配；页面头部有一条轻微的呼吸动画。 */
+/** 本地看板预览页：窄面板下自动变成单列，颜色跟 night-sakura 主题相配；页面头部有一条轻微的呼吸动画。 */
 function kanbanPageHtml() {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Task Board · 交互预览</title>
 <style>
-  :root { color-scheme: dark; --bg:#16161e; --panel:#1c1f30; --card:#24283b; --line:#2f3554; --text:#c8d3f5; --muted:#7f87b7; --accent:#7aa2f7; --purple:#bb9af7; --green:#9ece6a; --amber:#e0af68; --pink:#f7768e; }
+  :root { color-scheme: dark; --bg:#1a1424; --panel:#241c31; --card:#2d2239; --line:#463555; --text:#f2e9f2; --muted:#b4a2be; --accent:#ff7eb6; --purple:#c7a6ff; --green:#6fd39a; --amber:#f0b545; --pink:#ff8db8; }
   * { box-sizing: border-box; }
   html { scroll-behavior: smooth; }
-  body { margin:0; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; background:radial-gradient(1100px 480px at 10% -5%, #23284a 0, var(--bg) 55%); color:var(--text); padding:20px 16px 30px; }
+  body { margin:0; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; background:radial-gradient(1100px 480px at 10% -5%, #3a2140 0, var(--bg) 55%); color:var(--text); padding:20px 16px 30px; }
   header { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:16px; }
-  h1 { font-size:23px; margin:0; letter-spacing:.015em; }
+  h1 { font-size:23px; margin:0; letter-spacing:.015em; color:#fdf3fc; }
   .sub { color:var(--muted); font-size:12px; margin-top:4px; }
-  .badge { display:inline-flex; align-items:center; gap:6px; background:rgba(122,162,247,.14); color:#a9c4ff; border:1px solid rgba(122,162,247,.35); border-radius:999px; padding:5px 11px; font-size:11px; white-space:nowrap; }
-  .badge::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--green); box-shadow:0 0 0 0 rgba(158,206,106,.5); animation:pulse 2.2s ease-out infinite; }
-  @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(158,206,106,.45);} 70%{box-shadow:0 0 0 6px rgba(158,206,106,0);} 100%{box-shadow:0 0 0 0 rgba(158,206,106,0);} }
+  .badge { display:inline-flex; align-items:center; gap:6px; background:rgba(255,126,182,.14); color:#ffc2dc; border:1px solid rgba(255,126,182,.38); border-radius:999px; padding:5px 11px; font-size:11px; white-space:nowrap; }
+  .badge::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--green); box-shadow:0 0 0 0 rgba(111,211,154,.5); animation:pulse 2.2s ease-out infinite; }
+  @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(111,211,154,.45);} 70%{box-shadow:0 0 0 6px rgba(111,211,154,0);} 100%{box-shadow:0 0 0 0 rgba(111,211,154,0);} }
   .filters { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 14px; }
-  .filter { font-size:11px; padding:4px 10px; border-radius:999px; border:1px solid var(--line); color:var(--muted); background:rgba(28,31,48,.7); }
-  .filter.on { color:#c8d3f5; border-color:rgba(122,162,247,.55); background:rgba(122,162,247,.16); }
+  .filter { font-size:11px; padding:4px 10px; border-radius:999px; border:1px solid var(--line); color:var(--muted); background:rgba(36,28,49,.78); }
+  .filter.on { color:#ffd8e9; border-color:rgba(255,126,182,.6); background:rgba(255,126,182,.18); }
   .board { display:grid; grid-template-columns:1fr; gap:14px; }
   @media (min-width: 760px) { .board { grid-template-columns:repeat(3,minmax(0,1fr)); } }
-  .col { background:rgba(28,31,48,.78); border:1px solid var(--line); border-radius:14px; padding:12px; }
+  .col { background:rgba(36,28,49,.82); border:1px solid var(--line); border-radius:14px; padding:12px; }
   .col h2 { font-size:12px; letter-spacing:.08em; color:var(--muted); display:flex; align-items:center; gap:7px; margin:2px 2px 10px; }
   .col h2 .status { width:7px; height:7px; border-radius:50%; }
   .col[data-kind="todo"] .status { background:var(--accent); }
   .col[data-kind="doing"] .status { background:var(--amber); }
   .col[data-kind="done"] .status { background:var(--green); }
-  .count { margin-left:auto; background:#2a2f49; color:var(--text); border-radius:999px; padding:2px 8px; font-size:11px; }
-  .card { background:var(--card); border:1px solid #353b5e; border-radius:12px; padding:12px 13px; margin-bottom:10px; box-shadow:0 5px 18px rgba(0,0,0,.16); }
+  .count { margin-left:auto; background:#3b2a48; color:var(--text); border-radius:999px; padding:2px 8px; font-size:11px; }
+  .card { background:var(--card); border:1px solid #4c395c; border-radius:12px; padding:12px 13px; margin-bottom:10px; box-shadow:0 5px 18px rgba(8,3,14,.28); }
   .card:last-child { margin-bottom:0; }
-  .card strong { display:block; font-size:13.5px; font-weight:600; margin-bottom:6px; color:#e6ecff; }
-  .card p { margin:0 0 10px; color:#9aa5cf; font-size:11.5px; line-height:1.55; }
+  .card strong { display:block; font-size:13.5px; font-weight:600; margin-bottom:6px; color:#fdf2fb; }
+  .card p { margin:0 0 10px; color:#cbb8d3; font-size:11.5px; line-height:1.55; }
   .row { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
   .pill { font-size:10px; border-radius:999px; padding:2px 8px; white-space:nowrap; }
-  .p1 { background:rgba(247,118,142,.16); color:#ff9fb0; }
-  .p2 { background:rgba(224,175,104,.16); color:#f3c782; }
-  .p3 { background:rgba(158,206,106,.16); color:#b9e189; }
-  .p4 { background:rgba(122,162,247,.16); color:#a9c4ff; }
-  .p5 { background:rgba(187,154,247,.16); color:#d4bdff; }
-  .avatar { margin-left:auto; width:20px; height:20px; border-radius:50%; background:linear-gradient(135deg,#7aa2f7,#bb9af7); font-size:9px; display:grid; place-items:center; color:#16161e; font-weight:700; flex:none; }
+  .p1 { background:rgba(255,126,182,.18); color:#ffbdda; }
+  .p2 { background:rgba(240,181,69,.18); color:#f7d08e; }
+  .p3 { background:rgba(111,211,154,.18); color:#b7edcd; }
+  .p4 { background:rgba(199,166,255,.18); color:#dcc6ff; }
+  .p5 { background:rgba(199,166,255,.16); color:#d7bfff; }
+  .avatar { margin-left:auto; width:20px; height:20px; border-radius:50%; background:linear-gradient(135deg,#ff7eb6,#c7a6ff); font-size:9px; display:grid; place-items:center; color:#1a1424; font-weight:700; flex:none; }
 </style></head><body>
 <header>
   <div><h1>Task Board</h1><div class="sub">看板重构 · 交互预览</div></div>
@@ -1671,6 +1671,38 @@ async function phaseRecord() {
       await sleep(300);
       await clickSelector('[data-testid="sidebar-view-recent"]');
       await sleep(950);
+      // 多选：Ctrl+点击两条会话，顶部切换为「已选 2 项」+ 置顶 / 归档 / 删除批量操作，再退出。
+      const multiA = await pointOfText('[data-testid="task-row"] .sb-row-main', meta.titles.design);
+      const multiB = await pointOfText('[data-testid="task-row"] .sb-row-main', meta.titles.api);
+      if (multiA && multiB) {
+        await hoverPoint(multiA);
+        await sleep(260);
+        await clickPoint(multiA, "left", 2);
+        await sleep(550);
+        await hoverPoint(multiB);
+        await sleep(260);
+        await clickPoint(multiB, "left", 2);
+        await sleep(700);
+        const selectHead = await waitFor('[data-testid="sidebar-select-head"]', 3_000);
+        if (selectHead) {
+          await hoverPoint(selectHead);
+          await sleep(450);
+          const archiveAction = await waitFor('[data-testid="sidebar-select-archive"]', 2_000);
+          if (archiveAction) {
+            await hoverPoint(archiveAction);
+            await sleep(650);
+          }
+          const exitSelection = await waitFor('[data-testid="sidebar-exit-selection"]', 2_000);
+          if (exitSelection) {
+            await hoverPoint(exitSelection);
+            await sleep(280);
+            await clickPoint(exitSelection);
+            await sleep(650);
+          }
+        } else {
+          console.log("[demo] WARN: sidebar multi-select did not activate; skipped");
+        }
+      }
       await clickSelector('[data-testid="sidebar-view-toggle"]');
       await sleep(250);
       await clickSelector('[data-testid="sidebar-view-path"]');
@@ -1778,6 +1810,35 @@ async function phaseRecord() {
       console.log(`[demo] workflow run visible: ${runVisible}`);
       await waitFor('[data-testid="workflows-graph-node"], [data-testid="workflows-graph-agent"]', 12_000);
       await sleep(900);
+      // 3b) 工作流刚启动、一定还在后台运行：立刻发新消息弹出确认框 → 选“否”进入等待队列 → 展示队列卡片后移除，
+      // 再继续看 graph / 子代理会话（放在前面，避免模型跑得快导致这一段被跳过）。
+      const workflowStillRunning = await evaluate(`window.studio.listTasks().then((tasks) => {
+        const task = tasks.find((item) => item.id === ${JSON.stringify(mainTaskId)});
+        return Boolean(task?.workflows?.some((run) => run.status === "running" || run.status === "pending"));
+      })`);
+      if (workflowStillRunning) {
+        await typePrompt("等工作流结束后，把结论整理成三条发布要点", { delayMs: 24 });
+        const confirmQueue = await waitFor('[data-testid="workflow-send-confirm-queue"]', 8_000);
+        if (confirmQueue) {
+          await sleep(900);
+          await hoverPoint(confirmQueue);
+          await sleep(550);
+          await clickPoint(confirmQueue);
+          await sleep(900);
+          const deferredRow = await waitFor('[data-testid="deferred-queue-item"]', 5_000);
+          if (deferredRow) {
+            await hoverPoint(deferredRow);
+            await sleep(1100);
+            const removeDeferred = await waitFor('[data-testid="deferred-queue-remove"]', 3_000);
+            if (removeDeferred) {
+              await clickPoint(removeDeferred);
+              await sleep(700);
+            }
+          }
+        }
+      } else {
+        console.log("[demo] WARN: workflow finished before the send-confirm scene; skipped");
+      }
       const firstNode = await centerOf('[data-testid="workflows-graph-node"], [data-testid="workflows-graph-agent"]');
       if (firstNode) {
         await moveCursor(firstNode.x, firstNode.y);
@@ -1811,36 +1872,7 @@ async function phaseRecord() {
         await sleep(900);
       }
 
-      // 3b) 工作流仍在后台运行：发送新消息弹出确认框 → 选“否”进入等待队列 → 展示队列卡片后移除。
-      const workflowStillRunning = await evaluate(`window.studio.listTasks().then((tasks) => {
-        const task = tasks.find((item) => item.id === ${JSON.stringify(mainTaskId)});
-        return Boolean(task?.workflows?.some((run) => run.status === "running" || run.status === "pending"));
-      })`);
-      if (workflowStillRunning) {
-        await typePrompt("等工作流结束后，把结论整理成三条发布要点", { delayMs: 24 });
-        const confirmQueue = await waitFor('[data-testid="workflow-send-confirm-queue"]', 8_000);
-        if (confirmQueue) {
-          await sleep(900);
-          await hoverPoint(confirmQueue);
-          await sleep(550);
-          await clickPoint(confirmQueue);
-          await sleep(900);
-          const deferredRow = await waitFor('[data-testid="deferred-queue-item"]', 5_000);
-          if (deferredRow) {
-            await hoverPoint(deferredRow);
-            await sleep(1100);
-            const removeDeferred = await waitFor('[data-testid="deferred-queue-remove"]', 3_000);
-            if (removeDeferred) {
-              await clickPoint(removeDeferred);
-              await sleep(700);
-            }
-          }
-        }
-      } else {
-        console.log("[demo] WARN: workflow finished before the send-confirm scene; skipped");
-      }
-
-      // 4) 设置页：模型角色与思考档位 → 高级设置中文分类 → 通用外观切到 tokyo-night 主题 → 返回会话。
+      // 4) 设置页：模型角色与思考档位 → 高级设置中文分类 → 通用外观演示多主题（樱粉 → Tokyo Night → 夜樱，最终留在夜樱）→ 返回会话。
       await clickSelector(".sb-settings");
       await sleep(900);
       await clickSelector('[data-testid="settings-nav-models"]');
@@ -1880,12 +1912,22 @@ async function phaseRecord() {
       await sleep(800);
       await evaluate(`document.querySelector('[data-testid="theme-gallery"]')?.scrollIntoView({ block: "center" })`);
       await sleep(1000);
-      const themeCard = await waitFor('[data-testid="theme-card-tokyo-night"]', 5_000);
-      if (themeCard) {
-        await hoverPoint(themeCard);
-        await sleep(700);
-        await clickPoint(themeCard);
-        await sleep(1700);
+      for (const [themeId, holdMs] of [
+        ["sakura", 1800],
+        ["tokyo-night", 1400],
+        ["night-sakura", 2100],
+      ]) {
+        await evaluate(
+          `document.querySelector('[data-testid="theme-card-${themeId}"]')?.scrollIntoView({ block: "center", behavior: "smooth" })`,
+        );
+        await sleep(650);
+        const themeCard = await waitFor(`[data-testid="theme-card-${themeId}"]`, 5_000);
+        if (themeCard) {
+          await hoverPoint(themeCard);
+          await sleep(450);
+          await clickPoint(themeCard);
+          await sleep(holdMs);
+        }
       }
       const back = await waitFor('[data-testid="settings-back"]', 4_000);
       if (back) {
@@ -2187,10 +2229,10 @@ function gifInfo(file) {
   return { width, height, frames, duration: delayCs / 100, bytes: bytes.length };
 }
 
-const GIF_SIZE = "960:641";
+const GIF_SIZE = "1280:854";
 const GIF_FPS = 12;
-const GIF_WIDTH = 960;
-const GIF_HEIGHT = 641;
+const GIF_WIDTH = 1280;
+const GIF_HEIGHT = 854;
 
 /** 把连续时间轴展开成恒定的 12fps 输出帧：普通段按真实时间，fast 段按 FAST_RATE 压缩（允许丢帧）。 */
 function buildOutputFrames(timeline) {
@@ -2384,7 +2426,7 @@ async function phaseEncode() {
     "-i",
     finalMkv,
     "-vf",
-    "palettegen=stats_mode=diff:max_colors=180",
+    "palettegen=stats_mode=full:max_colors=256:reserve_transparent=0",
     "-frames:v",
     "1",
     "-update",
@@ -2401,7 +2443,7 @@ async function phaseEncode() {
     "-i",
     palette,
     "-filter_complex",
-    "[0:v][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle",
+    "[0:v][1:v]paletteuse=dither=sierra2_4a:diff_mode=rectangle",
     "-loop",
     "0",
     out,
