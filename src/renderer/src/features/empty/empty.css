@@ -239,6 +239,14 @@
   text-wrap: pretty;
 }
 
+/* 文件夹选择菜单打开时盖住整个窗口（同 git.css 的 .git-menu-scrim）：顶栏拖动区也接得到点击，点外面关闭菜单 */
+.draft-folder-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-popover);
+  -webkit-app-region: no-drag;
+}
+
 /* ───────── 拖入文件夹覆盖层 ───────── */
 .drop-overlay {
   position: fixed;

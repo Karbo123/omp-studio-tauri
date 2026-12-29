@@ -1,7 +1,7 @@
 // 压缩前的历史：设置里开着"显示压缩前历史"、并且当前文档里真的出现过压缩点时，在对话列最前面补出被压缩掉的
 // 用户消息、AI 回复、压缩分隔点和分支摘要。节点一律用 `studio.history.*` 角色（绝不用 `omp.user`）：
 // 会话树、对话线、回溯索引都按 `omp.user` 数轮次，历史区不能混进去。
-import { useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PreCompactionNode, TaskId } from "../../../../shared/ipc.ts";
 import { findNode, liveSurfaces, nodeRole, type TspDocument } from "../../../../shared/tsp/document.ts";
 import { replaceImagePlaceholders } from "../../../../shared/tsp/image-placeholders.ts";
@@ -282,7 +282,83 @@ function HistoryNode({ taskId, node }: { taskId: TaskId; node: PreCompactionNode
   return <AssistantHistoryNode taskId={taskId} node={node} />;
 }
 
-export function PreCompactionHistory({ taskId, refreshKey }: { taskId: TaskId; refreshKey: string }) {
+// 压缩前历史可能很长（几百条消息、上千个公式 / 文件链接）：不按段包起来的话，整段历史直接挂在 .tsp-column 下，
+// 每次切回缓存视图都要把十几万个 DOM 节点的样式 / 排版 / 绘制重算一遍（实测 88MB 会话一次点击处理 2 秒）。
+// 按块分段复用 .tsp-chunk，而且离屏的段连 React 子树都不挂（只留一个估算高度的占位）：88MB 会话的预压缩历史有 1500+
+// KaTeX 公式、约 10 万 DOM 节点，全部挂出来光是 React 建 DOM 就要几秒，切 tab 时 display 切换还要重算整棵样式。
+// 段滚到视口附近才挂内容，挂过的段保留（不来回卸，避免卸载十万节点）；估计高度由 useStickToBottom 的锚点补偿修正。
+const HISTORY_CHUNK_MAX_ITEMS = 4;
+const HISTORY_CHUNK_MAX_CHARS = 12_000;
+const HISTORY_CHUNK_MARGIN = "300px 0px";
+
+function chunkHistory(nodes: readonly PreCompactionNode[]): PreCompactionNode[][] {
+  const chunks: PreCompactionNode[][] = [];
+  let current: PreCompactionNode[] = [];
+  let chars = 0;
+  for (const node of nodes) {
+    const size = node.text.length;
+    if (
+      current.length > 0 &&
+      (current.length >= HISTORY_CHUNK_MAX_ITEMS || chars + size > HISTORY_CHUNK_MAX_CHARS)
+    ) {
+      chunks.push(current);
+      current = [];
+      chars = 0;
+    }
+    current.push(node);
+    chars += size;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+function estimateChunkHeight(group: readonly PreCompactionNode[]): number {
+  let chars = 0;
+  for (const node of group) chars += node.text.length;
+  return Math.min(3200, Math.max(160, Math.round(chars * 0.14)));
+}
+
+function HistoryChunk({ taskId, group }: { taskId: TaskId; group: PreCompactionNode[] }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [mounted, setMounted] = useState(false);
+  const estimate = useMemo(() => estimateChunkHeight(group), [group]);
+  useEffect(() => {
+    if (mounted) return;
+    const el = ref.current;
+    if (el === null) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) setMounted(true);
+      },
+      { rootMargin: HISTORY_CHUNK_MARGIN },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [mounted]);
+  return (
+    <div
+      ref={ref}
+      className="tsp-chunk"
+      data-anchor-group=""
+      data-history-chunk=""
+      style={mounted ? undefined : { height: `${estimate}px` }}
+    >
+      {mounted
+        ? group.map((node) => <HistoryNode key={node.entryId} taskId={taskId} node={node} />)
+        : null}
+    </div>
+  );
+}
+
+// memo：InlineSurface 在切任务 / 设置页开关时会重渲染（inactive / parked 变了），这棵历史树有十几万 DOM 节点，
+// 每次父重渲染都跟着重建会卡住主线程 2 秒；props（taskId / refreshKey）没变、订阅没有更新时直接跳过。
+export const PreCompactionHistory = memo(function PreCompactionHistory({
+  taskId,
+  refreshKey,
+}: {
+  taskId: TaskId;
+  refreshKey: string;
+}) {
   const t = useT();
   const settings = useSettings();
   const enabled = settings?.showPreCompactionHistory ?? true;
@@ -296,15 +372,16 @@ export function PreCompactionHistory({ taskId, refreshKey }: { taskId: TaskId; r
     const live = new Set(liveUsers.map((message) => message.text.trim()));
     return nodes.filter((node) => node.kind !== "user" || !live.has(node.text.trim()));
   }, [liveUsers, nodes]);
+  const chunks = useMemo(() => chunkHistory(visible), [visible]);
   if (!enabled || !compacted || visible.length === 0) return null;
   return (
     <>
       <p className="tsp-history-banner" data-role="studio.history.banner" data-testid="tsp-history-banner">
         {t("tsp.preCompactionBanner")}
       </p>
-      {visible.map((node) => (
-        <HistoryNode key={node.entryId} taskId={taskId} node={node} />
+      {chunks.map((group) => (
+        <HistoryChunk key={`history-chunk-${group[0]!.entryId}`} taskId={taskId} group={group} />
       ))}
     </>
   );
-}
+});

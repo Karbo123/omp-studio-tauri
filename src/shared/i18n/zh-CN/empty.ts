@@ -2,6 +2,8 @@ import type { MessageEntry } from "../index.ts";
 
 export const empty = {
   defaultFolder: "默认文件夹",
+  folderMenu: "选择文件夹",
+  folderCurrent: "当前",
   fromTerminal: "来自终端",
   loadFailed: "项目列表加载失败：{message}",
   whatsNew: "最近更新",

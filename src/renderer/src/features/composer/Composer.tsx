@@ -1,5 +1,5 @@
 // 输入框 + 底部栈（门槽、编辑器建议条、队列条）。发送行为表见 spec 4.14，按键判定在 send-logic.ts。
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { useOmpStatus, useSettings, useTask } from "../../store/index.ts";
@@ -54,7 +54,7 @@ import type { TspDocument } from "../../../../shared/tsp/document.ts";
 
 const canSubmitQueue = (document: TspDocument): boolean => queuedSubmitTarget(document) !== null;
 
-export function Composer({ taskId, fromDraft = false }: { taskId: TaskId; fromDraft?: boolean }) {
+export const Composer = memo(function Composer({ taskId, fromDraft = false }: { taskId: TaskId; fromDraft?: boolean }) {
   const t = useT();
   const task = useTask(taskId);
   // 新任务首发：omp 报出模型之前，模型胶囊先显示草稿页当时的模型（first-prompt-store.ts），不闪"未连接模型"。
@@ -498,4 +498,4 @@ export function Composer({ taskId, fromDraft = false }: { taskId: TaskId; fromDr
       )}
     </div>
   );
-}
+});

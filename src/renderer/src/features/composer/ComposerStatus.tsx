@@ -1,11 +1,11 @@
 // 输入框下方的状态行（spec §4.14，所有者定 2026-11-25）：在输入框外、不加底色，和输入框一样宽。
-// 左 = 位置胶囊（文件夹 + 分支，点开 Git 菜单；features/git）；右 = 上下文条（点开构成）· 输出速度 · 缓存命中率 · 本会话 token 总数。
+// 左 = 位置（草图文件夹选择 DraftFolderButton + git 仓库根的分支胶囊 DraftGitBranch；任务 TaskPlace 点开 Git 菜单）；右 = 上下文条（点开构成）· 输出速度 · 缓存命中率 · 本会话 token 总数。
 // 没有数据的项不画（还没回复时没有速度、没有缓存数据时没有命中率）。窄的时候右边按 tokens → 缓存 → 速度的顺序藏掉，上下文条一直在。
 import type { ModelOption, Project, ProjectId, TaskState } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { useAppInfo } from "../../store/index.ts";
-import { DraftPlace, TaskPlace } from "../git/index.ts";
-import { PathLabel } from "../empty/ProjectLabel.tsx";
+import { DraftGitBranch, TaskPlace } from "../git/index.ts";
+import { DraftFolderButton } from "../empty/DraftFolderMenu.tsx";
 import { useSpeed } from "./ModelBreakdown.tsx";
 import { ContextMeter, DraftContextMeter } from "./UsageMeter.tsx";
 import { cacheHitRate, formatCount, formatPercent } from "./usage-format.ts";
@@ -60,18 +60,19 @@ export function TaskStatusLine({ task }: { task: TaskState }) {
   );
 }
 
-/** 新任务草稿：左边是新任务会在哪（项目是 git 仓库根时带分支和 worktree 选项），右边只有上下文条（占用 0，点开看开场会占多少）。 */
+/** 新任务草稿：左边是文件夹选择（点开已打开文件夹菜单 + 打开文件夹），git 仓库根时后面再跟分支胶囊（worktree 选项）；右边只有上下文条（占用 0，点开看开场会占多少）。 */
 export function DraftStatusLine({ project, model }: { project: Project | null; model: ModelOption | null }) {
   const chatsDir = useAppInfo()?.chatsDir ?? "";
   const projectId: ProjectId | null = project?.id ?? null;
   return (
     <div className="composer-status" data-testid="composer-status">
       <div className="composer-status-place">
-        {project === null ? (
-          <PathLabel path={chatsDir} />
-        ) : (
-          <DraftPlace key={project.id} projectId={project.id} path={project.path} />
-        )}
+        <DraftFolderButton
+          key={`folder:${project?.id ?? "default"}`}
+          project={project}
+          path={project?.path ?? chatsDir}
+        />
+        {project !== null && <DraftGitBranch key={`git:${project.id}`} projectId={project.id} />}
       </div>
       <div className="composer-status-stats">
         <DraftContextMeter model={model} projectId={projectId} />

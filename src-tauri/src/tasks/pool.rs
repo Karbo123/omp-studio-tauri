@@ -1127,8 +1127,11 @@ impl TaskPool {
             .and_then(|error| error.get("kind"))
             .and_then(Value::as_str)
             .map(str::to_owned);
-        let retry = runner.status() == "error" && error_kind.as_deref() == Some("session_in_use");
-        if matches!(runner.status().as_str(), "stopped" | "starting" | "error") || retry {
+        // 已经在启动中时不要再调 start()：start 会一直等 omp 加载完整个会话（几百 MB 的会话要十几秒），
+        // 第二个 openTask 在同一个任务上白占一条 IPC 连接、把其他命令排在后面。
+        let status = runner.status();
+        let retry = status == "error" && error_kind.as_deref() == Some("session_in_use");
+        if matches!(status.as_str(), "stopped" | "error") || retry {
             // 启动失败不抛：状态里有 error。
             let _ = runner.start();
         }

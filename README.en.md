@@ -21,7 +21,7 @@
 > [!IMPORTANT]
 > **Ported from official omp-studio [`v0.13.4`](https://github.com/DawnJson/omp-studio/releases/tag/v0.13.4) (`f679973a370`, 2026-12-08).**
 > Based on official `d735985f` (36 commits after v0.13.4, the snapshot just before v0.13.5); renderer and contract additions made by this port are recorded in `test/parity/allowlist.json`.
-> This repository's `0.13.29` is its own release sequence, not an official version number. Official is at `0.15.8` (as of 2026-12-26); those later releases are not synced yet.
+> This repository's `0.13.30` is its own release sequence, not an official version number. Official is at `0.15.8` (as of 2026-12-26); those later releases are not synced yet.
 
 omp-studio is the desktop app for [oh-my-pi (omp)](https://github.com/can1357/oh-my-pi). Each task launches a real omp process; the window only renders the node tree it emits over TSP. Logins, settings and session files keep using `~/.omp` and the official desktop app's userData formats. This repository keeps the same React UI and `window.studio` contract, and replaces the Electron/Node main process with Rust + Tauri 2 + WebView2.
 
@@ -57,7 +57,7 @@ One continuous take (about 158 seconds; the GIF plays in a loop automatically; N
 | Port baseline | Official omp-studio **v0.13.4**, commit `f679973a370` (2026-12-08) |
 | Current reference snapshot | Official `d735985f` (36 commits after v0.13.4, 2026-12-12; just before v0.13.5) |
 | Official current release | `0.15.8` (as of 2026-12-26, not synced) |
-| This repository | `0.13.29` (independent release sequence) |
+| This repository | `0.13.30` (independent release sequence) |
 | Runtime | Rust + Tauri 2 + WebView2 (official: Electron + Node) |
 | Artifacts | NSIS installer + portable exe + signed updater feed |
 
@@ -75,12 +75,12 @@ One continuous take (about 158 seconds; the GIF plays in a loop automatically; N
 
 | Area | Capabilities |
 |---|---|
-| Tasks & TSP | Multiple tasks, real PTY, TSP node tree, omp `:::` blocks (callouts / folds / tabs / columns / steps / stats / tree), pause/resume, plan/build, fork/branch, goals, BTW, queued messages (numbering / removal / drag reorder / send now / remembered model and thinking level), running-workflow send confirmation and waiting queue (No: send one by one after the workflow and prior work finish; send now / edit / remove / drag reorder), per-session auto-compact threshold, fold rails with unfold animation, collapsible wait cards, animated thinking icon, background task completion receipts, natural-language Studio commands (user-explicit instructions only) |
-| Sessions | History search, session graph canvas editing (marquee / precise branch or whole-session delete / merge / compress to summary), context details, pre-compaction history (with links and message actions), drafts, export and share, user-message image chips and fork attachment restoration, conversation-outline image thumbnails with hover previews, persistent historical images, sidebar path/semantic/tag/recent grouping and flattening, pinned folders and an Older section in the Path view, multi-select batches, list refresh and drag reorder, hashed colorful tag shapes, Settings → Sessions (global sessions / hidden projects / rewind old versions / orphaned auxiliary folders / auxiliary records) |
+| Tasks & TSP | Multiple tasks, real PTY, TSP node tree, omp `:::` blocks (callouts / folds / tabs / columns / steps / stats / tree), pause/resume, plan/build, fork/branch, goals, BTW, queued messages (numbering / removal / drag reorder / send now / remembered model and thinking level), running-workflow send confirmation and waiting queue (No: send one by one after the workflow and prior work finish; send now / edit / remove / drag reorder), per-session auto-compact threshold, fold rails with unfold animation, collapsible wait cards, animated thinking icon, background task completion receipts, natural-language Studio commands (user-explicit instructions only), new-task draft folder picker (open folders / Open folder; branch chip stays separate on Git repos) |
+| Sessions | History search, session graph canvas editing (marquee / precise branch or whole-session delete / merge / compress to summary), context details, pre-compaction history (with links and message actions; lazy-loaded near the viewport for very long histories), drafts, export and share, user-message image chips and fork attachment restoration, conversation-outline image thumbnails with hover previews, persistent historical images, sidebar path/semantic/tag/recent grouping and flattening, pinned folders and an Older section in the Path view, multi-select batches, list refresh and drag reorder, hashed colorful tag shapes, Settings → Sessions (global sessions / hidden projects / rewind old versions / orphaned auxiliary folders / auxiliary records) |
 | Models | Model picker (readable model names + provider/id, right-click Copy model ID), provider login, custom models, thinking/effort, live context-window sync, usage and quotas |
-| Extensions | Subagents, Dynamic Workflow (orthogonal graph, per-subagent model and thinking level, interrupted-run resume, CJK trigger words and semantic trigger judgment), todos, skills, MCP, plugins |
+| Extensions | Subagents, Dynamic Workflow (orthogonal graph, per-subagent model and thinking level, interrupted-run resume, CJK trigger words and semantic trigger judgment), todos, skills, MCP, plugins; subagent and workflow transcripts reuse the main conversation's tool cards and collapsible tool groups |
 | Tools | Multi-tab Studio-styled built-in terminal (embedded Nerd Font icon fallback so omp / CLI icons never turn into boxes), browser panel, file preview (built-in PDF reader: continuous scroll / thumbnails / outline / search / rotate / password / expand to a top tab / no file lock / update notice and reload), Git/worktree (menu with branch search / switch / create), review comments |
-| Interaction | Unified menu icons, middle-click tab close, full-height conversation rail and right scrollbar reaching the composer bottom, dense conversation rails grouped by day / week / month into rounded blocks that degrade to short ticks when thin, pointer-following outline scoped to blocks / contiguous tick runs, always-visible user-message actions, readable Git status labels, Chinese-categorized Advanced settings with independent UI / conversation / composer font sizes, Markdown callouts / `<details>` folds / `<iframe>` cards and chunked rendering for very long sessions, Studio-styled callouts and tag shapes, synchronized composer scrolling, terminal-styled extension panels |
+| Interaction | Unified menu icons, middle-click tab close, full-height conversation rail and right scrollbar reaching the composer bottom, dense conversation rails grouped by day / week / month into rounded blocks that degrade to short ticks when thin, pointer-following outline scoped to blocks / contiguous tick runs, always-visible user-message actions, readable Git status labels, Chinese-categorized Advanced settings with independent UI / conversation / composer font sizes, Markdown callouts / `<details>` folds / `<iframe>` cards and chunked rendering for very long sessions, Studio-styled callouts and tag shapes, synchronized composer scrolling, terminal-styled extension panels, 180ms sidebar / right-panel open-close without per-frame relayout of the conversation, task switches keep cached scroll position and skip the conversation fade-in |
 | Desktop | Tray, notifications, window state, themes/backdrop/glass, pet, auto-update |
 
 ## Quick start
@@ -172,7 +172,7 @@ node test/parity/audit.mjs
 - **The browser panel's in-frame Esc/CDP injection is Windows-only**; other platforms have no equivalent native relay.
 - **The portable exe does not auto-update.**
 - Third-party OAuth, production NSIS installation and real model requests have only been verified in limited environments; see [`parity-audit-d985.md`](docs/architecture/parity-audit-d985.md) for evidence and platform boundaries.
-- `0.13.29` is this repository's own release sequence, not the official omp-studio version.
+- `0.13.30` is this repository's own release sequence, not the official omp-studio version.
 
 ## Documentation
 

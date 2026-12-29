@@ -9,6 +9,7 @@ import type { Turn, TurnUser } from "./model.ts";
 import { Clamp, USER_BUBBLE_LINES } from "../tsp/Clamp.tsx";
 import { ProcessDetails } from "./ProcessDetails.tsx";
 import { useStickToBottom } from "./use-stick-to-bottom.ts";
+import "../tsp/tsp.css";
 import "./conversation.css";
 
 export interface TranscriptProps {
@@ -55,7 +56,9 @@ function UserTurn({ taskId, user }: { taskId: TaskId; user: TurnUser }) {
               )}
             </div>
           ) : (
-            <Markdown source={user.text} streaming={false} pathTaskId={taskId} />
+            <div className="tsp-md">
+              <Markdown source={user.text} streaming={false} pathTaskId={taskId} />
+            </div>
           )}
         </Clamp>
       </div>
@@ -76,7 +79,7 @@ export function Transcript({ taskId, turns, live }: TranscriptProps) {
   }, []);
 
   return (
-    <div className="transcript" ref={content} data-testid="transcript">
+    <div className="tsp-view transcript" ref={content} data-testid="transcript">
       {live && scroller !== null && <StickyFollower taskId={scrollId} scroller={scroller} content={content} />}
       {turns.map((turn) => (
         <div key={turn.key} className="transcript-turn" data-anchor data-testid="transcript-turn">
@@ -88,7 +91,9 @@ export function Transcript({ taskId, turns, live }: TranscriptProps) {
           )}
           {turn.answer !== null && turn.answer.trim() !== "" && (
             <div className="transcript-answer">
-              <Markdown source={turn.answer} streaming={false} pathTaskId={taskId} />
+              <div className="tsp-md">
+                <Markdown source={turn.answer} streaming={false} pathTaskId={taskId} />
+              </div>
             </div>
           )}
         </div>

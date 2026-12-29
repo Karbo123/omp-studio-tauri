@@ -6,6 +6,8 @@
 // 量一遍带 key 的后代（相对容器左上角），和上次量的比，用 Web Animations 做 FLIP（位移 + 变大时用 clip-path 从旧大小展开；变小直接收）。
 // 淡出用克隆的"残影"：元素被 React 删掉后还留着最后的样子，复制一份绝对定位放回旧位置淡出，再删掉。
 // 容器第一次出现只记位置不动画（出现本身的动效归各自组件）。设置页盖着（data-parked，不画）时位置不可靠，揭开后重新记。
+import { onPaneMotionSettled, paneMotionHeld } from "../../ui/pane-motion.ts";
+
 /** 残影的标记：测量时跳过，增删它不算 DOM 变化。 */
 const TSP_MOTION_GHOST = "data-motion-ghost";
 const CONTAINER = '[data-transition="layout"]';
@@ -147,11 +149,24 @@ export function watchLayoutTransitions(root: HTMLElement): () => void {
     }
   };
 
+  const hidden = () => root.dataset["parked"] !== undefined || root.dataset["inactive"] !== undefined;
+  const pendingResize = new Set<HTMLElement>();
   const resize = new ResizeObserver((records) => {
     for (const record of records) {
       const container = record.target as HTMLElement;
-      if (container.isConnected && root.dataset["parked"] === undefined) settle(container, false);
+      // 主区逐帧变宽期间不逐帧量带 motionKey 的后代（getBoundingClientRect）；动画结束每个容器量一次。
+      if (paneMotionHeld()) {
+        pendingResize.add(container);
+        continue;
+      }
+      if (container.isConnected && !hidden()) settle(container, false);
     }
+  });
+  const stopPaneSettled = onPaneMotionSettled(() => {
+    for (const container of pendingResize) {
+      if (container.isConnected && !hidden()) settle(container, false);
+    }
+    pendingResize.clear();
   });
   const adopt = (container: HTMLElement) => {
     if (snapshots.get(container)?.epoch === epoch) return;
@@ -162,7 +177,7 @@ export function watchLayoutTransitions(root: HTMLElement): () => void {
 
   const mutations = new MutationObserver((records) => {
     if (records.some((record) => record.type === "attributes")) epoch += 1;
-    if (root.dataset["parked"] !== undefined) return;
+    if (hidden()) return;
     const touched = new Set<HTMLElement>();
     for (const record of records) {
       if (record.type === "attributes") continue;
@@ -186,10 +201,11 @@ export function watchLayoutTransitions(root: HTMLElement): () => void {
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["data-parked"],
+    attributeFilter: ["data-parked", "data-inactive"],
   });
   for (const container of root.querySelectorAll<HTMLElement>(CONTAINER)) adopt(container);
   return () => {
+    stopPaneSettled();
     mutations.disconnect();
     resize.disconnect();
   };

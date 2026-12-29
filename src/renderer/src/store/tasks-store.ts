@@ -57,6 +57,11 @@ export function useTask(taskId: TaskId | null): TaskState | null {
   return useStoreValue(tasksStore, (state) => (taskId === null ? null : (state.byId[taskId] ?? null)));
 }
 
+/** 任务在任务表里存在（不订阅任务状态对象，流式更新不会重渲染顶栏工具组）。 */
+export function useTaskExists(taskId: TaskId | null): boolean {
+  return useStoreValue(tasksStore, (state) => taskId !== null && state.byId[taskId] !== undefined);
+}
+
 /**
  * 任务的一个字段（只在它变了时重渲染，任务状态事件很密）。`select` 要返回原始值或稳定引用：
  * TaskState 经 IPC 来，里面的对象每个事件都是新的，选对象等于每次都重渲染。

@@ -23,6 +23,13 @@
 - 例外：图标形变（`ui/MorphIcon.tsx`，morphicons）在主线程逐帧改 SVG `<path>` 的 `d`，只在状态切换后的几百毫秒里跑。所有图标共用 morphicons 模块里的一个 `requestAnimationFrame` 循环（同时在变的图标都在这一帧里写），最后一个停下就取消，空闲时不出帧。不要拿它做循环或常驻的动画。
 - 交给合成器的动画也不是免费的：渲染进程只要出一帧（流式输出时每帧都出），每个在跑的 CSS 动画元素都要重算一次样式。状态行的 π（`PiWriteMark`）改成一张 canvas 按设备像素每帧重画（每格不透明度按时间算，只在帧号变化时画；减少动效时画满格静态），不再让 26 格各自做 opacity 动画；骨架占位的扫光（`ui/Skeleton` / `.ui-skeleton-list`）只扫 8 遍后停住，读失败时骨架一直留着也不持续占合成器。Electron 版 2026-12-11 实测 π 改 canvas 后短对话流式渲染进程 CPU 降约 20%、样式重算降约 60%；Tauri 版沿用同一思路。
 - 单个 DOM 改动的代价：Playwright + CDP `Performance.getMetrics` 看样式 / 排版耗时，再对改动强制读一次 `offsetHeight` 计时。
-- 侧栏、面板的开合不要过渡 `width`：主区每帧变宽，整段对话每帧重排（1100 宽的窗口里一次开合排版 60ms+）。
+- 侧栏、面板的开合不要过渡 `width`：主区每帧变宽，整段对话每帧重排（1100 宽的窗口里一次开合排版 60ms+）。当前按所有者要求主区逐帧变宽变窄时，开合期间用 `ui/pane-motion.ts` 占住：对话区 Observer（吸底、滚动条、`Clamp`、状态条、表格、对话线、布局过渡）只在结束后量一次；背景图 `.panel-backdrop` 冻结成固定像素尺寸（见 themes.md），否则整张插图每帧重栅格化。
+- 切任务缓存视图：不活跃的 `TspView` 用 `data-inactive`（`display:none`），不要给它挂 `data-parked`——`data-parked` 的 `visibility:hidden` 是继承属性，摘掉会让上千节点整棵重算样式（实测 20ms+）；隐藏视图的 `useColumns` / `useStickToBottom` 按 `inactive` 停掉，切回时恢复保存的滚动位置。输入框不播 `view-in`，当前标签滚进视野用 `requestAnimationFrame` 挪到绘制后。
 - 主进程限速、合批或逐帧动画不写 `setTimeout(16)` / `setInterval(16)`：Windows 上按系统时钟格（约 15.6ms）对齐，实际要等约 31ms。合批用 `src/main/platform/batch-timer.ts`，逐帧动画写 10ms。动画"不明显"时先把每一帧的时间和值打出来看。
+- **超大历史会话切 tab**（2026-12-29 实测，真实数据：301 个会话文件 / 904MB，单个打开标签 235MB、88.7MB、61.6MB、39.8MB、7.4MB）：88MB 会话的压缩前历史有 175 条历史消息、813 个历史工具节点、1500+ KaTeX，**未优化时直接挂出约 10 万 DOM 节点**，每次切回都重建整棵历史树（父 `InlineSurface` 重渲染 + 未 memo）；同时历史里每个 `PathText` 各自调 `resolvePathLinks`，单次切 tab 发出约 **2476 个 IPC**，把 6 条 IPC 连接打满，`openTask` / `getTspHistory` 被排队 10s+；侧栏还按 `selectedTaskId` 同步重算 301 个历史会话的列表。处理：
+  - `markdown/PathText.tsx` 按任务把 `resolvePathLinks` 合批（每批最多 64 条，`setTimeout 0` 合并同轮 effect）并缓存结果；实测滚到 88MB 历史顶部时 49 个路径链接只发 **2 个** `resolvePathLinks`。
+  - `features/tsp/PreCompactionHistory.tsx` 用 `memo`、按 4 条 / 12000 字符分块，离屏块只留估算高度的占位，`IntersectionObserver`（`rootMargin: 300px 0px`）进入视口附近才挂 React 子树；挂过的块不卸载。88MB 会话初始仅 291 个 DOM 节点（93 个历史占位块），滚到顶部只挂 2 块（675 节点）。压缩前历史里的文字只有已挂载的块能被 Ctrl+F 找到（与折叠工具卡片同为“只找页面里有的文字”）。
+  - `features/sidebar/Sidebar.tsx` 外层订阅 `selectedTaskId` 并用 `useDeferredValue`，切 tab 先渲染对话和顶栏，侧栏选中态/自动展开随后在后台补。
+  - `src-tauri/src/tasks/pool.rs::open_task` 只读一次 runner 状态，不再对 `starting` 的任务重复调 `runner.start()`（避免第二个 `openTask` 等 11s 堵住 IPC）。
+  - 结果：88MB 会话缓存视图切回点击处理约 **61ms**（事件总长 104ms，最大帧间隔 82ms），切走约 17ms（事件 56ms）；之前点击处理约 2s、最大帧间隔 3.4s。**首次打开未启动的 88MB 任务仍约 14s 才收到 TSP**，那是 omp 启动并加载 88MB 会话文件的时间，不是渲染进程/DOM；要缩短只能做后台预热或持久化快照缓存。
 - **换页动画"没有了"先看 GPU 进程**：主线程 JS 只有几毫秒、LoAF 里也没有脚本，帧却断了几百毫秒时，CDP trace 带上 `gpu`、`cc`、`viz` 看 GPU 进程的 `RasterDecoderImpl::DoEndRasterCHROMIUM`。设置页的主题画廊曾因 16 张带模糊滤镜的 SVG 每次打开卡 300–550ms，200ms 的淡入整段被吞（2026-11-04，[themes.md](themes.md)「主题画廊的缩略图」）。带滤镜的 SVG 不要成批当背景图用。

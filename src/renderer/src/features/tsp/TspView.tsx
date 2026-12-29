@@ -28,7 +28,8 @@ import { sendOmpKeys } from "../../ui/esc-guard.ts";
 import { OverlayScrollbar } from "../../ui/OverlayScrollbar.tsx";
 import { usePresence } from "../../ui/presence.ts";
 import { useStickToBottom } from "../conversation/use-stick-to-bottom.ts";
-import { ColumnResizer, columnsHeld, onColumnsReleased } from "./ColumnResizer.tsx";
+import { ColumnResizer } from "./ColumnResizer.tsx";
+import { onPaneMotionSettled, paneMotionHeld } from "../../ui/pane-motion.ts";
 import { watchLayoutTransitions } from "./layout-transition.ts";
 import { ConversationFind } from "./ConversationFind.tsx";
 import { ConversationLine } from "./ConversationLine.tsx";
@@ -99,37 +100,52 @@ function useColumns(
   taskId: TaskId,
   column: RefObject<HTMLElement | null>,
   surface: RefObject<HTMLElement | null>,
+  inactive: boolean,
 ): void {
   const settings = useSettings();
   const chatFont = settings?.chatFontSize ?? settings?.fontSize;
+  const measured = useRef(false);
+  const measuredFont = useRef(chatFont);
   useLayoutEffect(() => {
+    if (inactive) return;
     const el = column.current;
     const root = surface.current;
     if (!el || !root) return;
     let frame = 0;
     const measure = (): void => {
       frame = 0;
+      // 侧栏 / 右栏开合期间主区逐帧变宽，不逐帧量字宽和列数；动画结束 onPaneMotionSettled 会再调一次。
+      if (paneMotionHeld()) return;
       const cw = monoCharWidth(el);
       root.style.setProperty("--tsp-cw", `${cw}px`);
       const cols = Math.max(20, Math.floor(el.clientWidth / cw));
-      if (lastCols.get(taskId) === cols || columnsHeld()) return;
+      if (lastCols.get(taskId) === cols) return;
       lastCols.set(taskId, cols);
       window.studio.resizeTsp(taskId, cols).catch((error: unknown) => reportErrorNow(error));
     };
-    measure();
-    // 对话字号的倍数由 App 的 effect 写到根上，比这里晚：下一帧再量一次（列数没变时不发）。
-    frame = requestAnimationFrame(measure);
+    // 切回缓存视图（display:none → flex）时不在这里同步量字宽 / 列数：monoCharWidth 的 getComputedStyle 会当场强迫
+    // 整棵对话树重算样式（实测 8ms+），把切标签的点击处理拖到 20ms 以上。第一次激活、或改了对话字号才同步量；
+    // 其余情况交给 ResizeObserver 在本帧排版后回调（宽度没变时只比较列数，不发 resize）。
+    const fontChanged = measuredFont.current !== chatFont;
+    measuredFont.current = chatFont;
+    if (!measured.current || fontChanged) {
+      measure();
+      measured.current = true;
+      // 对话字号的倍数由 App 的 effect 写到根上，比这里晚：下一帧再量一次（列数没变时不发）。
+      frame = requestAnimationFrame(measure);
+    }
     const observer = new ResizeObserver(() => {
+      if (paneMotionHeld()) return;
       if (frame === 0) frame = requestAnimationFrame(measure);
     });
     observer.observe(el);
-    const unsubscribe = onColumnsReleased(measure);
+    const unsubscribe = onPaneMotionSettled(measure);
     return () => {
       observer.disconnect();
       unsubscribe();
       if (frame !== 0) cancelAnimationFrame(frame);
     };
-  }, [taskId, column, surface, chatFont]);
+  }, [taskId, column, surface, chatFont, inactive]);
 }
 
 // ───────── reveal ─────────
@@ -343,6 +359,7 @@ function InlineSurface({
   pendingText,
   showLine,
   showPanelScrollbar,
+  inactive,
 }: {
   taskId: TaskId;
   sf: string | null;
@@ -351,6 +368,8 @@ function InlineSurface({
   showLine: boolean;
   /** 当前显示着的 inline 对话把覆盖式滚动条也挂到主区面板，和对话线一样跨过输入框。 */
   showPanelScrollbar: boolean;
+  /** 非当前任务（缓存视图 display:none）：停掉只对可见对话有意义的观察和 resize。 */
+  inactive: boolean;
 }) {
   const t = useT();
   const surfaceId = sf ?? "";
@@ -370,9 +389,9 @@ function InlineSurface({
   const lastTurnAt = useTaskValue(taskId, (task) => task?.lastTurn?.endedAt ?? null);
   const sessionFile = useTaskValue(taskId, (task) => task?.sessionFile ?? null);
   const hasUser = useTspHasUserMessage(taskId, surfaceId);
-  const { showJump, scrollToBottom } = useStickToBottom(taskId, scroller, column);
+  const { showJump, scrollToBottom } = useStickToBottom(taskId, scroller, column, !inactive);
   const jumpPresence = usePresence(showJump, "pop");
-  useColumns(taskId, column, surface);
+  useColumns(taskId, column, surface, inactive);
   // 恢复会话时 omp 不重发的用量脚注和回顾、回复里 svg 图的源码：挂载时取一次，一轮结束或新增一轮时再取。
   const turnCount = useTspTurnCount(taskId, surfaceId);
   useEffect(() => {
@@ -421,12 +440,12 @@ function InlineSurface({
   );
 }
 
-function ScreenSurface({ taskId, sf }: { taskId: TaskId; sf: string }) {
+function ScreenSurface({ taskId, sf, inactive }: { taskId: TaskId; sf: string; inactive: boolean }) {
   const ctx = useSurfaceContext(taskId, sf);
   const scroller = useRef<HTMLDivElement>(null);
   const column = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDivElement>(null);
-  useColumns(taskId, column, surface);
+  useColumns(taskId, column, surface, inactive);
   return (
     <SurfaceBody
       taskId={taskId}
@@ -449,17 +468,22 @@ function useEndedAt(ended: boolean): number | null {
   return ended ? at : null;
 }
 
-/** parked：设置页盖着当前任务（spec §4.19）：节点和 effect 都留着、只停画（content-visibility），键盘和 omp 的弹层、通知不再作用。 */
+/** parked：设置页盖着当前任务（spec §4.19）：节点和 effect 都留着、只停画（content-visibility），键盘和 omp 的弹层、通知不再作用。
+ *  inactive：非当前任务的缓存对话区；仍保持挂载（不卸载订阅、不重跑节点 effect），只 display:none + 停掉尺寸观察，
+ *  切回来只改 CSS 状态，不用把上千个节点重新订阅 / 重排。 */
 // memo：App 每次重渲染（切任务、开关面板）时，留着的几个对话区 props 没变就不重渲染（props 只有 id 和布尔值）。
 export const TspView = memo(function TspView({
   taskId,
   parked,
   active,
+  inactive,
 }: {
   taskId: TaskId;
   parked: boolean;
   /** 当前选中的任务且显示着对话页：只有它把对话线 / 大纲挂到主区面板上。 */
   active: boolean;
+  /** 非当前任务，缓存视图隐藏（display:none）；parked 也会是 true，键盘 / 弹层 / 通知都停用。 */
+  inactive: boolean;
 }) {
   const surfaces = useTspSurfaces(taskId);
   const firstPrompt = useFirstPrompt(taskId);
@@ -497,7 +521,10 @@ export const TspView = memo(function TspView({
       data-text-scale="chat"
       data-task-id={taskId}
       data-covered={screen ? "" : undefined}
-      data-parked={parked ? "" : undefined}
+      // 隐藏的缓存视图只靠 data-inactive（display:none）藏；不挂 data-parked——它的 visibility:hidden 是继承属性，
+      // 切任务时摘掉会把整棵上千节点的样式重算一遍（实测 20ms+）。
+      data-parked={parked && !inactive ? "" : undefined}
+      data-inactive={inactive ? "" : undefined}
       data-ended={endedAt !== null ? "" : undefined}
       onContextMenuCapture={(event) => {
         if (!(event.target instanceof Element)) return;
@@ -521,11 +548,14 @@ export const TspView = memo(function TspView({
                   pendingText={firstPrompt?.text}
                   showLine={active && !parked}
                   showPanelScrollbar={active && !parked && screen === undefined}
+                  inactive={inactive}
                 />
               ) : (
                 <div className="tsp-empty" role="status" />
               )}
-              {screen && <ScreenSurface key={`${taskId}:${screen.id}`} taskId={taskId} sf={screen.id} />}
+              {screen && (
+                <ScreenSurface key={`${taskId}:${screen.id}`} taskId={taskId} sf={screen.id} inactive={inactive} />
+              )}
               <TspMenuHost />
             </CodePreviewCtx.Provider>
           </CodeQuoteCtx.Provider>

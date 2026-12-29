@@ -22,6 +22,7 @@ import { asArray, asString } from "../props-util.ts";
 import { plainText, TspSpans } from "../spans.tsx";
 import { TspChildren } from "../TspChildren.tsx";
 import { peekTspBlob, peekTspNode, useTspBlob, type TspImage } from "../tsp-store.ts";
+import { onPaneMotionSettled, paneMotionHeld } from "../../../ui/pane-motion.ts";
 import { peekFigureSource, useFigureSource } from "../figure-source-store.ts";
 import { useReducedMotion } from "../use-clock.ts";
 import { openZoom } from "../zoom-store.ts";
@@ -118,14 +119,26 @@ export function Table(props: NodeProps) {
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
+    let pending = false;
     const measure = (): void => {
+      if (paneMotionHeld()) {
+        pending = true;
+        return;
+      }
+      pending = false;
       const cw = Number.parseFloat(getComputedStyle(el).getPropertyValue("--tsp-cw")) || 7.8;
       setShown(visibleColumns(cols, rows, el.clientWidth, cw));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
-    return () => observer.disconnect();
+    const stopPaneSettled = onPaneMotionSettled(() => {
+      if (pending) measure();
+    });
+    return () => {
+      stopPaneSettled();
+      observer.disconnect();
+    };
   }, [cols, rows]);
 
   const visible = cols.filter((col) => shown === null || shown.has(col.id));

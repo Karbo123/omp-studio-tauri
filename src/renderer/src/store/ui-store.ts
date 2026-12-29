@@ -47,6 +47,8 @@ const uiStore = createStore<UiState>({
 export async function selectTask(taskId: TaskId): Promise<void> {
   collapseExpandedPreview();
   uiStore.set({ ...uiStore.get(), selectedTaskId: taskId, view: "conversation" });
+  // 让出当前这一轮任务：切标签的第一帧只做界面切换，不把 openTask 的 Tauri IPC 编码 / fetch 塞进点击事件里。
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
   await window.studio.openTask(taskId);
 }
 

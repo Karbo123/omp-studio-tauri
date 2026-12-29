@@ -3,6 +3,8 @@ import type { empty as zhCN } from "../zh-CN/empty.ts";
 
 export const empty = {
   defaultFolder: "Default folder",
+  folderMenu: "Choose folder",
+  folderCurrent: "Current",
   fromTerminal: "From the terminal",
   loadFailed: "Could not load projects: {message}",
   whatsNew: "What's New",

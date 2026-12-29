@@ -213,7 +213,7 @@
   --dur-fast: 140ms; /* 胶囊、菜单项、tooltip、状态点切换 */
   --dur-base: 200ms; /* 折叠展开、popover、门出现 */
   --dur-slow: 320ms; /* 对话框、命令面板 */
-  --dur-pane: 500ms; /* 侧栏收起 / 展开、抽屉、右栏开关（主区逐帧跟着变宽变窄） */
+  --dur-pane: 180ms; /* 侧栏收起 / 展开、抽屉、右栏开关（主区逐帧跟着变宽变窄）；桌面点击要跟手，收紧到 180ms */
   --dur-fade: 140ms; /* 必须保留的纯透明度渐变；reduced-motion 下为 100ms */
   --dur-breathe: 2400ms; /* 进行中状态点呼吸 */
   --dur-spin: 1100ms; /* 加载环 */

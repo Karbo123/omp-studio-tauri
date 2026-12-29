@@ -4,7 +4,7 @@ import { reportError } from "../../ui/errors.ts";
 import type { TFunction } from "../../../../shared/i18n/index.ts";
 import type { TaskId } from "../../../../shared/ipc.ts";
 import { selectTask } from "../../store/index.ts";
-import { startDraft } from "../empty/index.ts";
+import { startDraft } from "../empty/actions.ts";
 import { refreshProjects } from "./projects-store.ts";
 import { nextWaitingTask, waitingTasks, type SidebarFolder } from "../../../../shared/ui/sidebar-model.ts";
 

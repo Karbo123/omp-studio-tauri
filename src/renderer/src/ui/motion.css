@@ -131,22 +131,17 @@
   }
 }
 
-/* 换页：新挂载的页面根节点淡入上移（从设置返回任务、切任务时的过程区也是）；输入框同属主区一起动，不单独蹦出来 */
-.panel > :is(.empty, .settings, .tsp-view, .composer-stack, .composer) {
+/* 换页：新挂载的新任务页 / 设置页淡入上移。
+ * 对话过程和输入框不在这里：切任务时它们按任务切换 / 重挂，播 200ms 淡入上移会显得拖沓；缓存对话区只切 display:none，
+ * 如果它挂着 view-in，去掉 data-inactive / data-parked 的那一刻动画会重新开始，每次切标签都淡入一次。直接出现在最终位置。 */
+.panel > :is(.empty, .settings) {
   animation: view-in var(--dur-base) var(--ease-out);
-}
-/* 停在设置页底下的过程区不放动画；回到任务时这条不再命中，换页淡入重新播一次 */
-.panel > .tsp-view[data-parked] {
-  animation: none;
 }
 /* 进出设置时侧栏位置换成设置导航 / 换回会话列表：同样淡入 */
 .sidebar-column > :is(.sb, .snav) {
   animation: view-in var(--dur-base) var(--ease-out);
 }
-/* 草稿发出第一条消息后同一位置接着用：输入框不重放换页淡入（见 App.tsx fromDraft） */
-.panel > .composer-stack[data-from-draft] {
-  animation: none;
-}
+/* 草稿发出第一条消息后同一位置接着用：输入框没有换页淡入（见 App.tsx fromDraft，边框不做灰色过渡） */
 
 /* 设置换节：key 变化时新节淡入 */
 .settings-section {

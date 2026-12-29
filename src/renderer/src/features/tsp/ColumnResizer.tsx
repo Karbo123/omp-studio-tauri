@@ -6,48 +6,10 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, typ
 import { limits } from "../../../../shared/ipc.ts";
 import { commitConversationWidth, useShellValue } from "../../app/shell-store.ts";
 import { useT } from "../../i18n/use-t.ts";
+import { onPaneMotionSettled, paneMotionHeld, setColumnDragHeld } from "../../ui/pane-motion.ts";
 
 const defaultRatio = 80;
 const keyboardStep = 16;
-
-let dragging = false;
-/** 侧栏 / 右栏开合动画期间主区逐帧变宽变窄（app/right-panel-slide.ts 的 usePaneColumnHold）。 */
-let holds = 0;
-const releaseListeners = new Set<() => void>();
-
-/** 正在拖对话列、或侧栏 / 右栏正在开合：列宽一直在变，先不通知 omp（omp 每次都整篇重排、换掉节点）。 */
-export function columnsHeld(): boolean {
-  return dragging || holds > 0;
-}
-
-/** 不再被拖 / 开合动画占着时调用（量一次再通知 omp）；返回取消订阅。 */
-export function onColumnsReleased(listener: () => void): () => void {
-  releaseListeners.add(listener);
-  return () => {
-    releaseListeners.delete(listener);
-  };
-}
-
-function released(): void {
-  if (!columnsHeld()) for (const listener of releaseListeners) listener();
-}
-
-function setDragging(next: boolean): void {
-  dragging = next;
-  if (!next) released();
-}
-
-/** 开合动画开始时占住，返回放开（只放一次）。 */
-export function holdColumns(): () => void {
-  holds += 1;
-  let done = false;
-  return () => {
-    if (done) return;
-    done = true;
-    holds -= 1;
-    released();
-  };
-}
 
 interface Metrics {
   /** 主区面板内宽（cqi 的基准）。 */
@@ -105,11 +67,26 @@ export function ColumnResizer({
         return current?.top === next.top && current.height === next.height ? current : next;
       });
     };
-    measure();
-    const observer = new ResizeObserver(measure);
+    let pending = false;
+    const run = () => {
+      if (paneMotionHeld()) {
+        pending = true;
+        return;
+      }
+      pending = false;
+      measure();
+    };
+    run();
+    const observer = new ResizeObserver(run);
     observer.observe(el);
     observer.observe(panel);
-    return () => observer.disconnect();
+    const stopSettled = onPaneMotionSettled(() => {
+      if (pending) run();
+    });
+    return () => {
+      observer.disconnect();
+      stopSettled();
+    };
   }, [scroller]);
 
   // 拖动中被卸载（切任务、主区变窄）：别让 omp 一直收不到列数。
@@ -117,7 +94,7 @@ export function ColumnResizer({
     () => () => {
       if (drag.current) {
         drag.current = null;
-        setDragging(false);
+        setColumnDragHeld(false);
       }
     },
     [],
@@ -149,7 +126,7 @@ export function ColumnResizer({
       metrics: metrics(panel),
       panel,
     };
-    setDragging(true);
+    setColumnDragHeld(true);
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (drag.current) show(drag.current.panel, dragged(event));
@@ -162,7 +139,7 @@ export function ColumnResizer({
     drag.current = null;
     show(d.panel, next ?? stored);
     if (next !== null) commitConversationWidth(next);
-    setDragging(false);
+    setColumnDragHeld(false);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const panel = event.currentTarget.closest<HTMLElement>(".panel");
@@ -195,7 +172,7 @@ export function ColumnResizer({
         if (!d) return;
         drag.current = null;
         show(d.panel, stored);
-        setDragging(false);
+        setColumnDragHeld(false);
       }}
       onDoubleClick={() => commitConversationWidth(null)}
       onKeyDown={onKeyDown}

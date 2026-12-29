@@ -46,8 +46,9 @@
 ### 图层（`App.tsx`、`app.css`）
 
 - `App.tsx` 在 `<main className="panel">` 上挂 `data-backdrop="theme" | "custom"`（不画时不挂）和 `data-backdrop-strength`。`theme` 只在当前（解析后的）主题有插图时挂（跟随系统 = light / dark，没有插图）；`custom` 要求 `customBackdrop` 匹配 `backdropFilePattern`，再内联 `--bd-image`。
-- 图画在 `.panel[data-backdrop]::before` 上（面板 `isolation: isolate`，所以压在面板底色之上、内容之下），从下往上：面板底色 `--bg-app` → 图（`cover`、靠右下）→ 一层 `--bg-app` 色的纱。
-- `::before` 单独成一个合成层（`will-change: transform`），只栅格化一次。画在面板自己的 background 上时，GPU 栅格化的瓦片和窗口一样宽，侧栏悬停、打字、流式文字、spinner 都会让同一条瓦片里带模糊滤镜的插图重画一遍。实测（2026-11-06，1600×1000 窗口、113 个任务、ink + 主题插图浓 + 毛玻璃，Event Timing）：侧栏悬停每个事件从 24ms（多一帧）降到 16ms，和不开背景图一样；打字的差别在一帧以内，没有定论。
+- 图画在 `.panel[data-backdrop] > .panel-backdrop` 上（`App.tsx` 在挂 `data-backdrop` 时渲染的真实子元素；面板 `isolation: isolate`，所以压在面板底色之上、内容之下），从下往上：面板底色 `--bg-app` → 图（`cover`、靠右下）→ 一层 `--bg-app` 色的纱。
+- `.panel-backdrop` 单独成一个合成层（`will-change: transform`），只栅格化一次。画在面板自己的 background 上时，GPU 栅格化的瓦片和窗口一样宽，侧栏悬停、打字、流式文字、spinner 都会让同一条瓦片里带模糊滤镜的插图重画一遍。实测（2026-11-06，1600×1000 窗口、113 个任务、ink + 主题插图浓 + 毛玻璃，Event Timing）：侧栏悬停每个事件从 24ms（多一帧）降到 16ms，和不开背景图一样；打字的差别在一帧以内，没有定论。
+- 侧栏 / 右栏开合时主区逐帧变宽变窄，`app/right-panel-slide.ts` 的 `freezeBackdrop` 在动画期间直接给 `.panel-backdrop` 写固定像素宽高（只改这一层自己的内联样式，不动 `.panel` 上会继承给整棵对话树的自定义属性），由 `.panel` 的 `overflow:hidden` 裁掉多余部分，放完恢复 `inset:0`。这样模糊插图不会每帧重栅格化：实测一次开合 `RasterTask` 55ms → 7ms、`Paint` 128ms → 60ms（2026-12-29）。
 - 纱的三档按"图上最亮 / 最暗的一点上正文仍然好读"定（2026-10-30 按每个主题的 `--text`、`--bg-app` 算纯白 / 纯黑图上的对比度）；各档浓度和算出的对比度写在 `app.css` 的注释里。主题自己的插图按主题配色画，实际比纯黑纯白温和得多。
 
 ### 面板里哪些层透明、哪些照旧盖住图

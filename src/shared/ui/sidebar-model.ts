@@ -60,7 +60,8 @@ export interface SidebarFolder {
   isDefault: boolean;
 }
 
-function folderKey(cwd: string): string {
+/** 侧栏文件夹 / 排序键使用的规范化路径（斜杠统一、去尾斜杠、小写）。 */
+export function folderKey(cwd: string): string {
   return cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 

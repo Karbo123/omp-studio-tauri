@@ -8,6 +8,24 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.30] - 2026-12-29
+
+### Added
+
+- The folder chip below the new-task composer is now a folder picker: it lists opened folders in sidebar Path order (Default folder first, pinned folders ahead, the current one marked “Current”), switches the draft folder in place, and offers “Open folder” at the bottom; on Git repos the branch / worktree menu stays as a separate chip.
+
+### Fixed
+
+- Tool calls in subagent and workflow transcripts now use the same cards as the main conversation: file chips, diffs, code, terminal output, thinking sections and fold rails match, and consecutive tool calls group into collapsible runs according to the setting.
+- Fixed live thinking in omp 19.8 rendering the sparkle icon and the “Thinking…” status row on separate lines when `p.head` is omitted.
+- Fixed tab switches stalling for over a second on sessions with very long history (lots of pre-compaction history, math and path links): pre-compaction history now loads only near the viewport, path links resolve in batches with caching, and the sidebar selection catches up after the conversation; switching back to an 88MB session drops from seconds to about 0.1 seconds. The first open of a huge task that is not running still waits for omp to load its session file.
+- Fixed other UI operations stalling when switching to a task that is still starting (the app no longer waits for the same start twice).
+
+### Changed
+
+- Sidebar and right-panel open/close feels snappier: the animation is tightened from 500ms to 180ms, and the conversation is no longer re-laid out or the backdrop re-rasterized every frame while the pane animates.
+- Switching tasks no longer replays the conversation fade-in animation, cached views keep their scroll position, and the active tab scrolls into view after paint.
+
 ## [0.13.29] - 2026-12-28
 
 ### Fixed

@@ -4,7 +4,7 @@
 // 但 Chromium 对 0ms 动画可能不发 animationend；这时直接用 0ms 计时器卸载，不等 800ms 兜底。
 import { useCallback, useEffect, useRef, useState, type AnimationEvent } from "react";
 
-/** 比最长的进出动画（右栏 --dur-pane 500ms）宽裕；只在 animationend 没来时才用到（Reveal 的展开也用它兜底）。 */
+/** 比最长的进出动画（右栏 --dur-pane 300ms）宽裕；只在 animationend 没来时才用到（Reveal 的展开也用它兜底）。 */
 export const animationFallbackMs = 800;
 
 /** OS 减少动效或应用设置（html[data-motion="reduced"]）：0ms 动画不能靠 animationend 收尾。 */

@@ -3,6 +3,7 @@
 // 回调在排版之后、绘制之前，这一帧画出来就已经在底部。留到下一个 rAF 设，长出来的内容会先在底边下面画一帧再跳上来（闪一下）。
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
+import { onPaneMotionSettled, paneMotionHeld } from "../../ui/pane-motion.ts";
 import { onLeaveBottomRequest, onStickToBottomRequest } from "./scroll-bus.ts";
 
 const STICK_THRESHOLD = 48;
@@ -64,6 +65,7 @@ export function useStickToBottom(
   taskId: TaskId,
   scroller: RefObject<HTMLElement | null>,
   content: RefObject<HTMLElement | null>,
+  visible = true,
 ): StickToBottom {
   const stuck = useRef(true);
   const lastProgrammaticTop = useRef(-1);
@@ -106,8 +108,10 @@ export function useStickToBottom(
     anchor.current = candidate ? { element: candidate, offset: candidate.getBoundingClientRect().top - top } : null;
   }, [scroller, content]);
 
-  // 切任务：恢复该任务上次的位置和吸底状态（默认吸底）。
+  // 切任务 / 藏着的缓存视图变可见：恢复该任务上次的位置和吸底状态（默认吸底）。
+  // 隐藏时保存的是最后一次记录的 lastTop（display:none 后浏览器可能把 scrollTop 清掉，不能等清理时再读）。
   useLayoutEffect(() => {
+    if (!visible) return;
     const el = scroller.current;
     if (!el) return;
     const previous = saved.get(taskId);
@@ -118,11 +122,12 @@ export function useStickToBottom(
     lastTop.current = el.scrollTop;
     lastProgrammaticTop.current = el.scrollTop;
     return () => {
-      saved.set(taskId, { top: el.scrollTop, stuck: stuck.current });
+      saved.set(taskId, { top: lastTop.current, stuck: stuck.current });
     };
-  }, [taskId, scroller]);
+  }, [taskId, scroller, visible]);
 
   useEffect(() => {
+    if (!visible) return;
     const el = scroller.current;
     const root = content.current;
     if (!el || !root) return;
@@ -165,7 +170,8 @@ export function useStickToBottom(
 
     // 内容尺寸变化（流式追加、展开、窗口缩放重排）：吸底就跟到底；否则让锚点块回到原来的视口偏移（浏览器的滚动锚定关着，
     // 见 tsp.css .tsp-scroller；离屏的消息块是 content-visibility: auto，滚到附近才从估计高度换成实际高度）。
-    const contentObserver = new ResizeObserver(() => {
+    // 侧栏 / 右栏开合期间主区逐帧变宽：先只记 pending，动画结束量一次——否则每帧读 scrollHeight / rect 并改 scrollTop，白白强迫排版。
+    const syncContent = () => {
       if (stuck.current) {
         pinToBottom();
         return;
@@ -182,6 +188,14 @@ export function useStickToBottom(
       // 内容还放得下时上滚没有 scroll 事件：脱离吸底后内容长到离底够远，在这里显示"回到最新"。
       if (el.scrollHeight - el.clientHeight - el.scrollTop > STICK_THRESHOLD) setShowJump(true);
       lastTop.current = el.scrollTop;
+    };
+    let pendingLayout = false;
+    const contentObserver = new ResizeObserver(() => {
+      if (paneMotionHeld()) {
+        pendingLayout = true;
+        return;
+      }
+      syncContent();
     });
     contentObserver.observe(root);
     const anchorsObserver = new MutationObserver(() => {
@@ -190,9 +204,18 @@ export function useStickToBottom(
     anchorsObserver.observe(root, { childList: true });
     // 滚动区本身变高/变矮（门出现、输入框增高）：吸底时保持吸底；不改变阅读位置。
     const scrollerObserver = new ResizeObserver(() => {
+      if (paneMotionHeld()) {
+        pendingLayout = true;
+        return;
+      }
       if (stuck.current) pinToBottom();
     });
     scrollerObserver.observe(el);
+    const stopPaneSettled = onPaneMotionSettled(() => {
+      if (!pendingLayout) return;
+      pendingLayout = false;
+      syncContent();
+    });
 
     // 展开/折叠任意块以被点击元素为锚：它在视口里的位置不变。
     const onClickCapture = (event: MouseEvent) => {
@@ -229,6 +252,7 @@ export function useStickToBottom(
       if (id === taskId) stuck.current = false;
     });
     return () => {
+      stopPaneSettled();
       contentObserver.disconnect();
       anchorsObserver.disconnect();
       scrollerObserver.disconnect();
@@ -242,7 +266,7 @@ export function useStickToBottom(
       stopBus();
       stopLeave();
     };
-  }, [taskId, scroller, content, pinToBottom, recordAnchor, scrollToBottom]);
+  }, [taskId, scroller, content, pinToBottom, recordAnchor, scrollToBottom, visible]);
 
   return { showJump, scrollToBottom };
 }

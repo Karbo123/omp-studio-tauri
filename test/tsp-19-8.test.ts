@@ -14,6 +14,7 @@ import {
   type BtwNote,
 } from "../src/shared/tsp/btw.ts";
 import type { Job } from "../src/shared/ui/jobs.ts";
+import { sectionHeadChildId } from "../src/renderer/src/features/tsp/props-util.ts";
 import { loadTspFixture, tspDocMessages } from "./tsp-fixtures.ts";
 
 function replayMerged(name: string): Job[][] {
@@ -30,6 +31,41 @@ function replayMerged(name: string): Job[][] {
   }
   return steps;
 }
+
+describe("进行中的思考头部（omp 19.8.12，不写 p.head）", () => {
+  it("aside-19：第一个子 row 充当头部，sparkle 与 Thinking… + elapsed 同一行", () => {
+    const doc = createDocument();
+    for (const { message } of tspDocMessages(loadTspFixture("aside-19"))) {
+      applyMessage(doc, message);
+      for (const surface of liveSurfaces(doc)) {
+        const live = [...treeNodes(surface)].find((node) => nodeRole(node) === "omp.thinking.live");
+        if (live === undefined) continue;
+        expect(live.p.head).toBeUndefined();
+        const head = sectionHeadChildId(live, (id) => surface.nodes.get(id));
+        expect(head).toBe(live.c[0]);
+        expect(surface.nodes.get(head!)?.k).toBe("row");
+        expect(live.c.filter((id) => id !== head)).toHaveLength(1);
+        return;
+      }
+    }
+    throw new Error("aside-19 has no live thinking node");
+  });
+
+  it("旧格式仍按 p.head 找头部", () => {
+    const doc = createDocument();
+    for (const { message } of tspDocMessages(loadTspFixture("agent-progress"))) {
+      applyMessage(doc, message);
+      for (const surface of liveSurfaces(doc)) {
+        const live = [...treeNodes(surface)].find((node) => nodeRole(node) === "omp.thinking.live");
+        if (live === undefined) continue;
+        expect(live.p.head).toBeTypeOf("string");
+        expect(sectionHeadChildId(live, (id) => surface.nodes.get(id))).toBe(live.p.head);
+        return;
+      }
+    }
+    throw new Error("agent-progress has no live thinking node");
+  });
+});
 
 describe("jobs-19.jsonl（omp 19.8.12）", () => {
   const steps = replayMerged("jobs-19");

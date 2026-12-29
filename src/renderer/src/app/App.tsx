@@ -2,7 +2,6 @@
 // 各功能入口的导出名和 props 是约定（props 只有 id，数据从 store hook 取）。
 import { reportError } from "../ui/errors.ts";
 import {
-  Activity,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -370,8 +369,9 @@ export function App() {
     previousTaskId.current = taskId;
   }
   const fromDraft = taskId !== null && fromDraftTaskId.current === taskId;
-  // 最近看过的几个任务的对话区不卸载，切走时用 React 的 Activity 藏起来（effect 和订阅撤掉，状态和 DOM 留着）：
-  // 切回来不用把整段对话重新画一遍（30 轮的对话约 250ms → 110ms）。最近用过的在前；画的时候按 id 排，切任务不挪 DOM。
+  // 最近看过的几个任务的对话区不卸载，切走时只 display:none（见 TspView 的 inactive）：
+  // 保留 DOM、订阅和节点 effect，切回来只改 CSS 状态；活动视图的尺寸观察 / 滚动监听由 TspView 按 inactive 停掉。
+  // 最近用过的在前；画的时候按 id 排，切任务不挪 DOM。
   const recent = useRef<TaskId[]>([]);
   if (taskId !== null && recent.current[0] !== taskId)
     recent.current = [taskId, ...recent.current.filter((id) => id !== taskId)].slice(0, KEPT_VIEWS);
@@ -584,20 +584,24 @@ export function App() {
             } as CSSProperties
           }
         >
+          {backdrop && <div className="panel-backdrop" aria-hidden="true" />}
           {!narrow && sidebarShown && <SidebarResizer width={sidebarWidth} column={sidebarColumn} />}
           {/* 过程区是 omp 的节点（TspView），输入框是 studio 的 Composer。最近看过的任务的 TspView 都在这里，只有当前任务的显示；
               进设置、回空状态时也留着。key 带前缀，和下面同一任务 id 的兄弟区分开。
-              进设置时当前任务的过程区不藏进 Activity（parked）：长对话从 display:none 回来要把上万个节点重算样式、重挂所有 effect，
-              返回那一帧卡 100ms 以上。 */}
-          {kept.map((id) => (
-            <Activity key={`tsp:${id}`} mode={id === taskId ? "visible" : "hidden"}>
+              非当前任务的缓存视图只 display:none（inactive），不卸载订阅也不重跑上千个节点的 effect；
+              进设置时当前任务同样保留 DOM（parked），返回那一帧不用重排整段对话。 */}
+          {kept.map((id) => {
+            const inactive = id !== taskId;
+            return (
               <TspView
+                key={`tsp:${id}`}
                 taskId={id}
-                parked={view !== "conversation" || expandedActive !== null}
-                active={view === "conversation" && expandedActive === null && id === taskId}
+                inactive={inactive}
+                parked={view !== "conversation" || expandedActive !== null || inactive}
+                active={view === "conversation" && expandedActive === null && !inactive}
               />
-            </Activity>
-          ))}
+            );
+          })}
           {view === "settings" ? (
             <SettingsView compactNav={narrow || !sidebarShown} />
           ) : expandedActive !== null ? (

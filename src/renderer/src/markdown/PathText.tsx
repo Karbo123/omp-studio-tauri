@@ -25,6 +25,61 @@ function candidateKey(candidate: PathCandidate): string {
   return `${candidate.text}${candidate.selector ?? ""}`;
 }
 
+// 路径链接解析必须合批：一条带几百个文件链接的历史回复会挂出上千个 PathText，每个组件各自发
+// resolvePathLinks 会瞬间打满 WebView2 对 ipc.localhost 的 6 条连接，把 openTask / TSP 快照 / 斜杠命令
+// 等所有 IPC 排到几秒后（实测 88MB 会话一次切 tab 发了 2476 次，单次响应 5 秒+，主线程卡 2 秒）。
+// 同一任务同一轮 effect 的请求合成按 64 条一批的顺序 IPC（Rust 侧每个命令上限 64 条），结果按任务缓存；
+// 切 tab 时 PreCompactionHistory 已经 memo 不重挂，缓存保证万一重挂也不再问。
+const PATH_LINK_BATCH_MAX = 64;
+const resolvedPathCache = new Map<TaskId, Map<string, ResolvedPathLink | null>>();
+interface PendingPathResolve {
+  paths: Set<string>;
+  waiters: Array<(cache: ReadonlyMap<string, ResolvedPathLink | null>) => void>;
+}
+const pendingPathResolve = new Map<TaskId, PendingPathResolve>();
+
+function pathCacheFor(taskId: TaskId): Map<string, ResolvedPathLink | null> {
+  let cache = resolvedPathCache.get(taskId);
+  if (cache === undefined) {
+    cache = new Map();
+    resolvedPathCache.set(taskId, cache);
+  }
+  return cache;
+}
+
+function flushPathResolve(taskId: TaskId): void {
+  const batch = pendingPathResolve.get(taskId);
+  if (batch === undefined) return;
+  pendingPathResolve.delete(taskId);
+  const cache = pathCacheFor(taskId);
+  const all = [...batch.paths];
+  void (async () => {
+    for (let start = 0; start < all.length; start += PATH_LINK_BATCH_MAX) {
+      const chunk = all.slice(start, start + PATH_LINK_BATCH_MAX);
+      try {
+        const list = await window.studio.resolvePathLinks(taskId, chunk);
+        const byInput = new Map(list.map((item) => [item.input, item]));
+        for (const path of chunk) cache.set(path, byInput.get(path) ?? null);
+      } catch {
+        // 和原来失败时一样不画链接；记成 null，避免同一任务反复重挂时再打一次请求。
+        for (const path of chunk) cache.set(path, null);
+      }
+    }
+    for (const waiter of batch.waiters) waiter(cache);
+  })();
+}
+
+function requestResolvedPaths(taskId: TaskId, paths: readonly string[], waiter: (cache: ReadonlyMap<string, ResolvedPathLink | null>) => void): void {
+  let batch = pendingPathResolve.get(taskId);
+  if (batch === undefined) {
+    batch = { paths: new Set(), waiters: [] };
+    pendingPathResolve.set(taskId, batch);
+    setTimeout(() => flushPathResolve(taskId), 0);
+  }
+  for (const path of paths) batch.paths.add(path);
+  batch.waiters.push(waiter);
+}
+
 function StudioMark() {
   return (
     <svg
@@ -49,19 +104,26 @@ function useResolvedPaths(taskId: TaskId, candidates: readonly PathCandidate[]):
       return;
     }
     let cancelled = false;
-    window.studio.resolvePathLinks(taskId, paths).then(
-      (list) => {
-        if (cancelled) return;
-        setResolved(new Map(list.map((item) => [item.input, item])));
-      },
-      () => {
-        if (!cancelled) setResolved(new Map());
-      },
-    );
+    const applyCache = (cache: ReadonlyMap<string, ResolvedPathLink | null>) => {
+      if (cancelled) return;
+      const next = new Map<string, ResolvedPathLink>();
+      for (const path of paths) {
+        const hit = cache.get(path);
+        if (hit !== null && hit !== undefined) next.set(path, hit);
+      }
+      setResolved(next);
+    };
+    const cache = pathCacheFor(taskId);
+    const missing = paths.filter((path) => !cache.has(path));
+    if (missing.length === 0) {
+      applyCache(cache);
+      return;
+    }
+    requestResolvedPaths(taskId, missing, applyCache);
     return () => {
       cancelled = true;
     };
-  }, [taskId, key, paths]);
+  }, [taskId, key]);
   return resolved;
 }
 

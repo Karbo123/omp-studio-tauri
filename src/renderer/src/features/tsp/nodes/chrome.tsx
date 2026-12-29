@@ -9,6 +9,7 @@ import { asNumber } from "../props-util.ts";
 import { TspSpans } from "../spans.tsx";
 import { TspNode } from "../TspChildren.tsx";
 import { peekTspNode } from "../tsp-store.ts";
+import { onPaneMotionSettled, paneMotionHeld } from "../../../ui/pane-motion.ts";
 
 export function Seg(props: NodeProps) {
   const { node } = props;
@@ -97,13 +98,22 @@ export function Status(props: NodeProps) {
     const el = row.current;
     if (!el) return;
     let key = "";
+    let pending = false;
     const run = (): void => {
+      if (paneMotionHeld()) {
+        pending = true;
+        return;
+      }
+      pending = false;
       key = fit(el, key);
     };
     // 条和每一项的尺寸变了才重新量：ResizeObserver 在浏览器自己排版之后回调（第一次也是，不在挂载时强制排版），
     // 计时走字这类宽度没变的文字变化不回调，不再每一跳都读一次排版。
     const resize = new ResizeObserver(run);
     resize.observe(el);
+    const stopPaneSettled = onPaneMotionSettled(() => {
+      if (pending) run();
+    });
     const watched = new WeakSet<Element>();
     const watchItems = (): void => {
       for (const item of el.querySelectorAll(":scope > * > *")) {
@@ -133,6 +143,7 @@ export function Status(props: NodeProps) {
       attributeFilter: ["data-priority"],
     });
     return () => {
+      stopPaneSettled();
       resize.disconnect();
       mutation.disconnect();
     };

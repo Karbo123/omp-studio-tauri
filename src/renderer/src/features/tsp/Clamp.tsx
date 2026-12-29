@@ -7,6 +7,7 @@ import { ChevronDown } from "../../icons.tsx";
 import { Button } from "../../ui/controls.tsx";
 import { OverlayChromeContext } from "./interactive/overlay-chrome.ts";
 import { labels } from "./labels.ts";
+import { onPaneMotionSettled, paneMotionHeld } from "../../ui/pane-motion.ts";
 
 interface ClampProps {
   /** 夹紧到几行；null = 不夹。 */
@@ -46,14 +47,33 @@ export function Clamp({ lines, tail = false, onExpand, className, lineCount, chi
     }
     // 挂载 / 从隐藏的视图切回来时不同步量（content-visibility:auto 跳过的块会被强制排版）：ResizeObserver 第一次回调
     // 在浏览器自己排版之后、绘制之前，用它给的高度；flushSync 让夹紧在同一帧画出来，不闪一帧没夹的。
-    const observer = new ResizeObserver(([entry]) => {
+    const apply = (height: number, sync: boolean) => {
       const lh = lineHeight(el);
       // 零头不到四分之一行的不算被藏起来的行。
-      const extra = (entry!.contentRect.height - lines * lh) / lh;
-      flushSync(() => setMeasured(extra > 0.25 ? Math.ceil(extra - 0.25) : 0));
+      const extra = (height - lines * lh) / lh;
+      const next = extra > 0.25 ? Math.ceil(extra - 0.25) : 0;
+      if (sync) flushSync(() => setMeasured(next));
+      else setMeasured(next);
+    };
+    let pending = false;
+    const observer = new ResizeObserver(([entry]) => {
+      // 主区逐帧变宽时不要每个代码块 / 卡片每帧都 flushSync 重渲染；动画结束量一次。
+      if (paneMotionHeld()) {
+        pending = true;
+        return;
+      }
+      apply(entry!.contentRect.height, true);
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    const stopPaneSettled = onPaneMotionSettled(() => {
+      if (!pending || !el.isConnected) return;
+      pending = false;
+      apply(el.getBoundingClientRect().height, false);
+    });
+    return () => {
+      observer.disconnect();
+      stopPaneSettled();
+    };
   }, [lines, expanded]);
 
   const skipped = active && lines !== null && lineCount !== undefined ? Math.max(0, lineCount - lines) : 0;

@@ -12,6 +12,7 @@ import {
 } from "react";
 import type { TspDiffHunk, TspSpan } from "../../../../../shared/tsp/tsp.generated.ts";
 import { labels } from "../labels.ts";
+import { onPaneMotionSettled, paneMotionHeld } from "../../../ui/pane-motion.ts";
 import { Markdown, type RenderMark } from "../../../markdown/index.ts";
 import { PathText } from "../../../markdown/PathText.tsx";
 import { useHighlighted } from "../../../markdown/highlight.ts";
@@ -699,11 +700,27 @@ export function Ansi(props: NodeProps) {
     // 观察滚动区里的内容（Clamp 的根）：内容长高时滚动区本身不变高。
     const content = el?.firstElementChild;
     if (!el || !content || !follow || !scrollable) return;
-    const observer = new ResizeObserver(() => {
+    let pending = false;
+    const pin = () => {
       if (stuck.current) el.scrollTop = el.scrollHeight;
+    };
+    const observer = new ResizeObserver(() => {
+      if (paneMotionHeld()) {
+        pending = true;
+        return;
+      }
+      pin();
     });
     observer.observe(content);
-    return () => observer.disconnect();
+    const stopPaneSettled = onPaneMotionSettled(() => {
+      if (!pending) return;
+      pending = false;
+      pin();
+    });
+    return () => {
+      stopPaneSettled();
+      observer.disconnect();
+    };
   }, [follow, scrollable]);
 
   return (

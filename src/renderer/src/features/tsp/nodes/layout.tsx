@@ -35,7 +35,7 @@ import type { NodeProps, TspContext } from "../node-props.ts";
 import { cleanGlyphs, plainText, TspSpans } from "../spans.tsx";
 import type { DocNode } from "../../../../../shared/tsp/document.ts";
 import { isRecord } from "../../../../../shared/type-guards.ts";
-import { previewToLines } from "../props-util.ts";
+import { previewToLines, sectionHeadChildId } from "../props-util.ts";
 import { TspChildren, TspNode } from "../TspChildren.tsx";
 import { useFold } from "../use-fold.ts";
 import { useUnfold } from "../use-unfold.ts";
@@ -1512,7 +1512,9 @@ export function Section(props: NodeProps) {
   const [collapsed, toggle] = useFold(props, collapsible && p.collapsed === true);
   const thinking = typeof p.role === "string" && p.role.startsWith("omp.thinking");
   const bodyRef = useUnfold<HTMLDivElement>(collapsible && !collapsed);
-  const headId = headChildId(node);
+  const headId =
+    headChildId(node) ??
+    sectionHeadChildId(node, (id) => peekTspNode(props.ctx.taskId, props.ctx.sf, id));
   const nodeBodyIds = node.c.filter((id) => id !== headId);
   const classes = [collapsible && "collapsible", collapsed && "collapsed"].filter(
     (c): c is string => typeof c === "string",

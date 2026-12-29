@@ -1,18 +1,18 @@
-// 新任务草稿在输入框下方状态行的位置胶囊（spec §4.14）：文件夹 + 分支。草稿项目正好是 git 仓库根时显示当前分支，
-// 点开的菜单只有一个勾选项"在独立 worktree 里开始"；勾上后第一条消息在独立的 git worktree 里开任务（胶囊写成"分支 → 新 worktree"）。
-// 不是仓库根的项目只有文件夹标签。没提交、detached HEAD 这类前提在创建被主进程拒绝时记下，勾选项随之禁用并在悬停提示里写明原因。
+// 新任务草稿输入框下方状态行的分支胶囊（spec §4.14）：草稿项目正好是 git 仓库根时显示当前分支，
+// 文件夹本身由 features/empty 的 DraftFolderButton 单独负责（点开已打开文件夹菜单）。
+// 点开这个分支胶囊的菜单只有一个勾选项"在独立 worktree 里开始"；勾上后第一条消息在独立的 git worktree 里开任务（胶囊写成"分支 → 新 worktree"）。
+// 不是仓库根的项目不显示分支胶囊。没提交、detached HEAD 这类前提在创建被主进程拒绝时记下，勾选项随之禁用并在悬停提示里写明原因。
 // 胶囊的悬停提示写明当前分支；项目里有 setup 脚本时也写明创建时会运行它。任务开始后由 TaskPlace 接手（提交 / 推送 / 合并回 / 丢弃）。
 import { useEffect, useState } from "react";
 import type { DraftGitInfo } from "../../../../shared/git.ts";
 import type { ProjectId } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { Branch, ChevronDown } from "../../icons.tsx";
-import { PathLabel } from "../empty/ProjectLabel.tsx";
 import { anchorBelowAtPointer, Menu, type MenuAnchor } from "../../ui/Menu.tsx";
 import { setWorktreeOn, useWorktreeDraft } from "./git-store.ts";
 import "./git.css";
 
-export function DraftPlace({ projectId, path }: { projectId: ProjectId; path: string }) {
+export function DraftGitBranch({ projectId }: { projectId: ProjectId }) {
   const t = useT();
   const { on, blocked } = useWorktreeDraft(projectId);
   // 连同它是哪个项目的一起记：切换草稿项目的第一帧，上一个项目的分支不能还挂在顶栏上。
@@ -47,7 +47,7 @@ export function DraftPlace({ projectId, path }: { projectId: ProjectId; path: st
   }, [projectId]);
 
   const git = loaded?.projectId === projectId ? loaded.git : null;
-  if (loaded === null || git === null) return <PathLabel path={path} />;
+  if (loaded === null || git === null) return null;
   const branch = git.branch ?? t("git.merge.detached");
   const setupNote = loaded.script === null ? null : t("git.draft.setup", { script: loaded.script });
   const title = [
@@ -69,11 +69,10 @@ export function DraftPlace({ projectId, path }: { projectId: ProjectId; path: st
         data-worktree={on || undefined}
         aria-haspopup="menu"
         aria-expanded={menu !== null}
-        aria-label={`${t("git.bar.menu")} · ${path} · ${title.replaceAll("\n", " · ")}`}
+        aria-label={`${t("git.bar.menu")} · ${title.replaceAll("\n", " · ")}`}
         title={title}
         onClick={(event) => openMenu(event.currentTarget, event.clientX)}
       >
-        <PathLabel path={path} />
         <Branch size={14} />
         <span className="place-chip-branch" data-testid="draft-git-branch">
           {branch}

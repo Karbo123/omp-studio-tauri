@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { measureScrollbar, NO_SCROLLBAR, type ScrollbarMetrics as Metrics } from "./scrollbar-metrics.ts";
+import { onPaneMotionSettled, paneMotionHeld } from "./pane-motion.ts";
 import "./overlay-scrollbar.css";
 
 const HIDE_DELAY_MS = 900;
@@ -56,13 +57,23 @@ export function OverlayScrollbar({
     if (!el) return;
     const host = portalHost ?? el.parentElement;
     let frame = 0;
+    let pending = false;
     const schedule = () => {
+      if (paneMotionHeld()) {
+        pending = true;
+        return;
+      }
       if (frame !== 0) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         update();
       });
     };
+    const stopPaneSettled = onPaneMotionSettled(() => {
+      if (!pending) return;
+      pending = false;
+      schedule();
+    });
     const onScroll = () => {
       schedule();
       flash();
@@ -86,6 +97,7 @@ export function OverlayScrollbar({
     if (host) observer.observe(host);
     update();
     return () => {
+      stopPaneSettled();
       cancelAnimationFrame(frame);
       clearTimeout(hideTimer.current);
       el.removeEventListener("scroll", onScroll);

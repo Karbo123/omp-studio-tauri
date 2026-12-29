@@ -30,6 +30,7 @@ import {
   type UserMessage,
 } from "../../../../shared/tsp/user-messages.ts";
 import { useLocale, useT } from "../../i18n/use-t.ts";
+import { onPaneMotionSettled, paneMotionHeld } from "../../ui/pane-motion.ts";
 import { clearMessageFocus, onMessageFocusRequest, pendingMessageFocus } from "../conversation/focus-message.ts";
 import { requestLeaveBottom } from "../conversation/scroll-bus.ts";
 import { onStudioCommand } from "../palette/studio-command.ts";
@@ -249,13 +250,24 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
       setCurrent(shown.current);
     };
     const schedule = () => {
+      if (paneMotionHeld()) {
+        pending = true;
+        return;
+      }
       if (frame === 0) frame = requestAnimationFrame(update);
     };
+    let pending = false;
     update();
     el.addEventListener("scroll", schedule, { passive: true });
     const observer = new ResizeObserver(schedule);
     observer.observe(el);
+    const stopPaneSettled = onPaneMotionSettled(() => {
+      if (!pending) return;
+      pending = false;
+      schedule();
+    });
     return () => {
+      stopPaneSettled();
       el.removeEventListener("scroll", schedule);
       observer.disconnect();
       cancelAnimationFrame(frame);

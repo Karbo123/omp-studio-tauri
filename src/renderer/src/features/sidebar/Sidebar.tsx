@@ -5,7 +5,7 @@
 import { reportError } from "../../ui/errors.ts";
 import { publishVisibleTaskIds } from "./visible-order-store.ts";
 import { onStudioCommand } from "../palette/studio-command.ts";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectId, SessionSummary, TaskId, TaskState } from "../../../../shared/ipc.ts";
 import {
   defaultSidebarFilesShare,
@@ -103,12 +103,11 @@ const noneCollapsed: ReadonlySet<string> = new Set();
 const noKeys: ReadonlySet<string> = new Set();
 const MAX_SEMANTIC_FOLDER_DEPTH = 4;
 
-export function Sidebar() {
+function SidebarBody({ selectedTaskId }: { selectedTaskId: TaskId | null }) {
   const t = useT();
   const locale = useLocale();
   const listRef = useRef<HTMLDivElement>(null);
   const view = useMainView();
-  const selectedTaskId = useSelectedTaskId();
   const tasksState = useTasksState();
   const downloadedVersion = useDownloadedVersion();
   const installing = useInstallUpdate();
@@ -1615,3 +1614,15 @@ export function Sidebar() {
     </nav>
   );
 }
+
+const SidebarInner = memo(SidebarBody);
+
+// 切任务时侧栏不再跟 selectedTaskId 同步整棵重渲染：用户有 300+ 历史会话时，列表模型 + 所有可见行
+// 在每次切 tab 的输入事件里同步重算会占住主线程（实测切 88MB / 235MB 会话时是点击处理里的主要部分之一）。
+// 外层只订阅 selectedTaskId 并用 useDeferredValue 降级更新：对话和顶栏先切，侧栏选中态 / 自动展开随后后台补上；
+// Sidebar 自己订阅的任务、会话、菜单状态变化照旧立即渲染。
+export const Sidebar = memo(function Sidebar() {
+  const selectedTaskId = useSelectedTaskId();
+  const deferredSelectedTaskId = useDeferredValue(selectedTaskId);
+  return <SidebarInner selectedTaskId={deferredSelectedTaskId} />;
+});

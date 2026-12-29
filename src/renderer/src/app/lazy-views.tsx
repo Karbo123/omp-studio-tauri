@@ -47,6 +47,11 @@ export async function preloadFrequentViews(): Promise<void> {
   await settingsView.preload();
   await settingsNav.preload();
   await preloadTerminalPanel();
+  // 右栏面板第一次点开不再等 chunk 下载 / 解析（workflow 面板的图组件也在自己的 chunk 里）。
+  await agentsPanel.preload();
+  await workflowsPanel.preload();
+  await filePreviewPane.preload();
+  await browserPanel.preload();
 }
 
 /** 第一次为 true 之后一直是 true。 */

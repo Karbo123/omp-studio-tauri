@@ -303,10 +303,12 @@ html[data-platform="darwin"] .topbar-left {
 }
 
 /* 主区背景图（App.tsx 挂 data-backdrop / data-backdrop-strength；docs/architecture/themes.md「主区背景图」）。
-   画在面板的 ::before 上：从下往上是面板底色 --bg-app → 图（cover，靠右下）→ 一层 --bg-app 色的纱。
-   ::before 单独成一个合成层（will-change），只栅格化一次。原来画在面板自己的 background 上：GPU 栅格化的瓦片和窗口一样宽，
+   画在面板里的 .panel-backdrop 层上：从下往上是面板底色 --bg-app → 图（cover，靠右下）→ 一层 --bg-app 色的纱。
+   单独成一个合成层（will-change），只栅格化一次。原来画在面板自己的 background 上：GPU 栅格化的瓦片和窗口一样宽，
    侧栏一行变色、输入框里打一个字都要把同一条瓦片里的插图（带 feGaussianBlur）重画一遍，悬停每次多一帧
    （所有者反馈侧栏悬停、打字卡；1600×1000 窗口、113 个任务实测悬停 16 → 24ms，2026-11-06）。
+   用真实子元素而不是 ::before：侧栏 / 右栏开合时 right-panel-slide.ts 直接给它写内联固定宽高（避免每帧重栅格化），
+   改子元素自己的样式不会像改 .panel 上的继承自定义属性那样让整棵对话树重算样式。
    纱越厚图越淡。三档按"图上最亮、最暗的一点上正文仍然好读"定：用每个主题的 --text / --bg-app 算图是纯白或纯黑时
    正文的对比度（2026-10-30 按 tokens.css、themes.css 算）——
    high 75%：图最明显；除 catppuccin-latte（3.9:1）外正文都在 4.5:1 以上。
@@ -316,8 +318,7 @@ html[data-platform="darwin"] .topbar-left {
   --bd-veil: 82%;
   isolation: isolate;
 }
-.panel[data-backdrop]::before {
-  content: "";
+.panel[data-backdrop] > .panel-backdrop {
   position: absolute;
   inset: 0;
   z-index: -1;
@@ -330,6 +331,8 @@ html[data-platform="darwin"] .topbar-left {
     ),
     var(--bd-art) right bottom / cover no-repeat;
 }
+/* 侧栏 / 右栏开合期间（app/right-panel-slide.ts 冻结）：.panel-backdrop 定成固定像素尺寸，不跟着主区逐帧变宽变窄重设图层、重栅格化；
+   多出来 / 缩小的部分由 .panel 的 overflow:hidden 裁掉，放完恢复 inset:0。 */
 .panel[data-backdrop="theme"] {
   --bd-art: var(--theme-art);
 }

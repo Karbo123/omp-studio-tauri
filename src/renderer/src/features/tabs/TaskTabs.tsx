@@ -4,6 +4,7 @@
 // 放不下时标签先收窄（标题省略），收到最窄再横向滚动，竖着的滚轮也能滚；当前标签总滚进视野。
 // 键盘：标签上 ←/→/Home/End 换标签（焦点跟着走），Delete 关；中键点标签也关。× 和重开不进 Tab 顺序。
 import {
+  memo,
   useLayoutEffect,
   useRef,
   useState,
@@ -80,7 +81,7 @@ function TabRename({ task, title, onDone }: { task: TaskState; title: string; on
   );
 }
 
-export function TaskTabs() {
+export const TaskTabs = memo(function TaskTabs() {
   const t = useT();
   useTaskTabsSync();
   const view = useMainView();
@@ -141,13 +142,17 @@ export function TaskTabs() {
 
   const tabOrder = `${shown.map((task) => task.id).join(",")}|${draft ? "draft" : ""}|${pdfExpanded ? `pdf:${pdfExpanded.id}` : ""}`;
 
+  // 切任务后把当前标签滚进视野放到绘制之后：scrollIntoView 会同步量整条标签栏的排版，切一次就多 4–7ms 的点击处理。
   useLayoutEffect(() => {
     const stripElement = strip.current;
     if (stripElement === null) return;
-    stripElement.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.scrollIntoView({
-      block: "nearest",
-      inline: "nearest",
+    const frame = requestAnimationFrame(() => {
+      stripElement.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+      });
     });
+    return () => cancelAnimationFrame(frame);
   }, [active, tabOrder]);
 
   const open = (id: TaskId) => selectTask(id).catch((error: unknown) => reportError(t, error));
@@ -412,4 +417,4 @@ export function TaskTabs() {
       </IconButton>
     </div>
   );
-}
+});

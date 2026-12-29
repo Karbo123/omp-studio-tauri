@@ -7,7 +7,7 @@ import { TerminalToggle, useDraftTerminalKey } from "../features/terminal/index.
 import { useT } from "../i18n/use-t.ts";
 import { withShortcut } from "./platform-keys.ts";
 import { SidebarIcon } from "./icons.tsx";
-import { useSelectedTaskId, useTask } from "../store/index.ts";
+import { useSelectedTaskId, useTaskExists } from "../store/index.ts";
 import { IconButton } from "../ui/controls.tsx";
 import { PixelLogo } from "../ui/PixelLogo.tsx";
 import { TaskTabs, TabsMenuButton } from "../features/tabs/index.ts";
@@ -21,9 +21,9 @@ interface TopBarProps {
 /** 顶栏右侧的任务工具（设置页也保留，保持进入设置前后的顶栏一致）。最右一条竖线把它们和系统三键隔开。 */
 function TaskTools() {
   const taskId = useSelectedTaskId();
-  const task = useTask(taskId);
+  const exists = useTaskExists(taskId);
   const draftKey = useDraftTerminalKey();
-  if (taskId !== null && task === null) return null;
+  if (taskId !== null && !exists) return null;
   return (
     <div className="topbar-tools" data-testid="topbar-tools">
       {taskId !== null && <WorkflowsToggle taskId={taskId} />}
