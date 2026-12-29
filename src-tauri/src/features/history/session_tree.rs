@@ -997,6 +997,26 @@ fn pre_compaction_node_of(entry: &SessionEntry) -> Option<PreCompactionNode> {
     None
 }
 
+/// 按时间顺序追加一条历史节点；同一轮里连续多条助手文本拼成一条（用户消息是轮次边界），
+/// 合并后的回答指向最后一条助手文本，历史区“从这里分叉”落在整段回答之后。
+fn push_pre_compaction_node(nodes: &mut Vec<PreCompactionNode>, node: PreCompactionNode) {
+    if node.kind == "assistant" {
+        if let Some(previous) = nodes.last_mut() {
+            if previous.kind == "assistant" {
+                if previous.text.is_empty() {
+                    previous.text = node.text;
+                } else {
+                    previous.text = format!("{}\n\n{}", previous.text, node.text);
+                }
+                previous.entry_id = node.entry_id;
+                previous.timestamp = node.timestamp;
+                return;
+            }
+        }
+    }
+    nodes.push(node);
+}
+
 /// 当前分支上最后一次压缩之前的历史（getPreCompactionHistory 的数据）。
 pub fn pre_compaction_entries(
     entries: &[SessionEntry],
@@ -1026,29 +1046,29 @@ pub fn pre_compaction_entries(
     let cut = kept_index.unwrap_or(latest);
     let mut nodes: Vec<PreCompactionNode> = Vec::new();
     for entry in &branch[..cut] {
-        let Some(node) = pre_compaction_node_of(entry) else {
-            continue;
-        };
-        // 同一轮里连续多条助手文本拼成一条；用户消息是轮次边界。
-        if node.kind == "assistant" {
-            if let Some(previous) = nodes.last_mut() {
-                if previous.kind == "assistant" {
-                    if previous.text.is_empty() {
-                        previous.text = node.text;
-                    } else {
-                        previous.text = format!("{}\n\n{}", previous.text, node.text);
-                    }
-                    // 合并后的回答指向最后一条助手文本：历史区"从这里分叉"落在整段回答之后。
-                    previous.entry_id = node.entry_id;
-                    previous.timestamp = node.timestamp;
-                    continue;
-                }
-            }
+        if let Some(node) = pre_compaction_node_of(entry) {
+            push_pre_compaction_node(&mut nodes, node);
         }
-        nodes.push(node);
     }
     if let Some(kept_index) = kept_index {
-        for entry in &branch[kept_index..latest] {
+        // omp 重新打开会话时从保留区间里的第一条用户消息开始重画；`firstKeptEntryId`
+        // 指向助手消息（/handoff、mid-turn 压缩）时，它到第一条保留用户消息之间的
+        // AI 文本既不会出现在主对话，也不该消失，补进历史区（紧跟在前面的用户问题之后）。
+        let first_kept_user = branch[kept_index..latest]
+            .iter()
+            .position(|entry| {
+                user_entry_full_text(&entry.raw).is_some_and(|text| !text.trim().is_empty())
+            })
+            .map(|offset| kept_index + offset)
+            .unwrap_or(latest);
+        for entry in &branch[kept_index..first_kept_user] {
+            if let Some(node) = pre_compaction_node_of(entry) {
+                push_pre_compaction_node(&mut nodes, node);
+            }
+        }
+        // 第一条保留用户消息起，omp 会把保留的 AI 回复和用户卡片一起画在主对话里；
+        // 这里只补历史侧缺少的用户消息，渲染层会按原文与主对话去重。
+        for entry in &branch[first_kept_user..latest] {
             let Some(text) = user_entry_full_text(&entry.raw) else {
                 continue;
             };
@@ -1203,6 +1223,83 @@ mod tests {
         assert_eq!(kinds.last().unwrap().0, "compaction");
         assert_eq!(history.last().unwrap().tokens_before, Some(8934.0));
         assert!(history.iter().all(|node| node.kept.is_none()));
+    }
+
+    #[test]
+    fn handoff_compaction_keeps_assistant_answer_before_first_kept_user() {
+        let entries = rows(&[
+            user_row("u1", None, "question"),
+            message_row(
+                "a1",
+                Some("u1"),
+                "assistant",
+                serde_json::json!([
+                    { "type": "thinking", "thinking": "plan" },
+                    { "type": "toolCall", "id": "t1", "name": "bash" }
+                ]),
+            ),
+            message_row(
+                "r1",
+                Some("a1"),
+                "toolResult",
+                serde_json::json!([{ "type": "text", "text": "tool output" }]),
+            ),
+            reply_row("a2", "r1", "answer"),
+            user_row("u2", Some("a2"), "next"),
+            reply_row("a3", "u2", "live answer"),
+            serde_json::json!({
+                "type": "compaction",
+                "id": "c1",
+                "parentId": "a3",
+                "firstKeptEntryId": "a1",
+                "summary": "summary",
+                "tokensBefore": 42,
+            }),
+        ]);
+        let history = pre_compaction_entries(&entries, None);
+        assert_eq!(
+            history
+                .iter()
+                .map(|node| (node.kind.as_str(), node.entry_id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("user", "u1"),
+                ("assistant", "a2"),
+                ("user", "u2"),
+                ("compaction", "c1")
+            ]
+        );
+        assert_eq!(history[1].text, "answer");
+        assert_eq!(history[2].kept, Some(true));
+    }
+
+    #[test]
+    fn kept_prefix_without_user_keeps_leading_assistant_text() {
+        let entries = rows(&[
+            user_row("u1", None, "question"),
+            message_row(
+                "a1",
+                Some("u1"),
+                "assistant",
+                serde_json::json!([{ "type": "toolCall", "id": "t1", "name": "bash" }]),
+            ),
+            reply_row("a2", "a1", "answer"),
+            serde_json::json!({
+                "type": "compaction",
+                "id": "c1",
+                "parentId": "a2",
+                "firstKeptEntryId": "a1",
+                "summary": "summary",
+            }),
+        ]);
+        let history = pre_compaction_entries(&entries, None);
+        assert_eq!(
+            history
+                .iter()
+                .map(|node| (node.kind.as_str(), node.entry_id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("user", "u1"), ("assistant", "a2"), ("compaction", "c1")]
+        );
     }
 
     #[test]

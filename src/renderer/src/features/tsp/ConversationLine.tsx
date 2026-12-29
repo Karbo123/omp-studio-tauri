@@ -51,6 +51,7 @@ import {
 import { TspParkedCtx } from "./tsp-context.ts";
 import { useSettings } from "../../store/settings-store.ts";
 import { usePreCompactionNodesCached } from "./pre-compaction-store.ts";
+import { revealHistoryEntry } from "./history-reveal.ts";
 import { useTspDerived } from "./tsp-store.ts";
 
 const NONE: readonly UserMessage[] = [];
@@ -181,6 +182,8 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
   };
   const [current, setCurrent] = useState(0);
   const stopLanding = useRef<(() => void) | null>(null);
+  /** 每次跳转递增：用于取消上一次等待懒挂载目标出现的 rAF 闪烁动画。 */
+  const jumpToken = useRef(0);
   /** 刚跳到的那条和跳完的 scrollTop：滚动位置没变时它就是"正在读的"（短对话滚不到让它在顶上，按位置算会算成最后一条）。 */
   const pinned = useRef<{ index: number; scrollTop: number } | null>(null);
   /** 对话线上标着的那条（和 current 同值，给键盘的上一轮 / 下一轮当起点）。不在按键时按位置现算：吸底时下面的块刚换成实际高度、
@@ -276,6 +279,7 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
 
   useEffect(
     () => () => {
+      jumpToken.current += 1;
       stopLanding.current?.();
       clearTimeout(closeTimer.current);
     },
@@ -294,10 +298,18 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
     setImagePreview(null);
     const el = scroller.current;
     const message = messages[index];
-    const target = el === null || message === undefined ? null : card(el, message.id);
-    if (el === null || target === null) return;
+    if (el === null || message === undefined) return;
+    // 历史消息可能是懒挂载的：先找真实卡片；没有时问注册表要所在分块的占位节点并强制挂载，
+    // 先把分块滚进视口，等真实卡片挂出来后 place() 再把它对到视口顶部。
+    let target = card(el, message.id);
+    const reveal = target === null ? revealHistoryEntry(taskId, message.id) : null;
+    const anchor = target ?? reveal?.element ?? null;
+    if (anchor === null) return;
+    reveal?.mount();
+    const token = ++jumpToken.current;
     const place = () => {
-      const delta = target.getBoundingClientRect().top - el.getBoundingClientRect().top - LANDING_GAP;
+      const live = card(el, message.id) ?? anchor;
+      const delta = live.getBoundingClientRect().top - el.getBoundingClientRect().top - LANDING_GAP;
       if (Math.abs(delta) > 0.5) el.scrollTop += delta;
       pinned.current = { index, scrollTop: el.scrollTop };
     };
@@ -307,7 +319,22 @@ export function ConversationLine({ taskId, scroller }: { taskId: TaskId; scrolle
     shown.current = index;
     setCurrent(index);
     stopLanding.current = holdLanding(el, place);
-    flashLanding(target);
+    if (target !== null) {
+      flashLanding(target);
+      return;
+    }
+    let frames = 0;
+    const flashWhenReady = () => {
+      if (jumpToken.current !== token) return;
+      const live = card(el, message.id);
+      if (live !== null) {
+        place();
+        flashLanding(live);
+        return;
+      }
+      if (++frames < 60) requestAnimationFrame(flashWhenReady);
+    };
+    requestAnimationFrame(flashWhenReady);
   };
   const jumpRef = useRef(jump);
   jumpRef.current = jump;

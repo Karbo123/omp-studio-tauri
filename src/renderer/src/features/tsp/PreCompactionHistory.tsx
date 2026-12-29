@@ -27,6 +27,7 @@ import { copyText, loadImageHref, openHref } from "./actions.ts";
 import { TspIcon } from "./icons.tsx";
 import { useTspDerived } from "./tsp-store.ts";
 import { usePreCompactionNodes } from "./pre-compaction-store.ts";
+import { registerHistoryChunk } from "./history-reveal.ts";
 import "./pre-compaction.css";
 
 const COMPACTION_ROLE = "omp.compaction";
@@ -322,6 +323,16 @@ function HistoryChunk({ taskId, group }: { taskId: TaskId; group: PreCompactionN
   const ref = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(false);
   const estimate = useMemo(() => estimateChunkHeight(group), [group]);
+  // 对话线 / 大纲 / 会话图跳到还没挂载的历史消息时，先强制挂载这个分块（否则按 data-id 找不到卡片）。
+  useEffect(() => {
+    const el = ref.current;
+    if (el === null) return;
+    return registerHistoryChunk(
+      taskId,
+      group.map((node) => node.entryId),
+      { element: el, mount: () => setMounted(true) },
+    );
+  }, [taskId, group]);
   useEffect(() => {
     if (mounted) return;
     const el = ref.current;

@@ -8,6 +8,14 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.31] - 2026-12-30
+
+### Fixed
+
+- Fixed retained AI replies disappearing after a `/handoff` or mid-turn compaction: when `firstKeptEntryId` points at an assistant message, the AI text between it and the first kept user message is now restored to pre-compaction history (for example, the full answer to a slicing question no longer vanishes).
+- Fixed conversation-line ticks, outline rows and chat-graph “open and locate” sometimes not jumping after pre-compaction history became lazy-loaded: the target history chunk is force-mounted and scrolled to the target user message, then the landing highlight plays.
+- Fixed the conversation rail collapsing the newest day into rounded bars: it now keeps the whole newest day as ticks when possible, or at least keeps the newest message as a tick; in a real 157-message session the old layout grouped 12/29 and 12/30 into bars, while the new one shows rounded bars for old history and ticks for the latest day.
+
 ## [0.13.30] - 2026-12-29
 
 ### Added

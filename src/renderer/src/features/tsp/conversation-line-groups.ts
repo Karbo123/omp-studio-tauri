@@ -7,9 +7,12 @@
 // - 溢出后把最旧的历史按本地日历（天 → 周 → 月）压成圆角矩形，最近的消息尽量保留为短横线：
 //     * 从 H' 里扣掉所有短横线本体高度和所有相邻块之间的统一间距（无论是短横线还是圆角矩形），
 //       剩下的高度按组内消息数线性分给圆角矩形；
-//     * 圆角矩形高度不足短横线粗细（2px）的 5 倍（10px）就是非法布局，必须继续压缩或换更粗的时间单位。
-// - 在所有合法布局里优先显示数量最多（短横线 + 圆角矩形块数最多），其次保留更多独立短横线，
-//   再次优先压缩更旧的历史；同分时天优先于周、周优先于月。
+//     * 圆角矩形高度不足短横线粗细（2px）的 5 倍（10px）就是非法布局，必须继续压缩或换更粗的时间单位；
+//     * 允许把最后一个可合并周期切成“更旧的一段圆角矩形 + 末尾一段短横线”，
+//       最近的消息（包括当前所在日 / 周）不会被整段吞进圆角矩形；
+//     * 只要存在让最新消息保持为短横线的合法布局，就不选把最新消息压进圆角矩形的布局。
+// - 在满足上一条的合法布局里优先显示数量最多（短横线 + 圆角矩形块数最多），其次保留更多独立短横线、
+//   更多尾部短横线，再次优先压缩更旧的历史；同分时天优先于周、周优先于月。
 // - 短横线/圆角矩形在时间顺序上排布；悬停某块只看它自己的消息，悬停短横线只看它所在的连续短横线区间
 //   （没有任何圆角矩形时整个 timeline 都是连续的，所以显示全部消息）。
 import type { UserMessage } from "../../../../shared/tsp/user-messages.ts";
@@ -252,26 +255,118 @@ function buildLayout(
       marks.push(tickMark(messages[index]!, index));
     }
   }
+  // 切分最后一个周期时，periods 只覆盖到切割点，之后的保留消息全部按短横线排。
+  const covered = periods.at(-1)?.end ?? 0;
+  for (let index = covered; index < messages.length; index += 1) {
+    marks.push(tickMark(messages[index]!, index));
+  }
   return { level, marks, displayHeight };
+ }
+ 
+ interface Candidate {
+   level: PeriodLevel;
+   periods: PeriodGroup[];
+   bars: PeriodGroup[];
+   ticks: number;
+   marks: number;
+   /** 最后一块圆角矩形之后留下的短横线条数；> 0 表示最新消息没有被压进圆角矩形。 */
+   trailing: number;
+ }
+ 
+ function better(a: Candidate, b: Candidate | null): boolean {
+   if (b === null) return true;
+   // 最新消息尽量留在短横线里：只要有一种合法布局不吞掉最新消息，就不选吞掉最新消息的布局。
+   const aKeepsLatest = a.trailing > 0;
+   const bKeepsLatest = b.trailing > 0;
+   if (aKeepsLatest !== bKeepsLatest) return aKeepsLatest;
+   if (a.marks !== b.marks) return a.marks > b.marks;
+   if (a.ticks !== b.ticks) return a.ticks > b.ticks;
+   if (a.trailing !== b.trailing) return a.trailing > b.trailing;
+   const order = compareSelected(a.bars, b.bars);
+   if (order !== 0) return order < 0;
+   return false;
+ }
+ 
+ function collectPeriods(
+  level: PeriodLevel,
+  periods: readonly PeriodGroup[],
+  messages: readonly UserMessage[],
+  displayHeight: number,
+  out: Candidate[],
+): void {
+  const count = messages.length;
+  // 单条消息的周期压成圆角矩形没有意义（永远保留成短横线）。
+  const eligible = periods.filter((period) => period.count >= 2);
+  for (let take = 1; take <= eligible.length; take += 1) {
+    let bars = settleSelection(eligible.slice(0, take), count, displayHeight);
+    if (bars.length === 0) continue;
+    bars = improveSelection(bars, count, displayHeight);
+    const stats = statsFor(bars, count, displayHeight);
+    if (!isLegal(bars, stats)) continue;
+    out.push({
+      level,
+      periods: [...periods],
+      bars,
+      ticks: stats.ticks,
+      marks: stats.ticks + bars.length,
+      trailing: count - bars.at(-1)!.end,
+    });
+  }
 }
 
-interface Candidate {
-  level: PeriodLevel;
-  periods: PeriodGroup[];
-  bars: PeriodGroup[];
-  ticks: number;
-  marks: number;
+/** 某一时间层级下的所有合法布局（完整周期 + 把最后一个可压缩周期切开保留尾部短横线）。 */
+function levelCandidates(
+  level: PeriodLevel,
+  messages: readonly UserMessage[],
+  displayHeight: number,
+): Candidate[] {
+  const out: Candidate[] = [];
+  const periods = groupPeriods(messages, level);
+  collectPeriods(level, periods, messages, displayHeight, out);
+  // 把最后一个可压缩周期切成“较旧的一段圆角矩形 + 末尾短横线”：count >= 3 才切，
+  // 切出来的较旧段至少 2 条才值得压成圆角矩形，末尾至少留 1 条短横线。
+  let lastSplittable = -1;
+  for (let index = periods.length - 1; index >= 0; index -= 1) {
+    if (periods[index]!.count >= 3) {
+      lastSplittable = index;
+      break;
+    }
+  }
+  if (lastSplittable >= 0) {
+    const period = periods[lastSplittable]!;
+    for (let cut = period.start + 2; cut < period.end; cut += 1) {
+      const tail = messages[cut - 1]?.at;
+      const partial: PeriodGroup = {
+        ...period,
+        key: `${period.key}:cut:${cut}`,
+        end: cut,
+        count: cut - period.start,
+        endAt: validTime(tail) ? tail : period.at,
+      };
+      const splitPeriods = [...periods.slice(0, lastSplittable), partial];
+      collectPeriods(level, splitPeriods, messages, displayHeight, out);
+    }
+  }
+  return out;
 }
 
-function better(a: Candidate, b: Candidate | null): boolean {
-  if (b === null) return true;
-  if (a.marks !== b.marks) return a.marks > b.marks;
-  if (a.ticks !== b.ticks) return a.ticks > b.ticks;
-  const order = compareSelected(a.bars, b.bars);
-  if (order !== 0) return order < 0;
-  return false;
+function bestMatching(
+  candidates: readonly (readonly Candidate[])[],
+  accept: (candidate: Candidate) => boolean,
+): Candidate | null {
+  // 天 → 周 → 月：保留同等条件时优先使用更细的本地日历分组，避免为了多留几条短横线
+  // 把整段旧历史合并成一个巨大的月块。
+  for (const level of candidates) {
+    let best: Candidate | null = null;
+    for (const candidate of level) {
+      if (!accept(candidate)) continue;
+      if (better(candidate, best)) best = candidate;
+    }
+    if (best !== null) return best;
+  }
+  return null;
 }
-
+ 
 /** 当前轨道高度下应该画哪些刻度 / 圆角矩形；`railHeight` 是完整轨道高度 H。 */
 export function layoutConversationLine(
   messages: readonly UserMessage[],
@@ -284,29 +379,27 @@ export function layoutConversationLine(
   if (count * RAIL_TICK_LINE_HEIGHT + (count - 1) * RAIL_TICK_GAP <= displayHeight + EPS) {
     return ungrouped(messages, displayHeight);
   }
-
-  let best: Candidate | null = null;
-  for (const level of ["day", "week", "month"] as const) {
-    const periods = groupPeriods(messages, level);
-    // 单条消息的周期压成圆角矩形没有意义（永远保留成短横线）。
-    const eligible = periods.filter((period) => period.count >= 2);
-    for (let take = 1; take <= eligible.length; take += 1) {
-      let bars = settleSelection(eligible.slice(0, take), count, displayHeight);
-      if (bars.length === 0) continue;
-      bars = improveSelection(bars, count, displayHeight);
-      const stats = statsFor(bars, count, displayHeight);
-      if (!isLegal(bars, stats)) continue;
-      const candidate: Candidate = {
-        level,
-        periods,
-        bars,
-        ticks: stats.ticks,
-        marks: stats.ticks + bars.length,
-      };
-      if (better(candidate, best)) best = candidate;
+ 
+  const byLevel = (["day", "week", "month"] as const).map((level) =>
+    levelCandidates(level, messages, displayHeight),
+  );
+  const days = groupPeriods(messages, "day");
+  const latestDayStart = days.at(-1)?.start ?? count - 1;
+  const latestDayCount = count - latestDayStart;
+  // 1) 尽量让最新一天完整保留为短横线（最后一个圆角矩形在最晚一天之前结束）；
+  // 2) 做不到时至少保证当前最新消息是短横线；
+  // 3) 都做不到才退回旧的“块数优先”布局。
+  let best =
+    bestMatching(byLevel, (candidate) => candidate.trailing >= latestDayCount) ??
+    bestMatching(byLevel, (candidate) => candidate.trailing > 0);
+  if (best === null) {
+    for (const level of byLevel) {
+      for (const candidate of level) {
+        if (better(candidate, best)) best = candidate;
+      }
     }
   }
-
+ 
   if (best === null) return ungrouped(messages, displayHeight);
   return (
     buildLayout(best.level, messages, best.periods, best.bars, displayHeight) ??

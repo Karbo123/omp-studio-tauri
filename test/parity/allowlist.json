@@ -61,6 +61,7 @@
     "renderer/src/features/tsp/PlanNotice.tsx": "Owner request: build session top plan file strip reusing Studio FileTypeIcon / PathText / Badge / quiet Button.",
     "renderer/src/features/tsp/plan-notice.css": "Owner request: native Studio-style styles for the build session plan strip.",
     "renderer/src/features/tsp/PreCompactionHistory.tsx": "Owner request: pre-compaction history messages support file/local links, local images and the same copy/edit/fork action rows as live messages; performance: memo + 4-item/12k-char chunks + IntersectionObserver lazy mounting so huge history sessions do not build ~100k DOM nodes on every tab switch.",
+    "renderer/src/features/tsp/history-reveal.ts": "Performance/UX: registry for lazy pre-compaction history chunks so conversation-line / outline / chat-graph jumps force-mount the target chunk before scrolling to the real card.",
     "renderer/src/features/tsp/pre-compaction.css": "Owner request: styles for pre-compaction history action rows aligned bottom-right on user bubbles and bottom-left on answers.",
     "renderer/src/features/tsp/TspChildren.tsx": "Owner request: hide omp's internal model picker while Studio switches models, waiting one gate interval so taskState modelSwitching arrives before mount (no first-frame flash).",
     "renderer/src/features/tsp/TspView.tsx": "Owner request: mount the approved plan notice at the top of a build session conversation; pass the main panel as the active inline scrollbar host; pass hideModelPicker while TaskState.modelSwitching is active.",

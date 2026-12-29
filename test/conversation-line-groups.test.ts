@@ -139,7 +139,7 @@ describe("layoutConversationLine", () => {
     expect(occupiedHeight(layout)).toBeCloseTo(240, 4);
   });
 
-  it("distributes remaining height proportionally to group message counts", () => {
+  it("distributes remaining height proportionally to bar message counts and keeps the newest ticks", () => {
     const messages: UserMessage[] = [];
     const counts = [80, 120, 90];
     counts.forEach((count, day) => {
@@ -149,17 +149,23 @@ describe("layoutConversationLine", () => {
     });
     const layout = layoutConversationLine(messages, 800);
     expect(layout.level).toBe("day");
-    expect(layout.marks.map((mark) => mark.kind)).toEqual(["bar", "bar", "bar"]);
-    const heights = layout.marks.map((mark) => mark.height);
-    // 3 块之间统一 10px 间距扣 20px，剩 580px 按 80:120:90 分。
-    expect(heights[0]!).toBeCloseTo((580 * 80) / 290, 4);
-    expect(heights[1]!).toBeCloseTo((580 * 120) / 290, 4);
-    expect(heights[2]!).toBeCloseTo((580 * 90) / 290, 4);
+    const bars = layout.marks.filter((mark) => mark.kind === "bar");
+    const ticks = layout.marks.filter((mark) => mark.kind === "tick");
+    expect(bars.map((bar) => [bar.start, bar.end, bar.count])).toEqual([
+      [0, 80, 80],
+      [80, 200, 120],
+      [200, 247, 47],
+    ]);
+    expect(ticks).toHaveLength(43);
+    expect(layout.marks.at(-1)).toMatchObject({ kind: "tick", start: 289, end: 290 });
+    // 圆角矩形的剩余高度按组内消息数线性分配：height / count 对所有圆角矩形相同。
+    const factor = bars[0]!.height / bars[0]!.count;
+    for (const bar of bars) expect(bar.height / bar.count).toBeCloseTo(factor, 6);
     expect(occupiedHeight(layout)).toBeCloseTo(600, 4);
     expect(conversationLineOutlineRange(layout, 1)).toEqual({ start: 80, end: 200 });
   });
 
-  it("scopes a hovered tick to its contiguous tick run and prunes an illegal middle bar", () => {
+  it("keeps a sparse middle day and the newest messages as ticks, scoping hovered tick runs", () => {
     const messages: UserMessage[] = [];
     const counts = [100, 10, 100];
     counts.forEach((count, day) => {
@@ -171,15 +177,52 @@ describe("layoutConversationLine", () => {
     expect(layout.level).toBe("day");
     expect(layout.marks[0]).toMatchObject({ kind: "bar", start: 0, end: 100 });
     expect(layout.marks[1]).toMatchObject({ kind: "tick", start: 100, end: 101 });
-    expect(layout.marks.at(-1)).toMatchObject({ kind: "bar", start: 110, end: 210 });
-    expect(layout.marks.filter((mark) => mark.kind === "tick")).toHaveLength(10);
+    const lastBar = layout.marks.find((mark) => mark.kind === "bar" && mark.start === 110);
+    expect(lastBar).toMatchObject({ kind: "bar", start: 110, end: 173, count: 63 });
+    expect(lastBar!.height).toBeGreaterThanOrEqual(RAIL_MIN_BAR_HEIGHT - 0.01);
+    expect(layout.marks.at(-1)).toMatchObject({ kind: "tick", start: 209, end: 210 });
+    expect(layout.marks.filter((mark) => mark.kind === "tick")).toHaveLength(47);
     expect(conversationLineOutlineRange(layout, 0)).toEqual({ start: 0, end: 100 });
     expect(conversationLineOutlineRange(layout, 3)).toEqual({ start: 100, end: 110 });
     expect(conversationLineOutlineRange(layout, layout.marks.length - 1)).toEqual({
-      start: 110,
+      start: 173,
       end: 210,
     });
     expect(occupiedHeight(layout)).toBeCloseTo(600, 4);
+  });
+
+  it("keeps the whole newest day as ticks instead of collapsing recent days into bars", () => {
+    // 复刻真实大历史会话（165 条用户消息）在 650px 轨道下的分布：最后一天 12/30 的 23 条全部保留为短横线，
+    // 旧布局会把 12/29、12/30 压成圆角矩形，当前消息也落在白色块里。
+    const days: [number, number][] = [
+      [18, 3],
+      [19, 28],
+      [20, 59],
+      [21, 8],
+      [23, 8],
+      [24, 3],
+      [25, 2],
+      [28, 3],
+      [29, 28],
+      [30, 23],
+    ];
+    const messages: UserMessage[] = [];
+    for (const [day, count] of days) {
+      for (let index = 0; index < count; index += 1) {
+        messages.push(message(`d${day}-${index}`, at(2026, 12, day, 9, index)));
+      }
+    }
+    const latestDayStart = messages.length - days.at(-1)![1];
+    const layout = layoutConversationLine(messages, 650); // displayHeight 487.5
+    expect(layout.level).toBe("week");
+    const bars = layout.marks.filter((mark) => mark.kind === "bar");
+    expect(bars).toHaveLength(3);
+    // 所有圆角矩形都在最新一天之前结束，12/30 的 23 条消息全是短横线。
+    expect(bars.every((bar) => bar.end <= latestDayStart)).toBe(true);
+    expect(layout.marks.at(-1)).toMatchObject({ kind: "tick", start: 164, end: 165 });
+    expect(layout.marks.slice(-23).every((mark) => mark.kind === "tick")).toBe(true);
+    expect(bars.every((bar) => bar.height >= RAIL_MIN_BAR_HEIGHT - 0.01)).toBe(true);
+    expect(occupiedHeight(layout)).toBeCloseTo(487.5, 4);
   });
 
   it("falls back to all ticks when no group layout is legal", () => {
@@ -338,17 +381,18 @@ describe("layoutConversationLine", () => {
     }
     const before = layoutConversationLine(messages, 800);
     expect(before.level).toBe("day");
-    expect(before.marks).toHaveLength(1);
-    expect(before.marks[0]).toMatchObject({ kind: "bar", count: 51 });
-    expect(before.marks[0]!.height).toBeCloseTo(600, 4);
+    expect(before.marks).toHaveLength(50);
+    expect(before.marks[0]).toMatchObject({ kind: "bar", start: 0, end: 2, count: 2 });
+    expect(before.marks.at(-1)).toMatchObject({ kind: "tick", start: 50, end: 51 });
+    expect(before.marks[0]!.height).toBeCloseTo(12, 4);
 
     const next = [...messages, message("new-day", at(2026, 12, 28, 9))];
     const after = layoutConversationLine(next, 800);
     expect(after.level).toBe("day");
-    expect(after.marks.map((mark) => mark.kind)).toEqual(["bar", "tick"]);
-    expect(after.marks[0]).toMatchObject({ count: 51, start: 0, end: 51 });
-    expect(after.marks[1]).toMatchObject({ count: 1, start: 51, end: 52 });
-    expect(after.marks[0]!.height).toBeCloseTo(588, 4);
+    expect(after.marks).toHaveLength(50);
+    expect(after.marks[0]).toMatchObject({ kind: "bar", start: 0, end: 3, count: 3 });
+    expect(after.marks.at(-1)).toMatchObject({ kind: "tick", start: 51, end: 52 });
+    expect(after.marks[0]!.height).toBeCloseTo(12, 4);
     expect(occupiedHeight(after)).toBeCloseTo(600, 4);
   });
 });
