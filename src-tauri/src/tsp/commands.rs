@@ -239,6 +239,15 @@ impl TspCommands {
     /// 切思考强度：反复点 omp 的思考强度节点（action `thinking.cycle` = ⇧⇥）直到显示目标级别。
     /// omp 按模型支持的级别循环，转满一圈还没有就是这个模型不支持：这一圈看到的档位交给宿主改正界面的档位列表。
     pub fn set_thinking_level(&self, level: &str) -> Result<(), String> {
+        self.set_thinking_level_with_timeout(level, Duration::from_millis(CONFIRM_TIMEOUT_MS))
+    }
+
+    /// 同上，但每步等 omp 改档位的上限可调：运行中后台补切时用短超时，不占着 `ui_lock` 干等流式生成。
+    pub fn set_thinking_level_with_timeout(
+        &self,
+        level: &str,
+        timeout: Duration,
+    ) -> Result<(), String> {
         if !THINKING_LEVELS.contains(&level) {
             return Err(format!("unknown thinking level {level}"));
         }
@@ -267,7 +276,7 @@ impl TspCommands {
             };
             shown = Some(session.wait_for(
                 check,
-                Duration::from_millis(CONFIRM_TIMEOUT_MS),
+                timeout,
                 "omp did not change the thinking effort",
             )?);
             if shown.as_deref() == Some(level) {

@@ -61,6 +61,8 @@ const QUEUE_RESTORE_MS: u64 = 3_000;
 const QUEUE_DEQUEUE_MS: u64 = 3_000;
 /// 工作流刚结束、omp 可能马上把结果送回会话并开一轮：等一小会儿再发等待工作流的消息，避免抢在结果那一轮前面。
 const DEFERRED_PROMPT_SETTLE_MS: u64 = 700;
+/// 模型选择器打开时后台现读目录的最小间隔（和主进程模型目录缓存的 30 秒 TTL 对齐）。
+const MODEL_CATALOG_REFRESH_TTL: Duration = Duration::from_secs(30);
 /// 发出一条等待工作流的消息后，等它真的开一轮（或被处理）的上限；超过就允许继续处理下一条。
 const DEFERRED_TURN_WAIT_MS: u64 = 3_000;
 /// 旁路提问选了别的模型时，问完换回前的宽限：刚发出去、状态还没变成 running 的一小段（免得提前换回，把提问换成旧模型）。
@@ -455,6 +457,9 @@ pub struct TspRunner {
     /// 最近一次尝试把旧 owner 的 run 接管过来的时间（按 runId:owner 限速，避免每秒重发命令）。
     workflow_adopt_attempts: Mutex<HashMap<String, Instant>>,
     catalog: Mutex<Vec<Value>>,
+    /// 模型选择器打开时后台现读目录：同时只跑一个，最多每 30 秒一次；结果通过 apply_model_catalog 推给任务。
+    catalog_refreshing: AtomicBool,
+    catalog_refreshed_at: Mutex<Option<Instant>>,
     /// 新任务默认值（记录没有模型时显示）。
     new_task_default: Mutex<Option<NewTaskDefaultResolved>>,
     workspace_dirs: Mutex<Vec<String>>,
@@ -473,6 +478,11 @@ pub struct TspRunner {
     model_switching: AtomicBool,
     /// 切思考强度时实际转过一圈看到的档位（`provider/model-id` → 档位）。
     observed_levels: Mutex<HashMap<String, Vec<String>>>,
+    /// 运行中（omp 流式生成时 TSP 的 thinking.cycle 会被忽略）用户选的思考档位：立即覆盖 TaskState、
+    /// 写进任务记录，等 omp 可交互（工具阶段 / 本轮结束）再在后台真正切过去。
+    pending_thinking_level: Mutex<Option<String>>,
+    pending_thinking_scheduled: AtomicBool,
+    pending_thinking_retry_at: Mutex<Option<Instant>>,
     /// `/slow` 的状态：omp 没有状态节点，按 toast 记；一开始未知，当关。
     slow_enabled: AtomicBool,
     /// 会话文件里 omp 记的标题（去掉了图标字形；可能带 ` · #12` 后缀）。
@@ -518,11 +528,13 @@ pub struct TspRunner {
     /// 面板给旁路提问选的模型换上去之后、问完要换回的存档（一次提问一份）。
     btw_restore: Mutex<Option<BtwModelRestore>>,
     btw_restore_seq: AtomicU64,
-    /// 工作流运行时用户选择“否”留下的待发送消息（TaskState.deferredPrompts）。
+    /// 待发送消息队列（TaskState.deferredPrompts）：运行中的“稍后”和工作流确认“否”的消息共用。
     deferred_prompts: Mutex<Vec<DeferredPrompt>>,
     deferred_seq: AtomicU64,
     /// 已经安排了一次延迟检查（避免每个 TSP 帧都起线程）。
     deferred_flush_scheduled: AtomicBool,
+    /// 用户按了停止：留在 Studio 队列里的消息不自动发送，等用户明确操作（防止停止后又自动开新一轮）。
+    paused_deferred: AtomicBool,
     /// 发出去一条等待工作流的消息后，等工作流结果那一轮开始/结束（或者超时），再发下一条。
     deferred_pending_turn: Mutex<Option<DeferredPendingTurn>>,
     /// 界面操作对 omp 输入框的占用（自己读 / 写输入框时通用回填让开）。
@@ -804,6 +816,7 @@ impl TspRunner {
             deferred_prompts: Mutex::new(Vec::new()),
             deferred_seq: AtomicU64::new(0),
             deferred_flush_scheduled: AtomicBool::new(false),
+            paused_deferred: AtomicBool::new(false),
             deferred_pending_turn: Mutex::new(None),
             last_active: AtomicI64::new(last_active),
             run_started_at: AtomicI64::new(0),
@@ -818,6 +831,8 @@ impl TspRunner {
             workflow_read_at: Mutex::new(None),
             workflow_adopt_attempts: Mutex::new(HashMap::new()),
             catalog: Mutex::new(Vec::new()),
+            catalog_refreshing: AtomicBool::new(false),
+            catalog_refreshed_at: Mutex::new(None),
             new_task_default: Mutex::new(None),
             workspace_dirs: Mutex::new(Vec::new()),
             session_toggles: Mutex::new(json!({
@@ -837,6 +852,9 @@ impl TspRunner {
             chosen_key: Mutex::new(None),
             model_switching: AtomicBool::new(false),
             observed_levels: Mutex::new(HashMap::new()),
+            pending_thinking_level: Mutex::new(None),
+            pending_thinking_scheduled: AtomicBool::new(false),
+            pending_thinking_retry_at: Mutex::new(None),
             slow_enabled: AtomicBool::new(false),
             session_title: Mutex::new(None),
             pr_number: Mutex::new(None),
@@ -1037,24 +1055,30 @@ impl TspRunner {
                 .as_ref()
                 .and_then(|default| default.model.clone())
         });
-        let thinking_level = match &composer_model {
-            Some(_) => composer
-                .as_ref()
-                .and_then(|info| info.effort.as_deref())
-                .and_then(|effort| to_task_thinking_level(Some(effort)))
-                .map(|level| json!(level))
-                .unwrap_or(Value::Null),
-            None => record
-                .thinking_level
-                .clone()
-                .map(Value::String)
-                .or_else(|| {
-                    new_default
-                        .as_ref()
-                        .and_then(|default| default.thinking_level.clone())
-                        .map(Value::String)
-                })
-                .unwrap_or(Value::Null),
+        // 运行中用户选了新档位但 omp 还在流式生成：界面 / 任务记录先按新档位显示，后台等 omp 可交互再补齐实际值。
+        let pending_thinking = self.pending_thinking_level.lock().clone();
+        let thinking_level = if let Some(level) = pending_thinking {
+            json!(level)
+        } else {
+            match &composer_model {
+                Some(_) => composer
+                    .as_ref()
+                    .and_then(|info| info.effort.as_deref())
+                    .and_then(|effort| to_task_thinking_level(Some(effort)))
+                    .map(|level| json!(level))
+                    .unwrap_or(Value::Null),
+                None => record
+                    .thinking_level
+                    .clone()
+                    .map(Value::String)
+                    .or_else(|| {
+                        new_default
+                            .as_ref()
+                            .and_then(|default| default.thinking_level.clone())
+                            .map(Value::String)
+                    })
+                    .unwrap_or(Value::Null),
+            }
         };
         let thinking_levels = match (&composer_model, model.as_ref()) {
             (Some(_), Some(model)) => self.thinking_levels_for(model),
@@ -1168,6 +1192,7 @@ impl TspRunner {
             let had = !prompts.is_empty();
             prompts.clear();
             *self.deferred_pending_turn.lock() = None;
+            self.paused_deferred.store(false, Ordering::SeqCst);
             had
         };
         if had {
@@ -1971,6 +1996,20 @@ impl TspRunner {
         if facts_changed || todo_changed || composer_changed {
             self.publish();
         }
+        // omp 自己的 effort 已经到目标（切档成功、模型切换重设等）：撤掉暂存；否则在可交互时机补切。
+        let pending_thinking = self.pending_thinking_level.lock().clone();
+        if let Some(target) = pending_thinking {
+            let actual = self
+                .composer
+                .lock()
+                .as_ref()
+                .and_then(|info| info.effort.clone());
+            if actual.as_deref() == Some(target.as_str()) {
+                *self.pending_thinking_level.lock() = None;
+            } else {
+                self.schedule_pending_thinking();
+            }
+        }
         // 一轮结束 / 换模型时卡片上的费用、上下文和模型名会变：马上重读会话文件里的 token 分项和当前模型。
         if composer_changed {
             self.refresh_session_meta_now();
@@ -2213,6 +2252,8 @@ impl TspRunner {
         *self.workflow_read_at.lock() = None;
         *self.last_nodes.lock() = TspStatusInfo::default();
         *self.signal.lock() = RunSignal::default();
+        *self.pending_thinking_level.lock() = None;
+        *self.pending_thinking_retry_at.lock() = None;
         self.stop_requested.store(false, Ordering::SeqCst);
         self.running_work.store(false, Ordering::SeqCst);
         *self.goal_fact.lock() = None;
@@ -2561,6 +2602,18 @@ impl TspRunner {
     }
 
     pub fn send_prompt(self: &Arc<Self>, text: String, when_busy: &str) -> Result<(), String> {
+        self.send_prompt_with_target(text, when_busy, None, None)
+    }
+
+    /// 带模型 / 思考档位快照的文本发送（输入框吹送）：先把 session 切到这条消息的快照，再发送；
+    /// 运行中的 followUp 不再交给 omp `/queue`，而是带着快照进入 Studio 的待发送队列，逐条切模型发送。
+    pub fn send_prompt_with_target(
+        self: &Arc<Self>,
+        text: String,
+        when_busy: &str,
+        model: Option<(String, String, String)>,
+        thinking_level: Option<String>,
+    ) -> Result<(), String> {
         if self.session_missing() {
             self.clear_session_file()?;
         }
@@ -2569,6 +2622,16 @@ impl TspRunner {
         // 否则会撞上后台切模型打开的模型选择器 / 正在驱动的输入框，omp 丢掉 send，而界面已经清空了草稿。
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
+        let model = model.map(|(provider, model_id, name)| DeferredPromptModel {
+            provider,
+            model_id,
+            name,
+        });
+        if when_busy == "followUp" && self.working() && !self.has_running_workflows() {
+            self.enqueue_deferred_prompt(text, Vec::new(), model, thinking_level)?;
+            return Ok(());
+        }
+        self.apply_prompt_target_locked(model.as_ref(), thinking_level.as_deref())?;
         self.send_prompt_core(&text, &[], when_busy)
     }
 
@@ -2649,16 +2712,27 @@ impl TspRunner {
         model: Option<(String, String, String)>,
         thinking_level: Option<String>,
     ) -> Result<String, String> {
-        if text.trim().is_empty() && images.is_empty() {
-            return Err("消息不能为空".into());
-        }
-        let sequence = self.deferred_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let id = format!("deferred-{sequence}");
         let model = model.map(|(provider, model_id, name)| DeferredPromptModel {
             provider,
             model_id,
             name,
         });
+        self.enqueue_deferred_prompt(text, images, model, thinking_level)
+    }
+
+    /// 把一条消息放进 Studio 的待发送队列（followUp 运行时也走这里）；调用方持有需要的事务锁。
+    fn enqueue_deferred_prompt(
+        self: &Arc<Self>,
+        text: String,
+        images: Vec<(String, String)>,
+        model: Option<DeferredPromptModel>,
+        thinking_level: Option<String>,
+    ) -> Result<String, String> {
+        if text.trim().is_empty() && images.is_empty() {
+            return Err("消息不能为空".into());
+        }
+        let sequence = self.deferred_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let id = format!("deferred-{sequence}");
         self.deferred_prompts.lock().push(DeferredPrompt {
             id: id.clone(),
             text,
@@ -2667,6 +2741,7 @@ impl TspRunner {
             model,
             thinking_level,
         });
+        self.paused_deferred.store(false, Ordering::SeqCst);
         self.publish();
         self.maybe_schedule_deferred_flush();
         Ok(id)
@@ -2712,6 +2787,9 @@ impl TspRunner {
             prompts.remove(index)
         };
         let _ = removed;
+        if self.deferred_prompts.lock().is_empty() {
+            self.paused_deferred.store(false, Ordering::SeqCst);
+        }
         self.publish();
         Ok(())
     }
@@ -2749,6 +2827,7 @@ impl TspRunner {
             };
             (index, prompts.remove(index))
         };
+        self.paused_deferred.store(false, Ordering::SeqCst);
         let result = self.send_deferred_prompt_item(&prompt, "steer");
         if let Err(error) = result {
             let mut prompts = self.deferred_prompts.lock();
@@ -2762,29 +2841,13 @@ impl TspRunner {
         Ok(())
     }
 
-    /// 发送一条待发送消息：先把当时记录的模型 / 思考档位切过去，再按普通消息发送。
-    /// 选择与发送放在同一次 `ui_lock` 里，避免用户此刻手动切模型插进中间。
-    fn send_deferred_prompt_item(
+    /// 把 session 的模型 / 思考档位切到快照（调用方持有 `ui_lock` 与输入框占用）。
+    fn apply_prompt_target_locked(
         self: &Arc<Self>,
-        prompt: &DeferredPrompt,
-        when_busy: &str,
+        model: Option<&DeferredPromptModel>,
+        thinking_level: Option<&str>,
     ) -> Result<(), String> {
-        let has_model = prompt.model.is_some();
-        let has_thinking = prompt
-            .thinking_level
-            .as_deref()
-            .is_some_and(|level| !level.is_empty());
-        if self.session_missing() {
-            self.clear_session_file()?;
-        }
-        self.start()?;
-        // 没有模型快照的快速路径也必须拿 ui_lock：等待队列的自动发送可能和用户的新消息同一个时刻发出。
-        let _guard = self.ui_lock.lock();
-        let _claim = self.claim_editor();
-        if !has_model && !has_thinking && prompt.images.is_empty() {
-            return self.send_prompt_core(&prompt.text, &[], when_busy);
-        }
-        if let Some(model) = &prompt.model {
+        if let Some(model) = model {
             let current = self
                 .chosen_key
                 .lock()
@@ -2797,7 +2860,7 @@ impl TspRunner {
                 self.set_model_locked(&model.provider, &model.model_id)?;
             }
         }
-        if let Some(level) = prompt.thinking_level.as_deref() {
+        if let Some(level) = thinking_level {
             if !level.is_empty() {
                 let current = self
                     .composer
@@ -2805,10 +2868,35 @@ impl TspRunner {
                     .as_ref()
                     .and_then(|info| info.effort.clone());
                 if current.as_deref() != Some(level) {
-                    self.set_thinking_level_locked(level)?;
+                    if self.working() {
+                        // 运行中 omp 可能正在流式生成，TSP 的 thinking.cycle 会被忽略：先记目标，等可交互再补切。
+                        if self.pending_thinking_level.lock().as_deref() != Some(level) {
+                            self.queue_pending_thinking_level_locked(level);
+                        }
+                    } else {
+                        self.set_thinking_level_locked(level)?;
+                    }
                 }
             }
         }
+        Ok(())
+    }
+
+    /// 发送一条待发送消息：先把当时记录的模型 / 思考档位切过去，再按普通消息发送。
+    /// 选择与发送放在同一次 `ui_lock` 里，避免用户此刻手动切模型插进中间。
+    fn send_deferred_prompt_item(
+        self: &Arc<Self>,
+        prompt: &DeferredPrompt,
+        when_busy: &str,
+    ) -> Result<(), String> {
+        if self.session_missing() {
+            self.clear_session_file()?;
+        }
+        self.start()?;
+        // 没有模型快照的快速路径也必须拿 ui_lock：等待队列的自动发送可能和用户的新消息同一个时刻发出。
+        let _guard = self.ui_lock.lock();
+        let _claim = self.claim_editor();
+        self.apply_prompt_target_locked(prompt.model.as_ref(), prompt.thinking_level.as_deref())?;
         self.send_prompt_core(&prompt.text, &prompt.images, when_busy)
     }
 
@@ -2833,7 +2921,8 @@ impl TspRunner {
                 }
             }
         }
-        machine.status == "idle"
+        !self.paused_deferred.load(Ordering::SeqCst)
+            && machine.status == "idle"
             && !machine.working
             && machine.dialogs.is_empty()
             && self.has_process()
@@ -2898,6 +2987,7 @@ impl TspRunner {
             since: Instant::now(),
             previous_turn_end,
         });
+        self.paused_deferred.store(false, Ordering::SeqCst);
         let result = self.send_deferred_prompt_item(&prompt, "steer");
         if let Err(error) = result {
             *self.deferred_pending_turn.lock() = None;
@@ -2929,6 +3019,18 @@ impl TspRunner {
         images: Vec<(String, String)>,
         when_busy: &str,
     ) -> Result<(), String> {
+        self.send_prompt_images_with_target(text, images, when_busy, None, None)
+    }
+
+    /// 带模型 / 思考档位快照的带图发送；运行中的 followUp 直接带着快照和原图进入 Studio 待发送队列。
+    pub fn send_prompt_images_with_target(
+        self: &Arc<Self>,
+        text: String,
+        images: Vec<(String, String)>,
+        when_busy: &str,
+        model: Option<(String, String, String)>,
+        thinking_level: Option<String>,
+    ) -> Result<(), String> {
         if self.session_missing() {
             self.clear_session_file()?;
         }
@@ -2936,6 +3038,16 @@ impl TspRunner {
         // 粘贴是裸按键：和切模型、回溯这些界面操作一样排队；排到之后重新等输入框，期间通用回填让开。
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
+        let model = model.map(|(provider, model_id, name)| DeferredPromptModel {
+            provider,
+            model_id,
+            name,
+        });
+        if when_busy == "followUp" && self.working() && !self.has_running_workflows() {
+            self.enqueue_deferred_prompt(text, images, model, thinking_level)?;
+            return Ok(());
+        }
+        self.apply_prompt_target_locked(model.as_ref(), thinking_level.as_deref())?;
         self.send_prompt_core(&text, &images, when_busy)
     }
 
@@ -3263,6 +3375,9 @@ impl TspRunner {
     /// 调用方持有 `ui_lock` 和输入框占用：切换 omp 会话模型并写回任务记录。
     fn set_model_locked(self: &Arc<Self>, provider: &str, model_id: &str) -> Result<(), String> {
         self.commands().set_model(provider, model_id)?;
+        // 换模型会按新模型重设档位：旧模型的暂存档位作废。
+        *self.pending_thinking_level.lock() = None;
+        *self.pending_thinking_retry_at.lock() = None;
         // 下次 `--resume` 用这个模型：和 Electron 版一样记进任务记录。
         if let Ok(record) = self.host.persist(
             &self.id,
@@ -3275,28 +3390,125 @@ impl TspRunner {
     }
 
     pub fn set_thinking_level(self: &Arc<Self>, level: &str) -> Result<(), String> {
+        if !crate::tsp::commands::THINKING_LEVELS.contains(&level) {
+            return Err(format!("unknown thinking level {level}"));
+        }
         let _guard = self.ui_lock.lock();
+        if self.working() {
+            // omp 流式生成时 TSP action 会被忽略（之前要等 5 秒超时再回退）：立即发布新档位给界面，
+            // 真实 omp 的档位等工具阶段 / 本轮结束后由后台补切，不报错、不回弹。
+            self.queue_pending_thinking_level_locked(level);
+            return Ok(());
+        }
         let _claim = self.claim_editor();
         self.set_thinking_level_locked(level)
     }
 
-    /// 调用方持有 `ui_lock` 和输入框占用：切换思考档位并写回任务记录。
+    /// 调用方持有 `ui_lock` 和输入框占用：omp 可交互时直接切换档位并写回任务记录。
     fn set_thinking_level_locked(self: &Arc<Self>, level: &str) -> Result<(), String> {
         self.commands().set_thinking_level(level)?;
+        self.finish_thinking_level_locked(level);
+        Ok(())
+    }
+
+    /// 调用方持有 `ui_lock`：运行中用户选的档位先记下并发布（TaskState.thinkingLevel 覆盖成目标值），
+    /// 同时写进任务记录；omp 真实档位在工具执行 / idle 时由 `apply_pending_thinking` 补切。
+    fn queue_pending_thinking_level_locked(self: &Arc<Self>, level: &str) {
+        *self.pending_thinking_level.lock() = Some(level.to_string());
+        *self.pending_thinking_retry_at.lock() = None;
+        if let Ok(record) = self.host.persist(&self.id, json!({ "thinkingLevel": level })) {
+            *self.record.lock() = record;
+        }
+        self.publish();
+        self.schedule_pending_thinking();
+    }
+
+    fn finish_thinking_level_locked(self: &Arc<Self>, fallback: &str) {
         // omp 会把档位钳到模型支持的档位：记它实际显示的，下次 `--resume` 用。
         let effective = self
             .composer
             .lock()
             .as_ref()
             .and_then(|info| info.effort.clone())
-            .unwrap_or_else(|| level.to_string());
+            .unwrap_or_else(|| fallback.to_string());
+        *self.pending_thinking_level.lock() = None;
+        *self.pending_thinking_retry_at.lock() = None;
         if let Ok(record) = self
             .host
             .persist(&self.id, json!({ "thinkingLevel": effective }))
         {
             *self.record.lock() = record;
-            self.publish();
         }
+        self.publish();
+    }
+
+    /// 运行中补切暂存档位：只在 omp 可交互时发送 action —— 工具执行阶段（`running_work`）或本轮结束（idle）；
+    /// 流式生成阶段不发会被忽略的动作，不占着 `ui_lock` 干等。
+    fn schedule_pending_thinking(self: &Arc<Self>) {
+        if self.pending_thinking_level.lock().is_none() {
+            return;
+        }
+        if self.working() && !self.running_work.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.pending_thinking_scheduled.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(at) = *self.pending_thinking_retry_at.lock() {
+            if at > Instant::now() {
+                self.pending_thinking_scheduled.store(false, Ordering::SeqCst);
+                return;
+            }
+        }
+        let weak = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("pending-thinking".to_string())
+            .spawn(move || {
+                let Some(runner) = weak.upgrade() else {
+                    return;
+                };
+                let outcome = runner.apply_pending_thinking();
+                runner.pending_thinking_scheduled.store(false, Ordering::SeqCst);
+                if let Err(error) = outcome {
+                    *runner.pending_thinking_retry_at.lock() =
+                        Some(Instant::now() + Duration::from_millis(600));
+                    log::debug!("task {} pending thinking level retry: {error}", runner.id);
+                }
+            });
+        if spawned.is_err() {
+            self.pending_thinking_scheduled.store(false, Ordering::SeqCst);
+        }
+    }
+
+    fn apply_pending_thinking(self: &Arc<Self>) -> Result<(), String> {
+        let pending = self.pending_thinking_level.lock().clone();
+        let Some(target) = pending else {
+            return Ok(());
+        };
+        if self.working() && !self.running_work.load(Ordering::SeqCst) {
+            return Err("omp is still streaming".into());
+        }
+        let _guard = self.ui_lock.lock();
+        if self.working() && !self.running_work.load(Ordering::SeqCst) {
+            return Err("omp is still streaming".into());
+        }
+        if self.pending_thinking_level.lock().as_deref() != Some(target.as_str()) {
+            return Ok(());
+        }
+        let actual = self
+            .composer
+            .lock()
+            .as_ref()
+            .and_then(|info| info.effort.clone());
+        if actual.as_deref() == Some(target.as_str()) {
+            *self.pending_thinking_level.lock() = None;
+            self.publish();
+            return Ok(());
+        }
+        let _claim = self.claim_editor();
+        self.commands()
+            .set_thinking_level_with_timeout(&target, Duration::from_millis(700))?;
+        self.finish_thinking_level_locked(&target);
         Ok(())
     }
 
@@ -4043,14 +4255,35 @@ impl TspRunner {
         .and_then(|model| model.get("contextWindow").and_then(Value::as_u64))
     }
 
-    /// 模型选择器打开时现读一次目录，失败（空）时用上次的：参考版 `listModels()` → `#refreshCatalog(true)`。
-    pub fn list_models(&self) -> Vec<Value> {
-        let catalog = self.host.model_catalog(true);
-        if catalog.is_empty() {
-            return self.catalog.lock().clone();
+    /// 模型选择器打开时取目录：已有缓存（当前任务目录或启动缓存）立即返回，不挡选择器；
+    /// 目录最多每 30 秒在后台现读一次（stale-while-revalidate），读到新目录 / 新 provider 再推给任务。
+    pub fn list_models(self: &Arc<Self>) -> Vec<Value> {
+        let cached = self.model_catalog_for_display();
+        if cached.is_empty() {
+            // 完全没有缓存（首次启动且启动缓存也空）：只能同步现读一次。
+            let fresh = self.host.model_catalog(false);
+            if !fresh.is_empty() {
+                *self.catalog_refreshed_at.lock() = Some(Instant::now());
+                self.apply_model_catalog(fresh.clone());
+            }
+            return fresh;
         }
-        self.apply_model_catalog(catalog.clone());
-        catalog
+        let due = self
+            .catalog_refreshed_at
+            .lock()
+            .map_or(true, |at| at.elapsed() >= MODEL_CATALOG_REFRESH_TTL);
+        if due && !self.catalog_refreshing.swap(true, Ordering::SeqCst) {
+            *self.catalog_refreshed_at.lock() = Some(Instant::now());
+            let runner = Arc::clone(self);
+            std::thread::spawn(move || {
+                let fresh = runner.host.model_catalog(true);
+                if !fresh.is_empty() {
+                    runner.apply_model_catalog(fresh);
+                }
+                runner.catalog_refreshing.store(false, Ordering::SeqCst);
+            });
+        }
+        cached
     }
 
     pub fn read_context(self: &Arc<Self>) -> Result<Option<Value>, String> {
@@ -4104,6 +4337,10 @@ impl TspRunner {
                 .is_some_and(|current| Arc::ptr_eq(current, &session))
         {
             return empty;
+        }
+        // Stop 后不要立刻把 Studio 队列里的“稍后”消息自动发出去：留在队列里等用户决定。
+        if !self.deferred_prompts.lock().is_empty() {
+            self.paused_deferred.store(true, Ordering::SeqCst);
         }
         let had_queue = session
             .probe(crate::tsp::composer::has_queued_messages)
@@ -6561,7 +6798,27 @@ mod runtime_tests {
     }
 
     #[test]
-    fn task_picker_refreshes_the_catalog_on_every_list() {
+    fn working_thinking_change_is_exposed_immediately_without_blocking_omp() {
+        let runner = make_runner(None);
+        runner.machine.lock().working = true;
+        runner.running_work.store(false, Ordering::SeqCst);
+        // 流式生成时 omp 不执行 thinking.cycle：命令立即成功，档位先通过 TaskState 显示并写进记录。
+        runner.set_thinking_level("high").unwrap();
+        assert_eq!(runner.pending_thinking_level.lock().as_deref(), Some("high"));
+        assert_eq!(runner.state_json()["thinkingLevel"], json!("high"));
+        // 指定思考档位的发送目标在运行中也走暂存，不会在 ui_lock 里卡着等 omp 超时。
+        runner.machine.lock().working = true;
+        runner.pending_thinking_level.lock().take();
+        runner
+            .apply_prompt_target_locked(None, Some("max"))
+            .unwrap();
+        assert_eq!(runner.pending_thinking_level.lock().as_deref(), Some("max"));
+        assert_eq!(runner.state_json()["thinkingLevel"], json!("max"));
+        assert!(runner.set_thinking_level("bogus").is_err());
+    }
+
+    #[test]
+    fn task_picker_returns_cached_catalog_and_refreshes_in_background() {
         let model = |id: &str| json!({ "key": { "provider": "test", "modelId": id }, "name": id });
         let initial = vec![model("model-a")];
         let refreshed = vec![model("model-b")];
@@ -6573,11 +6830,17 @@ mod runtime_tests {
         let runner = TspRunner::new(task_record(None), project(), host.clone());
         // start_locked 的启动目录读取：这里直接写缓存，不起 omp 进程。
         *runner.catalog.lock() = runner.host.model_catalog(false);
+        // 打开选择器立即拿到缓存；现读在后台完成，不挡界面。
+        assert_eq!(runner.list_models(), initial);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && *runner.catalog.lock() != refreshed {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(runner.list_models(), refreshed);
         assert_eq!(runner.list_models(), refreshed);
-        assert_eq!(host.refresh_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(host.refresh_calls.load(Ordering::SeqCst), 1);
 
-        // 现读失败（空）时保留上次的目录，不清空选择器。
+        // 现读失败（空）时保留上次的目录，不清空选择器；30 秒内不重复现读。
         let stale_host = Arc::new(CatalogHost {
             initial: initial.clone(),
             refreshed: Vec::new(),
@@ -6586,8 +6849,13 @@ mod runtime_tests {
         let runner = TspRunner::new(task_record(None), project(), stale_host.clone());
         *runner.catalog.lock() = runner.host.model_catalog(false);
         assert_eq!(runner.list_models(), initial);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && stale_host.refresh_calls.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(runner.list_models(), initial);
-        assert_eq!(stale_host.refresh_calls.load(Ordering::SeqCst), 2);
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(stale_host.refresh_calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

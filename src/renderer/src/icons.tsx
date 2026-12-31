@@ -507,3 +507,10 @@ export const Columns = (props: IconProps) => (
     <path d="M8 3v10" />
   </Icon>
 );
+/** 待发送排队：时钟 */
+export const Clock = (props: IconProps) => (
+  <Icon {...props}>
+    <circle cx="8" cy="8" r="5.5" />
+    <path d="M8 5v3.2l2.2 1.3" />
+  </Icon>
+);

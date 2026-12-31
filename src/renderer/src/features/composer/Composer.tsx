@@ -1,6 +1,6 @@
 // 输入框 + 底部栈（门槽、编辑器建议条、队列条）。发送行为表见 spec 4.14，按键判定在 send-logic.ts。
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import type { TaskId } from "../../../../shared/ipc.ts";
+import type { ModelOption, TaskId, TaskThinkingLevel } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { useOmpStatus, useSettings, useTask } from "../../store/index.ts";
 import { onComposerText, onStudioCommand, refreshSlashCommands, useSlashCommands } from "../palette/index.ts";
@@ -14,6 +14,15 @@ import { ApprovalChip } from "./ApprovalChip.tsx";
 import { SessionTogglesMenu } from "../session-toggles/SessionTogglesMenu.tsx";
 import { getDraft, setDraftText, useDraft } from "./draft-store.ts";
 import { ModelChip } from "./ModelChip.tsx";
+import { ModelSwitchDialog, type ModelSwitchDecision, type ModelSwitchRequest } from "./ModelSwitchDialog.tsx";
+import { clearPendingModel, peekPendingModel, setPendingModel, usePendingModel } from "./pending-model-store.ts";
+import {
+  exceedsContextWindow,
+  needsModelSwitchConfirm,
+  pendingApplyPlan,
+  sameModelKey,
+  samePendingTarget,
+} from "./model-switch.ts";
 import { useSlashMenu } from "./use-slash-menu.ts";
 import { SlashMenu } from "./SlashMenu.tsx";
 import { ComposerTop } from "./ComposerTop.tsx";
@@ -54,9 +63,19 @@ import type { TspDocument } from "../../../../shared/tsp/document.ts";
 
 const canSubmitQueue = (document: TspDocument): boolean => queuedSubmitTarget(document) !== null;
 
+/** 立即切模型 / 档位时的乐观显示：omp 往返（几十到几百毫秒，偶尔更长）期间胶囊先显示用户选的目标。 */
+interface OptimisticModelTarget {
+  id: number;
+  model: ModelOption;
+  /** "keep" = 用户没选档位，沿用当前显示的档位；否则显示用户选的档位。 */
+  thinkingLevel: TaskThinkingLevel | "keep";
+}
+
 export const Composer = memo(function Composer({ taskId, fromDraft = false }: { taskId: TaskId; fromDraft?: boolean }) {
   const t = useT();
   const task = useTask(taskId);
+  // 运行中选模型选“否”：目标模型 / 档位暂存在这里，等这一轮结束（idle）再应用；当前轮仍用真实会话模型。
+  const pendingModel = usePendingModel(taskId);
   // 新任务首发：omp 报出模型之前，模型胶囊先显示草稿页当时的模型（first-prompt-store.ts），不闪"未连接模型"。
   const firstPrompt = useFirstPrompt(taskId);
   // 起进程前（没启动 / 正在启动）任务状态里还没有模型：显示这个项目的新任务默认值（和草稿页、主进程随后报出的同源），
@@ -67,11 +86,27 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
     firstPrompt === null &&
     (task.status === "stopped" || task.status === "starting");
   const projectDefault = useNewTaskDefault(task?.projectId ?? null, preStart).resolved;
-  const shownModel = task?.model ?? firstPrompt?.model ?? (preStart ? projectDefault.model : null);
+  const sessionModel = task?.model ?? firstPrompt?.model ?? (preStart ? projectDefault.model : null);
+  const [optimisticModel, setOptimisticModel] = useState<OptimisticModelTarget | null>(null);
+  const optimisticSeq = useRef(0);
+  const shownModel = optimisticModel?.model ?? pendingModel?.model ?? sessionModel;
+  const baseThinking =
+    pendingModel !== undefined
+      ? pendingModel.thinkingLevel
+      : task !== null && task.model !== null
+        ? task.thinkingLevel
+        : (firstPrompt?.thinkingLevel ?? task?.thinkingLevel ?? (preStart ? projectDefault.thinkingLevel : null));
   const shownThinking =
-    task !== null && task.model !== null
-      ? task.thinkingLevel
-      : (firstPrompt?.thinkingLevel ?? task?.thinkingLevel ?? (preStart ? projectDefault.thinkingLevel : null));
+    optimisticModel !== null
+      ? optimisticModel.thinkingLevel === "keep"
+        ? baseThinking
+        : optimisticModel.thinkingLevel
+      : baseThinking;
+  const [modelSwitch, setModelSwitch] = useState<ModelSwitchRequest | null>(null);
+  const modelSwitchResolverRef = useRef<((decision: ModelSwitchDecision) => void) | null>(null);
+  const modelSwitchSeq = useRef(0);
+  const applyingPendingRef = useRef<string | null>(null);
+  const [applyingPendingKey, setApplyingPendingKey] = useState<string | null>(null);
   const draft = useDraft(taskId);
   const view = useDraftView(draft);
   const omp = useOmpStatus();
@@ -81,8 +116,9 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
   // 按任务记：切到别的任务不会继承"正在停止"。
   const [stoppingId, setStoppingId] = useState<TaskId | null>(null);
   const stopping = stoppingId === taskId;
-  // omp 有排队消息且主输入框空闲：空输入框按 Enter = 终端版的再按一次 Enter（中断当前轮、立即处理队列）。
-  const queued = useTspDerived(taskId, canSubmitQueue, Object.is) === true;
+  // omp 有排队消息或 Studio 待发送队列非空且主输入框空闲：空输入框按 Enter = 立即发送队列里的第一条。
+  const nativeQueued = useTspDerived(taskId, canSubmitQueue, Object.is) === true;
+  const queued = nativeQueued || (task?.deferredPrompts.length ?? 0) > 0;
   const ompCommands = useSlashCommands(taskId);
   // omp 的列表还没载入时保持空：守卫在空列表时一律放行（studio-slash 的命令发送时照样会被接管）。
   // studio 接管哪些命令、哪些交给 omp 由命令表按宿主（task / draft）定，见 studio-slash.ts。
@@ -114,6 +150,132 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
   }, [slashJustTyped, taskId]);
 
   const running = task?.status === "running" || task?.status === "needs_you";
+  // 运行中选模型选“否”的下一轮目标：等这一轮真正结束（status=idle）再切，绝不碰进行中的会话。
+  useEffect(() => {
+    if (pendingModel === undefined || task === null || task.status !== "idle") return;
+    if (applyingPendingKey !== null || applyingPendingRef.current !== null) return;
+    const plan = pendingApplyPlan(task.model?.key ?? null, task.thinkingLevel, pendingModel);
+    if (!plan.applyModel && plan.applyThinking === null) {
+      clearPendingModel(taskId);
+      return;
+    }
+    const target = pendingModel;
+    const key = `${target.model.key.provider}/${target.model.key.modelId}`;
+    applyingPendingRef.current = key;
+    setApplyingPendingKey(key);
+    void (async () => {
+      try {
+        if (plan.applyModel) await window.studio.setTaskModel(taskId, target.model.key);
+        if (plan.applyThinking !== null && samePendingTarget(peekPendingModel(taskId), target)) {
+          await window.studio.setTaskThinkingLevel(taskId, plan.applyThinking);
+        }
+      } catch (error) {
+        reportError(t, error);
+      } finally {
+        if (applyingPendingRef.current === key) applyingPendingRef.current = null;
+        setApplyingPendingKey((current) => (current === key ? null : current));
+        if (samePendingTarget(peekPendingModel(taskId), target)) clearPendingModel(taskId);
+      }
+    })();
+  }, [taskId, task, pendingModel, applyingPendingKey, t]);
+
+  // 目标模型已经落到会话上（例如下一轮发送时主进程先切了过来）：清掉暂存，不再显示“下一轮”徽标。
+  useEffect(() => {
+    if (!running || pendingModel === undefined || task?.model == null) return;
+    if (sameModelKey(task.model.key, pendingModel.model.key)) clearPendingModel(taskId);
+  }, [running, task?.model?.key.provider, task?.model?.key.modelId, pendingModel, taskId]);
+
+  const askModelSwitch = (request: Omit<ModelSwitchRequest, "id">): Promise<ModelSwitchDecision> =>
+    new Promise((resolve) => {
+      modelSwitchResolverRef.current?.("cancel");
+      modelSwitchResolverRef.current = resolve;
+      setModelSwitch({ ...request, id: ++modelSwitchSeq.current });
+    });
+
+  const settleModelSwitch = (decision: ModelSwitchDecision) => {
+    const resolve = modelSwitchResolverRef.current;
+    modelSwitchResolverRef.current = null;
+    setModelSwitch(null);
+    resolve?.(decision);
+  };
+
+  // 任务状态追上乐观目标：模型一致（选了档位时档位也一致）就撤掉乐观覆盖，之后完全以 omp 报的为准。
+  useEffect(() => {
+    if (optimisticModel === null || task?.model == null) return;
+    if (!sameModelKey(task.model.key, optimisticModel.model.key)) return;
+    if (optimisticModel.thinkingLevel !== "keep" && task.thinkingLevel !== optimisticModel.thinkingLevel) return;
+    setOptimisticModel((current) => (current !== null && current.id === optimisticModel.id ? null : current));
+  }, [
+    task?.model?.key.provider,
+    task?.model?.key.modelId,
+    task?.thinkingLevel,
+    optimisticModel,
+  ]);
+
+  /** 立即切模型 / 档位：胶囊先乐观显示目标；omp 往返在后台按顺序完成，失败回退并抛给调用方报错。 */
+  const applyTargetNow = async (
+    option: ModelOption,
+    level: TaskThinkingLevel | null,
+    switchModel: boolean,
+  ): Promise<void> => {
+    const id = ++optimisticSeq.current;
+    setOptimisticModel({ id, model: option, thinkingLevel: level ?? "keep" });
+    try {
+      if (switchModel) await window.studio.setTaskModel(taskId, option.key);
+      if (level !== null) await window.studio.setTaskThinkingLevel(taskId, level);
+      // 状态事件可能晚于 IPC 返回；正常由上面的 effect 在状态追上时撤销，兜底防止 omp 钳制档位后一直挂着乐观值。
+      window.setTimeout(() => {
+        setOptimisticModel((current) => (current !== null && current.id === id ? null : current));
+      }, 1500);
+    } catch (error) {
+      setOptimisticModel((current) => (current !== null && current.id === id ? null : current));
+      throw error;
+    }
+  };
+
+  /** 输入框胶囊 / 选择器选模型：运行中选到和当前会话不同的模型时先问（默认否）；否 = 暂存到下一轮。 */
+  const handleChooseModel = async (option: ModelOption, level: TaskThinkingLevel | null): Promise<void> => {
+    const currentPending = peekPendingModel(taskId);
+    if (currentPending !== undefined && sameModelKey(currentPending.model.key, option.key)) {
+      // 胶囊/选择器当前显示的就是已暂存的模型：只更新下一轮的思考档位，不碰当前会话。
+      if (level !== null && level !== currentPending.thinkingLevel) {
+        setPendingModel(taskId, { model: currentPending.model, thinkingLevel: level });
+      }
+      return;
+    }
+    const sessionKey = task?.model?.key ?? null;
+    if (!needsModelSwitchConfirm(running, sessionKey, option.key)) {
+      clearPendingModel(taskId);
+      const switchingModel = !sameModelKey(sessionKey, option.key);
+      if (switchingModel || (level !== null && level !== task?.thinkingLevel)) {
+        await applyTargetNow(option, level, switchingModel);
+      }
+      return;
+    }
+    const decision = await askModelSwitch({
+      fromName: task?.model?.name ?? shownModel?.name ?? t("composer.noModel"),
+      to: option,
+      overContext: exceedsContextWindow(task?.contextUsage?.tokens, option.contextWindow),
+    });
+    if (decision === "apply") {
+      clearPendingModel(taskId);
+      await applyTargetNow(option, level, true);
+    } else if (decision === "defer") {
+      setPendingModel(taskId, { model: option, thinkingLevel: level });
+    }
+    // cancel = 不改任何选择；之前已暂存的目标（如果有）保持。
+  };
+
+  /** 胶囊上的思考强度：有暂存的下一轮模型时改暂存目标的档位，否则照旧立即设当前会话。 */
+  const setThinkingForChip = (level: TaskThinkingLevel): Promise<void> => {
+    const currentPending = peekPendingModel(taskId);
+    if (currentPending !== undefined && running) {
+      setPendingModel(taskId, { model: currentPending.model, thinkingLevel: level });
+      return Promise.resolve();
+    }
+    return window.studio.setTaskThinkingLevel(taskId, level);
+  };
+
   const gate = (task?.dialogs.length ?? 0) > 0;
   // TSP 任务：omp 正在画提问/审批（任务 needs_you，或有合成的 tsp-ask / tsp-approval 门）。提问要在过程区里回答，输入框这时不能发送；
   // 审批不拦：输入框里写的字发出去 = 拒绝并说明理由（omp 自己的行为），Ctrl+Enter 批准，Ctrl+O 看详情。
@@ -157,12 +319,20 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
   const sendNow = (whenBusy: Delivery) => {
     resetHistoryCursor(taskId);
     setSlashNotice(null);
+    const workflowRunning = hasRunningWorkflow(task?.workflows);
+    // 有暂存的“下一轮”模型时：本轮进行中的插话 / 工作流立即发送不能被它带着切模型；
+    // 普通 followUp 带着暂存快照进待发送队列，等本轮结束后再按该条快照发送。
+    const usesCurrentTurnTarget =
+      pendingModel !== undefined && running && (whenBusy === "steer" || workflowRunning);
+    const targetModel = usesCurrentTurnTarget ? (task?.model ?? null) : shownModel;
+    const targetThinking =
+      usesCurrentTurnTarget ? (task?.model != null ? task.thinkingLevel : null) : shownThinking;
     void sendDraft(taskId, whenBusy, t, {
-      confirmWorkflow: hasRunningWorkflow(task?.workflows) ? askWorkflowSend : undefined,
+      confirmWorkflow: workflowRunning ? askWorkflowSend : undefined,
       target:
-        shownModel === null
+        targetModel === null
           ? null
-          : { model: shownModel.key, modelName: shownModel.name, thinkingLevel: shownThinking },
+          : { model: targetModel.key, modelName: targetModel.name, thinkingLevel: targetThinking },
       onSubmitted: () => {
         if (task !== null) recordHistory(task.projectId, historyText(getDraft(taskId)));
       },
@@ -351,11 +521,20 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
     if ((tooOld || worktreeGone) && action !== "gatePrimary") return;
     // omp 的全屏面板（Agent Hub 等）开着：消息只会变成对主代理的插话，不发（主进程也拒绝，见 tsp-runner 的 #awaitComposer）。
     if (screenOpen && action !== "gatePrimary") return;
-    if (action === "submitQueue")
-      void window.studio
-        .submitQueuedMessages(taskId)
-        .catch((error: unknown) => reportError(t, error, t("composer.queueSubmitFailed")));
-    else if (action === "gatePrimary") gateAction(GATE_ACTION_APPROVE);
+    if (action === "submitQueue") {
+      if (nativeQueued) {
+        void window.studio
+          .submitQueuedMessages(taskId)
+          .catch((error: unknown) => reportError(t, error, t("composer.queueSubmitFailed")));
+      } else {
+        const first = task?.deferredPrompts[0];
+        if (first !== undefined) {
+          void window.studio
+            .sendDeferredPromptNow(taskId, first.id)
+            .catch((error: unknown) => reportError(t, error, t("composer.queueSubmitFailed")));
+        }
+      }
+    } else if (action === "gatePrimary") gateAction(GATE_ACTION_APPROVE);
     // TSP 审批：omp 收到消息就拒绝待批的调用并把消息当插话（approval-mode.md），不用另发 deny。
     else if (allowSend()) sendNow(action === "followUp" ? "followUp" : "steer");
   };
@@ -447,12 +626,17 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
           <ModelChip
             model={shownModel}
             thinkingLevel={shownThinking}
-            thinkingLevels={thinkingLevelOptions(shownModel, task.thinkingLevels)}
+            thinkingLevels={thinkingLevelOptions(
+              shownModel,
+              pendingModel !== undefined || optimisticModel !== null ? null : task.thinkingLevels,
+            )}
             running={running}
+            pending={pendingModel !== undefined && running}
             projectId={task.projectId}
             loadModels={() => window.studio.listTaskModels(taskId)}
             setModel={(key) => window.studio.setTaskModel(taskId, key)}
-            setThinking={(level) => window.studio.setTaskThinkingLevel(taskId, level)}
+            setThinking={setThinkingForChip}
+            chooseTarget={handleChooseModel}
             taskId={taskId}
             fallbackModel={task.fallbackModel}
             speed={{
@@ -495,6 +679,9 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
       <TaskStatusLine task={task} />
       {workflowConfirm > 0 && (
         <WorkflowSendDialog key={workflowConfirm} onDecide={settleWorkflowSend} />
+      )}
+      {modelSwitch !== null && (
+        <ModelSwitchDialog key={modelSwitch.id} request={modelSwitch} onDecide={settleModelSwitch} />
       )}
     </div>
   );

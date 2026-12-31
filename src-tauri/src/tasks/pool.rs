@@ -1174,6 +1174,44 @@ impl TaskPool {
         self.runner(id)?.send_prompt(text.to_string(), when_busy)
     }
 
+    pub fn send_prompt_with_target(
+        &self,
+        id: &str,
+        text: &str,
+        when_busy: &str,
+        model: Option<(&str, &str, &str)>,
+        thinking_level: Option<&str>,
+    ) -> Result<(), String> {
+        self.runner(id)?.send_prompt_with_target(
+            text.to_string(),
+            when_busy,
+            model.map(|(provider, model_id, name)| {
+                (provider.to_string(), model_id.to_string(), name.to_string())
+            }),
+            thinking_level.map(str::to_owned),
+        )
+    }
+
+    pub fn send_prompt_images_with_target(
+        &self,
+        id: &str,
+        text: &str,
+        images: &[(String, String)],
+        when_busy: &str,
+        model: Option<(&str, &str, &str)>,
+        thinking_level: Option<&str>,
+    ) -> Result<(), String> {
+        self.runner(id)?.send_prompt_images_with_target(
+            text.to_string(),
+            images.to_vec(),
+            when_busy,
+            model.map(|(provider, model_id, name)| {
+                (provider.to_string(), model_id.to_string(), name.to_string())
+            }),
+            thinking_level.map(str::to_owned),
+        )
+    }
+
     pub fn send_prompt_images(
         &self,
         id: &str,

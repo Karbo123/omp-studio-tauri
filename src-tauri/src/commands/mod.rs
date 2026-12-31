@@ -492,14 +492,29 @@ pub fn dispatch(
                 state.composer_files.resolve(&input.file_ids)?
             };
             let body = crate::composer_files::fill_file_slots(&input.text, &paths);
+            let model = input.model.as_ref().map(|model| {
+                (
+                    model.provider.as_str(),
+                    model.model_id.as_str(),
+                    model.name.as_str(),
+                )
+            });
             if input.images.is_empty() {
-                pool(state)?.send_prompt_with(&task_id, &body, &input.when_busy)?;
+                pool(state)?.send_prompt_with_target(
+                    &task_id,
+                    &body,
+                    &input.when_busy,
+                    model,
+                    input.thinking_level.as_deref(),
+                )?;
             } else {
-                pool(state)?.send_prompt_images(
+                pool(state)?.send_prompt_images_with_target(
                     &task_id,
                     &body,
                     &input.images,
                     &input.when_busy,
+                    model,
+                    input.thinking_level.as_deref(),
                 )?;
             }
             Ok(Value::Null)

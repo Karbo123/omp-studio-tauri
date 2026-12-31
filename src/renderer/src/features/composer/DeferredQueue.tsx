@@ -1,13 +1,14 @@
-// 等待工作流结束的待发送消息队列：和 omp 排队区同一套 Studio 卡片样式（序号 #N、模型/思考胶囊、单行正文、立即/编辑/移除）。
-// 主进程在工作流和前面的工作都结束后自动按顺序发送；这里只负责展示与操作（重排、编辑、移除、立即发送）。
+// 待发送消息队列（运行中的“稍后”和等待工作流结束的消息共用）：和 omp 排队区同一套 Studio 卡片样式
+// （序号 #N、时钟 + 类型标签、模型/思考胶囊、单行正文、立即/编辑/移除）。
+// 主进程在前面的工作都结束后自动按顺序切模型发送；这里只负责展示与操作（重排、编辑、移除、立即发送）。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type { DeferredPromptView, TaskId } from "../../../../shared/ipc.ts";
-import { ArrowUp, ChevronDown, Close, Pencil } from "../../icons.tsx";
+import { ArrowUp, ChevronDown, Clock, Close, Pencil } from "../../icons.tsx";
 import { useT } from "../../i18n/use-t.ts";
-import { Button as UiButton, IconButton } from "../../ui/controls.tsx";
+import { Badge as UiBadge, Button as UiButton, IconButton } from "../../ui/controls.tsx";
 import { reportError } from "../../ui/errors.ts";
 import { appendToDraft } from "./draft-store.ts";
-import { thinkingLabel } from "./thinking-levels.ts";
+import { QueueTarget } from "./QueueTarget.tsx";
 
 /** 和 omp 排队区一致：默认最多铺三行，更多条目收进“还有 N 条待发送”。 */
 const COLLAPSED_ROWS = 3;
@@ -204,20 +205,6 @@ export function DeferredQueue({
         const transform = dragging
           ? `translate3d(0, ${(drag?.y ?? 0) - (drag?.startY ?? 0)}px, 0)`
           : undefined;
-        const model = prompt.model ?? null;
-        const levelKey = prompt.thinkingLevel === null ? undefined : thinkingLabel[prompt.thinkingLevel];
-        const levelText =
-          prompt.thinkingLevel === null
-            ? null
-            : levelKey !== undefined
-              ? t(levelKey)
-              : prompt.thinkingLevel;
-        const targetTitle = [
-          model === null ? null : `${model.name} · ${model.provider}/${model.modelId}`,
-          levelText === null ? null : `${t("model.thinking")}: ${levelText}`,
-        ]
-          .filter((part): part is string => part !== null)
-          .join("\n");
         return (
           <div
             key={prompt.id}
@@ -250,20 +237,17 @@ export function DeferredQueue({
             >
               #{index + 1}
             </span>
-            {targetTitle !== "" && (
-              <span className="tsp-queue-lead">
-                <span
-                  className="deferred-target"
-                  data-testid="deferred-queue-target"
-                  title={targetTitle}
-                >
-                  {model !== null && (
-                    <span className="deferred-target-model">{model.name || `${model.provider}/${model.modelId}`}</span>
-                  )}
-                  {levelText !== null && <span className="deferred-target-thinking">{levelText}</span>}
-                </span>
+            <span className="tsp-queue-lead">
+              <span className="tsp-icon" aria-hidden="true">
+                <Clock size={14} />
               </span>
-            )}
+              <UiBadge testId="deferred-queue-kind">{t("tsp.queueFollowUp")}</UiBadge>
+              <QueueTarget
+                model={prompt.model}
+                thinkingLevel={prompt.thinkingLevel}
+                testId="deferred-queue-target"
+              />
+            </span>
             <div className="tsp-queue-body">
               <DeferredText text={prompt.text} />
             </div>

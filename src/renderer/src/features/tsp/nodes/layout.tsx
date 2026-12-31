@@ -53,6 +53,7 @@ import { runOutputSpan } from "../../../../../shared/tsp/run-output.ts";
 import { answerText } from "../../../../../shared/tsp/last-answer.ts";
 import { useSessionExtras } from "../session-extras-store.ts";
 import { useTaskValue } from "../../../store/index.ts";
+import { QueueTarget } from "../../composer/QueueTarget.tsx";
 import { formatTurnFooter, matchesTurnTitle, withTurnDetails } from "../turn-footer.ts";
 import { copyAnswerPlainText, runAction, showAnswerCopyMenu, TURN_COPY_ROLE } from "../actions.ts";
 import { imagePathFromHref, splitImagePlaceholders } from "../../../../../shared/tsp/image-placeholders.ts";
@@ -677,6 +678,16 @@ function QueueRowView({
   const busy = queue?.busy ?? false;
   const inert = busy || pending === true;
   const reorderable = handlers !== undefined;
+  const taskModel = useTaskValue(ctx.taskId, (task) => task?.model ?? null);
+  const taskThinking = useTaskValue(ctx.taskId, (task) => task?.thinkingLevel ?? null);
+  const model =
+    taskModel === null
+      ? null
+      : {
+          provider: taskModel.key.provider,
+          modelId: taskModel.key.modelId,
+          name: taskModel.name,
+        };
   const dom = nodeDomProps({ node, ctx }, "tsp-row", { className: "tsp-queue-item", noTitle: true });
   const sendNowLabel = t("tsp.queueSendNowTitle");
   const label = t("tsp.queueEditTitle");
@@ -718,6 +729,7 @@ function QueueRowView({
       <span className="tsp-queue-lead">
         {icon}
         <Badge testId="tsp-queue-kind">{t(followUp ? "tsp.queueFollowUp" : "tsp.queueSteering")}</Badge>
+        <QueueTarget model={model} thinkingLevel={taskThinking} testId="tsp-queue-target" />
       </span>
       <div className="tsp-queue-body">{body}</div>
       {queue !== null && (

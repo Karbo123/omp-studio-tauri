@@ -27,7 +27,7 @@
 
 ## 3. 运行中的发送方式
 
-运行中只有停止键（`SendStop.tsx`），发送方式只看键：Enter = 插话（`send`，运行中 omp 把它放进队列，条目标题 `Steering`），Ctrl+Enter = 等这一轮结束再发 = `/queue <文字>`（设置里可对调；`shared/tsp/queue-command.ts`，只在运行中且文字不是 `/` `!` `$` 开头时由 `TspRunner.sendPrompt` 套上）。实测：
+运行中只有停止键（`SendStop.tsx`），发送方式只看键：Enter = 插话（`send`，运行中 omp 把它放进队列，条目标题 `Steering`），Ctrl+Enter = 等这一轮结束再发（普通运行中进入 Studio 待发送队列，不再发 omp `/queue`；工作流确认框选“是”时仍走 omp `/queue`）（设置里可对调；`shared/tsp/queue-command.ts`，只在运行中且文字不是 `/` `!` `$` 开头时由 `TspRunner.sendPrompt` 套上）。实测：
 
 - omp 弹 toast `Queued message for when the agent yields`，队列条目标题 `After yield`；这一轮结束后作为一条用户消息发出，多行文字保留。
 - 排队区（`omp.queue`）由 studio 统一画成 Studio 风格的小卡片（`nodes/layout.tsx` 的 `QueueCol` / `QueueItemRow`）：左侧序号 `#1`、`#2`…（发送顺序，等宽数字）+ 类型标签「插话 / 稍后」（复用 Studio `Badge`）+ 单行消息，右侧是 Studio quiet `Button`（铅笔图标 +「编辑」）和 `IconButton`（叉号移除）；不再显示 omp 原生的 `⌥ ↑ Edit` 键帽行和 `N queued` 徽标。整行按住拖动（按钮除外）在同类型（插话 / 稍后）组内重排——用 pointer 事件自己实现（按下行主体 → 移动超过 5px → 指针捕获；Windows WebView2 上 Tauri 的 drag-drop 处理器会拦截页面 HTML5 DnD）；同类型组至少两条时才可拖（`queue-drag-model.ts` 的 `canReorderQueueKind`，行上是 `data-reorderable`，单条时没有抓手光标、序号悬停提示也不带拖拽说明且不拦截文本选择）。拖拽时按基线布局计算槽位，只给原 DOM 行写 `transform` 让位（不改 DOM 顺序、不删除行）；松手后先渲染目标顺序的快照行（`QueuePendingItem` / `QueueSnapshotRow`）并保持到 omp 重新排队完成，同时 `TspRunner` 在重排期间把 TSP 批次压住，等队列被取空并重新入队到目标数量后合成一批发出，所以界面不会出现 3 → 2 → 1 → 0 → 3 的抖动。真实鼠标拖拽与「重排期间始终保留全部行」由 `test/parity/queue-edit-smoke.mjs` 覆盖；omp 的 `popLastQueuedMessage` 先取回最后一条 Steering，再取回最后一条 Follow-Up，跨组没有交付顺序语义，所以拖拽不跨组，后端也拒绝跨组顺序。
@@ -41,11 +41,22 @@
 
 **发送串行与交付确认**：文本消息和带图消息一样，发送前拿任务的 `ui_lock` + `claim_editor`（`TspRunner::send_prompt` / `send_prompt_core`）；等待队列的自动发送无论有没有模型快照都走同一把锁，`await_composer` 在内部模型选择器（`TaskState.modelSwitching`）或旁路提问驱动期间等待。拿到 `submit_gate` 后重新读一次输入框目标，避免等锁期间目标被面板 / 审批换掉。普通聊天消息（不是 `/` `!` `$` 开头、且当前不在审批里）发出后，主进程等文档里出现新的 `omp.user` 卡片或排队条目才返回成功；5 秒内等不到就报错，`sendDraft` 会把草稿放回输入框，不再出现"输入框清空但消息没发出去"。斜杠 / shell 命令不按这个口径等。
 
+### 运行中切换模型：确认框（默认“否”）
+
+- 任务处于 `running` / `needs_you` 时，在输入框模型胶囊 / `ModelPicker` 选到**和当前会话模型不同**的模型：先弹 `ModelSwitchDialog`（`testId="model-switch-confirm"`，文案「模型「B」跟当前模型「A」不同，是否立即应用于当前进行中的会话？」）。默认焦点在「否」（Enter = 否）；Esc / 点遮罩 = 取消，不改变选择。当前上下文 token 超过目标模型 `contextWindow` 时，框内额外提示立即切换会先压缩当前会话。
+- 「是」：立即调用 `setTaskModel`（仍走 omp 模型选择器；若上下文超过目标窗口，omp 会先用当前模型压缩再切），选了档位再 `setTaskThinkingLevel`；当前进行中的会话会立刻受新模型影响（同一轮后续模型调用就用新模型）。
+- 「否」：只把 `ModelOption` + 可选档位写进渲染进程 `pending-model-store.ts`（按任务、内存，不调切模型 IPC）；胶囊显示目标模型 +「下一轮」徽标，正在进行的这一轮继续用原模型。任务回到 `status="idle"` 后 `Composer` 自动应用暂存目标（模型切完再按需设档位）；应用失败时报错并清掉暂存。运行中带暂存目标发送消息时：普通 followUp 带着暂存快照进 Studio 待发送队列（本轮仍用原模型），插话（steer）/ 工作流立即发送仍用当前会话模型，避免绕过确认影响进行中的会话；选回当前会话模型会清掉暂存。
+- 没选过档位（`level=null`）时不动思考档位，交给 omp 在切模型时按新模型默认值处理；选过档位则随暂存一起在下一轮前设置。
+- 交互延迟：`ModelPicker` 打开时 `TspRunner::list_models` 立即返回已有目录（当前任务缓存 / 启动缓存），不挡界面；最多每 30 秒在后台现读一次 `omp models --json`（`MODEL_CATALOG_REFRESH_TTL`），新目录再经 `apply_model_catalog` 推给任务，不再每次打开模型选择器都同步等子进程。立即切模型 / 档位时 `Composer` 用 `optimisticModel` 先显示目标模型和档位（`ModelPicker` 里选的档位也立即生效），omp 的 `setTaskModel` / `setTaskThinkingLevel` 在后台按顺序完成，状态追上（或 1.5 秒兜底）后撤销，失败回退并 toast；直接点胶囊档位条本来就在 `ModelChip` 里做 `pendingLevel` 乐观显示。
+
+- 运行中直接点思考档位：omp 在流式生成期间会忽略 TSP `thinking.cycle` action（旧实现等 5 秒超时、弹「操作没有完成」并回退）。现在 `TspRunner::set_thinking_level` 在 `working` 时立即把目标写入 `pending_thinking_level` 并持久化任务记录，`TaskState.thinkingLevel` 先覆盖成目标值（界面立刻保持新档位，不报错、不回弹）；后台 `pending-thinking` 只在 omp 可交互时补切——工具执行阶段（`running_work=true`）或本轮结束 `idle`，每次 action 等 700ms 超时、失败每 600ms 节流重试，`handle_change` 触发调度；omp 的实际 effort 追上目标后自动清掉暂存。运行中发送带思考档位目标（插话 / 待发送消息）时，`apply_prompt_target_locked` 也改为记暂存，不在 `ui_lock` 里干等 TSP 超时；换模型会清掉旧模型的暂存档位。另外 `auto` / `off` 都是全灭刻度，单独补了 `Auto` / `Off` 文字标签（`chip-thinking-label`），避免从 `Auto` 切到 `Off` 时视觉上像“没变化”。
+
 ### 运行中的工作流：发送确认与等待队列
 
 - `TaskState.workflows` 里有 `running` / `pending` 的 workflow 时，在输入框发送普通消息会先弹 `WorkflowSendDialog`：默认焦点在“是”（立即发送，和原来的发送路径一样）；点“否”把消息交给主进程的等待队列，等工作流和前面的工作都结束后自动发送；Esc / 点遮罩是取消并保留草稿。studio 接管的斜杠命令和自然语言命令不弹这个确认。
 - 等待队列（`Composer` 上方的 `DeferredQueue.tsx`，复用 omp 排队区的 `tsp-queue` 卡片样式）不显示“等待工作流”之类的工作流专属标签，对用户就是普通待发送消息：序号 `#N`、紧凑的模型 + 思考档位胶囊、单行正文和“立即 / 编辑 / 移除”；至少两条时可拖拽重排（pointer 事件，和 omp 排队区一致），默认最多显示三条。IPC：`deferPrompt` / `editDeferredPrompt` / `removeDeferredPrompt` / `reorderDeferredPrompts` / `sendDeferredPromptNow`，状态在 `TspRunner.deferred_prompts`，随 `TaskState.deferredPrompts` 发布；关任务（`TspRunner::close`）时清空，和 omp 自己的内存队列一致。“编辑”返回 `RestoredDraft`（保留图片附件和模型 / 思考快照，取回时顺带恢复输入框选择），“立即”跳过等待直接发送。
 - 按下发送键时的模型与思考档位作为快照随 `deferPrompt` 的 `model` / `thinkingLevel` 保存（`DeferredPromptView.model` / `thinkingLevel`）；队列里模型名限宽省略、悬停显示完整 `provider/modelId` 与档位。自动发送或“立即发送”时，主进程在同一个 `ui_lock` 内先切到该快照的模型 / 思考档位，再发送消息（发送失败会把条目放回队列）；每条排队消息各自使用自己的快照，不再共用发送那一刻会话里的选择。
+- 2026-12-31 统一待发送队列：运行中的 followUp（Ctrl+Enter，且没有工作流确认“是”路径）由主进程 `send_prompt_with_target` 直接放进同一个 Studio 队列；`PromptInput` 与 `DeferPromptInput` 都带按下发送键时的 `model` / `thinkingLevel` 快照。两条队列的每一行都由同一个 `QueueTarget.tsx` 画模型 / 思考胶囊（模型名限宽省略，悬停完整 `name · provider/modelId` 与思考档位），行结构统一为「`#N` + 时钟 / 类型 Badge（稍后 / 插话）+ 模型胶囊 + 单行正文 + 立即 / 编辑 / 移除」，默认最多三条、可拖拽重排。插话（steer）发送时主进程也在 `ui_lock` 内按快照切模型 / 思考档位再发；omp 排队区的行用任务当前模型 / 思考档位画同一个胶囊。按 Stop 时如果 Studio 队列非空会置 `paused_deferred`，停止后不自动发送，等用户点立即 / 编辑 / 移除或再排队。
 - 自动发送条件在 `TspRunner.deferred_prompts_ready`：任务 `idle`、没有对话 / 问题 / 审批、进程活着、没有 `running` / `pending` 的 workflow，且没有在跑的工具 / 子代理 / 旁路提问（`restartable()` 的口径）。工作流刚结束先等 `DEFERRED_PROMPT_SETTLE_MS`（700ms），避免抢在 workflow-result 触发的续轮前面；发出一条后记录 `deferred_pending_turn`，等下一轮开始或 `lastTurn.endedAt` 变化（或 `DEFERRED_TURN_WAIT_MS` 超时）再处理下一条，保证队列按顺序逐条发送。
 
 运行中有队列、studio 和 omp 的输入框都是空的时候，Enter 经 `submitQueuedMessages` 向 omp 主输入框发 `action submit`，等同终端版空输入框再按一次 Enter：omp 中断当前轮，把队列交给下一次请求。空 `send` 会被 omp 忽略，所以用 `submit`；队列文字始终由 omp 持有，studio 不取回、不重发。主进程按任务合并连按，提交期间的 `sendPrompt` 等它结束；队列显示撤掉算确认，超时只报错、不重试。提问、审批、全屏面板、聚焦子代理、omp 输入框有字或图片时不提交（`shared/tsp/queue-submit.ts`）。omp 文档没写这个行为，依据是 omp 源码和实测：**18.22.0**（2026-11-16）+ 本地持有 SSE 的假模型，原请求被断开，排队消息在下一次主请求里只出现一次（`test/e2e/queue-submit.e2e.ts`）。

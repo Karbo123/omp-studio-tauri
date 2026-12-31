@@ -16,8 +16,8 @@ import type { ModelPickerRequest } from "./slash-args.ts";
 import { nextThinkingLevel, thinkingLabel } from "./thinking-levels.ts";
 import { speedBadges } from "./speed-limit-format.ts";
 
-/** 写入成功后，新值迟迟没回到 props（omp 改成了别的值、或者事件丢了）时，多久后放弃乐观值。 */
-const optimisticTimeoutMs = 2000;
+/** 写入成功后，新值迟迟没回到 props（omp 改成了别的值、或者事件丢了）时，多久后放弃乐观值；长流式输出时事件可能很密。 */
+const optimisticTimeoutMs = 4000;
 
 /** 模型胶囊的数据和动作：任务里是 setTask*，草稿（还没有任务）里改的是即将建的这个任务的选择（draft-model-choice.ts）。 */
 export interface ModelChipProps extends Omit<ModelPickerProps, "onClose"> {
@@ -25,6 +25,8 @@ export interface ModelChipProps extends Omit<ModelPickerProps, "onClose"> {
   emptyLabel?: string;
   /** 在用的 omp 备用模型（TaskState.fallbackModel）：模型名后面挂一个警告色的"备用"徽标。 */
   fallbackModel?: string | null;
+  /** 运行中选了新模型但选了“否”：新模型暂存到下一轮，当前会话继续用原模型。 */
+  pending?: boolean | undefined;
   /**
    * 是否接管 Alt M / Alt T 和命令面板的 model / thinking 命令（缺省接管）。输入框那个胶囊管；
    * 面板里的第二个胶囊（旁路提问）关掉，快捷键只归输入框那个。
@@ -35,7 +37,7 @@ export interface ModelChipProps extends Omit<ModelPickerProps, "onClose"> {
 export function ModelChip(task: ModelChipProps) {
   const t = useT();
   const report = (error: unknown) => reportError(t, error);
-  const { emptyLabel, fallbackModel = null, shortcuts = true, ...pickerProps } = task;
+  const { emptyLabel, fallbackModel = null, pending = false, shortcuts = true, ...pickerProps } = task;
   const [open, setOpen] = useState(false);
   // `/model sonnet`、`/model @task` 带来的搜索词和范围；点胶囊打开时没有。
   const [request, setRequest] = useState<ModelPickerRequest | null>(null);
@@ -53,6 +55,7 @@ export function ModelChip(task: ModelChipProps) {
   const lit = thinkingLevel === null ? 0 : efforts.indexOf(thinkingLevel) + 1;
   const name = task.model?.name ?? emptyLabel ?? t("composer.noModel");
   const badges = task.speed ? speedBadges(task.speed.fast, task.speed.slow) : [];
+  const pendingTip = pending ? t("composer.modelPendingTip") : null;
 
   // 真实值追上乐观值，或者没有在途的写入时外面改了值：以真实值为准。
   useEffect(() => {
@@ -115,6 +118,9 @@ export function ModelChip(task: ModelChipProps) {
   const showEffort = supportsThinking && efforts.length > 0 && levelText !== null;
   const effortText = t("composer.effort", { level: levelText ?? "", n: lit, total: efforts.length });
   const fastText = badges.includes("fast") ? t("composer.badge.fast") : null;
+  const chipTitle = [name, fastText, pendingTip]
+    .filter((part): part is string => part !== null)
+    .join(" · ");
   // 快速模式的闪电：有刻度时做成刻度左上角的角标（填在矮竖条上方的空角里），没有刻度时跟在模型名后面。
   const fastBolt = fastText !== null && (
     <span className="chip-fast" data-testid="speed-badge-fast">
@@ -133,11 +139,16 @@ export function ModelChip(task: ModelChipProps) {
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-label={t("composer.modelChip")}
-          title={fastText === null ? name : `${name} · ${fastText}`}
+          title={chipTitle}
           onMouseDown={keepFocus}
           onClick={() => setOpen(true)}
         >
           <span className="chip-text">{name}</span>
+          {pending && (
+            <span className="chip-badge" data-testid="model-pending-badge" title={pendingTip ?? undefined}>
+              {t("composer.modelPendingBadge")}
+            </span>
+          )}
           {!showEffort && fastBolt}
           {badges.includes("slow") && (
             <span className="chip-badge" data-testid="speed-badge-slow">
@@ -169,6 +180,11 @@ export function ModelChip(task: ModelChipProps) {
           >
             {fastBolt}
             <EffortBars total={efforts.length} lit={lit} />
+            {(thinkingLevel === "auto" || thinkingLevel === "off") && levelText !== null && (
+              <span className="chip-effort-label" data-testid="chip-thinking-label">
+                {levelText}
+              </span>
+            )}
           </button>
         )}
       </div>

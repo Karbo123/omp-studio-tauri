@@ -51,9 +51,9 @@
   flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
-  color: var(--text-2);
+  color: var(--text);
   font-size: var(--fs-sm);
-  line-height: 1.4;
+  line-height: var(--lh-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -352,6 +352,18 @@ button.usage-context:hover,
   font-weight: var(--fw-medium);
   line-height: 1;
 }
+/* 运行中切模型确认框的说明与超窗提示：复用 Dialog 外壳，只补正文两段的间距和颜色。 */
+.model-switch-note,
+.model-switch-warning {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+.model-switch-warning {
+  margin-top: var(--space-2);
+  color: var(--st-waiting-text);
+}
 /* 在用 omp 的备用模型（TaskState.fallbackModel）：警告色，和慢速徽标同形 */
 .chip-badge[data-tone="warning"] {
   background: var(--st-waiting-soft);
@@ -437,6 +449,15 @@ button.usage-context:hover,
 .chip-effort[data-level="max"] {
   --wave: 700ms;
   --wave-tick: steps(11);
+}
+/* Auto / Off 的刻度都是全灭，只靠亮格会看起来"点了没反应"：补一个文字标签区分两种状态。 */
+.chip-effort-label {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1;
+}
+.chip-effort[data-level="auto"] .chip-effort-label {
+  color: var(--accent);
 }
 .chip-effort[data-running] .effort-bar[data-lit] {
   animation: effort-wave var(--wave) var(--wave-tick) infinite;

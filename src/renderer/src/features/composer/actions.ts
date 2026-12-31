@@ -101,27 +101,26 @@ export async function sendDraft(
     cleared = true;
   }
   requestStickToBottom(taskId);
+  const target = options.target ?? null;
   const input: PromptInput = {
     text,
     ...(submission.images.length > 0 ? { images: submission.images } : {}),
     ...(submission.files.length > 0 ? { fileIds: submission.files.map((file) => file.id) } : {}),
     whenBusy,
+    ...(target !== null
+      ? {
+          model: {
+            provider: target.model.provider,
+            modelId: target.model.modelId,
+            name: target.modelName,
+          },
+          ...(target.thinkingLevel !== null ? { thinkingLevel: target.thinkingLevel } : {}),
+        }
+      : {}),
   };
   try {
     if (decision === "defer") {
-      const queued: DeferPromptInput = {
-        ...input,
-        ...(options.target !== null && options.target !== undefined
-          ? {
-              model: {
-                provider: options.target.model.provider,
-                modelId: options.target.model.modelId,
-                name: options.target.modelName,
-              },
-              ...(options.target.thinkingLevel !== null ? { thinkingLevel: options.target.thinkingLevel } : {}),
-            }
-          : {}),
-      };
+      const queued: DeferPromptInput = input;
       await window.studio.deferPrompt(taskId, queued);
       pushToast({ message: t("composer.workflowQueued") });
     } else {

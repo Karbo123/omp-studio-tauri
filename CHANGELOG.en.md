@@ -8,6 +8,24 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.32] - 2026-12-31
+
+### Added
+
+- You can now switch models from the composer's bottom-left chip while a conversation is running: choosing a different model asks for confirmation (default "No"). "Yes" applies it to the current conversation immediately; "No" keeps the running turn on its current model, applies the new model from the next turn and shows a "Next turn" badge on the chip. When the target model's context window is smaller than the current context, the dialog warns that applying now compacts first.
+- Queued messages now share one card style (number, clock, kind badge, model / thinking pill, single-line text and send now / edit / remove actions). Messages queued with Ctrl+Enter while a task is running keep the model and thinking level selected when sent and switch to that target before delivery; long model names truncate with a full model and thinking tooltip on hover.
+
+### Fixed
+
+- Fixed clicking the thinking-effort bars while a task is streaming failing after five seconds with "Operation did not complete" and reverting to the old level: the new level now shows immediately and stays selected, and is applied in the background as soon as omp can accept it, at latest on the next turn.
+- Fixed switching from "Auto" to "Off" looking like nothing happened: both states now show Auto / Off text labels with distinct colors.
+- Fixed model or effort changes during a running task waiting for the omp round trip (sometimes over a second) before updating the composer: the chip now shows the chosen model and level immediately and rolls back with a toast on failure.
+
+### Changed
+
+- Opening the model picker no longer waits synchronously for `omp models --json` every time (about 1.6 seconds warm and over ten seconds cold); it shows the cached catalog immediately and refreshes in the background, pushing updates to the task when ready.
+- Stopping a running task no longer auto-sends messages in the Studio waiting queue; pressing Enter in the empty composer sends the first queued message.
+
 ## [0.13.31] - 2026-12-30
 
 ### Fixed

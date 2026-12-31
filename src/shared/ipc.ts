@@ -659,13 +659,13 @@ export interface PromptInput {
   fileIds?: string[];
   /** omp 正在跑时这条消息怎么投递；空闲时忽略，直接开新一轮。 */
   whenBusy: "steer" | "followUp";
-}
-
-/** 加入待发送队列的输入：在普通 PromptInput 上带上按下发送键时的模型 / 思考档位快照。 */
-export interface DeferPromptInput extends PromptInput {
+  /** 按下发送键时输入框里的模型 / 思考档位快照；主进程发这条消息前按它切换，followUp 运行时带着它进待发送队列。 */
   model?: DeferredPromptModel;
   thinkingLevel?: TaskThinkingLevel | null;
 }
+
+/** 加入待发送队列的输入：和 PromptInput 一样带模型 / 思考档位快照。 */
+export interface DeferPromptInput extends PromptInput {}
 
 /** 放回输入框的一条消息：`text` 里用 `[Image #k]` 标出 `images[k-1]` 的位置。 */
 export interface RestoredDraft {

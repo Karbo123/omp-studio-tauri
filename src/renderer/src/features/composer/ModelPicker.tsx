@@ -94,6 +94,8 @@ export interface ModelPickerProps {
   loadModels(): Promise<ModelOption[]>;
   setModel(key: ModelKey): Promise<void>;
   setThinking(level: TaskThinkingLevel): Promise<void>;
+  /** 选模型 / 档位时由调用方接管（任务运行中需先确认或暂存到下一轮）；提供后不再直接调 setModel / setThinking。 */
+  chooseTarget?(option: ModelOption, level: TaskThinkingLevel | null, switching: boolean): Promise<void> | void;
   /** 速度开关（fast / slow，只对正在生效的模型）；没有任务的草稿里不传。 */
   speed?: SpeedControls;
   /** 给了任务 id（任务里；草稿没有）才显示 Prewalk 和"预设"两节：都是对这个任务发的命令（`/prewalk`、`/modelpreset`）。 */
@@ -329,6 +331,12 @@ function ModelPickerBody(props: ModelPickerProps & { open: boolean }) {
     }
     const switching = activeModel === null || !sameModel(option.key, activeModel.key);
     const level = pickedLevel === null ? null : levelIn(levelsOf(option));
+    if (props.chooseTarget) {
+      if (switching || (level !== null && level !== thinkingLevel)) {
+        void Promise.resolve(props.chooseTarget(option, level, switching)).catch(report);
+      }
+      return;
+    }
     let done = switching ? props.setModel(option.key) : Promise.resolve();
     if (level !== null && (switching || level !== thinkingLevel)) done = done.then(() => props.setThinking(level));
     done.catch(report);
