@@ -180,12 +180,6 @@ impl SettingsStore {
         self.value.read().proxy.clone()
     }
 
-    /// 以内存为准立即生效，然后异步写盘；写盘排队期间再改，只写最后一次的值。
-    pub fn update(&self, next: StudioSettings) {
-        *self.value.write() = next.clone();
-        self.save_async();
-    }
-
     pub fn update_fields(&self, patch: impl FnOnce(&mut StudioSettings)) -> StudioSettings {
         let next = {
             let mut guard = self.value.write();
@@ -306,12 +300,6 @@ fn as_record(value: &Value) -> Option<&serde_json::Map<String, Value>> {
 
 fn field_bool(raw: Option<&Value>, fallback: bool) -> bool {
     raw.and_then(Value::as_bool).unwrap_or(fallback)
-}
-
-fn field_string(raw: Option<&Value>, fallback: &str) -> String {
-    raw.and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| fallback.to_owned())
 }
 
 fn field_one_of(raw: Option<&Value>, allowed: &[&str], fallback: &str) -> String {

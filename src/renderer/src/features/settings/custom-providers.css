@@ -206,6 +206,18 @@
   flex: none;
 }
 
+/* 模型列表里的品牌 logo（16px，单色跟文字走）；勾选模式也用同一组 inline-flex 布局。 */
+.cp-model-name-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.cp-model-brand {
+  color: var(--text-2);
+}
+
 /* 移除 × 和侧栏行的操作一样，悬停 / 聚焦这一行时才显示；生图、只有 id 的行也放在最后一列。 */
 .cp-model-remove {
   grid-column: -2;

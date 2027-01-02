@@ -31,6 +31,8 @@ import {
   type NaturalToggleName,
 } from "./natural-command.ts";
 import { resolveModelCommand, type SwitchModelCommand } from "./slash-args.ts";
+import { clearPendingModel, peekPendingModel } from "./pending-model-store.ts";
+import { stageModelChoiceWhileRunning, stageThinkingWhileRunning } from "./stage-model.ts";
 
 export type NaturalCommandTarget =
   | { kind: "task"; taskId: TaskId }
@@ -168,6 +170,19 @@ async function switchTaskModel(taskId: TaskId, target: string, t: TFunction): Pr
     pushToast({ message: t("natural.modelAlready", { model: chosen.label }) });
     return "done";
   }
+  const option = chosen.model ?? models.find((model) => sameModel(model.key, chosen.key)) ?? null;
+  if (option !== null && stageModelChoiceWhileRunning(taskId, option, chosen.level)) {
+    pushToast({
+      message:
+        peekPendingModel(taskId) === undefined
+          ? t("natural.modelAlready", { model: chosen.label })
+          : chosen.level === null
+            ? t("natural.modelStaged", { model: chosen.label })
+            : t("natural.modelStagedEffort", { model: chosen.label, level: effortName(t, chosen.level) }),
+    });
+    return "done";
+  }
+  clearPendingModel(taskId);
   if (!same) await window.studio.setTaskModel(taskId, chosen.key);
   if (chosen.level !== null) await window.studio.setTaskThinkingLevel(taskId, chosen.level);
   pushToast({
@@ -236,6 +251,16 @@ async function setTaskEffort(taskId: TaskId, requested: string, t: TFunction): P
       }),
     );
   }
+  if (stageThinkingWhileRunning(taskId, wanted)) {
+    pushToast({
+      message:
+        peekPendingModel(taskId) === undefined
+          ? t("natural.effortSet", { level: effortName(t, wanted) })
+          : t("natural.effortStaged", { level: effortName(t, wanted) }),
+    });
+    return "done";
+  }
+  clearPendingModel(taskId);
   await window.studio.setTaskThinkingLevel(taskId, wanted);
   pushToast({ message: t("natural.effortSet", { level: effortName(t, wanted) }) });
   return "done";

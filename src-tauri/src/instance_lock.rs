@@ -48,7 +48,7 @@ struct UserData {
 
 impl UserData {
     unsafe fn from_hwnd_raw(hwnd: HWND) -> *mut Self {
-        unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Self }
+        unsafe { get_window_long_ptr_w(hwnd, GWLP_USERDATA) as *mut Self }
     }
 
     unsafe fn from_hwnd<'a>(hwnd: HWND) -> &'a mut Self {
@@ -173,7 +173,7 @@ unsafe extern "system" fn window_proc(
         WM_CREATE => {
             let create_struct = unsafe { &*(lparam as *const CREATESTRUCTW) };
             let userdata = create_struct.lpCreateParams as *const UserData;
-            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, userdata as _) };
+            unsafe { set_window_long_ptr_w(hwnd, GWLP_USERDATA, userdata as _) };
             0
         }
         WM_COPYDATA => {
@@ -226,7 +226,7 @@ fn create_event_target_window(
             GetModuleHandleW(std::ptr::null()),
             userdata as _,
         );
-        SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_VISIBLE | WS_POPUP) as isize);
+        set_window_long_ptr_w(hwnd, GWL_STYLE, (WS_VISIBLE | WS_POPUP) as isize);
         hwnd
     }
 }
@@ -240,22 +240,22 @@ fn encode_wide(value: impl AsRef<OsStr>) -> Vec<u16> {
 }
 
 #[cfg(target_pointer_width = "32")]
-unsafe fn SetWindowLongPtrW(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> isize {
+unsafe fn set_window_long_ptr_w(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> isize {
     unsafe { w32wm::SetWindowLongW(hwnd, index, value as _) as _ }
 }
 
 #[cfg(target_pointer_width = "64")]
-unsafe fn SetWindowLongPtrW(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> isize {
+unsafe fn set_window_long_ptr_w(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX, value: isize) -> isize {
     unsafe { w32wm::SetWindowLongPtrW(hwnd, index, value) }
 }
 
 #[cfg(target_pointer_width = "32")]
-unsafe fn GetWindowLongPtrW(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX) -> isize {
+unsafe fn get_window_long_ptr_w(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX) -> isize {
     unsafe { w32wm::GetWindowLongW(hwnd, index) as _ }
 }
 
 #[cfg(target_pointer_width = "64")]
-unsafe fn GetWindowLongPtrW(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX) -> isize {
+unsafe fn get_window_long_ptr_w(hwnd: HWND, index: WINDOW_LONG_PTR_INDEX) -> isize {
     unsafe { w32wm::GetWindowLongPtrW(hwnd, index) }
 }
 

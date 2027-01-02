@@ -5,7 +5,7 @@
 // 只留 type / id / parentId（助手消息再留 message.role 和正常文本块），缓存住的条目不占几十 MB。
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -13,8 +13,6 @@ use std::sync::{Arc, OnceLock};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{Map, Value};
-
-use super::session_file::MAX_SESSION_FILE_BYTES;
 
 const MAX_TEXT_CHARS: usize = 200;
 
@@ -69,6 +67,56 @@ pub struct PreCompactionNode {
     pub tokens_before: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept: Option<bool>,
+    /// 压缩前助手回答的模型 / 思考档位（和主对话的模型胶囊同一份口径）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
+}
+
+/// 沿分支更新当前思考档位；`thinking_level_change` 的 `thinkingLevel` 是实际档位（auto 模式下是解析后的），
+/// 没有它时退回 configured（auto 不算实际档位）。
+fn thinking_change_of(raw: &Map<String, Value>) -> Option<String> {
+    if raw.get("type").and_then(Value::as_str) != Some("thinking_level_change") {
+        return None;
+    }
+    raw.get("thinkingLevel")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            raw.get("configured")
+                .and_then(Value::as_str)
+                .filter(|configured| *configured != "auto")
+                .map(str::to_owned)
+        })
+}
+
+/// 给压缩前的助手节点补上那次调用的 provider / model / 实际思考档位；用户消息、压缩点原样不动。
+fn stamp_pre_compaction_call(
+    node: &mut PreCompactionNode,
+    entry: &SessionEntry,
+    thinking: Option<&str>,
+) {
+    if node.kind != "assistant" {
+        return;
+    }
+    if let Some(message) = entry.raw.get("message").and_then(Value::as_object) {
+        let provider = message
+            .get("provider")
+            .and_then(Value::as_str)
+            .filter(|provider| !provider.is_empty())
+            .map(str::to_owned);
+        let model = message
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|model| !model.is_empty())
+            .map(str::to_owned);
+        node.provider = provider;
+        node.model = model;
+    }
+    node.thinking_level = thinking.map(str::to_owned);
 }
 
 fn is_record(value: Option<&Value>) -> Option<&Map<String, Value>> {
@@ -358,6 +406,17 @@ impl EntriesAccumulator {
             let mut message = Map::new();
             message.insert("role".into(), Value::String("assistant".into()));
             message.insert("content".into(), Value::Array(content));
+            // 压缩前历史补模型胶囊时要 provider / model；只多留这两个短字符串，不把整条消息缓存住。
+            for key in ["provider", "model"] {
+                if let Some(value) = raw
+                    .get("message")
+                    .and_then(Value::as_object)
+                    .and_then(|message| message.get(key))
+                    .and_then(Value::as_str)
+                {
+                    message.insert(key.into(), Value::String(value.to_string()));
+                }
+            }
             kept.insert("message".into(), Value::Object(message));
             kept
         } else {
@@ -370,6 +429,13 @@ impl EntriesAccumulator {
                 "parentId".into(),
                 parent_id.clone().map(Value::String).unwrap_or(Value::Null),
             );
+            if kind == Some("thinking_level_change") {
+                for key in ["thinkingLevel", "configured"] {
+                    if let Some(value) = raw.get(key) {
+                        kept.insert(key.into(), value.clone());
+                    }
+                }
+            }
             kept
         };
         self.entries.push(SessionEntry {
@@ -471,15 +537,17 @@ fn reader_state(file: &Path) -> Arc<Mutex<ReaderState>> {
     state
 }
 
-fn appended_anchor(previous: &[u8], complete: &[u8]) -> Vec<u8> {
+fn extend_anchor(anchor: &mut Vec<u8>, complete: &[u8]) {
     if complete.len() >= ANCHOR_BYTES {
-        return complete[complete.len() - ANCHOR_BYTES..].to_vec();
+        anchor.clear();
+        anchor.extend_from_slice(&complete[complete.len() - ANCHOR_BYTES..]);
+        return;
     }
     let keep = ANCHOR_BYTES.saturating_sub(complete.len());
-    let mut anchor = Vec::with_capacity(ANCHOR_BYTES);
-    anchor.extend_from_slice(&previous[previous.len().saturating_sub(keep)..]);
-    anchor.extend_from_slice(complete);
-    anchor
+    let mut next = Vec::with_capacity(ANCHOR_BYTES);
+    next.extend_from_slice(&anchor[anchor.len().saturating_sub(keep)..]);
+    next.extend_from_slice(complete);
+    *anchor = next;
 }
 
 /// 读会话文件的条目（只读）。文件还不存在时为空。
@@ -490,9 +558,6 @@ pub fn read_session_entries(file: &Path) -> Result<Vec<SessionEntry>, String> {
         Err(error) => return Err(format!("reading {} failed: {error}", file.display())),
     };
     let len = metadata.len();
-    if len > MAX_SESSION_FILE_BYTES {
-        return Err(format!("session file is too large to read ({len} bytes)"));
-    }
     let state = reader_state(file);
     let mut state = state.lock();
     state.last_used = READER_CLOCK.fetch_add(1, Ordering::Relaxed);
@@ -521,19 +586,26 @@ pub fn read_session_entries(file: &Path) -> Result<Vec<SessionEntry>, String> {
             handle
                 .seek(SeekFrom::Start(state.offset))
                 .map_err(|error| format!("reading {} failed: {error}", file.display()))?;
-            let mut bytes = Vec::with_capacity((len - state.offset) as usize);
-            handle
-                .read_to_end(&mut bytes)
-                .map_err(|error| format!("reading {} failed: {error}", file.display()))?;
-            // 只消费到最后一个 `\n`：omp 正在写的最后一行留到下次。
-            if let Some(last_newline) = bytes.iter().rposition(|byte| *byte == b'\n') {
-                let complete = &bytes[..=last_newline];
-                let text = String::from_utf8_lossy(complete);
-                for line in text.split('\n') {
-                    if line.trim().is_empty() {
-                        continue;
-                    }
-                    match serde_json::from_str::<Value>(line) {
+            // 逐行流式读，不把整个会话文件读进内存：会话文件轻松超过 256MB（尤其是工具结果带图的大会话），
+            // 整份读取会让压缩前历史 / 会话树在超过上限后直接读失败。
+            let mut reader = BufReader::with_capacity(256 * 1024, handle);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let read = reader
+                    .read_until(b'\n', &mut line)
+                    .map_err(|error| format!("reading {} failed: {error}", file.display()))?;
+                if read == 0 {
+                    break;
+                }
+                // 只消费到最后一个 `\n`：omp 正在写的最后一行留到下次。
+                if line.last() != Some(&b'\n') {
+                    break;
+                }
+                let text = String::from_utf8_lossy(&line);
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    match serde_json::from_str::<Value>(trimmed) {
                         Ok(value) => {
                             if let Some(entry) = value.as_object() {
                                 state.accumulator.entry(entry);
@@ -542,8 +614,8 @@ pub fn read_session_entries(file: &Path) -> Result<Vec<SessionEntry>, String> {
                         Err(_) => state.accumulator.invalid(),
                     }
                 }
-                state.anchor = appended_anchor(&state.anchor, complete);
-                state.offset += (last_newline + 1) as u64;
+                extend_anchor(&mut state.anchor, &line);
+                state.offset += read as u64;
             }
         }
     }
@@ -959,6 +1031,9 @@ fn pre_compaction_node_of(entry: &SessionEntry) -> Option<PreCompactionNode> {
                 timestamp,
                 tokens_before: None,
                 kept: None,
+                provider: None,
+                model: None,
+                thinking_level: None,
             });
         }
         let text = assistant_text_blocks(raw).join("\n\n");
@@ -973,6 +1048,9 @@ fn pre_compaction_node_of(entry: &SessionEntry) -> Option<PreCompactionNode> {
             timestamp,
             tokens_before: None,
             kept: None,
+            provider: None,
+            model: None,
+            thinking_level: None,
         });
     }
     if matches!(kind, Some("compaction" | "branch_summary")) {
@@ -992,6 +1070,9 @@ fn pre_compaction_node_of(entry: &SessionEntry) -> Option<PreCompactionNode> {
             timestamp,
             tokens_before,
             kept: None,
+            provider: None,
+            model: None,
+            thinking_level: None,
         });
     }
     None
@@ -1010,6 +1091,15 @@ fn push_pre_compaction_node(nodes: &mut Vec<PreCompactionNode>, node: PreCompact
                 }
                 previous.entry_id = node.entry_id;
                 previous.timestamp = node.timestamp;
+                if node.provider.is_some() {
+                    previous.provider = node.provider;
+                }
+                if node.model.is_some() {
+                    previous.model = node.model;
+                }
+                if node.thinking_level.is_some() {
+                    previous.thinking_level = node.thinking_level;
+                }
                 return;
             }
         }
@@ -1037,6 +1127,14 @@ pub fn pre_compaction_entries(
     else {
         return Vec::new();
     };
+    let mut levels: HashMap<&str, Option<String>> = HashMap::new();
+    let mut level: Option<String> = None;
+    for entry in &branch {
+        if let Some(next) = thinking_change_of(&entry.raw) {
+            level = Some(next);
+        }
+        levels.insert(entry.id.as_str(), level.clone());
+    }
     let compaction = branch[latest];
     let kept_index = compaction
         .raw
@@ -1046,7 +1144,14 @@ pub fn pre_compaction_entries(
     let cut = kept_index.unwrap_or(latest);
     let mut nodes: Vec<PreCompactionNode> = Vec::new();
     for entry in &branch[..cut] {
-        if let Some(node) = pre_compaction_node_of(entry) {
+        if let Some(mut node) = pre_compaction_node_of(entry) {
+            stamp_pre_compaction_call(
+                &mut node,
+                entry,
+                levels
+                    .get(entry.id.as_str())
+                    .and_then(|level| level.as_deref()),
+            );
             push_pre_compaction_node(&mut nodes, node);
         }
     }
@@ -1062,7 +1167,14 @@ pub fn pre_compaction_entries(
             .map(|offset| kept_index + offset)
             .unwrap_or(latest);
         for entry in &branch[kept_index..first_kept_user] {
-            if let Some(node) = pre_compaction_node_of(entry) {
+            if let Some(mut node) = pre_compaction_node_of(entry) {
+                stamp_pre_compaction_call(
+                    &mut node,
+                    entry,
+                    levels
+                        .get(entry.id.as_str())
+                        .and_then(|level| level.as_deref()),
+                );
                 push_pre_compaction_node(&mut nodes, node);
             }
         }
@@ -1082,6 +1194,9 @@ pub fn pre_compaction_entries(
                 timestamp: entry_timestamp(&entry.raw),
                 tokens_before: None,
                 kept: Some(true),
+                provider: None,
+                model: None,
+                thinking_level: None,
             });
         }
     }
@@ -1145,6 +1260,57 @@ mod tests {
         let entries = read_session_entries(&file).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, "z");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn streams_lines_longer_than_the_read_buffer() {
+        let dir = std::env::temp_dir().join(format!("omp-session-long-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.jsonl");
+        let long = "图".repeat(120_000); // ~360KB UTF-8，超过 BufReader 的 256KB 缓冲
+        let first = serde_json::json!({
+            "type": "message", "id": "u1", "parentId": null,
+            "message": { "role": "user", "content": long }
+        })
+        .to_string();
+        let second = serde_json::json!({
+            "type": "message", "id": "a1", "parentId": "u1",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": "done" }] }
+        })
+        .to_string();
+        std::fs::write(&file, format!("{first}\n{second}\n")).unwrap();
+        let entries = read_session_entries(&file).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, "u1");
+        assert_eq!(
+            entries[0].raw["message"]["content"].as_str().map(str::len),
+            Some(long.len())
+        );
+        assert_eq!(entries[1].id, "a1");
+        assert_eq!(
+            entries[1].raw["message"]["content"][0]["text"],
+            Value::String("done".into())
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn streaming_reader_keeps_compaction_model_and_pre_history() {
+        let dir = std::env::temp_dir().join(format!("omp-session-compact-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s.jsonl");
+        std::fs::write(&file, COMPACTED).unwrap();
+        let entries = read_session_entries(&file).unwrap();
+        let history = pre_compaction_entries(&entries, None);
+        let answer = history.iter().find(|node| node.kind == "assistant").unwrap();
+        assert_eq!(answer.provider.as_deref(), Some("deepseek"));
+        assert_eq!(answer.model.as_deref(), Some("deepseek-v4-flash"));
+        assert_eq!(answer.thinking_level.as_deref(), Some("high"));
+        assert_eq!(
+            history.last().map(|node| (node.kind.as_str(), node.tokens_before)),
+            Some(("compaction", Some(8934.0)))
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1219,6 +1385,10 @@ mod tests {
         assert_eq!(kinds[0].0, "user");
         assert!(kinds[0].1.contains("ALPHA"));
         assert_eq!(kinds[1].0, "assistant");
+        let answer = &history[1];
+        assert_eq!(answer.provider.as_deref(), Some("deepseek"));
+        assert_eq!(answer.model.as_deref(), Some("deepseek-v4-flash"));
+        assert_eq!(answer.thinking_level.as_deref(), Some("high"));
         assert_eq!(kinds[2].0, "user");
         assert_eq!(kinds.last().unwrap().0, "compaction");
         assert_eq!(history.last().unwrap().tokens_before, Some(8934.0));
@@ -1805,7 +1975,6 @@ pub fn find_answer_target(
 /// 分叉点：新会话文件保留到哪一条。
 #[derive(Debug)]
 pub struct ForkPoint {
-    pub mode: String,
     /// 新会话文件的最后一个条目；None = 分叉点在第一条消息之前（只有标题槽和会话头）。
     pub leaf_id: Option<String>,
     /// `before-user`：回填到新任务输入框的用户消息原文；其它模式为空串。
@@ -1870,7 +2039,6 @@ pub fn prepare_fork(
     if mode == "before-user" {
         let user = user.ok_or_else(|| "that is not a user message of this session".to_string())?;
         return Ok(ForkPoint {
-            mode: mode.to_string(),
             leaf_id: user.parent_id.clone(),
             text: entry_text(user),
         });
@@ -1880,7 +2048,6 @@ pub fn prepare_fork(
         let answer = find_answer_target(entries, &id, leaf_override)
             .ok_or_else(|| "that message has no answer on the current branch".to_string())?;
         return Ok(ForkPoint {
-            mode: mode.to_string(),
             leaf_id: Some(answer.entry_id),
             text: String::new(),
         });
@@ -1897,7 +2064,6 @@ pub fn prepare_fork(
     }
     if mode == "at-entry" {
         return Ok(ForkPoint {
-            mode: mode.to_string(),
             leaf_id: Some(id),
             text: String::new(),
         });
@@ -1913,7 +2079,6 @@ pub fn prepare_fork(
             _ => id.clone(),
         };
         return Ok(ForkPoint {
-            mode: mode.to_string(),
             leaf_id: before_turn_entry_id(entries, &first_id),
             text: String::new(),
         });
@@ -1927,13 +2092,11 @@ pub fn prepare_fork(
 // 原父会话文件一个字节不碰。omp 的分叉头字段（parentSession / forkTrigger / forkedAt / branchOf /
 // providerPromptCacheKey）照它自己的消息级分叉实测格式写（omp 19.4.8）。
 
-/// 新会话文件的完整文本与保留的条目数。
+/// 新会话文件的完整文本。
 #[derive(Debug)]
 pub struct PrunedSession {
     /// 每行一个 JSON，末尾带换行。
     pub text: String,
-    /// 保留的条目数（不含标题槽和会话头）。
-    pub entries: usize,
 }
 
 struct ForkLine {
@@ -2147,7 +2310,6 @@ pub fn prune_session_for_fork(
         tail_id = Some(entry.id.clone());
     }
 
-    let entries_count = body.len();
     let provider_prompt_cache_key =
         match header.get("providerPromptCacheKey").and_then(Value::as_str) {
             Some(value) => value.to_string(),
@@ -2178,7 +2340,6 @@ pub fn prune_session_for_fork(
     lines.extend(body);
     Ok(PrunedSession {
         text: format!("{}\n", lines.join("\n")),
-        entries: entries_count,
     })
 }
 
@@ -2280,7 +2441,6 @@ mod fork_tests {
     fn prepares_fork_points() {
         let entries = tree();
         let root = prepare_fork(&entries, Some("a"), "before-user", None).unwrap();
-        assert_eq!(root.mode, "before-user");
         assert_eq!(root.leaf_id, None);
         assert_eq!(root.text, "ALPHA");
 
@@ -2404,7 +2564,7 @@ mod prune_tests {
     #[test]
     fn keeps_only_the_root_to_leaf_chain() {
         let pruned = prune(BRANCHED, Some("a6b4e493"));
-        assert_eq!(pruned.entries, 6);
+        assert_eq!(entry_ids(&pruned.text).len(), 6);
         assert_eq!(
             entry_ids(&pruned.text),
             vec!["c98d384e", "7013a55d", "beac8e08", "0ac1f5b8", "42095935", "a6b4e493"]
@@ -2442,7 +2602,7 @@ mod prune_tests {
     #[test]
     fn pruned_session_builds_a_single_line_tree() {
         let pruned = prune(BRANCHED, Some("b05cb500"));
-        assert_eq!(pruned.entries, 8);
+        assert_eq!(entry_ids(&pruned.text).len(), 8);
         let entries = parse_session_entries(&pruned.text).unwrap();
         assert_eq!(entries.len(), 8);
         let tree = build_tree_from_entries(&entries, None);
@@ -2469,11 +2629,11 @@ mod prune_tests {
     #[test]
     fn can_fork_before_the_first_message_or_at_the_root() {
         let pruned = prune(BRANCHED, Some("7013a55d"));
-        assert_eq!(pruned.entries, 2);
+        assert_eq!(entry_ids(&pruned.text).len(), 2);
         assert_eq!(entry_ids(&pruned.text), vec!["c98d384e", "7013a55d"]);
 
         let bare = prune(BRANCHED, None);
-        assert_eq!(bare.entries, 0);
+        assert!(entry_ids(&bare.text).is_empty());
         assert_eq!(bare.text.trim_end().split('\n').count(), 2);
         assert!(parse_session_entries(&bare.text).unwrap().is_empty());
         let header: Value = serde_json::from_str(bare.text.lines().nth(1).unwrap()).unwrap();

@@ -22,7 +22,6 @@ use crate::state::AppState;
 
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
-const PROMPT_TIMEOUT: Duration = Duration::from_secs(180);
 const STDERR_TAIL: usize = 16 * 1024;
 const PLACEHOLDER_MODEL: &str = "anthropic/claude-sonnet-4-5";
 /// 服务进程空闲多久关掉。
@@ -204,28 +203,11 @@ impl ServiceClient {
         *self.inner.commands_listener.lock() = Some(listener);
     }
 
-    pub fn request_at(&self, state: &AppState, cwd: &Path, command: &str) -> Result<Value, String> {
-        self.request_in_dir_inner(state, cwd, command, Value::Null, REQUEST_TIMEOUT, false)
-            .map(|(data, _)| data)
-    }
-
     pub fn request(&self, state: &AppState, command: &str, params: Value) -> Result<Value, String> {
         let cwd = service_cwd(state)?;
         // 普通请求只要自己的应答：其它帧由连接层处理，不塞进这里（可以用并发请求）。
         self.request_in_dir_inner(state, &cwd, command, params, REQUEST_TIMEOUT, false)
             .map(|(data, _)| data)
-    }
-
-    /// 发送命令并收集应答之前的其它帧（`command_output` / `notice` 等，runBuiltin 用）。
-    pub fn request_with_frames(
-        &self,
-        state: &AppState,
-        command: &str,
-        params: Value,
-        timeout: Duration,
-    ) -> Result<(Value, Vec<Value>), String> {
-        let cwd = service_cwd(state)?;
-        self.request_in_dir_inner(state, &cwd, command, params, timeout, true)
     }
 
     /// 在指定目录的服务进程里发请求（项目斜杠命令按任务目录收集）。
@@ -974,10 +956,6 @@ pub(crate) fn kill_tree(child: &mut Child) {
     crate::process::kill_tree_bounded(child.id());
     let _ = child.kill();
     let _ = child.wait();
-}
-
-pub fn prompt_timeout() -> Duration {
-    PROMPT_TIMEOUT
 }
 
 // ---------- 帧解码：协议 v2 的 rpc_chunk 重组 ----------

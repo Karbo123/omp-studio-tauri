@@ -28,6 +28,9 @@ import { TspIcon } from "./icons.tsx";
 import { useTspDerived } from "./tsp-store.ts";
 import { usePreCompactionNodes } from "./pre-compaction-store.ts";
 import { registerHistoryChunk } from "./history-reveal.ts";
+import { useSessionExtras } from "./session-extras-store.ts";
+import { CallModelMeta } from "./CallModelMeta.tsx";
+import { modelInfoFromSpec } from "./call-model.ts";
 import "./pre-compaction.css";
 
 const COMPACTION_ROLE = "omp.compaction";
@@ -198,6 +201,19 @@ function UserHistoryNode({ taskId, node }: { taskId: TaskId; node: PreCompaction
 /** 压缩前的 AI 回复：同一套 Markdown（含文件链接 / 本地图片）和左下角操作（复制 Markdown / 复制纯文本 / 分叉）。 */
 function AssistantHistoryNode({ taskId, node }: { taskId: TaskId; node: PreCompactionNode }) {
   const t = useT();
+  const modelNames = useSessionExtras(taskId, (extras) => extras.modelNames);
+  const model =
+    node.model !== undefined || node.thinkingLevel !== undefined
+      ? modelInfoFromSpec(
+          node.model === undefined
+            ? null
+            : node.provider === undefined
+              ? node.model
+              : `${node.provider}/${node.model}`,
+          node.thinkingLevel ?? null,
+          modelNames,
+        )
+      : null;
   const idle = useTaskValue(taskId, (task) => task?.status === "idle");
   const [forking, setForking] = useState(false);
   const answerRef = useRef<HTMLDivElement>(null);
@@ -269,6 +285,7 @@ function AssistantHistoryNode({ taskId, node }: { taskId: TaskId; node: PreCompa
           disabled={!canFork}
           onClick={fork}
         />
+        {model !== null && <CallModelMeta model={model} testId="tsp-history-model" />}
       </div>
     </div>
   );

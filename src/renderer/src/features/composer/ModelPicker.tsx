@@ -35,6 +35,7 @@ import { Dialog } from "../../ui/Dialog.tsx";
 import { Skeleton } from "../../ui/Skeleton.tsx";
 import { Reveal } from "../../ui/Reveal.tsx";
 import { reportError } from "../../ui/errors.ts";
+import { ModelBrandLogo } from "../settings/ModelBrandLogo.tsx";
 import { showView } from "../../store/index.ts";
 import { startupSnapshot } from "../../store/startup-snapshot.ts";
 import { ModelDetails } from "./ModelDetails.tsx";
@@ -451,6 +452,14 @@ function ModelPickerBody(props: ModelPickerProps & { open: boolean }) {
             </>
           ) : (
             <>
+              <ModelBrandLogo
+                className="mp-model-brand"
+                testId="model-picker-brand"
+                providerId={item.option.key.provider}
+                modelId={item.option.key.modelId}
+                name={item.option.name}
+                size={16}
+              />
               {hasReadableModelName(item.option) ? (
                 <span className="mp-id">
                   <span className="mp-id-name">{item.option.name}</span>

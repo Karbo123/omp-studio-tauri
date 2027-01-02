@@ -419,6 +419,38 @@ struct FinalSnapshot {
     blobs: HashMap<String, DocBlob>,
 }
 
+/// 目录里的可读名称：`provider/modelId` 和裸 `modelId` 两种键都放（启动缓存 / 任务目录通用）。
+pub fn model_display_names_from_catalog(catalog: &[Value]) -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    for model in catalog {
+        // 任务目录是归一化后的 `{ key: { provider, modelId }, name }`；启动缓存 / omp models --json
+        // 也可能是原始的 `{ provider, id, name }`，两种都认。
+        let provider = model
+            .pointer("/key/provider")
+            .and_then(Value::as_str)
+            .or_else(|| model.get("provider").and_then(Value::as_str));
+        let model_id = model
+            .pointer("/key/modelId")
+            .and_then(Value::as_str)
+            .or_else(|| model.get("modelId").and_then(Value::as_str))
+            .or_else(|| model.get("id").and_then(Value::as_str));
+        let Some(name) = model
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        if let Some(model_id) = model_id {
+            names.insert(model_id.to_string(), name.to_string());
+            if let Some(provider) = provider {
+                names.insert(format!("{provider}/{model_id}"), name.to_string());
+            }
+        }
+    }
+    names
+}
+
 pub struct TspRunner {
     pub id: String,
     pub project: Project,
@@ -1264,6 +1296,11 @@ impl TspRunner {
             return live;
         }
         self.host.known_models()
+    }
+
+    /// 模型目录里的可读名称：`provider/modelId` 和裸 `modelId` 两种键都放，给对话里每次模型调用的胶囊显示用。
+    pub fn model_display_names(&self) -> HashMap<String, String> {
+        model_display_names_from_catalog(&self.model_catalog_for_display())
     }
 
     fn resolve_current_model(
@@ -2651,7 +2688,6 @@ impl TspRunner {
             .lock()
             .clone()
             .ok_or_else(|| "the omp process exited".to_string())?;
-        let target = self.await_composer(&session, true)?;
         // 等前一次 /submit 落定，避免队列操作和紧接着的发送交错。
         let _submit = self.submit_gate.lock();
         // 等锁期间输入框目标可能已经换掉（面板、审批、模型选择器）：拿到 submit 锁后重新读一次。
@@ -3011,15 +3047,6 @@ impl TspRunner {
                     }
                 });
         }
-    }
-
-    pub fn send_prompt_images(
-        self: &Arc<Self>,
-        text: String,
-        images: Vec<(String, String)>,
-        when_busy: &str,
-    ) -> Result<(), String> {
-        self.send_prompt_images_with_target(text, images, when_busy, None, None)
     }
 
     /// 带模型 / 思考档位快照的带图发送；运行中的 followUp 直接带着快照和原图进入 Studio 待发送队列。
@@ -3595,31 +3622,6 @@ impl TspRunner {
         }
     }
 
-    /// 就地回到一条用户消息之前（列表/侧栏的 Edit）：omp 的 `/tree` 激活用户消息会把叶子移到它的父条目。
-    pub fn rewind_to(self: &Arc<Self>, entry_id: &str, summarize: bool) -> Result<(), String> {
-        self.assert_turn_finished()?;
-        let file = self
-            .current_session_file()
-            .ok_or_else(|| "this task has no session file yet".to_string())?;
-        let entries =
-            crate::features::history::session_tree::read_session_entries(Path::new(&file))?;
-        let entry = entries
-            .iter()
-            .find(|entry| entry.id == entry_id)
-            .ok_or_else(|| "that message is not in the session file".to_string())?;
-        if !crate::features::history::session_tree::is_user_entry(entry) {
-            return Err("that is not a user message of this session".into());
-        }
-        let parent = entry.parent_id.clone();
-        let last_entry_id = entries.last().map(|entry| entry.id.clone());
-        let _guard = self.ui_lock.lock();
-        let _claim = self.claim_editor();
-        self.ensure_rewind_target(&file)?;
-        self.commands().rewind_to(entry_id, summarize)?;
-        self.set_leaf_override(last_entry_id, parent);
-        Ok(())
-    }
-
     /// 回到任意树节点：`include` 为真时历史包含该节点本身，否则停在它之前；返回要放回输入框的用户文字。
     /// 用户消息只有「之前」一种落点（omp /tree 没有 leaf=user 入口）；要保留某轮回答就操作相邻的 AI Output 节点。
     /// AI Output 的「之前」会跳过整轮工具调用，停在对应的用户消息上。
@@ -3724,12 +3726,6 @@ impl TspRunner {
         let _guard = self.ui_lock.lock();
         let _claim = self.claim_editor();
         self.commands().compact()
-    }
-
-    pub fn handoff(self: &Arc<Self>) -> Result<(), String> {
-        let _guard = self.ui_lock.lock();
-        let _claim = self.claim_editor();
-        self.commands().handoff()
     }
 
     /// Chat Graph 压缩派生会话时用：直接发 omp 的压缩命令（临时进程不进任务表）。
@@ -5310,15 +5306,9 @@ impl TspRunner {
         )?;
         let view = probe_view(session)?.ok_or_else(|| "the /btw panel closed".to_string())?;
         let turns_before = view.turns.len();
-        let (input, _) = view
-            .composer
-            .clone()
+        let edit = crate::tsp::btw::btw_fill_event(&view, question)
             .ok_or_else(|| "omp's follow-up box is gone".to_string())?;
-        session.send_event(json!({
-            "ev": "edit", "sf": view.sf, "id": input,
-            "from": 0, "to": 0, "text": question,
-            "cursor": question.encode_utf16().count(), "len": 0,
-        }));
+        session.send_event(edit);
         let wanted = question.to_string();
         session.wait_for(
             move |doc| {

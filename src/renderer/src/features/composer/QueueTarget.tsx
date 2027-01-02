@@ -31,10 +31,17 @@ export function queueTargetDisplay(
   const levelText =
     rawLevel === null || rawLevel === "" ? null : levelKey !== undefined ? t(levelKey) : rawLevel;
   if (model === null && levelText === null) return null;
-  const modelText =
-    model === null ? null : model.name || `${model.provider}/${model.modelId}`;
+  const fullId =
+    model === null
+      ? null
+      : model.provider !== ""
+        ? `${model.provider}/${model.modelId}`
+        : model.modelId;
+  const modelText = model === null ? null : model.name || fullId;
+  // 运行中新建任务的占位模型只有可读名（provider 为空、modelId 就是名字）：别把同一个名字写两遍。
+  const modelTitle = modelText === fullId ? modelText : `${modelText} · ${fullId}`;
   const title = [
-    model === null ? null : `${model.name} · ${model.provider}/${model.modelId}`,
+    model === null ? null : modelTitle,
     levelText === null ? null : `${t("model.thinking")}: ${levelText}`,
   ]
     .filter((part): part is string => part !== null)

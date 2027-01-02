@@ -93,6 +93,13 @@ export const ArrowUp = (props: IconProps) => (
     <Shapes node={ARROW_UP_NODE} />
   </Icon>
 );
+/** 纸飞机 / 发送（Feather send 的 16 栅格写法）：输入框“立即应用模型设置”按钮用。 */
+export const Send = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M14 2 7.2 8.8" />
+    <path d="M14 2 9.7 14 7.2 8.8 2 6.3 14 2Z" />
+  </Icon>
+);
 // 审批模式（ApprovalChip 的四档）只经形变画（ui/morph-glyphs.ts），没有静态组件。
 const SHIELD_D = "M8 2 3.5 3.8v3.6c0 3 2 5 4.5 6.1 2.5-1.1 4.5-3.1 4.5-6.1V3.8L8 2Z";
 export const SHIELD_NODE: IconNode = [["path", { d: SHIELD_D }]];

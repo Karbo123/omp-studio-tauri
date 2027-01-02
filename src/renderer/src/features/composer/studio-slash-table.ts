@@ -25,6 +25,9 @@ import { thinkingLevelOptions } from "../../../../shared/ui/new-task-default.ts"
 import { pickerRequestFor, resolveEffortCommand, resolveModelCommand, resolveTodoCommand } from "./slash-args.ts";
 import type { StudioSlashCommand } from "./studio-slash.ts";
 import { setUsageDialogOpen } from "./usage-store.ts";
+import { sameModelKey } from "./model-switch.ts";
+import { clearPendingModel } from "./pending-model-store.ts";
+import { stageModelChoiceWhileRunning, stageThinkingWhileRunning } from "./stage-model.ts";
 
 const openSettings = (query: string) => {
   showView("settings");
@@ -86,9 +89,13 @@ export const studioSlashCommands: readonly StudioSlashCommand[] = [
     aliases: ["switch"],
     descKey: "slash.modelDesc",
     run: async (taskId, args) => {
-      const action = resolveModelCommand(args, await window.studio.listTaskModels(taskId));
+      const models = await window.studio.listTaskModels(taskId);
+      const action = resolveModelCommand(args, models);
       if (action.kind === "omp") return "omp";
       if (action.kind === "picker") return emitStudioCommand("model", action.request);
+      const option = models.find((model) => sameModelKey(model.key, action.key));
+      if (option !== undefined && stageModelChoiceWhileRunning(taskId, option, action.level)) return;
+      clearPendingModel(taskId);
       await window.studio.setTaskModel(taskId, action.key);
       if (action.level !== null) await window.studio.setTaskThinkingLevel(taskId, action.level);
     },
@@ -107,6 +114,8 @@ export const studioSlashCommands: readonly StudioSlashCommand[] = [
       );
       if (action.kind === "omp") return "omp";
       if (action.kind === "picker") return openModelPicker();
+      if (stageThinkingWhileRunning(taskId, action.level)) return;
+      clearPendingModel(taskId);
       await window.studio.setTaskThinkingLevel(taskId, action.level);
     },
     draft: openModelPicker,

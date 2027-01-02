@@ -4,10 +4,13 @@ import type { natural as zhCN } from "../zh-CN/natural.ts";
 export const natural = {
   modelSet: "Switched model to {model}",
   modelSetEffort: "Switched model to {model} and set thinking effort to {level}",
+  modelStaged: "Staged model {model}; use the Apply button next to the composer to apply it to the running conversation",
+  modelStagedEffort: "Staged model {model} with thinking effort {level}; use the Apply button next to the composer to apply it to the running conversation",
   modelAlready: "The current model is already {model}",
   modelNotFound: "No model matched “{name}”. Send /model to open the model picker.",
   modelAmbiguous: "Multiple models match “{name}”. The model picker is open — please confirm there.",
   effortSet: "Set thinking effort to {level}",
+  effortStaged: "Staged thinking effort {level}; use the Apply button next to the composer to apply it to the running conversation",
   effortNoSupport: "The current model has no configurable thinking effort",
   effortUnavailable: "Thinking effort “{name}” is not available for this model. Available: {levels}",
   modePlanOn: "Plan mode enabled",

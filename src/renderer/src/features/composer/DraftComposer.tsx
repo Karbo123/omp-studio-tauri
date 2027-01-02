@@ -20,6 +20,7 @@ import { buildSubmission, historyText, slotsToNames, viewToText } from "./compos
 import { recordHistory } from "./history-store.ts";
 import { ComposerInput, keepFieldFocus } from "./ComposerInput.tsx";
 import { clearDraft, getDraft, restoreDraft, setDraftText, useDraft } from "./draft-store.ts";
+import { ModelApplyButton } from "./ModelApplyButton.tsx";
 import { ModelChip } from "./ModelChip.tsx";
 import { decideEnter } from "./send-logic.ts";
 import { SendStop } from "./SendStop.tsx";
@@ -292,6 +293,8 @@ export function DraftComposer({ project }: { project: Project | null }) {
             setModel={(modelKey) => Promise.resolve(chooseDraftModel(key, { model: modelKey }))}
             setThinking={(level) => Promise.resolve(chooseDraftModel(key, { thinkingLevel: level }))}
           />
+          {/* 草稿还没有主会话：“立即应用”只占位保持工具行位置一致，永远灰色禁用；任务开始后由 Composer 接管。 */}
+          <ModelApplyButton active={false} applying={false} onClick={() => undefined} />
           <ApprovalChip projectId={projectId} forgetTaskId={null} />
           <span className="composer-spacer" />
           <SessionCost usage={null} provider={model?.key.provider ?? null} />

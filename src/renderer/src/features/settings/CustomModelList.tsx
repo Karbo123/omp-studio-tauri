@@ -16,6 +16,7 @@ import { Check, Close, ImageIcon, Reset, TextLines } from "../../icons.tsx";
 import { Badge, Button, Checkbox, IconButton, Notice, NumberField, Switch, TextField } from "../../ui/controls.tsx";
 import { Select } from "../../ui/Select.tsx";
 import { formatCount } from "../composer/usage-format.ts";
+import { ModelBrandLogo } from "./ModelBrandLogo.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 
 export interface ModelRow {
@@ -53,6 +54,8 @@ export interface FetchNotice {
 }
 
 interface CustomModelListProps {
+  /** 当前编辑的 provider id：模型 id 认不出品牌时按 provider 兜底，也用于没有可读名时的首字母。 */
+  providerId: string;
   rows: ModelRow[];
   onRows(update: (rows: ModelRow[]) => ModelRow[]): void;
   /** omp 现在给这个模型用的值（只有文件里没写、omp 已经加载过的项才有，其余为 null）：显示在"自动"后面。 */
@@ -91,6 +94,7 @@ type Kind = "chat" | "image";
 const noIds: ReadonlySet<string> = new Set();
 
 export function CustomModelList({
+  providerId,
   rows,
   onRows,
   hintOf,
@@ -215,9 +219,19 @@ export function CustomModelList({
 
   const nameCell = (row: ModelRow) => {
     const idText = (
-      <span className="cp-model-id" title={row.id}>
-        {row.id}
-      </span>
+      <>
+        <ModelBrandLogo
+          className="cp-model-brand"
+          testId="custom-model-brand"
+          providerId={providerId}
+          modelId={row.id}
+          name={row.name ?? row.id}
+          size={16}
+        />
+        <span className="cp-model-id" title={row.id}>
+          {row.id}
+        </span>
+      </>
     );
     return checkable ? (
       <Checkbox
@@ -225,7 +239,7 @@ export function CustomModelList({
         testId={`custom-model-${row.id}`}
         onChange={(next) => update(row.id, { checked: next })}
       >
-        {idText}
+        <span className="cp-model-name-label">{idText}</span>
       </Checkbox>
     ) : (
       <span className="cp-model-name">

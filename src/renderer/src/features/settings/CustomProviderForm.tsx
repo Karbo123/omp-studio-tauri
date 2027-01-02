@@ -664,6 +664,7 @@ export function CustomProviderForm({ mode, provider, onSaved, onClose }: CustomP
         </div>
         <FormField className="cp-models-field" label={t("custom.form.models")}>
           <CustomModelList
+            providerId={id.trim()}
             rows={shownRows}
             onRows={setRows}
             hintOf={hintOf}

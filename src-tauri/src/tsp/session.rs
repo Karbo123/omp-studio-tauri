@@ -124,7 +124,6 @@ pub struct TspSessionBatch {
 #[derive(Clone, Debug)]
 pub struct TspSessionExit {
     pub exit_code: Option<i32>,
-    pub signal: Option<i32>,
     pub closing: bool,
     pub text_tail: String,
 }
@@ -281,7 +280,6 @@ impl TspSession {
             };
             let info = TspSessionExit {
                 exit_code: code,
-                signal: None,
                 closing: monitor_closing.load(Ordering::SeqCst),
                 text_tail: String::new(),
             };
@@ -503,17 +501,17 @@ struct SessionInner {
     seq: u64,
     pending: Vec<DocMessage>,
     acks: HashMap<String, i64>,
-    helloTimer: Instant,
-    helloSeen: bool,
+    hello_timer: Instant,
+    hello_seen: bool,
     closing: bool,
-    hasExited: bool,
+    has_exited: bool,
     cols: u16,
     appearance: Appearance,
-    textTail: String,
-    lastFlush: Instant,
-    exitReported: bool,
+    text_tail: String,
+    last_flush: Instant,
+    exit_reported: bool,
     /// 退出收尾：进程退出后等读线程 EOF（有上限）再交付最后一帧。
-    exitDrain: ExitDrain,
+    exit_drain: ExitDrain,
     events: std::sync::Arc<std::sync::Mutex<Vec<TspStreamEvent>>>,
     job: Option<JobGuard>,
 }
@@ -549,16 +547,16 @@ impl SessionInner {
             seq: 0,
             pending: Vec::new(),
             acks: HashMap::new(),
-            helloTimer: Instant::now(),
-            helloSeen: false,
+            hello_timer: Instant::now(),
+            hello_seen: false,
             closing: false,
-            hasExited: false,
+            has_exited: false,
             cols,
             appearance,
-            textTail: String::new(),
-            lastFlush: Instant::now(),
-            exitReported: false,
-            exitDrain: ExitDrain::default(),
+            text_tail: String::new(),
+            last_flush: Instant::now(),
+            exit_reported: false,
+            exit_drain: ExitDrain::default(),
             events,
             job,
         }
@@ -569,7 +567,7 @@ impl SessionInner {
             let timeout = if self.pending.is_empty() {
                 Duration::from_millis(250)
             } else {
-                let elapsed = self.lastFlush.elapsed().as_millis() as u64;
+                let elapsed = self.last_flush.elapsed().as_millis() as u64;
                 Duration::from_millis(BATCH_INTERVAL_MS.saturating_sub(elapsed).max(1))
             };
             match self.rx.recv_timeout(timeout) {
@@ -585,19 +583,19 @@ impl SessionInner {
                 }
             }
             if !self.pending.is_empty()
-                && self.lastFlush.elapsed().as_millis() as u64 >= BATCH_INTERVAL_MS
+                && self.last_flush.elapsed().as_millis() as u64 >= BATCH_INTERVAL_MS
             {
                 self.flush();
             }
-            if !self.helloSeen
-                && self.helloTimer.elapsed() > Duration::from_millis(HELLO_TIMEOUT_MS)
+            if !self.hello_seen
+                && self.hello_timer.elapsed() > Duration::from_millis(HELLO_TIMEOUT_MS)
             {
                 self.ready_error(
                     "omp did not start the TSP handshake (no hello query was received)",
                 );
             }
-            if self.exitDrain.ready(Instant::now()) {
-                if !self.exitDrain.eof {
+            if self.exit_drain.ready(Instant::now()) {
+                if !self.exit_drain.eof {
                     log::debug!(
                         "tsp session: pty reader did not reach EOF within {EXIT_DRAIN_MS}ms after the process exited"
                     );
@@ -605,7 +603,7 @@ impl SessionInner {
                 self.finish_exit();
                 return;
             }
-            if self.hasExited {
+            if self.has_exited {
                 self.finish_exit();
                 return;
             }
@@ -619,14 +617,14 @@ impl SessionInner {
                 false
             }
             Command::ReaderEof => {
-                self.exitDrain.reader_eof();
+                self.exit_drain.reader_eof();
                 false
             }
             Command::ReaderClosed => {
-                // 监视线程看到子进程退出。pty 里可能还有没读完的尾帧和 textTail：
+                // 监视线程看到子进程退出。pty 里可能还有没读完的尾帧和 text_tail：
                 // 先记下时刻，由 run() 的收尾检查等读线程 EOF（最多 EXIT_DRAIN_MS）。
                 if self.session.has_exited() {
-                    self.exitDrain.process_exited(Instant::now());
+                    self.exit_drain.process_exited(Instant::now());
                 }
                 false
             }
@@ -639,7 +637,7 @@ impl SessionInner {
                 false
             }
             Command::Resize(cols) => {
-                if cols != self.cols && !self.hasExited {
+                if cols != self.cols && !self.has_exited {
                     self.cols = cols;
                     let _ = self.master.resize(PtySize {
                         rows: DEFAULT_ROWS,
@@ -647,7 +645,7 @@ impl SessionInner {
                         pixel_width: 0,
                         pixel_height: 0,
                     });
-                    if self.helloSeen {
+                    if self.hello_seen {
                         self.safe_event(&json!({ "ev": "resize", "cols": cols }));
                     }
                 }
@@ -656,7 +654,7 @@ impl SessionInner {
             Command::SetAppearance(next) => {
                 let previous = self.appearance.clone();
                 self.appearance = next.clone();
-                if !self.hasExited && self.helloSeen {
+                if !self.has_exited && self.hello_seen {
                     if next.dark != previous.dark {
                         self.safe_event(&json!({ "ev": "theme", "dark": next.dark }));
                     }
@@ -754,10 +752,10 @@ impl SessionInner {
             },
             TspStreamEvent::RunStatus(status) => (self.options.callbacks.on_run_status)(status),
             TspStreamEvent::Text(text) => {
-                self.textTail.push_str(&text);
-                if self.textTail.chars().count() > TEXT_TAIL_CHARS {
+                self.text_tail.push_str(&text);
+                if self.text_tail.chars().count() > TEXT_TAIL_CHARS {
                     let keep: String = self
-                        .textTail
+                        .text_tail
                         .chars()
                         .rev()
                         .take(TEXT_TAIL_CHARS)
@@ -765,7 +763,7 @@ impl SessionInner {
                         .into_iter()
                         .rev()
                         .collect();
-                    self.textTail = keep;
+                    self.text_tail = keep;
                 }
             }
         }
@@ -895,7 +893,7 @@ impl SessionInner {
         (self.options.callbacks.on_change)(&self.doc, &message, &result);
         self.pending.push(message);
         if self.pending.len() == 1 {
-            self.lastFlush = Instant::now();
+            self.last_flush = Instant::now();
         }
     }
 
@@ -925,8 +923,8 @@ impl SessionInner {
                     "hour12": hour12(),
                 });
                 self.send_reply(reply);
-                if !self.helloSeen {
-                    self.helloSeen = true;
+                if !self.hello_seen {
+                    self.hello_seen = true;
                     if let Some(tx) = self.ready_tx.take() {
                         let _ = tx.send(Ok(()));
                     }
@@ -961,7 +959,7 @@ impl SessionInner {
     }
 
     fn safe_send(&mut self, data: &str) {
-        if self.hasExited {
+        if self.has_exited {
             return;
         }
         if let Err(error) = self.writer.write_all(data.as_bytes()) {
@@ -980,11 +978,11 @@ impl SessionInner {
             first_seq,
             messages: values,
         });
-        self.lastFlush = Instant::now();
+        self.last_flush = Instant::now();
     }
 
     fn close_process(&mut self) {
-        if self.hasExited {
+        if self.has_exited {
             return;
         }
         self.closing = true;
@@ -1026,14 +1024,14 @@ impl SessionInner {
         // 进程已经没了，但 kill 之后 pty 缓冲里可能还有收尾消息：在会话线程上把通道里剩下的
         // 数据和读线程的 EOF 收完再交付最后一帧，最多等 EXIT_DRAIN_MS。
         let deadline = Instant::now() + Duration::from_millis(EXIT_DRAIN_MS);
-        while !self.exitDrain.eof {
+        while !self.exit_drain.eof {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
             }
             match self.rx.recv_timeout(remaining) {
                 Ok(Command::Data(bytes)) => self.on_data(&bytes),
-                Ok(Command::ReaderEof) => self.exitDrain.reader_eof(),
+                Ok(Command::ReaderEof) => self.exit_drain.reader_eof(),
                 // close 期间不再处理其它命令；等它们的调用方会超时或断开。
                 Ok(_) => {}
                 Err(_) => break,
@@ -1043,11 +1041,11 @@ impl SessionInner {
     }
 
     fn finish_exit(&mut self) {
-        if self.exitReported {
+        if self.exit_reported {
             return;
         }
-        self.exitReported = true;
-        self.hasExited = true;
+        self.exit_reported = true;
+        self.has_exited = true;
         self.flush();
         // 先把最后一帧交给 runner，再走退出回调：回调里再向这个会话发命令只会超时（会话线程就是自己）。
         let document = self.doc.snapshot();
@@ -1065,13 +1063,12 @@ impl SessionInner {
         }
         let mut exit = self.session.exit_info().unwrap_or(TspSessionExit {
             exit_code: None,
-            signal: None,
             closing: self.closing,
             text_tail: String::new(),
         });
         exit.closing = self.closing;
-        exit.text_tail = self.textTail.clone();
-        if !self.helloSeen {
+        exit.text_tail = self.text_tail.clone();
+        if !self.hello_seen {
             if let Some(tx) = self.ready_tx.take() {
                 let _ = tx.send(Err(format!(
                     "omp exited with {} before the TSP handshake",
@@ -1089,7 +1086,7 @@ impl SessionInner {
             let _ = tx.send(Err(message.to_string()));
         }
         // 握手前 omp 在自家终端里打印的提示（模型未配置、启动向导、启动报错）是这类超时唯一的线索。
-        let tail = self.textTail.trim();
+        let tail = self.text_tail.trim();
         if tail.is_empty() {
             log::warn!("tsp session: {message}");
         } else {
@@ -1130,7 +1127,8 @@ fn hour12() -> bool {
     true
 }
 
-/// `ps -A -o pid=,ppid=,pgid=` 的一行。
+/// `ps -A -o pid=,ppid=,pgid=` 的一行（POSIX `kill_tree` 查进程树用）。
+#[cfg(any(not(windows), test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PsRow {
     pid: u32,
@@ -1139,6 +1137,7 @@ struct PsRow {
 }
 
 /// 解析 ps 表：每行三个整数，空白数量不定；格式不对的行跳过。
+#[cfg(any(not(windows), test))]
 fn parse_ps_table(output: &str) -> Vec<PsRow> {
     output
         .lines()
@@ -1157,6 +1156,7 @@ fn parse_ps_table(output: &str) -> Vec<PsRow> {
 
 /// root 自己、按父子关系的所有后代、以及 root 开的进程组里的成员（连同它们的后代）。
 /// root 不是组长时不碰它所在的组（可能是主进程自己的组）；pid <= 1 和 self_pid 不杀。
+#[cfg(any(not(windows), test))]
 fn collect_tree_pids(rows: &[PsRow], root: u32, self_pid: u32) -> Vec<u32> {
     if root <= 1 || root == self_pid {
         return Vec::new();

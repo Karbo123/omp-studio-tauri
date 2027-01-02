@@ -1,5 +1,5 @@
 // 找 PATH 上的 omp，读版本和管理者。规则见 docs/architecture/omp-install.md「发现 PATH 上的 omp」。
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -311,10 +311,6 @@ pub fn compare_versions(a: &str, b: &str) -> i32 {
 
 pub fn below_minimum(version: &str) -> bool {
     compare_versions(version, MIN_OMP_VERSION) < 0
-}
-
-pub fn omp_exe(path: &str) -> PathBuf {
-    PathBuf::from(path)
 }
 
 pub fn now_ms() -> i64 {

@@ -1218,7 +1218,6 @@ struct ContextCategoryView {
     sf: String,
     entries: Vec<ContextEntry>,
     back: Option<Action>,
-    close: Option<Action>,
 }
 
 #[derive(Clone, Debug)]
@@ -1233,10 +1232,8 @@ struct ContextEntry {
 struct ContextEntryView {
     id: String,
     sf: String,
-    label: String,
     text: String,
     back: Option<Action>,
-    close: Option<Action>,
 }
 
 struct ParsedRows {
@@ -1605,7 +1602,6 @@ fn find_context_category(document: &TspDocument) -> Option<ContextCategoryView> 
             sf: surface.id.clone(),
             entries,
             back: button_action(surface, root, "back"),
-            close: button_action(surface, root, "close"),
         });
     }
     // 一类只有一条：omp 直接进入单条视图，没有 entries 列表。
@@ -1628,7 +1624,6 @@ fn find_context_category(document: &TspDocument) -> Option<ContextCategoryView> 
             open: None,
         }],
         back: Some(back),
-        close: button_action(surface, root, "close"),
     })
 }
 
@@ -1649,10 +1644,8 @@ fn find_context_entry(document: &TspDocument) -> Option<ContextEntryView> {
     Some(ContextEntryView {
         id: entry.id.clone(),
         sf: surface.id.clone(),
-        label: entry_label(lines.first().map(String::as_str).unwrap_or_default()),
         text,
         back: button_action(surface, root, "back"),
-        close: button_action(surface, root, "close"),
     })
 }
 
@@ -2296,10 +2289,6 @@ mod tests {
             view.back.as_ref().map(|back| back.act.as_str()),
             Some("back")
         );
-        assert_eq!(
-            view.close.as_ref().map(|close| close.act.as_str()),
-            Some("close")
-        );
 
         document.apply(&super::super::document::DocMessage::Frame(json!({
             "sf":"s:1","s":3,
@@ -2316,7 +2305,6 @@ mod tests {
             ]
         })));
         let entry = find_context_entry(&document).expect("entry view");
-        assert_eq!(entry.label, "System Block 1");
         assert_eq!(entry.text, "[System Block 1] 3,623 tokens\nhello\nworld");
     }
 

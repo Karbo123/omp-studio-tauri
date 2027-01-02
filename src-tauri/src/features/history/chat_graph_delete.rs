@@ -9,7 +9,6 @@ use serde_json::{Map, Value};
 pub struct TrimmedSession {
     pub text: String,
     pub removed_entries: usize,
-    pub kept_entries: usize,
 }
 
 struct RawEntry {
@@ -233,13 +232,11 @@ pub fn trim_session_text(
     }
     lines_out.push(header_raw);
     let mut removed_entries = 0usize;
-    let mut kept_entries = 0usize;
     for entry in &entries {
         if dead.contains(&entry.id) {
             removed_entries += 1;
             continue;
         }
-        kept_entries += 1;
         let Some(parent_id) = &entry.parent_id else {
             lines_out.push(entry.raw_line.clone());
             continue;
@@ -262,7 +259,6 @@ pub fn trim_session_text(
     Ok(TrimmedSession {
         text: format!("{}\n", lines_out.join("\n")),
         removed_entries,
-        kept_entries,
     })
 }
 

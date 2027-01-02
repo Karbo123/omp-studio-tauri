@@ -37,7 +37,7 @@ import { tokenizeCommand } from "../shell-tokens.ts";
 import { resolveLanguage } from "../../../markdown/highlight-languages.ts";
 import { useHighlighted } from "../../../markdown/highlight.ts";
 import { Tokens } from "../use-highlighted.tsx";
-import { LinkifiedText, plainText, semanticOf, TspSpans } from "../spans.tsx";
+import { LinkifiedText, plainText, TspSpans } from "../spans.tsx";
 import { TspNode } from "../TspChildren.tsx";
 import { useTspContext } from "../tsp-context.ts";
 import { PathText } from "../../../markdown/PathText.tsx";
@@ -50,6 +50,8 @@ import { useEntrance } from "../entrance.ts";
 import { useAge } from "../use-clock.ts";
 import { useTspEnded } from "../tsp-context.ts";
 import { useSettings } from "../../../store/settings-store.ts";
+import { CallModelMeta, useCallModelLookup } from "../CallModelMeta.tsx";
+import { modelInfoFromSpec } from "../call-model.ts";
 
 // ───────── tool ─────────
 
@@ -271,6 +273,7 @@ function CopyCommand({ command }: { command: string }) {
 export function Tool(props: NodeProps) {
   const { node, ctx } = props;
   const p = node.p;
+  const callModel = useCallModelLookup().tools.get(node.id) ?? null;
   const reported = toolStatus(p.status);
   // 进程不在了：还在跑的卡片画成已取消（和 `/jobs kill` 之后 omp 自己画的一样），计时停在进程结束那一刻（ToolTime 仍按运行中算）。
   const ended = useTspEnded();
@@ -289,7 +292,6 @@ export function Tool(props: NodeProps) {
   // 设置"工具调用只显示标题"（toolHeadsOnly）：折叠时不画 omp 给的预览。wait 卡除外：它的预览就是后台作业的进度磁贴。
   const headsOnly = (useSettings()?.toolHeadsOnly ?? false) && p.name !== "wait";
   const inline = p.frame === "inline";
-  const exit = asNumber(p.exit);
   const command =
     asString(p.command) ?? (p.targetKind === "command" && typeof p.target === "string" ? p.target : undefined);
   const badges = asArray(p.badges).filter(isRecord);
@@ -433,11 +435,6 @@ export function Tool(props: NodeProps) {
               <TspSpans text={note} />
             </span>
           )}
-          {exit !== undefined && exit !== 0 && (
-            <span className="tsp-chip tsp-tool-exit" data-status="error">
-              exit {exit}
-            </span>
-          )}
         </span>
         <ToolTime status={reported} age={asNumber(p.age)} took={asNumber(p.took)} />
         <span className="tsp-tool-st">
@@ -461,6 +458,8 @@ export function Tool(props: NodeProps) {
             </button>
           ))}
         </span>
+        {/* 署名始终是这一行最后一个元素：用时、状态图标、悬停动作都在它左边出现 / 消失，右缘不动。 */}
+        <CallModelMeta model={callModel} testId="tsp-tool-model" />
       </div>
       <FoldCtx.Provider value={fold}>{content}</FoldCtx.Provider>
     </div>
@@ -509,6 +508,7 @@ function SmallTime({
 export function Agent(props: NodeProps) {
   const { node, ctx } = props;
   const p = node.p;
+  const callLookup = useCallModelLookup();
   const statusRaw = asString(p.status);
   const reported = AGENT_STATUS.find((s) => s === statusRaw) ?? "pending";
   const running = reported === "running" || reported === "pending";
@@ -525,7 +525,7 @@ export function Agent(props: NodeProps) {
   const retry = isRecord(p.retry) ? p.retry : null;
   const model = asString(p.model);
   const thinking = asString(p.thinking);
-  const thinkingTone = thinking !== undefined ? semanticOf(thinking) : null;
+  const agentModel = modelInfoFromSpec(model ?? null, thinking ?? null, callLookup.modelNames);
   const badges = asArray(p.badges).filter(isRecord);
   const depth = Math.min(6, Math.max(0, Math.floor(asNumber(p.depth) ?? 0)));
   const justFinished = useJustFinished(status === "running");
@@ -587,12 +587,6 @@ export function Agent(props: NodeProps) {
         </span>
         <span className="tsp-sp" />
         <span className="tsp-agent-stats">
-          {model !== undefined && (
-            <span className="model" title={model}>
-              <i className="dot" style={{ background: thinkingTone ? `var(--tsp-c-${thinkingTone})` : undefined }} />
-              <span className="m">{model.slice(model.lastIndexOf("/") + 1)}</span>
-            </span>
-          )}
           {tools !== undefined && tools > 0 && (
             <span className="tools" title={labels.agentTools(tools)}>
               <TspIcon name="wrench" size={11} />
@@ -641,6 +635,7 @@ export function Agent(props: NodeProps) {
               startedAt={startedAt}
             />
           )}
+          <CallModelMeta model={agentModel} testId="tsp-agent-model" />
         </span>
         {collapsible && (
           <span className="tsp-chev" data-collapsed={collapsed || undefined}>

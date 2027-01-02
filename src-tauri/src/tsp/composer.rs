@@ -1,7 +1,5 @@
 // 从 TSP 文档读 omp 输入框卡片（dock 里 role `omp.editor`）上的状态：模型名、思考强度、上下文用量、费用。
 // 纯函数，任务运行时每次文档变化时调用。规则来自 Electron 版 src/shared/tsp/composer-state.ts（omp 18.12.3 录制）。
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
 use regex::Regex;
 use serde_json::{json, Value};
 
@@ -18,7 +16,6 @@ const FAST_ICON: char = '\u{F0E7}';
 const WORKING_ROLE: &str = "omp.working";
 const QUEUE_ITEM_ROLE: &str = "omp.queue.item";
 pub const CHIP_ROLE: &str = "omp.composer.chip";
-const FOCUS_ROLE: &str = "omp.composer.focus";
 
 /// 提问/审批把输入框换掉时，切模型、切思考强度、发命令都没有可操作的节点：主进程立刻用这条消息报错，
 /// 渲染进程按 `composer_unavailable` 识别后给文案，不用等超时。
@@ -595,55 +592,6 @@ pub fn clear_editor_event(editor: &ComposerEditor) -> Value {
     })
 }
 
-/// 界面操作对 omp 输入框的占用：studio 自己在读 / 写输入框时，通用回填（`sync_editor_prefill`）让开。
-/// 对应 Electron 版 tsp-runner.ts 的 `#editorClaims` / `#takingEditor`。
-#[derive(Default)]
-pub struct EditorClaims {
-    claims: AtomicUsize,
-    taking: AtomicBool,
-}
-
-pub struct EditorClaim<'a>(&'a EditorClaims);
-
-impl Drop for EditorClaim<'_> {
-    fn drop(&mut self) {
-        self.0.claims.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-pub struct TakingEditor<'a>(&'a EditorClaims);
-
-impl Drop for TakingEditor<'_> {
-    fn drop(&mut self) {
-        self.0.taking.store(false, Ordering::SeqCst);
-    }
-}
-
-impl EditorClaims {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// 一个自己要读 / 写输入框的界面操作开始：期间通用回填不动输入框。
-    pub fn claim(&self) -> EditorClaim<'_> {
-        self.claims.fetch_add(1, Ordering::SeqCst);
-        EditorClaim(self)
-    }
-
-    /// 通用回填正在取走 omp 输入框里的文字（取走 → 清空确认之间不重复触发）；已经有别处在取时为 None。
-    pub fn take(&self) -> Option<TakingEditor<'_>> {
-        self.taking
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .ok()
-            .map(|_| TakingEditor(self))
-    }
-
-    /// 有界面操作占着输入框，或通用回填正在取走文字。
-    pub fn busy(&self) -> bool {
-        self.claims.load(Ordering::SeqCst) > 0 || self.taking.load(Ordering::SeqCst)
-    }
-}
-
 /// 活文档里的用户消息卡片数量（跨 active surface）：主对话和聚焦的子代理会话都会增加它。
 /// 发送确认用它判断 omp 是否真的接受了这条消息，而不是只在排队区 / 输入框里消失。
 pub fn user_message_count(doc: &TspDocument) -> usize {
@@ -722,14 +670,6 @@ pub fn pending_image_count(doc: &TspDocument) -> usize {
         }
     }
     count
-}
-
-/// 输入框正聚焦在某个子代理上（`omp.composer.focus` 行）：空提交会落到那个子代理，不提交。
-pub fn composer_focused(doc: &TspDocument) -> bool {
-    let Some((surface, card)) = find_composer_card(doc) else {
-        return false;
-    };
-    find_node(surface, &card.id, |node| node.role() == Some(FOCUS_ROLE)).is_some()
 }
 
 #[cfg(test)]
@@ -973,18 +913,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn editor_claims_block_generic_prefill() {
-        let claims = EditorClaims::new();
-        assert!(!claims.busy());
-        let claim = claims.claim();
-        assert!(claims.busy());
-        drop(claim);
-        assert!(!claims.busy());
-        let taking = claims.take().expect("take");
-        assert!(claims.busy());
-        assert!(claims.take().is_none());
-        drop(taking);
-        assert!(!claims.busy());
-    }
 }

@@ -20,6 +20,7 @@ impl SpawnGate {
         }
     }
 
+    #[cfg(test)]
     fn held() -> Self {
         Self {
             ready: Mutex::new(false),

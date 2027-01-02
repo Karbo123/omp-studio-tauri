@@ -8,6 +8,25 @@ How to write it:
 - The release script (`npm run release -- <version>`) turns "Unreleased" in both files into `[<version>] - <date>` and refuses to release when either one is empty. The GitHub Release shows this file's section first, then the Chinese one; the in-app changelog follows the UI language.
 - Releases before 0.4.55 are only in `CHANGELOG.md` (Chinese); the English UI shows those in Chinese.
 
+## [0.13.33] - 2027-01-02
+
+### Added
+
+- The composer's model chip, model picker and custom-provider model list in Settings now show model brand logos (Claude, OpenAI, DeepSeek, Qwen, GLM, Kimi, Hunyuan, Baidu, ByteDance, Mistral and more; unknown brands fall back to the model's initial). Model name, thinking level and Full-auto chips size to their content with unified 6px padding and 4px gaps; only very long model names truncate, with the full name on hover.
+- Switching models or thinking levels while a conversation is running now stages the target first; click the paper-plane "Apply now" button next to the model chip to apply it. While staged, the chip shows the target without interrupting the current turn, and nothing auto-applies without clicking — even after the task becomes idle. The model picker, Alt M / Alt T, `/model`, `/effort` and natural-language commands all use the same staging rules; after clicking, the model and level update optimistically and roll back with a toast on failure.
+- The conversation and process area show a quiet model name and thinking-level attribution for every model call (assistant answers, thinking blocks, tool-run headers, subagent details and pre-compaction history), with the full model ID on hover; images in the process area show thumbnails capped at 240×160 and still zoom to the original on click.
+
+### Fixed
+
+- Fixed sessions larger than 256 MB missing their full history: pre-compaction history, model usage, per-turn footnotes and call attributions are now streamed line by line, so the old 256 MB limit no longer silently empties them; a real 273 MB session shows its pre-compaction messages and usage again.
+- Fixed failed tool cards showing both an exit-code pill and a failure cross in the header; the exit code now appears only at the end of the command output, and the tool-run header no longer repeats the same failure mark.
+- Fixed queued-message cards for a running task's placeholder model showing the same model name twice when there is no provider prefix.
+
+### Changed
+
+- Removed the running-model switch confirmation dialog and the "Next turn" badge on the chip; model or thinking changes during a run no longer apply automatically on the next turn or when the task becomes idle. You must click "Apply now" (choosing the session's current settings again clears the staged target).
+- Queued messages sent while a task runs no longer carry a staged model / thinking target that has not been applied; they use the session's actual current model and level when sent.
+
 ## [0.13.32] - 2026-12-31
 
 ### Added

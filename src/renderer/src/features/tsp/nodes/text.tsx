@@ -51,6 +51,7 @@ import { isRecord } from "../../../../../shared/type-guards.ts";
 import { findPathCandidates } from "../../../../../shared/path-links.ts";
 import { peekTspNode, useTspNode } from "../tsp-store.ts";
 import { useTspContext } from "../tsp-context.ts";
+import { CallModelMeta, useAssistantCallModel, useAssistantUsageFooter } from "../CallModelMeta.tsx";
 
 // ───────── text ─────────
 
@@ -155,6 +156,18 @@ export function Md(props: NodeProps) {
   const text = typeof p.text === "string" ? cleanGlyphs(p.text) : "";
   const marks = useMemo(() => mdMarks(p.marks), [p.marks]);
   const { taskId, sf } = props.ctx;
+  const assistantModel = useAssistantCallModel();
+  const hasUsageFooter = useAssistantUsageFooter();
+  const parent =
+    assistantModel !== null && props.node.parent !== null
+      ? peekTspNode(taskId, sf, props.node.parent)
+      : null;
+  const assistantOutput =
+    assistantModel !== null &&
+    !hasUsageFooter &&
+    text.trim() !== "" &&
+    (parent?.p.role === "omp.assistant" || parent?.p.role === "omp.assistant.rewound") &&
+    props.node.p.hidden !== true;
   // 文件链接（`file://`、相对路径）和工具卡上的路径一样在右侧预览打开；终端版 omp 也只把这两种画成可点的链接。
   // 本地图片（`![alt](路径)`）任务目录里的经主进程读出来直接显示（终端版 omp 只印说明文字），读不到的显示成文件链接。
   const openFile = useCallback((href: string) => openHref(href, { taskId }), [taskId]);
@@ -192,17 +205,24 @@ export function Md(props: NodeProps) {
     [taskId, sf],
   );
   return (
-    <div {...nodeDomProps(props, "tsp-md")}>
-      <Markdown
-        source={text}
-        streaming={p.stream === true}
-        marks={marks}
-        renderMark={renderMark}
-        openFile={openFile}
-        loadImage={loadImage}
-        pathTaskId={taskId}
-      />
-    </div>
+    <>
+      <div {...nodeDomProps(props, "tsp-md")}>
+        <Markdown
+          source={text}
+          streaming={p.stream === true}
+          marks={marks}
+          renderMark={renderMark}
+          openFile={openFile}
+          loadImage={loadImage}
+          pathTaskId={taskId}
+        />
+      </div>
+      {assistantOutput && (
+        <div className="tsp-assistant-meta-row" data-testid="tsp-assistant-model-row">
+          <CallModelMeta model={assistantModel} testId="tsp-assistant-model" />
+        </div>
+      )}
+    </>
   );
 }
 

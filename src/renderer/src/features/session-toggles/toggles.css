@@ -1,8 +1,19 @@
 /* 会话开关菜单（SessionTogglesMenu）和模型选择器里的 Prewalk / 预设两行（PrewalkSection、PresetSection）。只放布局；控件样式在 ui/controls.css。 */
 
-/* 工具行里的会话开关：ui-chip 的图标版（内边距同工具行的其它胶囊）。 */
+/* 工具行里的会话开关：28×28 正方形图标按钮（图标居中，角标贴右上），在工具行里右对齐。 */
 .ui-chip.tg-button {
   position: relative;
+  flex: none;
+  justify-content: center;
+  gap: 0;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  padding: 0;
+}
+/* 图标 16px 居中 → 28×28 按钮四周留白 6px，和文字胶囊的水平内边距 6px 对齐。 */
+.ui-chip.tg-button svg {
+  width: 16px;
+  height: 16px;
 }
 /* 有开关和配置默认值不同：按钮角上一个强调色小圆点。 */
 .tg-button[data-differs]::after {

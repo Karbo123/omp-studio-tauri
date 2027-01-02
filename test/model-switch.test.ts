@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  exceedsContextWindow,
-  needsModelSwitchConfirm,
+  hasPendingChange,
   pendingApplyPlan,
   sameModelKey,
   samePendingTarget,
@@ -15,23 +14,21 @@ const pending = (key: ModelKey, thinkingLevel: TaskThinkingLevel | null = null) 
   thinkingLevel,
 });
 
-describe("model switch confirmation", () => {
-  it("asks only while running and only for a different model", () => {
-    expect(needsModelSwitchConfirm(true, modelA, modelB)).toBe(true);
-    expect(needsModelSwitchConfirm(true, modelA, modelA)).toBe(false);
-    expect(needsModelSwitchConfirm(false, modelA, modelB)).toBe(false);
-    expect(needsModelSwitchConfirm(true, null, modelB)).toBe(true);
+describe("pending model switch targets", () => {
+  it("compares model keys", () => {
     expect(sameModelKey(modelA, { provider: "local", modelId: "model-a" })).toBe(true);
+    expect(sameModelKey(modelA, modelB)).toBe(false);
     expect(sameModelKey(null, modelA)).toBe(false);
   });
 
-  it("detects context overrun against the target model window", () => {
-    expect(exceedsContextWindow(300_000, 200_000)).toBe(true);
-    expect(exceedsContextWindow(200_000, 200_000)).toBe(false);
-    expect(exceedsContextWindow(100_000, 1_000_000)).toBe(false);
-    expect(exceedsContextWindow(null, 200_000)).toBe(false);
-    expect(exceedsContextWindow(300_000, null)).toBe(false);
-    expect(exceedsContextWindow(300_000, 0)).toBe(false);
+  it("detects whether a staged target still differs from the running session", () => {
+    expect(hasPendingChange(modelA, "high", pending(modelB))).toBe(true);
+    expect(hasPendingChange(modelA, "high", pending(modelB, "high"))).toBe(true);
+    expect(hasPendingChange(modelA, "high", pending(modelA, "low"))).toBe(true);
+    expect(hasPendingChange(modelA, "high", pending(modelA, "high"))).toBe(false);
+    expect(hasPendingChange(modelA, "high", pending(modelA))).toBe(false);
+    expect(hasPendingChange(modelA, null, pending(modelA, null))).toBe(false);
+    expect(hasPendingChange(null, "high", pending(modelB))).toBe(true);
   });
 
   it("plans next-turn application: switch model, then reapply thinking when requested", () => {

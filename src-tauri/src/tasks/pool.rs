@@ -1165,10 +1165,6 @@ impl TaskPool {
         Ok(json!(self.runner(id)?.btw_history()))
     }
 
-    pub fn send_prompt(&self, id: &str, text: &str) -> Result<(), String> {
-        self.runner(id)?.send_prompt(text.to_string(), "steer")
-    }
-
     pub fn send_prompt_with(&self, id: &str, text: &str, when_busy: &str) -> Result<(), String> {
         // whenBusy 的计算在 runner 里（发送前才看有没有在跑）。
         self.runner(id)?.send_prompt(text.to_string(), when_busy)
@@ -1210,17 +1206,6 @@ impl TaskPool {
             }),
             thinking_level.map(str::to_owned),
         )
-    }
-
-    pub fn send_prompt_images(
-        &self,
-        id: &str,
-        text: &str,
-        images: &[(String, String)],
-        when_busy: &str,
-    ) -> Result<(), String> {
-        self.runner(id)?
-            .send_prompt_images(text.to_string(), images.to_vec(), when_busy)
     }
 
     pub fn defer_prompt(
@@ -1678,6 +1663,20 @@ impl TaskPool {
         Ok(json!({ "text": text }))
     }
 
+    /// 这个任务当前会话模型目录里的可读名称；runner 还没起来 / 目录为空时退回启动缓存（首次打开历史会话时
+    /// `getTspSessionExtras` 常早于 runner 创建，不能因此只显示裸 modelId）。
+    pub fn session_model_display_names(&self, id: &str) -> HashMap<String, String> {
+        if let Ok(runner) = self.runner(id) {
+            let names = runner.model_display_names();
+            if !names.is_empty() {
+                return names;
+            }
+        }
+        crate::tasks::runner::model_display_names_from_catalog(
+            &crate::startup_cache::cached_models(),
+        )
+    }
+
     pub fn list_task_models(&self, id: &str) -> Result<Value, String> {
         Ok(Value::Array(self.runner(id)?.list_models()))
     }
@@ -1816,14 +1815,6 @@ impl TaskPool {
 
     pub fn list_session_links(&self) -> Vec<Value> {
         self.registry.lock().session_links()
-    }
-
-    /// 某个会话文件已经挂在哪个任务上（会话列表据此填 taskId）。
-    pub fn task_for_session(&self, session_file: &str) -> Option<String> {
-        self.registry
-            .lock()
-            .find_task_by_session_file(session_file)
-            .map(|task| task.id)
     }
 
     pub fn shutdown(&self) {

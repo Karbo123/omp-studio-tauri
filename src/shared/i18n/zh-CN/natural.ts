@@ -4,10 +4,13 @@ import type { MessageEntry } from "../index.ts";
 export const natural = {
   modelSet: "已切换模型为 {model}",
   modelSetEffort: "已切换模型为 {model}，思考强度设为 {level}",
+  modelStaged: "已暂存模型 {model}，点输入框旁的「立即应用」应用到进行中的会话",
+  modelStagedEffort: "已暂存模型 {model}、思考强度 {level}，点输入框旁的「立即应用」应用到进行中的会话",
   modelAlready: "当前已经是模型 {model}",
   modelNotFound: "模型目录里没有找到「{name}」。发送 /model 可以打开模型选择器。",
   modelAmbiguous: "有多个模型匹配「{name}」，已打开模型选择器，请在里面确认。",
   effortSet: "已把思考强度设为 {level}",
+  effortStaged: "已暂存思考强度 {level}，点输入框旁的「立即应用」应用到进行中的会话",
   effortNoSupport: "当前模型没有可调的思考强度",
   effortUnavailable: "当前模型不支持思考强度「{name}」。可用档位：{levels}",
   modePlanOn: "已进入 Plan 模式",

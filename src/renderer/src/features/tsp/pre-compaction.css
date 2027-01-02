@@ -94,6 +94,14 @@ button.tsp-history-divider-text:hover {
 .tsp-row[data-role="studio.history.assistant.tools"] > * {
   flex: none;
 }
+/* 压缩前助手回答的调用署名跟操作按钮同一行，靠最右；和用量页脚一样的安静小字。 */
+.tsp-row[data-role="studio.history.assistant.tools"] > .tsp-call-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  margin-left: auto;
+  opacity: 0.8;
+}
 .tsp-history-action {
   border-radius: var(--radius-sm);
   color: var(--text-3);

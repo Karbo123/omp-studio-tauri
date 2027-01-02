@@ -1306,7 +1306,7 @@ mod tests {
     fn move_folder_reorders_reparents_and_rejects_invalid_moves() {
         let temp = TempFile::new("move-folder");
         let mut store = open_store(&temp);
-        let mut make = |name: &str, parent: Option<&str>, store: &mut SidebarOrganizeStore| {
+        let make = |name: &str, parent: Option<&str>, store: &mut SidebarOrganizeStore| {
             store
                 .create_folder(name, parent)
                 .unwrap()

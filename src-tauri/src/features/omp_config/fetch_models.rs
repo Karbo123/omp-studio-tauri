@@ -1202,7 +1202,7 @@ mod models_json_command_tests {
     fn complete_json_returns_even_when_a_descendant_keeps_stderr_open() {
         let suffix = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4());
         #[cfg(windows)]
-        let (script, mut command) = {
+        let (script, command) = {
             let script = std::env::temp_dir().join(format!("omp-models-{suffix}.cmd"));
             std::fs::write(
                 &script,
@@ -1214,7 +1214,7 @@ mod models_json_command_tests {
             (script, command)
         };
         #[cfg(unix)]
-        let (script, mut command) = {
+        let (script, command) = {
             let script = std::env::temp_dir().join(format!("omp-models-{suffix}.sh"));
             std::fs::write(&script, "sleep 4 >&2 &\nprintf '%s\\n' '{\"models\":[]}'\n")
                 .expect("write fake omp script");

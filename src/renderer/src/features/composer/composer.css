@@ -164,9 +164,23 @@
 .composer-spacer {
   flex: 1;
 }
-/* 审批胶囊保持原宽，空间不够时由模型胶囊收窄（它的名字会省略）。 */
+/* 审批胶囊：宽度随内容自适应；左右内边距 6px、图标与文字间距 4px，和模型名 / 思考档位胶囊完全同一套内边距度量。
+   与左右控件的间距统一为 4px（负 margin 把工具行 8px gap 压到 4px）。 */
 .composer-tools > .ui-popover-anchor.approval-anchor {
   flex: none;
+  margin-left: calc(-1 * var(--space-2) + var(--space-1));
+}
+.composer-tools > .ui-popover-anchor.approval-anchor > .ui-chip {
+  justify-content: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1-5);
+}
+/* 会话开关（纯图标按钮）内容尺寸本来就是 28×28 正方形，右对齐；与审批胶囊保持统一 4px 间距。 */
+.composer-tools > .ui-popover-anchor:has(> .tg-button) {
+  display: inline-flex;
+  flex: none;
+  justify-content: flex-end;
+  margin-left: calc(-1 * var(--space-2) + var(--space-1));
 }
 .composer-note {
   min-width: 0;
@@ -307,36 +321,53 @@ button.usage-context:hover,
 }
 
 /* 工具条胶囊统一用 ui/controls.css 的 .ui-chip（28 高、无底色、悬停 / 打开时 --bg-hover）。这里只放模型胶囊的收缩和内部排版。 */
-/* 模型胶囊：左边模型名、右边档位刻度，两个 .ui-chip 拼成一颗（各自悬停有底）。工具行再挤也能收窄（名字省略），
-   但不窄过名字的最小宽；审批胶囊不收窄（见上面 .composer-tools > .ui-popover-anchor）。 */
+/* 模型名、思考档位、全自动等文字胶囊的宽度全部随内容自适应（不再有固定宽度）：
+   模型名短时胶囊收紧不再留大块空白；极端长名由 max-width 兜底并在末尾省略。 */
 .chip-model {
   display: inline-flex;
   flex: 0 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-1);
   max-width: 100%;
 }
-/* 名字的最小宽只在被挤时才起作用：短名字（比 9ch 窄）按自己的宽度，不撑出一块空白；calc-size 取 min(自身宽, 下限)。 */
+/* 模型名列：宽度 = 左右 6px 内边距 + 14px logo + 4px 间距 + 名字本身；短名字紧凑，只有超长名字才在 20em 处省略。 */
 .ui-chip.chip-name {
   flex: 0 1 auto;
-  max-width: 100%;
-  min-width: calc-size(max-content, min(size, var(--chip-name-min-w) + 2 * var(--chip-pad)));
+  width: auto;
+  min-width: 0;
+  max-width: min(20em, 100%);
+  justify-content: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1-5);
   overflow: hidden;
 }
-/* 整颗胶囊（名字 + 刻度）的左右内边距同其它 .ui-chip（--chip-pad）：左边在名字上、右边在刻度上；两颗中间各留 4px。 */
+/* 思考档位胶囊：宽度 = 左右 6px 内边距 + 12px 刻度 + 4px 间距 + 档位名本身；悬停底色罩住整颗胶囊。
+   内边距与模型名胶囊、审批胶囊统一 6px（和 28×28 图标按钮里 16px 图标的 6px 留白一致），
+   换档位时整颗胶囊宽度随文字变化（最长到 Persistent 也不截断），右侧应用按钮随之自然顺延。 */
 .ui-chip.chip-effort {
   position: relative;
-  padding: 0 var(--chip-pad) 0 var(--space-1);
+  flex: none;
+  justify-content: center;
+  gap: var(--space-1);
+  width: auto;
+  height: var(--control-h-sm);
+  padding: 0 var(--space-1-5);
 }
-.ui-chip.chip-name.has-effort {
-  min-width: calc-size(max-content, min(size, var(--chip-name-min-w) + var(--chip-pad) + var(--space-1)));
-  padding-right: var(--space-1);
+.chip-effort-icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 12px;
 }
+/* 短名字由 .chip-name 的 justify-content:center 居中；长名字收缩到可用宽后左对齐、末尾省略号，不裁掉开头。 */
 .chip-text {
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 36ch;
-  /* 模型名比思考强度、路径都重要：被挤时也留这么宽，不会缩成 "D…"；名字本来就更短时不撑宽。 */
-  min-width: calc-size(max-content, min(size, var(--chip-name-min-w)));
 }
 /* 模型胶囊里的"慢""备用"标签：同 Badge（20 高、--fs-xs 中粗、--radius-md、实底无框） */
 .chip-badge {
@@ -352,17 +383,25 @@ button.usage-context:hover,
   font-weight: var(--fw-medium);
   line-height: 1;
 }
-/* 运行中切模型确认框的说明与超窗提示：复用 Dialog 外壳，只补正文两段的间距和颜色。 */
-.model-switch-note,
-.model-switch-warning {
-  margin: 0;
-  color: var(--text-2);
-  font-size: var(--fs-sm);
-  line-height: var(--lh-sm);
+/* 模型胶囊右边的“立即应用”按钮（纯图标按钮，内容自适应即 28×28 正方形）：平时灰禁用，暂存了不同设置时
+   点亮成强调色；与模型胶囊 / 审批胶囊的间距统一为 4px（工具行 gap 8px 用 -4px margin 压缩）。 */
+.model-apply-btn {
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  padding: 0;
+  aspect-ratio: 1;
+  border-radius: var(--radius-md);
 }
-.model-switch-warning {
-  margin-top: var(--space-2);
-  color: var(--st-waiting-text);
+.chip-model + .model-apply-btn {
+  margin-left: calc(-1 * var(--space-2) + var(--space-1));
+}
+.model-apply-btn:not(:disabled),
+.model-apply-btn[data-loading] {
+  color: var(--accent);
+}
+.model-apply-btn:not(:disabled):hover {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 /* 在用 omp 的备用模型（TaskState.fallbackModel）：警告色，和慢速徽标同形 */
 .chip-badge[data-tone="warning"] {
@@ -381,11 +420,11 @@ button.usage-context:hover,
   height: 12px;
   fill: currentColor;
 }
-/* 角标贴在刻度顶上：刻度顶 = 胶囊中心 - 5px（高 10）- 1px（上提），角标随它定位，和竖条之间的间距不变。 */
+/* 角标贴在刻度左上角：相对 12px 高的刻度盒子往上、往左各探 4px，和竖条之间的间距不变。 */
 .chip-effort .chip-fast {
   position: absolute;
-  top: 4px;
-  left: var(--space-1);
+  top: -4px;
+  left: -4px;
 }
 .ui-chip.chip-effort .chip-fast svg {
   width: 8px;
@@ -393,16 +432,13 @@ button.usage-context:hover,
 }
 /* 档位刻度（ModelChip 的 EffortBars）：亮的格子按档位变"热"——minimal / low 灰，medium 主色，high 主色加柔光，
    xhigh / max 由主色渐变到琥珀、光晕更强。切换档位时逐格点亮；任务运行中亮格从低到高波动，档位越高越快。 */
+/* 刻度盒子高 12px（与最高一根竖条同高），在胶囊里和文字行盒一起由 flex 垂直居中：
+   Geist 在 line-height: 1 下大写字母光学中心正好落在行盒中心，所以竖条中心和文字中心天然对齐，不再手动上提。 */
 .effort-bars {
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  height: 10px;
-}
-/* 刻度高 10px，约等于工具行 --fs-xs 文字的大写字母高，中心对齐大写字母中心（e2e model-chip「刻度和文字垂直中心」）。
-   盒子居中在 28px 的胶囊里时底边比文字基线低 1px（行盒里基线在中心线下方），上提 1px 落到基线上。 */
-.ui-chip.chip-effort > .effort-bars {
-  translate: 0 -1px;
+  height: 12px;
 }
 .effort-bar {
   width: 2px;
@@ -450,11 +486,17 @@ button.usage-context:hover,
   --wave: 700ms;
   --wave-tick: steps(11);
 }
-/* Auto / Off 的刻度都是全灭，只靠亮格会看起来"点了没反应"：补一个文字标签区分两种状态。 */
+/* 档位名称和刻度连在一起（4px 间距），宽度跟随文字自然变化（胶囊整体自适应内容）。 */
 .chip-effort-label {
+  flex: none;
   color: var(--text-2);
   font-size: var(--fs-xs);
   line-height: 1;
+  white-space: nowrap;
+  transition: color var(--dur-instant) var(--ease-out);
+}
+.ui-chip.chip-effort:hover .chip-effort-label {
+  color: var(--text);
 }
 .chip-effort[data-level="auto"] .chip-effort-label {
   color: var(--accent);
@@ -468,10 +510,10 @@ button.usage-context:hover,
 .chip-mode {
   white-space: nowrap;
 }
-/* 还没读到审批模式：模式名的位置放一条骨架（共用 .ui-skeleton 的扫光），宽约一个四字模式名（数据到了胶囊不跳宽），
-   比字矮、用更淡的 --bg-hover，不比旁边的字显眼；不写"审批…"假省略（2026-10-29） */
+/* 还没读到审批模式：模式名的位置放一条骨架（共用 .ui-skeleton 的扫光），宽 3em（和默认「全自动」三点同宽，
+   自适应宽度下数据到达时胶囊宽度不跳），比字矮、用更淡的 --bg-hover，不比旁边的字显眼；不写"审批…"假省略（2026-10-29） */
 .ui-skeleton.chip-mode-skeleton {
-  width: 4em;
+  width: 3em;
   height: var(--space-2);
   background: var(--bg-hover);
 }
@@ -2034,6 +2076,9 @@ button.usage-context:hover,
   font-size: var(--fs-base);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.mp-cell-model > .mp-model-brand {
+  color: var(--text-2);
 }
 .mp-cell-model > .mp-id-name {
   font-size: var(--fs-base);

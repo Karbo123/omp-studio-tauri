@@ -279,6 +279,7 @@ fn parse_loop(text: &str) -> Option<Value> {
     }))
 }
 
+#[cfg(test)]
 fn parse_mode(text: &str) -> Option<Value> {
     parse_mode_with_icon(text, None)
 }

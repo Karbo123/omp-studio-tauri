@@ -137,20 +137,6 @@ pub fn managed_install(state: &AppState) -> Option<crate::omp::OmpInstall> {
     crate::omp::inspect_omp(&crate::omp::strip_verbatim(&exe.to_string_lossy())).ok()
 }
 
-pub fn managed_status(state: &AppState) -> Option<Value> {
-    let install = managed_install(state)?;
-    let root = managed_root(state);
-    let bin = root.join("bin");
-    Some(json!({
-        "state": "ready",
-        "source": { "kind": "studio_managed", "onUserPath": on_user_path(&bin) },
-        "path": install.path,
-        "version": install.version,
-        "belowMinimum": crate::omp::below_minimum(&install.version),
-        "stagedUpdate": STAGED_UPDATE.lock().clone(),
-    }))
-}
-
 fn target() -> &'static str {
     if cfg!(windows) {
         if cfg!(target_arch = "aarch64") {
@@ -644,21 +630,6 @@ pub fn start(app: &AppHandle) {
         };
         run_discovery(&handle, &state);
     });
-}
-
-/// 等到有可用的 omp：ready 时返回；发现/接管/下载期间一直等。
-pub fn ensure_ready(app: &AppHandle) -> Result<Value, String> {
-    let state = app.state::<AppState>();
-    crate::features::omp_config::wait_omp_ready(&state).map(|ready| {
-        json!({
-            "path": ready.path,
-            "managedBin": if status(&state).get("source").and_then(|source| source.get("kind")).and_then(Value::as_str) == Some("studio_managed") {
-                Some(managed_root(&state).join("bin").to_string_lossy().into_owned())
-            } else {
-                None
-            },
-        })
-    })
 }
 
 fn run_discovery(app: &AppHandle, state: &AppState) {

@@ -1055,10 +1055,16 @@ fn get_tsp_figure_sources(
 
 fn get_tsp_session_extras(state: &AppState, task_id: &Value) -> Result<Value, String> {
     let task_id = parse_string(task_id, "taskId", 200)?;
-    let Some(file) = pool(state)?.session_file_of(&task_id)? else {
-        return Ok(json!({ "turns": [] }));
+    let pool = pool(state)?;
+    let model_names = pool.session_model_display_names(&task_id);
+    let Some(file) = pool.session_file_of(&task_id)? else {
+        return Ok(json!({ "turns": [], "calls": [], "modelNames": model_names }));
     };
-    // 每轮脚注（输入/输出/费用/耗时）由会话文件的增量读取器累加；和 TSP 快照同一份缓存。
+    // 每轮脚注、每次助手调用的模型 / 思考档位由会话文件的增量读取器累加；和 TSP 快照同一份缓存。
     let snapshot = crate::tsp::session_files::read_session_snapshot(Path::new(&file))?;
-    Ok(json!({ "turns": snapshot.extras }))
+    Ok(json!({
+        "turns": snapshot.extras,
+        "calls": snapshot.calls,
+        "modelNames": model_names,
+    }))
 }

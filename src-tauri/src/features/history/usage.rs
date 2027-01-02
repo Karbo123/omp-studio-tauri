@@ -2,12 +2,12 @@
 // （对应 Electron 版 src/main/history/session-usage.ts）。范围照 omp get_session_stats：从叶子沿 parentId 走到根得到当前分支，
 // 只算窗口内的（最近一次压缩之后；有 /clear 的 reset_boundary 就从它之后起），压缩过时另给当前分支全部的合计。
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-
-use super::session_file::{feed_session_text, read_session_text};
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -287,12 +287,6 @@ impl SessionUsageAccumulator {
     }
 }
 
-pub fn summarize_session_usage(text: &str) -> SessionModelUsage {
-    let mut usage = SessionUsageAccumulator::default();
-    feed_session_text(text, |entry| usage.entry(entry));
-    usage.summary()
-}
-
 /// 按模型的用量浮层、会话信息用。没有会话文件是空表。
 /// 会话文件可能很大：按 (大小, mtime) 缓存算好的合计，文件没变时不重读；文件在长（进行中的任务）时整份重读一次。
 pub fn read_session_usage(file: Option<&Path>) -> Result<SessionModelUsage, String> {
@@ -328,15 +322,38 @@ pub fn read_session_usage(file: Option<&Path>) -> Result<SessionModelUsage, Stri
             }
         }
     }
-    let Some(text) = read_session_text(file)? else {
-        return Ok(SessionModelUsage::default());
+    // 逐行流式累加，不整份读进内存（大会话轻松超过 256MB）；只有以换行结束的行才算已落盘。
+    let handle = match File::open(file) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(SessionModelUsage::default())
+        }
+        Err(error) => return Err(format!("reading {} failed: {error}", file.display())),
     };
-    // 只有以换行结束的行才算已落盘：omp 正在写的半行即便已经是合法 JSON 也不能先计入。
-    let complete = match text.rfind('\n') {
-        Some(end) => &text[..=end],
-        None => "",
-    };
-    let summary = summarize_session_usage(complete);
+    let mut reader = BufReader::with_capacity(256 * 1024, handle);
+    let mut accumulator = SessionUsageAccumulator::default();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|error| format!("reading {} failed: {error}", file.display()))?;
+        if read == 0 {
+            break;
+        }
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        let text = String::from_utf8_lossy(&line);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(trimmed) {
+            accumulator.entry(&entry);
+        }
+    }
+    let summary = accumulator.summary();
     if let Ok(mut cache) = cache.lock() {
         cache.insert(file.to_path_buf(), (size, mtime, summary.clone()));
     }
@@ -346,6 +363,22 @@ pub fn read_session_usage(file: Option<&Path>) -> Result<SessionModelUsage, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn summarize_session_usage(text: &str) -> SessionModelUsage {
+        let mut usage = SessionUsageAccumulator::default();
+        for line in text.split('\n') {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if let Some(entry) = value.as_object() {
+                usage.entry(entry);
+            }
+        }
+        usage.summary()
+    }
 
     fn reply(id: &str, parent: Option<&str>, model: &str, total: f64, cost: f64) -> String {
         serde_json::json!({

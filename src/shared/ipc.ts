@@ -740,6 +740,10 @@ export interface PreCompactionNode {
   tokensBefore?: number;
   /** 用户消息在 firstKeptEntryId 之后的保留区间里（TSP 也画，历史区按原文去重只删这些）。 */
   kept?: boolean;
+  /** 压缩前助手回答的 provider / model / 实际思考档位；用户消息、压缩点没有。 */
+  provider?: string;
+  model?: string;
+  thinkingLevel?: string;
 }
 
 /**
@@ -1025,10 +1029,25 @@ export interface TspTurnFooter {
   cost: number;
 }
 
+/** 会话文件当前分支上的一次助手 API 调用；TSP 助手列的 `at` 和工具卡的 `p.key` 分别对到 timestamp / toolCallIds。 */
+export interface TspAssistantCall {
+  provider: string;
+  model: string;
+  /** 这次调用实际使用的思考档位（auto 模式下是解析后的档位）；会话文件里没有时 null。 */
+  thinkingLevel: string | null;
+  /** assistant message.timestamp（ms），和 TSP 助手列的 `at` 一致；没有时 null。 */
+  timestamp: number | null;
+  toolCallIds: string[];
+}
+
 /** 从 omp 会话文件补出来的、omp 恢复会话时不重发的内容。 */
 export interface TspSessionExtras {
   /** 每个用户消息一项，从旧到新；那一轮没结束或没有用量时为 null。 */
   turns: (TspTurnFooter | null)[];
+  /** 当前分支上的每次助手调用（按顺序）；模型显示与思考档位从这里来。 */
+  calls: TspAssistantCall[];
+  /** 模型目录里的可读名称：`provider/modelId`（以及裸 modelId）→ name，给子代理 / 工作流卡片解析用。 */
+  modelNames: Record<string, string>;
 }
 
 // ───────── 会话历史 ─────────

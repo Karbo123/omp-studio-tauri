@@ -21,7 +21,6 @@ const SKILL_TIMEOUT_MS: u64 = 30_000;
 pub struct RawSkill {
     pub name: String,
     pub description: String,
-    pub file_path: String,
     pub base_dir: String,
     pub source: String,
 }
@@ -93,7 +92,7 @@ pub fn parse_skill_list(stdout: &str) -> Result<Vec<RawSkill>, String> {
         let file_path = entry.get("filePath").and_then(Value::as_str);
         let base_dir = entry.get("baseDir").and_then(Value::as_str);
         let source = entry.get("source").and_then(Value::as_str);
-        let (Some(name), Some(file_path), Some(base_dir), Some(source)) =
+        let (Some(name), Some(_file_path), Some(base_dir), Some(source)) =
             (name, file_path, base_dir, source)
         else {
             return Err("omp skill list --json: unexpected skill entry".into());
@@ -106,7 +105,6 @@ pub fn parse_skill_list(stdout: &str) -> Result<Vec<RawSkill>, String> {
                 .unwrap_or("")
                 .trim()
                 .to_string(),
-            file_path: file_path.to_string(),
             base_dir: base_dir.to_string(),
             source: source.to_string(),
         });

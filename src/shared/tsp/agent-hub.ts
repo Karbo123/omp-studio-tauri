@@ -55,6 +55,11 @@ const THINKING_TOKENS: ReadonlyMap<unknown, ThinkingLevel> = new Map([
   ["thinkingMax", "max"],
 ]);
 
+/** `agent.thinking` token → 思考档位；认不出为 null。子代理卡片和面板把模型画成和助手 / 工具相同的胶囊时用。 */
+export function thinkingLevelFromToken(token: unknown): ThinkingLevel | null {
+  return THINKING_TOKENS.get(token) ?? null;
+}
+
 // ───────── 列表（`agent` 节点） ─────────
 
 export type AgentStatus = "pending" | "running" | "done" | "failed" | "aborted" | "idle" | "parked";
@@ -137,7 +142,7 @@ function toAgent(node: DocNode, nodes: ReadonlyMap<string, DocNode>): HubAgent |
     assignment: assignment && typeof assignment.p["text"] === "string" ? assignment.p["text"] : null,
     status: stale ? "parked" : (status as AgentStatus),
     model: typeof p["model"] === "string" ? p["model"] : null,
-    thinking: THINKING_TOKENS.get(p["thinking"]) ?? null,
+    thinking: thinkingLevelFromToken(p["thinking"]),
     tool: tool
       ? { name: tool["name"] as string, intent: spansText(tool["intent"]), age: finiteNumber(tool["age"]) }
       : null,

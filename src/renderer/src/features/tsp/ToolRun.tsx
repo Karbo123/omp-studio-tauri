@@ -15,6 +15,8 @@ import { labels } from "./labels.ts";
 import { toolRunHead } from "./tool-run-head.ts";
 import { useTspEnded } from "./tsp-context.ts";
 import { onTspDocumentDropped, peekTspDocument, useTspToolsExpanded } from "./tsp-store.ts";
+import { CallModelMeta, useCallModelLookup } from "./CallModelMeta.tsx";
+import type { CallModelInfo } from "./call-model.ts";
 
 const folds = createStore<Readonly<Record<string, RunFold>>>({});
 
@@ -86,8 +88,20 @@ export function useToolRunStates(taskId: TaskId, sf: string, runs: readonly Tool
 }
 
 export function ToolRunHead({ run, open, onToggle }: { run: ToolRun; open: boolean; onToggle(): void }) {
+  const lookup = useCallModelLookup();
   const failed = run.tools.filter((tool) => tool.status === "error").length;
   const running = run.tools.some((tool) => LIVE_TOOL_STATUSES.has(tool.status));
+  // 一组里可能混着不同模型 / 思考档位（中途切模型、子代理）：按出现顺序去重，只写主模型 + 其余数目，悬停列出全部。
+  const models: CallModelInfo[] = [];
+  const seenModels = new Set<string>();
+  for (const tool of run.tools) {
+    const info = lookup.tools.get(tool.id);
+    if (info === undefined) continue;
+    const key = `${info.provider}/${info.modelId}#${info.thinkingLevel ?? ""}`;
+    if (seenModels.has(key)) continue;
+    seenModels.add(key);
+    models.push(info);
+  }
   const ran = useRanHere(running);
   const allDone = run.tools.every((tool) => tool.status === "done");
   const head = toolRunHead(run);
@@ -142,6 +156,14 @@ export function ToolRunHead({ run, open, onToggle }: { run: ToolRun; open: boole
           </span>
         ) : null}
       </span>
+      {/* 状态图标在组头状态位（署名左边）；署名固定在最右，状态出现 / 消失不会让右缘跳动。 */}
+      {models.length > 0 && (
+        <CallModelMeta
+          model={models[0]}
+          extraModels={models.slice(1)}
+          testId="tsp-tool-run-model"
+        />
+      )}
     </div>
   );
 }

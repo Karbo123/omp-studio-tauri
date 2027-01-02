@@ -195,6 +195,7 @@ export function ProviderOverrideDialog({ provider, onSaved, onClose }: ProviderO
         </div>
         <FormField className="cp-models-field" label={t("custom.form.models")}>
           <CustomModelList
+            providerId={provider.id}
             rows={rows}
             onRows={setRows}
             hintOf={hintOf}

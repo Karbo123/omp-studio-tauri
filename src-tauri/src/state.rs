@@ -43,8 +43,6 @@ pub struct AppState {
     /// 提示词优化的取消标志，按输入框目标键。
     pub enhance_cancels:
         Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
-    /// 取消正在下载的自管 omp。
-    pub omp_install_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 应用自身的更新状态和已下载的安装包。
     pub update_state: Mutex<Value>,
     /// 已下载并通过签名校验的安装包；版本与字节必须一起持有，避免把旧包当成新版本安装。
@@ -95,7 +93,6 @@ impl AppState {
             terminal_login: Mutex::new(None),
             mcp_reauth: Mutex::new(None),
             enhance_cancels: Mutex::new(std::collections::HashMap::new()),
-            omp_install_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             update_state: Mutex::new(update_state),
             pending_update: Mutex::new(None),
             update_busy: std::sync::atomic::AtomicBool::new(false),

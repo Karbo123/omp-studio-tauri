@@ -2025,6 +2025,19 @@ button.tsp-sh-fold:focus-visible {
   box-shadow: 0 0 0 1px var(--border-subtle);
   object-fit: contain;
 }
+/* 过程区 / 工具结果里的图片默认只显示缩略图（最多 240×160，保持原比例，点开仍走 zoom 看原图）：
+   大截图不再把整段对话撑到一屏；助手画的 SVG 图、用户气泡 100×100 缩略图和内置 omp logo 不套这一层。 */
+.tsp-image.thumb > .tsp-img-frame {
+  width: auto;
+  height: auto;
+  max-width: min(240px, 100%);
+  max-height: 160px;
+  object-fit: contain;
+  transition: box-shadow var(--dur-instant) var(--ease-out);
+}
+.tsp-image.thumb.zoom:hover > .tsp-img-frame {
+  box-shadow: 0 0 0 1px var(--border);
+}
 .tsp-img-over {
   position: absolute;
   inset: 0;
@@ -2884,9 +2897,6 @@ button.tsp-sh-fold:focus-visible {
   color: var(--text-3);
   font-size: var(--fs-xs);
 }
-.tsp-tool-exit {
-  flex: none;
-}
 .tsp-tool-time {
   flex: none;
   color: var(--text-3);
@@ -2914,6 +2924,10 @@ button.tsp-sh-fold:focus-visible {
   align-items: center;
   gap: var(--space-1);
   flex: none;
+}
+/* 没有可执行动作的工具头悬停时不插一个空节点：否则会多出两道 flex gap 让用时 / 状态横跳。 */
+.tsp-tool-acts:empty {
+  display: none !important;
 }
 .tsp-tool-head:hover .tsp-tool-acts,
 .tsp-tool-head:focus-within .tsp-tool-acts {
@@ -3299,26 +3313,6 @@ button.tsp-sh-fold:focus-visible {
 }
 .tsp-agent-stats > * {
   flex: none;
-}
-.tsp-agent-stats > .model {
-  display: inline-flex;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-}
-.tsp-agent-stats .model .m {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tsp-agent-stats .model .dot {
-  flex: none;
-  width: var(--space-1-5);
-  height: var(--space-1-5);
-  border-radius: var(--radius-pill);
-  background: var(--text-3);
 }
 .tsp-agent-stats .tools {
   display: inline-flex;
@@ -4233,4 +4227,115 @@ button.tsp-sh-fold:focus-visible {
 .tsp-surface[data-driving] .tsp-scroller {
   opacity: 0.45;
   pointer-events: none;
+}
+
+/* ───────────────────────── 每次模型调用的调用署名（模型 · 思考档位） ───────────────────────── */
+/* 过程区只铺一层"次级元信息"的灰字，不铺底色、不描边、不加胶囊（spec §4.11：过程区层级靠字色和留白，
+   强调色只留给要动手的地方）。模型名用界面字体、思考档位跟在后面，和工具时间、用量脚注同一档：
+   工具卡 / 组合头署名在行尾最后（用时、状态图标、悬停动作都在它左边，出现 / 消失都不动右缘），
+   思考行在标题右侧，回答并入每轮用量页脚（没有页脚时右对齐落在正文下），子代理卡片在统计信息行末尾，
+   详情头、压缩前历史同样一颗字；所有调用署名的右缘落在同一条竖线上。悬停加深并给完整模型与档位。 */
+.tsp-call-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 190px;
+  color: var(--text-3);
+  font-family: var(--font-sans);
+  font-size: var(--fs-2xs);
+  font-style: normal;
+  font-weight: var(--fw-regular);
+  line-height: var(--lh-2xs);
+  white-space: nowrap;
+  user-select: none;
+  opacity: 0.82;
+  transition: opacity var(--dur-instant) var(--ease-out);
+}
+.tsp-call-meta-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-weight: var(--fw-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--dur-instant) var(--ease-out);
+}
+.tsp-call-meta-level {
+  flex: none;
+  color: var(--text-3);
+  opacity: 0.82;
+}
+.tsp-call-meta-level::before {
+  margin-right: var(--space-1);
+  content: "·";
+  opacity: 0.65;
+}
+.tsp-call-meta-more {
+  flex: none;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+/* 悬停 / 聚焦到所属行时，署名从背景里抬一档，和正文里的 --text-2 对齐。 */
+.tsp-tool-head:hover .tsp-call-meta,
+.tsp-run-head:hover .tsp-call-meta,
+.tsp-section-head[role="button"]:hover .tsp-call-meta,
+.tsp-row[data-role="omp.turn.usage"]:hover .tsp-call-meta,
+.tsp-agent-row:hover .tsp-call-meta {
+  opacity: 0.95;
+}
+.tsp-tool-head:hover .tsp-call-meta-name,
+.tsp-run-head:hover .tsp-call-meta-name,
+.tsp-section-head[role="button"]:hover .tsp-call-meta-name,
+.tsp-row[data-role="omp.turn.usage"]:hover .tsp-call-meta-name,
+.tsp-agent-row:hover .tsp-call-meta-name {
+  color: var(--text-2);
+}
+/* 工具卡：在用时和状态勾左边；用百分比上限在窄列里给工具标题 / 目标留空间，模型名在署名内部省略。 */
+.tsp-tool-head > .tsp-call-meta {
+  flex: 0 0 auto;
+  max-width: clamp(96px, 30%, 190px);
+}
+.tsp-run-head > .tsp-call-meta {
+  flex: 0 0 auto;
+  max-width: clamp(96px, 28%, 180px);
+}
+.tsp-section-head > .tsp-call-meta {
+  flex: 0 0 auto;
+  max-width: clamp(96px, 32%, 190px);
+  opacity: 0.82;
+}
+/* 回答页脚：每轮用量行左边是复制 / 分叉 / 用量，最右是对这次回答的署名；和工具行的右边距对齐。 */
+.tsp-row[data-role="omp.turn.usage"] > .tsp-call-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: clamp(120px, 36%, 240px);
+  margin-left: auto;
+  opacity: 1;
+  font-size: var(--fs-2xs);
+  line-height: var(--lh-2xs);
+}
+/* 没有用量行的中间回答、出错卡下方：安静落款，右对齐到内容列右缘（和用量页脚同一竖线），不单独画胶囊。 */
+.tsp-assistant-meta-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-0-5);
+}
+.tsp-assistant-meta-row > .tsp-call-meta {
+  max-width: min(260px, 100%);
+}
+/* 子代理卡片：放在右边那排统计小字的末尾（统计项在它左边增减，署名右缘不动）；等宽数字和界面字体分开。 */
+.tsp-agent-stats > .tsp-call-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 176px;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  opacity: 0.88;
+}
+/* 复制纯文本时用 innerText 取回答正文：署名的字不进剪贴板。 */
+[data-copying] .tsp-call-meta,
+[data-copying] .tsp-assistant-meta-row {
+  display: none !important;
 }

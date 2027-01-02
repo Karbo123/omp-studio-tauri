@@ -54,6 +54,13 @@ import { answerText } from "../../../../../shared/tsp/last-answer.ts";
 import { useSessionExtras } from "../session-extras-store.ts";
 import { useTaskValue } from "../../../store/index.ts";
 import { QueueTarget } from "../../composer/QueueTarget.tsx";
+import {
+  AssistantCallModelProvider,
+  AssistantUsageFooterProvider,
+  CallModelMeta,
+  useAssistantCallModel,
+  useCallModelLookup,
+} from "../CallModelMeta.tsx";
 import { formatTurnFooter, matchesTurnTitle, withTurnDetails } from "../turn-footer.ts";
 import { copyAnswerPlainText, runAction, showAnswerCopyMenu, TURN_COPY_ROLE } from "../actions.ts";
 import { imagePathFromHref, splitImagePlaceholders } from "../../../../../shared/tsp/image-placeholders.ts";
@@ -208,6 +215,7 @@ function RestoredTurnCopy(props: NodeProps) {
  */
 function AssistantCol(props: NodeProps) {
   const { taskId, sf } = props.ctx;
+  const callModel = useCallModelLookup().assistant.get(props.node.id) ?? null;
   // 只取轮数和自己那一轮的脚注：别的轮的用量刷新了不重画这一列。
   const turnCount = useSessionExtras(taskId, (extras) => extras.turns.length);
   const running = useTaskValue(taskId, (task) => task?.status === "running" || task?.status === "needs_you");
@@ -216,6 +224,10 @@ function AssistantCol(props: NodeProps) {
   const text = useMemo(() => (footer === null ? null : formatTurnFooter(footer)), [footer]);
   // 补的用量行是 children 之外的元素，有它就不算空。
   const blank = useBlank(props, text !== null);
+  // 回答的调用署名并入这条页脚（omp 实时发的是子节点，studio 补的是 text 行），没有页脚时才由 md 自己画安静落款。
+  const hasUsageFooter =
+    text !== null ||
+    props.node.c.some((id) => peekTspNode(taskId, sf, id)?.p.role === "omp.turn.usage");
   // 夹在连续工具组里的安静助手列（只有思考块）：也挂到组头的引导线上，避免工具之间的竖线断开。
   const runChild = useToolRunChild();
   const classes = [stackClasses(props.node.p), runChild !== null && "tsp-run-child tsp-run-col"]
@@ -235,12 +247,17 @@ function AssistantCol(props: NodeProps) {
           group={runChild.group}
         />
       )}
-      <TspChildren {...props} />
+      <AssistantCallModelProvider value={callModel}>
+        <AssistantUsageFooterProvider value={hasUsageFooter}>
+          <TspChildren {...props} />
+        </AssistantUsageFooterProvider>
+      </AssistantCallModelProvider>
       {text !== null && (
         <div className="tsp-row" data-role="omp.turn.usage" data-restored="" title={text.title}>
           <RestoredTurnCopy {...props} />
           <AnswerActions ctx={props.ctx} anchorId={props.node.id} />
           <div className="tsp-text">{text.text}</div>
+          <CallModelMeta model={callModel} testId="tsp-assistant-model" />
         </div>
       )}
     </div>
@@ -1159,6 +1176,7 @@ function QueueItemRow(props: NodeProps) {
  */
 function UsageRow(props: NodeProps) {
   const { taskId, sf } = props.ctx;
+  const assistantModel = useAssistantCallModel();
   const turnCount = useSessionExtras(taskId, (extras) => extras.turns.length);
   const index = useUsageTurnIndex(taskId, sf, props.node.id, turnCount);
   // 内容没变的轮沿用旧对象（session-extras-store.ts 的 share），别的轮刷新不重画这一行。
@@ -1181,6 +1199,7 @@ function UsageRow(props: NodeProps) {
       {props.node.c.slice(cut).map((id) => (
         <TspNode key={id} id={id} ctx={props.ctx} />
       ))}
+      <CallModelMeta model={assistantModel} testId="tsp-assistant-model" />
     </div>
   );
 }
@@ -1433,6 +1452,7 @@ function chipIcon(status: string): string {
 export function Card(props: NodeProps) {
   const { node } = props;
   const p = node.p;
+  const assistantModel = useAssistantCallModel();
   const collapsible = p.collapsible === true;
   const [collapsed, toggle] = useFold(props, collapsible && p.collapsed === true);
   const bodyRef = useUnfold<HTMLDivElement>(collapsible && !collapsed);
@@ -1468,6 +1488,7 @@ export function Card(props: NodeProps) {
   );
   const outside = bodyIds.filter(isUserTools).map((id) => <TspNode key={id} id={id} ctx={props.ctx} />);
   return (
+    <>
     <div
       {...nodeDomProps(props, "tsp-card", {
         className: classes.join(" "),
@@ -1514,6 +1535,14 @@ export function Card(props: NodeProps) {
         {outside}
       </FoldCtx.Provider>
     </div>
+    {/* 出错卡的署名放在卡片下方右对齐（和中间回答同一行样式）：卡片头有自己的 12px 内边距，
+        放在头里会比过程区署名左缩 12px；放在外面才和工具 / 思考 / 用量页脚的右缘落在同一条竖线上。 */}
+    {p.role === ERROR_CARD_ROLE && assistantModel !== null && (
+      <div className="tsp-assistant-meta-row" data-testid="tsp-assistant-model-row">
+        <CallModelMeta model={assistantModel} testId="tsp-assistant-model" />
+      </div>
+    )}
+    </>
   );
 }
 
@@ -1523,6 +1552,7 @@ export function Section(props: NodeProps) {
   const collapsible = p.collapsible === true;
   const [collapsed, toggle] = useFold(props, collapsible && p.collapsed === true);
   const thinking = typeof p.role === "string" && p.role.startsWith("omp.thinking");
+  const thinkingModel = useAssistantCallModel();
   const bodyRef = useUnfold<HTMLDivElement>(collapsible && !collapsed);
   const headId =
     headChildId(node) ??
@@ -1560,6 +1590,7 @@ export function Section(props: NodeProps) {
         <div className="tsp-head">
           <HeadContent props={props} headId={headId} />
         </div>
+        {thinking && <CallModelMeta model={thinkingModel} testId="tsp-thinking-model" />}
       </div>
       {!collapsed && (
         <FoldCtx.Provider value={collapsible ? OPEN_FOLD : NO_FOLD}>

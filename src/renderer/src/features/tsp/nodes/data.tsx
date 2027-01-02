@@ -336,6 +336,18 @@ function figureKey(taskId: TaskId, sf: string, node: NodeProps["node"]): { signa
   return { signature, ordinal: figure.ordinal };
 }
 
+/** 图片节点是不是用户消息里的附件（那一行已有 100×100 的缩略图规则，不再叠过程区缩略图上限）。 */
+function insideUserImages(ctx: NodeProps["ctx"], node: NodeProps["node"]): boolean {
+  let parent = node.parent;
+  for (let depth = 0; parent !== null && depth < 4; depth += 1) {
+    const found = peekTspNode(ctx.taskId, ctx.sf, parent);
+    if (found === null) return false;
+    if (found.p.role === "omp.user.images") return true;
+    parent = found.parent;
+  }
+  return false;
+}
+
 export function Image(props: NodeProps) {
   const { node, ctx } = props;
   const p = node.p;
@@ -350,7 +362,12 @@ export function Image(props: NodeProps) {
   // 换成 studio 画的图时用 svg 自己的尺寸（viewBox），不用 omp 栅格化的像素尺寸。
   const w = figureSvg === null && typeof p.w === "number" && p.w > 0 ? p.w : undefined;
   const h = figureSvg === null && typeof p.h === "number" && p.h > 0 ? p.h : undefined;
+  const maxW = extentToCss(isRecord(p.max) ? p.max.w : undefined, "w");
   const maxH = extentToCss(isRecord(p.max) ? p.max.h : undefined, "h");
+  // 过程区 / 工具结果里的图片（截图、Read 到的文件、模型产出的位图）默认只显示缩略图，点开走 zoom 看原图。
+  // 助手画的 SVG 图保持按列宽显示，用户气泡里的附件、内置 omp logo 保持各自已有尺寸。
+  const thumb =
+    p.builtin !== "omp" && p.role !== "omp.figure.svg" && figureSvg === null && !insideUserImages(ctx, node);
   const src = useMemo(
     () => (figureSvg !== null ? themedSvgUrl(figureSvg, palette) : blob === null ? null : imageSrc(blob, palette)),
     [figureSvg, blob, palette],
@@ -381,7 +398,7 @@ export function Image(props: NodeProps) {
   };
 
   const dom = nodeDomProps(props, "tsp-image", {
-    className: p.builtin === "omp" ? "builtin" : missing ? "missing" : "zoom",
+    className: p.builtin === "omp" ? "builtin" : missing ? "missing" : thumb ? "zoom thumb" : "zoom",
     style: { overflow: "visible" },
     own: { zoom },
   });
@@ -423,7 +440,14 @@ export function Image(props: NodeProps) {
         alt={alt}
         width={w}
         height={h}
-        style={{ maxHeight: maxH }}
+        style={
+          thumb
+            ? {
+                maxHeight: maxH === undefined ? undefined : `min(${maxH}, 160px)`,
+                maxWidth: maxW === undefined ? undefined : `min(${maxW}, 240px)`,
+              }
+            : { maxHeight: maxH }
+        }
         draggable={false}
       />
     );

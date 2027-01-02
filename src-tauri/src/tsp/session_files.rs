@@ -14,9 +14,6 @@ use serde_json::{Map, Value};
 use crate::features::history::usage::{SessionModelUsage, SessionUsageAccumulator};
 use crate::tsp::figures::{figure_signature, split_svg_fences};
 
-/// 会话文件超过这个大小就不读了（所有读会话文件的地方同一个上限）。
-pub const MAX_SESSION_FILE_BYTES: u64 = 256 * 1024 * 1024;
-
 const CHUNK_BYTES: usize = 1024 * 1024;
 /// 判断文件是否被重写时比对的字节数（上次读到的位置之前）。
 const ANCHOR_BYTES: usize = 64;
@@ -290,6 +287,170 @@ impl SessionEntryConsumer for SessionCurrentModel {
     }
 }
 
+// ───── 每次助手调用的模型与思考档位 ─────
+
+/// 会话文件里一次助手 API 调用（当前分支，按发生顺序）。TSP 的助手列带 message.timestamp（`at`），
+/// 工具卡带 toolCall.id（`p.key`），两边都能对到这里的同一条记录。
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantCall {
+    pub provider: String,
+    pub model: String,
+    /// 这次调用实际用的思考档位（`thinking_level_change.thinkingLevel`；auto 模式下是 omp 解析出的档位）。
+    pub thinking_level: Option<String>,
+    /// assistant message 的 `timestamp`（ms，和 TSP 助手列的 `at` 一致）。
+    pub timestamp: Option<f64>,
+    pub tool_call_ids: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct CallEntry {
+    id: String,
+    parent_id: Option<String>,
+    thinking: Option<String>,
+    assistant: Option<AssistantCall>,
+}
+
+/// 沿当前分支记住每次 `thinking_level_change` 和 assistant 消息；快照时把每个助手消息和它当时的档位配对。
+#[derive(Default)]
+pub struct SessionCallIndex {
+    by_id: HashMap<String, CallEntry>,
+    leaf_id: Option<String>,
+    last_self: Option<String>,
+}
+
+fn assistant_call_of(entry: &Map<String, Value>) -> Option<AssistantCall> {
+    if entry.get("type").and_then(Value::as_str) != Some("message") {
+        return None;
+    }
+    let message = entry.get("message")?.as_object()?;
+    if message.get("role").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    let provider = text_of(message, "provider").unwrap_or_default();
+    let model = text_of(message, "model").unwrap_or_default();
+    let timestamp = message
+        .get("timestamp")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite());
+    let mut tool_call_ids = Vec::new();
+    if let Some(parts) = message.get("content").and_then(Value::as_array) {
+        for block in parts {
+            let Some(block) = block.as_object() else {
+                continue;
+            };
+            if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                continue;
+            }
+            if let Some(id) = block.get("id").and_then(Value::as_str) {
+                if !id.is_empty() {
+                    tool_call_ids.push(id.to_string());
+                }
+            }
+        }
+    }
+    if provider.is_empty() && model.is_empty() && tool_call_ids.is_empty() {
+        return None;
+    }
+    Some(AssistantCall {
+        provider,
+        model,
+        thinking_level: None,
+        timestamp,
+        tool_call_ids,
+    })
+}
+
+impl SessionCallIndex {
+    fn branch(&self) -> Vec<CallEntry> {
+        let mut branch = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut current = match &self.leaf_id {
+            None => None,
+            Some(id) => self.by_id.get(id).cloned().or_else(|| {
+                self.last_self
+                    .as_ref()
+                    .and_then(|last| self.by_id.get(last).cloned())
+            }),
+        };
+        while let Some(entry) = current {
+            if !seen.insert(entry.id.clone()) {
+                break;
+            }
+            current = entry
+                .parent_id
+                .as_ref()
+                .and_then(|parent| self.by_id.get(parent).cloned());
+            branch.push(entry);
+        }
+        branch.reverse();
+        branch
+    }
+
+    pub fn result(&self) -> Vec<AssistantCall> {
+        let mut thinking: Option<String> = None;
+        let mut calls = Vec::new();
+        for entry in self.branch() {
+            if entry.thinking.is_some() {
+                thinking = entry.thinking;
+            }
+            if let Some(assistant) = entry.assistant {
+                let mut call = assistant;
+                call.thinking_level = thinking.clone();
+                calls.push(call);
+            }
+        }
+        calls
+    }
+}
+
+impl SessionEntryConsumer for SessionCallIndex {
+    fn entry(&mut self, entry: &Map<String, Value>) {
+        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+            return;
+        };
+        let kind = entry.get("type").and_then(Value::as_str);
+        let thinking = if kind == Some("thinking_level_change") {
+            entry
+                .get("thinkingLevel")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| {
+                    entry
+                        .get("configured")
+                        .and_then(Value::as_str)
+                        .filter(|configured| *configured != "auto")
+                        .map(str::to_owned)
+                })
+        } else {
+            None
+        };
+        let assistant = assistant_call_of(entry);
+        let stored = CallEntry {
+            id: id.to_string(),
+            parent_id: text_of(entry, "parentId"),
+            thinking,
+            assistant,
+        };
+        self.by_id.insert(id.to_string(), stored);
+        match entry.get("activeLeafId") {
+            None => {
+                self.leaf_id = Some(id.to_string());
+                self.last_self = Some(id.to_string());
+            }
+            Some(value) => {
+                self.leaf_id = value.as_str().map(str::to_owned);
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.by_id.clear();
+        self.leaf_id = None;
+        self.last_self = None;
+    }
+}
+
 // ───── 每轮用量脚注 ─────
 
 /// 一轮回答下方用量脚注里的数字（omp 恢复会话时不重发，从会话文件补）。
@@ -538,9 +699,6 @@ impl SessionFileReader {
             Err(error) => return Err(format!("reading {} failed: {error}", self.file.display())),
         };
         let size = metadata.len();
-        if size > MAX_SESSION_FILE_BYTES {
-            return Err(format!("session file is too large to read ({size} bytes)"));
-        }
         if size < self.offset || !self.anchor_matches(size)? {
             self.reset(consumer);
         }
@@ -634,6 +792,7 @@ pub struct SessionFileState {
     pub pins: CredentialPinTracker,
     pub figures: SessionFigureIndex,
     pub model: SessionCurrentModel,
+    pub calls: SessionCallIndex,
     reader: SessionFileReader,
 }
 
@@ -647,6 +806,7 @@ impl SessionFileState {
             pins: CredentialPinTracker::default(),
             figures: SessionFigureIndex::default(),
             model: SessionCurrentModel::default(),
+            calls: SessionCallIndex::default(),
             reader: SessionFileReader::new(file),
         }
     }
@@ -660,6 +820,7 @@ impl SessionFileState {
             pins,
             figures,
             model,
+            calls,
             reader,
         } = self;
         reader.update(&mut Consumers {
@@ -670,6 +831,7 @@ impl SessionFileState {
             pins,
             figures,
             model,
+            calls,
         })
     }
 }
@@ -682,6 +844,7 @@ struct Consumers<'a> {
     pins: &'a mut CredentialPinTracker,
     figures: &'a mut SessionFigureIndex,
     model: &'a mut SessionCurrentModel,
+    calls: &'a mut SessionCallIndex,
 }
 
 impl SessionEntryConsumer for Consumers<'_> {
@@ -693,6 +856,7 @@ impl SessionEntryConsumer for Consumers<'_> {
         self.pins.entry(entry);
         self.figures.entry(entry);
         self.model.entry(entry);
+        self.calls.entry(entry);
     }
 
     fn reset(&mut self) {
@@ -703,6 +867,7 @@ impl SessionEntryConsumer for Consumers<'_> {
         self.pins.reset();
         self.figures.reset();
         self.model.reset();
+        self.calls.reset();
     }
 
     fn invalid(&mut self) {
@@ -712,6 +877,7 @@ impl SessionEntryConsumer for Consumers<'_> {
         self.pins.invalid();
         self.figures.invalid();
         self.model.invalid();
+        self.calls.invalid();
     }
 }
 
@@ -824,6 +990,7 @@ pub struct SessionFileSnapshot {
     pub usage: SessionModelUsage,
     pub extras: Vec<Option<TurnFooter>>,
     pub model: Option<String>,
+    pub calls: Vec<AssistantCall>,
 }
 
 pub fn read_session_snapshot(file: &Path) -> Result<SessionFileSnapshot, String> {
@@ -834,6 +1001,7 @@ pub fn read_session_snapshot(file: &Path) -> Result<SessionFileSnapshot, String>
         usage: state.usage.summary(),
         extras: state.extras.result(),
         model: state.model.current(),
+        calls: state.calls.result(),
     })
 }
 
@@ -867,14 +1035,6 @@ pub fn total_usage(usage: &SessionModelUsage) -> SessionTotals {
         .map(|whole| whole.total)
         .unwrap_or(totals.total);
     totals
-}
-
-/// 按模型的用量浮层、会话信息用。没有会话文件是空表。
-pub fn read_session_usage(file: Option<&Path>) -> Result<SessionModelUsage, String> {
-    let Some(file) = file else {
-        return Ok(SessionModelUsage::default());
-    };
-    with_session_file(file, |state| state.usage.summary())
 }
 
 /// 回复里 ```svg 图的源码（签名见 tsp/figures.rs）；会话文件里没有、对应了不同的图时为 None。
@@ -991,6 +1151,83 @@ mod tests {
     }
 
     #[test]
+    fn indexes_assistant_calls_model_thinking_and_tool_ids_on_the_active_branch() {
+        let file = temp_file("calls.jsonl");
+        let lines = [
+            json!({ "type": "session" }),
+            json!({ "type": "thinking_level_change", "id": "t0", "parentId": null, "thinkingLevel": "high" }),
+            json!({ "type": "message", "id": "u1", "parentId": "t0", "message": { "role": "user", "content": "hi" } }),
+            json!({
+                "type": "message", "id": "a1", "parentId": "u1",
+                "message": {
+                    "role": "assistant", "provider": "p", "model": "one", "timestamp": 1000,
+                    "content": [
+                        { "type": "text", "text": "hi" },
+                        { "type": "toolCall", "id": "call_1", "name": "bash", "arguments": {} },
+                        { "type": "toolCall", "id": "call_2", "name": "read", "arguments": {} }
+                    ]
+                }
+            }),
+            json!({ "type": "thinking_level_change", "id": "t1", "parentId": "a1", "thinkingLevel": "low" }),
+            json!({
+                "type": "message", "id": "a2", "parentId": "t1",
+                "message": { "role": "assistant", "provider": "p", "model": "two", "timestamp": 2000, "content": [] }
+            }),
+            // 另一条分支：最后一条 metadata 的 activeLeafId 指回 a2，所以 b1/b2 不算。
+            json!({ "type": "thinking_level_change", "id": "b1", "parentId": "u1", "thinkingLevel": "max" }),
+            json!({
+                "type": "message", "id": "b2", "parentId": "b1",
+                "message": {
+                    "role": "assistant", "provider": "q", "model": "three", "timestamp": 3000,
+                    "content": [{ "type": "toolCall", "id": "call_b", "name": "bash", "arguments": {} }]
+                }
+            }),
+            json!({ "type": "model_usage", "id": "leaf", "parentId": "b2", "activeLeafId": "a2" }),
+        ];
+        std::fs::write(
+            &file,
+            lines
+                .iter()
+                .map(|value| line(value.clone()))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let snapshot = read_session_snapshot(&file).unwrap();
+        assert_eq!(
+            snapshot.calls,
+            vec![
+                AssistantCall {
+                    provider: "p".into(),
+                    model: "one".into(),
+                    thinking_level: Some("high".into()),
+                    timestamp: Some(1000.0),
+                    tool_call_ids: vec!["call_1".into(), "call_2".into()],
+                },
+                AssistantCall {
+                    provider: "p".into(),
+                    model: "two".into(),
+                    thinking_level: Some("low".into()),
+                    timestamp: Some(2000.0),
+                    tool_call_ids: Vec::new(),
+                },
+            ]
+        );
+        // 迟到 metadata 把叶子指到 b2：只留另一条分支的调用。
+        std::fs::write(
+            &file,
+            lines.iter().map(|value| line(value.clone())).collect::<String>()
+                + &line(json!({ "type": "model_usage", "id": "leaf2", "parentId": "leaf", "activeLeafId": "b2" })),
+        )
+        .unwrap();
+        let snapshot = read_session_snapshot(&file).unwrap();
+        assert_eq!(snapshot.calls.len(), 1);
+        assert_eq!(snapshot.calls[0].model, "three");
+        assert_eq!(snapshot.calls[0].thinking_level.as_deref(), Some("max"));
+        assert_eq!(snapshot.calls[0].tool_call_ids, vec!["call_b".to_string()]);
+        std::fs::remove_file(&file).ok();
+    }
+
+    #[test]
     fn resolves_the_current_model_by_role() {
         let file = temp_file("model.jsonl");
         let lines = [
@@ -1040,7 +1277,7 @@ mod tests {
             text.push_str(&line(entry));
         }
         std::fs::write(&file, text).unwrap();
-        let usage = read_session_usage(Some(&file)).unwrap();
+        let usage = read_session_snapshot(&file).unwrap().usage;
         let totals = total_usage(&usage);
         assert_eq!(totals.input, 14.0);
         assert_eq!(totals.output, 6.0);
@@ -1052,7 +1289,7 @@ mod tests {
         assert_eq!(totals.whole_tokens, 25.0);
         // 没有会话文件时是空表。
         assert_eq!(
-            total_usage(&read_session_usage(None).unwrap()),
+            total_usage(&SessionModelUsage::default()),
             SessionTotals::default()
         );
         std::fs::remove_file(&file).ok();

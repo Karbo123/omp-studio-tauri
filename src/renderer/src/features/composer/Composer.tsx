@@ -14,15 +14,10 @@ import { ApprovalChip } from "./ApprovalChip.tsx";
 import { SessionTogglesMenu } from "../session-toggles/SessionTogglesMenu.tsx";
 import { getDraft, setDraftText, useDraft } from "./draft-store.ts";
 import { ModelChip } from "./ModelChip.tsx";
-import { ModelSwitchDialog, type ModelSwitchDecision, type ModelSwitchRequest } from "./ModelSwitchDialog.tsx";
-import { clearPendingModel, peekPendingModel, setPendingModel, usePendingModel } from "./pending-model-store.ts";
-import {
-  exceedsContextWindow,
-  needsModelSwitchConfirm,
-  pendingApplyPlan,
-  sameModelKey,
-  samePendingTarget,
-} from "./model-switch.ts";
+import { ModelApplyButton } from "./ModelApplyButton.tsx";
+import { clearPendingModel, peekPendingModel, usePendingModel } from "./pending-model-store.ts";
+import { hasPendingChange, pendingApplyPlan, sameModelKey, samePendingTarget } from "./model-switch.ts";
+import { stageModelChoiceWhileRunning, stageThinkingWhileRunning } from "./stage-model.ts";
 import { useSlashMenu } from "./use-slash-menu.ts";
 import { SlashMenu } from "./SlashMenu.tsx";
 import { ComposerTop } from "./ComposerTop.tsx";
@@ -102,9 +97,6 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
         ? baseThinking
         : optimisticModel.thinkingLevel
       : baseThinking;
-  const [modelSwitch, setModelSwitch] = useState<ModelSwitchRequest | null>(null);
-  const modelSwitchResolverRef = useRef<((decision: ModelSwitchDecision) => void) | null>(null);
-  const modelSwitchSeq = useRef(0);
   const applyingPendingRef = useRef<string | null>(null);
   const [applyingPendingKey, setApplyingPendingKey] = useState<string | null>(null);
   const draft = useDraft(taskId);
@@ -150,54 +142,18 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
   }, [slashJustTyped, taskId]);
 
   const running = task?.status === "running" || task?.status === "needs_you";
-  // 运行中选模型选“否”的下一轮目标：等这一轮真正结束（status=idle）再切，绝不碰进行中的会话。
+  // 运行中改模型 / 思考档位只暂存，不自动应用到会话（任务结束进入 idle 也一样）：用户必须点模型旁的
+  // “立即应用”按钮才生效。会话实际模型 / 档位已经和暂存目标一致（例如在别处切了、或按钮应用完成）时清掉暂存。
   useEffect(() => {
-    if (pendingModel === undefined || task === null || task.status !== "idle") return;
-    if (applyingPendingKey !== null || applyingPendingRef.current !== null) return;
-    const plan = pendingApplyPlan(task.model?.key ?? null, task.thinkingLevel, pendingModel);
-    if (!plan.applyModel && plan.applyThinking === null) {
-      clearPendingModel(taskId);
-      return;
-    }
-    const target = pendingModel;
-    const key = `${target.model.key.provider}/${target.model.key.modelId}`;
-    applyingPendingRef.current = key;
-    setApplyingPendingKey(key);
-    void (async () => {
-      try {
-        if (plan.applyModel) await window.studio.setTaskModel(taskId, target.model.key);
-        if (plan.applyThinking !== null && samePendingTarget(peekPendingModel(taskId), target)) {
-          await window.studio.setTaskThinkingLevel(taskId, plan.applyThinking);
-        }
-      } catch (error) {
-        reportError(t, error);
-      } finally {
-        if (applyingPendingRef.current === key) applyingPendingRef.current = null;
-        setApplyingPendingKey((current) => (current === key ? null : current));
-        if (samePendingTarget(peekPendingModel(taskId), target)) clearPendingModel(taskId);
-      }
-    })();
-  }, [taskId, task, pendingModel, applyingPendingKey, t]);
-
-  // 目标模型已经落到会话上（例如下一轮发送时主进程先切了过来）：清掉暂存，不再显示“下一轮”徽标。
-  useEffect(() => {
-    if (!running || pendingModel === undefined || task?.model == null) return;
-    if (sameModelKey(task.model.key, pendingModel.model.key)) clearPendingModel(taskId);
-  }, [running, task?.model?.key.provider, task?.model?.key.modelId, pendingModel, taskId]);
-
-  const askModelSwitch = (request: Omit<ModelSwitchRequest, "id">): Promise<ModelSwitchDecision> =>
-    new Promise((resolve) => {
-      modelSwitchResolverRef.current?.("cancel");
-      modelSwitchResolverRef.current = resolve;
-      setModelSwitch({ ...request, id: ++modelSwitchSeq.current });
-    });
-
-  const settleModelSwitch = (decision: ModelSwitchDecision) => {
-    const resolve = modelSwitchResolverRef.current;
-    modelSwitchResolverRef.current = null;
-    setModelSwitch(null);
-    resolve?.(decision);
-  };
+    if (pendingModel === undefined || task?.model == null) return;
+    if (!hasPendingChange(task.model.key, task.thinkingLevel, pendingModel)) clearPendingModel(taskId);
+  }, [
+    task?.model?.key.provider,
+    task?.model?.key.modelId,
+    task?.thinkingLevel,
+    pendingModel,
+    taskId,
+  ]);
 
   // 任务状态追上乐观目标：模型一致（选了档位时档位也一致）就撤掉乐观覆盖，之后完全以 omp 报的为准。
   useEffect(() => {
@@ -233,47 +189,55 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
     }
   };
 
-  /** 输入框胶囊 / 选择器选模型：运行中选到和当前会话不同的模型时先问（默认否）；否 = 暂存到下一轮。 */
+  /** 输入框胶囊 / 选择器选模型：运行中只暂存目标（不碰进行中的会话），等用户点“立即应用”或下一轮再生效；空闲时直接生效。 */
   const handleChooseModel = async (option: ModelOption, level: TaskThinkingLevel | null): Promise<void> => {
-    const currentPending = peekPendingModel(taskId);
-    if (currentPending !== undefined && sameModelKey(currentPending.model.key, option.key)) {
-      // 胶囊/选择器当前显示的就是已暂存的模型：只更新下一轮的思考档位，不碰当前会话。
-      if (level !== null && level !== currentPending.thinkingLevel) {
-        setPendingModel(taskId, { model: currentPending.model, thinkingLevel: level });
-      }
-      return;
-    }
+    if (stageModelChoiceWhileRunning(taskId, option, level)) return;
+    clearPendingModel(taskId);
     const sessionKey = task?.model?.key ?? null;
-    if (!needsModelSwitchConfirm(running, sessionKey, option.key)) {
-      clearPendingModel(taskId);
-      const switchingModel = !sameModelKey(sessionKey, option.key);
-      if (switchingModel || (level !== null && level !== task?.thinkingLevel)) {
-        await applyTargetNow(option, level, switchingModel);
-      }
-      return;
+    const switchingModel = !sameModelKey(sessionKey, option.key);
+    if (switchingModel || (level !== null && level !== task?.thinkingLevel)) {
+      await applyTargetNow(option, level, switchingModel);
     }
-    const decision = await askModelSwitch({
-      fromName: task?.model?.name ?? shownModel?.name ?? t("composer.noModel"),
-      to: option,
-      overContext: exceedsContextWindow(task?.contextUsage?.tokens, option.contextWindow),
-    });
-    if (decision === "apply") {
-      clearPendingModel(taskId);
-      await applyTargetNow(option, level, true);
-    } else if (decision === "defer") {
-      setPendingModel(taskId, { model: option, thinkingLevel: level });
-    }
-    // cancel = 不改任何选择；之前已暂存的目标（如果有）保持。
   };
 
-  /** 胶囊上的思考强度：有暂存的下一轮模型时改暂存目标的档位，否则照旧立即设当前会话。 */
+  /** 胶囊上的思考强度：运行中只暂存档位，等“立即应用”生效；空闲时先清残留暂存，再直接设当前会话。 */
   const setThinkingForChip = (level: TaskThinkingLevel): Promise<void> => {
-    const currentPending = peekPendingModel(taskId);
-    if (currentPending !== undefined && running) {
-      setPendingModel(taskId, { model: currentPending.model, thinkingLevel: level });
-      return Promise.resolve();
-    }
+    if (stageThinkingWhileRunning(taskId, level)) return Promise.resolve();
+    clearPendingModel(taskId);
     return window.studio.setTaskThinkingLevel(taskId, level);
+  };
+
+  const pendingPlan =
+    pendingModel !== undefined
+      ? pendingApplyPlan(task?.model?.key ?? null, task?.thinkingLevel ?? null, pendingModel)
+      : null;
+  const canApplyPending =
+    pendingPlan !== null && (pendingPlan.applyModel || pendingPlan.applyThinking !== null);
+  const applyingPending = applyingPendingKey !== null;
+
+  /** 点模型旁的“立即应用”：把暂存的模型 / 思考档位现在应用到进行中的主会话。成功后暂存清掉、按钮恢复灰色禁用。 */
+  const applyPendingNow = () => {
+    const target = peekPendingModel(taskId);
+    if (!canApplyPending || target === undefined || task === null || applyingPendingRef.current !== null) return;
+    const plan = pendingApplyPlan(task.model?.key ?? null, task.thinkingLevel, target);
+    if (!plan.applyModel && plan.applyThinking === null) {
+      clearPendingModel(taskId);
+      return;
+    }
+    const key = `${target.model.key.provider}/${target.model.key.modelId}`;
+    applyingPendingRef.current = key;
+    setApplyingPendingKey(key);
+    void (async () => {
+      try {
+        await applyTargetNow(target.model, plan.applyThinking, plan.applyModel);
+        if (samePendingTarget(peekPendingModel(taskId), target)) clearPendingModel(taskId);
+      } catch (error) {
+        reportError(t, error);
+      } finally {
+        if (applyingPendingRef.current === key) applyingPendingRef.current = null;
+        setApplyingPendingKey((current) => (current === key ? null : current));
+      }
+    })();
   };
 
   const gate = (task?.dialogs.length ?? 0) > 0;
@@ -320,13 +284,17 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
     resetHistoryCursor(taskId);
     setSlashNotice(null);
     const workflowRunning = hasRunningWorkflow(task?.workflows);
-    // 有暂存的“下一轮”模型时：本轮进行中的插话 / 工作流立即发送不能被它带着切模型；
-    // 普通 followUp 带着暂存快照进待发送队列，等本轮结束后再按该条快照发送。
-    const usesCurrentTurnTarget =
-      pendingModel !== undefined && running && (whenBusy === "steer" || workflowRunning);
-    const targetModel = usesCurrentTurnTarget ? (task?.model ?? null) : shownModel;
-    const targetThinking =
-      usesCurrentTurnTarget ? (task?.model != null ? task.thinkingLevel : null) : shownThinking;
+    // 未按“立即应用”的暂存目标不算生效：任何发送（插话 / followUp / 工作流立即发送）都必须按主会话实际的
+    // 模型和档位带目标，不能把暂存目标作为快照塞进待发送队列而绕过按钮。
+    const hasUnappliedPending =
+      pendingModel !== undefined &&
+      hasPendingChange(task?.model?.key ?? null, task?.thinkingLevel ?? null, pendingModel);
+    const targetModel = hasUnappliedPending ? (task?.model ?? null) : shownModel;
+    const targetThinking = hasUnappliedPending
+      ? task?.model != null
+        ? task.thinkingLevel
+        : null
+      : shownThinking;
     void sendDraft(taskId, whenBusy, t, {
       confirmWorkflow: workflowRunning ? askWorkflowSend : undefined,
       target:
@@ -628,10 +596,10 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
             thinkingLevel={shownThinking}
             thinkingLevels={thinkingLevelOptions(
               shownModel,
-              pendingModel !== undefined || optimisticModel !== null ? null : task.thinkingLevels,
+              sameModelKey(shownModel?.key, task.model?.key) ? task.thinkingLevels : null,
             )}
             running={running}
-            pending={pendingModel !== undefined && running}
+            pending={pendingModel !== undefined}
             projectId={task.projectId}
             loadModels={() => window.studio.listTaskModels(taskId)}
             setModel={(key) => window.studio.setTaskModel(taskId, key)}
@@ -650,6 +618,8 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
               ? { emptyLabel: t("composer.modelLoading") }
               : {})}
           />
+          {/* 当前模型 / 思考档位跟会话不一致（运行中改了但未应用）时点亮；应用后没有差异恢复灰色禁用。 */}
+          <ModelApplyButton active={canApplyPending} applying={applyingPending} onClick={applyPendingNow} />
           {/* 还没发过消息的任务（标题为空）不能发斜杠命令：第一次发送会拿它当标题 */}
           <ApprovalChip projectId={task.projectId} forgetTaskId={task.title === "" ? null : taskId} />
           <SessionTogglesMenu taskId={taskId} task={task} />
@@ -679,9 +649,6 @@ export const Composer = memo(function Composer({ taskId, fromDraft = false }: { 
       <TaskStatusLine task={task} />
       {workflowConfirm > 0 && (
         <WorkflowSendDialog key={workflowConfirm} onDecide={settleWorkflowSend} />
-      )}
-      {modelSwitch !== null && (
-        <ModelSwitchDialog key={modelSwitch.id} request={modelSwitch} onDecide={settleModelSwitch} />
       )}
     </div>
   );

@@ -50,6 +50,7 @@ import {
   useTspNoVisibleChild,
   useTspSurface,
   useTspSurfaces,
+  useTspDerived,
   useTspDrive,
   useTspTurnCount,
 } from "./tsp-store.ts";
@@ -58,7 +59,30 @@ import { useTaskCommands } from "./use-task-commands.ts";
 import { clearFirstPrompt, useFirstPrompt } from "./first-prompt-store.ts";
 import { refreshSessionExtras } from "./session-extras-store.ts";
 import { refreshFigures } from "./figure-source-store.ts";
+import type { TspDocument } from "../../../../shared/tsp/document.ts";
+import type { NodeDeps } from "../../../../shared/tsp/node-watch.ts";
 import "./tsp.css";
+
+// 新增助手列 / 工具卡时重新读一次会话附加内容：助手 API 调用落盘比 TSP 节点晚一点，所以多补一次延时读取。
+const CALL_REFRESH_NODES: NodeDeps = {
+  kinds: ["tool"],
+  roles: ["omp.assistant", "omp.assistant.rewound"],
+};
+const sameRefreshString = (a: string, b: string): boolean => a === b;
+function callRefreshSignature(doc: TspDocument): string {
+  const out: string[] = [];
+  for (const surface of doc.surfaces.values()) {
+    if (!doc.live.has(surface.id)) continue;
+    for (const node of surface.nodes.values()) {
+      const role = typeof node.p.role === "string" ? node.p.role : "";
+      if (node.k === "tool") out.push(`t:${surface.id}:${node.id}`);
+      else if (role === "omp.assistant" || role === "omp.assistant.rewound") {
+        out.push(`a:${surface.id}:${node.id}:${typeof node.p.at === "number" ? node.p.at : ""}`);
+      }
+    }
+  }
+  return out.join("|");
+}
 
 // ───────── 列数 ─────────
 
@@ -388,16 +412,28 @@ function InlineSurface({
   // 一轮结束的时刻（lastTurn 每个事件都是新对象，取它的数字）。
   const lastTurnAt = useTaskValue(taskId, (task) => task?.lastTurn?.endedAt ?? null);
   const sessionFile = useTaskValue(taskId, (task) => task?.sessionFile ?? null);
+  const taskModelName = useTaskValue(taskId, (task) => task?.model?.name ?? "");
   const hasUser = useTspHasUserMessage(taskId, surfaceId);
   const { showJump, scrollToBottom } = useStickToBottom(taskId, scroller, column, !inactive);
   const jumpPresence = usePresence(showJump, "pop");
   useColumns(taskId, column, surface, inactive);
   // 恢复会话时 omp 不重发的用量脚注和回顾、回复里 svg 图的源码：挂载时取一次，一轮结束或新增一轮时再取。
   const turnCount = useTspTurnCount(taskId, surfaceId);
+  const callSignature = useTspDerived(taskId, callRefreshSignature, sameRefreshString, CALL_REFRESH_NODES) ?? "";
   useEffect(() => {
     refreshSessionExtras(taskId);
     refreshFigures(taskId);
   }, [taskId, lastTurnAt, turnCount]);
+  useEffect(() => {
+    if (callSignature === "") return;
+    refreshSessionExtras(taskId);
+    const timer = window.setTimeout(() => refreshSessionExtras(taskId), 180);
+    return () => window.clearTimeout(timer);
+  }, [taskId, callSignature]);
+  // 打开历史会话时模型目录比附加内容晚到：目录给出可读模型名后再取一次，胶囊从裸 modelId 换成可读名。
+  useEffect(() => {
+    if (taskModelName !== "") refreshSessionExtras(taskId);
+  }, [taskId, taskModelName]);
   // omp 回显了用户消息：首发的文字用完了。
   useEffect(() => {
     if (hasUser) clearFirstPrompt(taskId);

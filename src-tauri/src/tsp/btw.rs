@@ -10,7 +10,6 @@ use super::document::{
 
 pub const BTW_OVERLAY_ROLE: &str = "omp.overlay.btwHistory";
 pub const BTW_NOTE_ROLES: [&str; 2] = ["omp.btw.note", "omp.btw.note.active"];
-pub const BTW_NOTE_FOLDED_ROLE: &str = "omp.btw.note.folded";
 const NOTE_QUESTION_ROLE: &str = "omp.btw.note.question";
 const NOTE_TURN_ROLE: &str = "omp.btw.note.turn";
 const NOTE_STATUS_ROLE: &str = "omp.btw.note.status";
@@ -78,12 +77,6 @@ pub struct BtwNote {
     pub sf: String,
     pub id: String,
     pub turns: Vec<BtwTurnView>,
-}
-
-pub fn is_btw_hidden_node(node: &DocNode) -> bool {
-    node.role().is_some_and(|role| {
-        role == BTW_OVERLAY_ROLE || role == BTW_NOTE_FOLDED_ROLE || BTW_NOTE_ROLES.contains(&role)
-    })
 }
 
 pub fn btw_status_from_meta(text: &str) -> String {

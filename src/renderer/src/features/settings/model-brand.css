@@ -1,0 +1,25 @@
+/* 模型品牌小图标（ModelBrandLogo）：14/16px 单色品牌 logo，颜色跟所在行文字走；认不出品牌时用首字母小方块。 */
+.model-brand {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--model-brand-size, 14px);
+  height: var(--model-brand-size, 14px);
+  color: inherit;
+}
+
+.model-brand > .provider-logo {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.model-brand-fallback {
+  border-radius: 3px;
+  background: var(--bg-active);
+  color: var(--text-3);
+  font-size: calc(var(--model-brand-size, 14px) * 0.71);
+  font-weight: 600;
+  line-height: 1;
+}

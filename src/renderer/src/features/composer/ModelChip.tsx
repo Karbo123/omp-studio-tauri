@@ -10,6 +10,7 @@ import type { TaskThinkingLevel } from "../../../../shared/ipc.ts";
 import { useT } from "../../i18n/use-t.ts";
 import { isLetterKey, withShortcut } from "../../app/platform-keys.ts";
 import { Bolt } from "../../icons.tsx";
+import { ModelBrandLogo } from "../settings/ModelBrandLogo.tsx";
 import { onStudioCommand } from "../palette/index.ts";
 import { ModelPicker, type ModelPickerProps } from "./ModelPicker.tsx";
 import type { ModelPickerRequest } from "./slash-args.ts";
@@ -25,7 +26,7 @@ export interface ModelChipProps extends Omit<ModelPickerProps, "onClose"> {
   emptyLabel?: string;
   /** 在用的 omp 备用模型（TaskState.fallbackModel）：模型名后面挂一个警告色的"备用"徽标。 */
   fallbackModel?: string | null;
-  /** 运行中选了新模型但选了“否”：新模型暂存到下一轮，当前会话继续用原模型。 */
+  /** 运行中改了模型 / 思考强度但尚未按“立即应用”：只在悬停标题提示，行内不再加字徽标抢占横向位置。 */
   pending?: boolean | undefined;
   /**
    * 是否接管 Alt M / Alt T 和命令面板的 model / thinking 命令（缺省接管）。输入框那个胶囊管；
@@ -48,11 +49,14 @@ export function ModelChip(task: ModelChipProps) {
   // 调用方已按模型和 omp 的实际能力算好（thinkingLevelOptions）；picker、芯片、Alt T 共用这一份。
   const levels = task.thinkingLevels;
   const supportsThinking = task.model?.reasoning === true && levels.length > 0;
+  // 还没拿到具体档位（例如运行中刚选了目标模型、暂存目标 level=null）时按该模型第一档显示（通常是 Auto）：
+  // 思考档位按钮和文案始终在，不会因为暂存模型而消失或把右侧按钮挤走。
+  const displayLevel: TaskThinkingLevel | null = thinkingLevel ?? (supportsThinking ? (levels[0] ?? null) : null);
   const levelText =
-    thinkingLevel && thinkingLabel[thinkingLevel] ? t(thinkingLabel[thinkingLevel] as MessageKey) : null;
+    displayLevel && thinkingLabel[displayLevel] ? t(thinkingLabel[displayLevel] as MessageKey) : null;
   // 刻度只数 effort（不算"关"和"自动"）：关、自动 = 全灭，最高档 = 全亮。
   const efforts: readonly TaskThinkingLevel[] = levels.filter((level) => level !== "off" && level !== "auto");
-  const lit = thinkingLevel === null ? 0 : efforts.indexOf(thinkingLevel) + 1;
+  const lit = displayLevel === null ? 0 : efforts.indexOf(displayLevel) + 1;
   const name = task.model?.name ?? emptyLabel ?? t("composer.noModel");
   const badges = task.speed ? speedBadges(task.speed.fast, task.speed.slow) : [];
   const pendingTip = pending ? t("composer.modelPendingTip") : null;
@@ -83,7 +87,7 @@ export function ModelChip(task: ModelChipProps) {
 
   function cycleThinking(): void {
     if (!supportsThinking) return;
-    const next = nextThinkingLevel(levels, thinkingLevel);
+    const next = nextThinkingLevel(levels, displayLevel);
     if (next) setThinking(next).catch(report);
   }
 
@@ -136,6 +140,7 @@ export function ModelChip(task: ModelChipProps) {
           type="button"
           className={showEffort ? "ui-chip chip-name has-effort" : "ui-chip chip-name"}
           data-testid="model-chip"
+          data-pending={pending || undefined}
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-label={t("composer.modelChip")}
@@ -143,12 +148,16 @@ export function ModelChip(task: ModelChipProps) {
           onMouseDown={keepFocus}
           onClick={() => setOpen(true)}
         >
-          <span className="chip-text">{name}</span>
-          {pending && (
-            <span className="chip-badge" data-testid="model-pending-badge" title={pendingTip ?? undefined}>
-              {t("composer.modelPendingBadge")}
-            </span>
+          {task.model !== null && (
+            <ModelBrandLogo
+              className="chip-brand"
+              testId="model-brand-logo"
+              providerId={task.model.key.provider}
+              modelId={task.model.key.modelId}
+              name={name}
+            />
           )}
+          <span className="chip-text">{name}</span>
           {!showEffort && fastBolt}
           {badges.includes("slow") && (
             <span className="chip-badge" data-testid="speed-badge-slow">
@@ -171,20 +180,20 @@ export function ModelChip(task: ModelChipProps) {
             type="button"
             className="ui-chip chip-effort"
             data-testid="chip-thinking"
-            data-level={thinkingLevel}
+            data-level={displayLevel ?? undefined}
             data-running={task.running || undefined}
             aria-label={fastText === null ? effortText : `${effortText} · ${fastText}`}
             title={withShortcut(fastText === null ? effortText : `${effortText} · ${fastText}`, "Alt T")}
             onMouseDown={keepFocus}
             onClick={cycleThinking}
           >
-            {fastBolt}
-            <EffortBars total={efforts.length} lit={lit} />
-            {(thinkingLevel === "auto" || thinkingLevel === "off") && levelText !== null && (
-              <span className="chip-effort-label" data-testid="chip-thinking-label">
-                {levelText}
-              </span>
-            )}
+            <span className="chip-effort-icon" data-testid="chip-thinking-icon">
+              {fastBolt}
+              <EffortBars total={efforts.length} lit={lit} />
+            </span>
+            <span className="chip-effort-label" data-testid="chip-thinking-label">
+              {levelText}
+            </span>
           </button>
         )}
       </div>
@@ -192,7 +201,7 @@ export function ModelChip(task: ModelChipProps) {
         {...pickerProps}
         open={open}
         request={request}
-        thinkingLevel={thinkingLevel}
+        thinkingLevel={displayLevel}
         setThinking={setThinking}
         onClose={() => {
           setOpen(false);

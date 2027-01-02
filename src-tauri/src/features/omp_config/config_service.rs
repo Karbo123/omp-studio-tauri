@@ -5,7 +5,9 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -628,6 +630,7 @@ struct InFlight {
 
 struct SingleFlight {
     entries: Mutex<IndexMap<String, InFlight>>,
+    #[cfg(test)]
     followers: AtomicUsize,
     epoch: AtomicU64,
 }
@@ -636,6 +639,7 @@ impl SingleFlight {
     fn new() -> Self {
         Self {
             entries: Mutex::new(IndexMap::new()),
+            #[cfg(test)]
             followers: AtomicUsize::new(0),
             epoch: AtomicU64::new(0),
         }
@@ -681,6 +685,7 @@ impl SingleFlight {
             }
         };
         if !leader {
+            #[cfg(test)]
             self.followers.fetch_add(1, Ordering::SeqCst);
             return wait_for_slot(&slot).map(|value| (value, false));
         }
@@ -700,6 +705,7 @@ impl SingleFlight {
         result.map(|value| (value, true))
     }
 
+    #[cfg(test)]
     fn follower_count(&self) -> usize {
         self.followers.load(Ordering::SeqCst)
     }

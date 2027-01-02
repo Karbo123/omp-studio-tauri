@@ -29,6 +29,13 @@ describe("queued-message target pill", () => {
       levelText: "自动",
       title: "思考: 自动",
     });
+    expect(
+      queueTargetDisplay({ provider: "", modelId: "DeepSeek V4.1 Flash", name: "DeepSeek V4.1 Flash" }, "high", translate),
+    ).toEqual({
+      modelText: "DeepSeek V4.1 Flash",
+      levelText: "高",
+      title: "DeepSeek V4.1 Flash\n思考: 高",
+    });
     expect(queueTargetDisplay(null, null, translate)).toBeNull();
     expect(queueTargetDisplay(null, undefined, translate)).toBeNull();
   });

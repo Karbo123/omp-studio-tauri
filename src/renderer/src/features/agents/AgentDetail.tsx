@@ -9,12 +9,13 @@ import { useT } from "../../i18n/use-t.ts";
 import { Markdown } from "../../markdown/index.ts";
 import { Badge, Button, SectionHead } from "../../ui/controls.tsx";
 import { Popover } from "../../ui/Popover.tsx";
-import { thinkingLabel } from "../composer/thinking-levels.ts";
 import { buildTurns, type Turn } from "../conversation/model.ts";
 import { Transcript } from "../conversation/Transcript.tsx";
 import { formatCount } from "../composer/usage-format.ts";
 import { formatCost } from "../tsp/fmt.ts";
-import { shortModel } from "./format.ts";
+import { CallModelMeta } from "../tsp/CallModelMeta.tsx";
+import { modelInfoFromSpec } from "../tsp/call-model.ts";
+import { useSessionExtras } from "../tsp/session-extras-store.ts";
 import {
   agentContextPercent,
   agentProgress,
@@ -144,13 +145,14 @@ export function AgentDetail({ taskId, agent, busy }: { taskId: TaskId; agent: Hu
     `${agent.status}:${agent.stats.tools ?? 0}:${agent.revived ?? ""}`,
   );
   const { record } = recordState;
-  const thinkingKey = agent.thinking === null ? undefined : thinkingLabel[agent.thinking];
+  const modelNames = useSessionExtras(taskId, (extras) => extras.modelNames);
+  const detailModel = modelInfoFromSpec(agent.model, agent.thinking, modelNames);
   const output = record?.output?.trim() ?? "";
   const stats = agent.stats;
   const progress = agentProgress(agent);
   const context = agentContextPercent(agent);
   const status = hubStatus(agent);
-  const showMeta = agent.model !== null || thinkingKey !== undefined || typeof record?.fallbackModel === "string";
+  const showMeta = detailModel !== null || typeof record?.fallbackModel === "string";
   const showActions = canFocus(status) || canKill(status) || canRevive(status);
   const hasMetrics =
     progress !== null ||
@@ -176,16 +178,7 @@ export function AgentDetail({ taskId, agent, busy }: { taskId: TaskId; agent: Hu
           </span>
           {showMeta && (
             <span className="agents-detail-meta">
-              {agent.model !== null && (
-                <span className="agents-detail-model" title={agent.model}>
-                  {shortModel(agent.model)}
-                </span>
-              )}
-              {thinkingKey !== undefined && (
-                <span className="agents-detail-thinking" data-testid="agents-detail-thinking">
-                  {t(thinkingKey)}
-                </span>
-              )}
+              <CallModelMeta model={detailModel} testId="agents-detail-model" />
               {typeof record?.fallbackModel === "string" && (
                 <Badge
                   tone="warning"

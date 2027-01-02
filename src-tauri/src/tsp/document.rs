@@ -986,12 +986,6 @@ impl TspDocument {
         self.blobs.get(&id.to_lowercase())
     }
 
-    /// 第一个活着的 surface（任务状态推导用）。
-    pub fn live_surface(&self) -> Option<&DocSurface> {
-        self.surfaces
-            .values()
-            .find(|surface| self.live.contains(&surface.id))
-    }
 }
 
 #[cfg(test)]

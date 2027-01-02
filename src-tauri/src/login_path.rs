@@ -1,14 +1,19 @@
 //! macOS / Linux：启动时问一次登录 shell 的 PATH，把它的条目合并进当前进程。
 //! 从 Finder / Dock / 桌面菜单启动的应用 PATH 往往只有系统目录，找不到 Homebrew、bun、~/.local/bin 里的 omp / git / gh。
 //! 参考版 src/main/platform/darwin/login-path.ts。
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(any(unix, test))]
 const START_MARKER: &str = "__OMP_STUDIO_PATH_START__";
+#[cfg(any(unix, test))]
 const END_MARKER: &str = "__OMP_STUDIO_PATH_END__";
+#[cfg(unix)]
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 取出两个标记之间的内容（用最后一对：登录 shell 会往 stdout 打 motd、nvm 提示之类的杂质）。
 /// 没有标记或内容为空返回 None。
+#[cfg(any(unix, test))]
 pub fn parse_login_path(output: &str) -> Option<String> {
     let end = output.rfind(END_MARKER)?;
     let start = output[..end].rfind(START_MARKER)?;
@@ -21,6 +26,7 @@ pub fn parse_login_path(output: &str) -> Option<String> {
 }
 
 /// 登录 shell 的条目放前面，再接当前 PATH 里它没有的条目；空条目丢掉，重复条目只留第一个。
+#[cfg(any(unix, test))]
 pub fn merge_paths(login_path: &str, current_path: Option<&str>) -> String {
     let mut seen = std::collections::HashSet::new();
     let mut merged: Vec<&str> = Vec::new();

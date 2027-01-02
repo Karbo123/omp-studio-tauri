@@ -145,8 +145,12 @@ omp 的 TSP 输入框卡片只给费用。token 分项和请求数由 `TspRunner
 **增量读**（`src/main/tsp/session-file-reader.ts`）：真实会话文件常见 30–150 MB，整份读一次会阻塞主线程上百毫秒、占上百 MB 临时内存，所以每个文件一个 `SessionFileReader`，只读上次位置之后追加的字节，按 `\n` 切行、每行 `JSON.parse` 一次，同时喂用量累加器（`SessionUsageAccumulator`）和每轮脚注累加器（`SessionExtrasAccumulator`）。没有 `\n` 结尾的最后一行留到下次（omp 每个条目都带换行写入）；文件变短、或上次位置之前的末尾字节变了（被重写）就清空累加器从头读。实测（Node 24，本机会话文件副本）：55 MB 首次约 230 ms（分块读，事件循环最长被占约 5 ms）、追加一行约 8 ms。
 
 - **用量一个文件一个读取器**（`src/main/tsp/session-files.ts`）：任务自己和 `readSessionUsage` 共用一个 `SessionReaderCache`，一遍读取同时喂两个累加器。任务用 `holdSessionFile` 占住当前会话文件的读取器（不会被别的文件挤掉后从头再读）；没被占住的（历史会话、已归档任务）按文件留最近几个。不做"不解析就跳过某些行"：用量要每一条带 id 的记录（沿 parentId 走分支）。
-- 会话树（`readSessionEntries`）用 `session-tree-file.ts` 自己的、不被占住的缓存：树的累加器留着用户消息的整条内容（含图片 base64），放进任务一直占着的读取器里内存会随碰过的会话一直涨；代价是打开会话树时这个文件再读一遍。树的累加器只留用户消息、压缩点、分支摘要、标签条目的内容，其余条目只留 type / id / parentId。
-- `readSessionUsage` 和 `readSessionEntries` 有同一个文件大小上限（`session-file-reader.ts` 的 `MAX_SESSION_FILE_BYTES`），超过抛错。
+- 会话树（`readSessionEntries`）用 `session-tree-file.ts` 自己的、不被占住的缓存：树的累加器留着用户消息的整条内容（含图片 base64），放进任务一直占着的读取器里内存会随碰过的会话一直涨；代价是打开会话树时这个文件再读一遍。树的累加器只留用户消息、压缩点、分支摘要、标签条目的内容、assistant 消息的正文与 provider/model、`thinking_level_change` 的档位，其余条目只留 type / id / parentId（压缩前历史的模型胶囊用）。
+- **大会话（超过 256MB）**（2027-01-02 修复，所有者反馈的一个 273MB 真实会话）：原实现 `readSessionUsage` / `readSessionEntries` / `SessionFileReader` 都有 256MB 整份读取上限，会话文件超过后 `getPreCompactionHistory` 静默返回空、模型用量和 TSP 附加内容（每轮脚注、模型署名）也读失败；一旦 omp 压缩把最新消息之前的历史截掉，界面上就只剩压缩点后的内容，看起来像旧消息丢了。现在这些只读路径全部逐行流式读（`session_tree.rs::read_session_entries` 用 `BufReader::read_until` 增量喂 `EntriesAccumulator`、`usage.rs::read_session_usage` 流式累加、`tsp/session_files.rs::SessionFileReader` 去掉大小检查），不再有 256MB 上限，也不整份分配；只有会重写整个会话文件的会话图删除 / 压缩派生仍走 `session_file.rs::read_session_text`，保留 256MB 防御上限。会话文件本身无删改，修复后 `getPreCompactionHistory` 对 260MB 真实会话返回 705 个压缩前历史节点（321 用户 / 316 助手 / 68 压缩点，约 1.4MB 文本）并正常显示在对话顶部。
+
+### 每次助手调用的模型 / 思考档位
+
+`session_files.rs` 的 `SessionCallIndex` 和用量 / 每轮脚注共用同一个 `SessionFileReader`（增量读、分支 / 叶子 / 重写规则相同）：沿当前分支记每个 `thinking_level_change.thinkingLevel`（auto 模式下是实际解析出的档位；`configured` 为 `"auto"` 时不当作实际档位）和每条 assistant 消息的 `provider`、`model`、`timestamp`、`toolCallIds`（content 里 `type:"toolCall"` 的 `id`）。`read_session_snapshot` 返回当前分支按顺序的 `calls`；`getTspSessionExtras` 返回 `{ turns, calls, modelNames }`，`modelNames` 来自任务模型目录（`TspRunner::model_display_names`，兼容归一化目录的 `{key:{provider,modelId}}` 和 omp 原始 `{provider,id}`；任务 runner 未就绪或目录为空时 `TaskPool::session_model_display_names` 退回启动缓存的模型目录），任务没有会话文件时返回空表。打开历史会话时 `TspView` 在 `TaskState.model` 带出可读名后再取一次附加内容；`MainFlow` 也先把 `TaskState.model.name` 合进查找表的 `modelNames`，避免目录晚到时只显示裸 modelId。TSP 侧的节点对应和模型 / 思考署名显示见 [conversation.md](conversation.md)「每次模型调用的模型 / 思考署名」。
 
 ### 测试
 

@@ -6,8 +6,11 @@
 // 连续的工具调用合成一组（设置 groupToolCalls，默认开；shared/tsp/tool-runs.ts、ToolRun.tsx）：组的第一张卡前插组头，
 // 收起时组员不画（组头和卡片都是 main 下的兄弟：不另包一层 DOM，卡片不换父元素、不重挂载）；挂在组员后面的状态行照常画。
 // inline 对话区把连着的块分段（shared/tsp/flow-chunks.ts），每段一个 `.tsp-chunk`，离屏的段整段不排版、不绘制；用户消息不进段。
-import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TaskId } from "../../../../shared/ipc.ts";
+import type { TspDocument } from "../../../../shared/tsp/document.ts";
+import type { NodeDeps } from "../../../../shared/tsp/node-watch.ts";
+import { focusedAgentName } from "../../../../shared/tsp/agent-hub.ts";
 import type { StatusNote } from "../../../../shared/tsp/status-notes.ts";
 import { chunkFlow, type FlowItem } from "../../../../shared/tsp/flow-chunks.ts";
 import {
@@ -24,12 +27,50 @@ import { cleanGlyphs } from "./span-tokens.ts";
 import { ToolRunHead, useToolRunStates } from "./ToolRun.tsx";
 import { ToolRunChildContext, type ToolRunChildInfo } from "./tool-run-context.ts";
 import { TspNode } from "./TspChildren.tsx";
-import { peekTspNode, useTspDerived, useTspNode, useTspStatusNotes } from "./tsp-store.ts";
+import { peekTspDocument, peekTspNode, useTspDerived, useTspNode, useTspStatusNotes } from "./tsp-store.ts";
 import { useReducedMotion } from "./use-clock.ts";
 import { unfoldElement } from "./use-unfold.ts";
+import { buildCallModelLookup, type CallModelNode } from "./call-model.ts";
+import { CallModelLookupProvider, liveCallModel } from "./CallModelMeta.tsx";
+import { useSessionExtras } from "./session-extras-store.ts";
+import { useTaskValue } from "../../store/index.ts";
 
 const STATUS_NOTE_LINES = 2;
 const NO_RUNS: readonly ToolRun[] = [];
+const CALL_MODEL_NODES: NodeDeps = {
+  kinds: ["tool"],
+  roles: ["omp.assistant", "omp.assistant.rewound"],
+};
+const FOCUS_NODES: NodeDeps = {
+  roles: ["omp.composer.focus", "omp.composer.agent", "omp.composer.exit"],
+};
+const sameString = (a: string, b: string): boolean => a === b;
+const sameBoolean = (a: boolean, b: boolean): boolean => a === b;
+
+/** 调用归属只取决于 main 里的助手列（id / at）和工具卡（id / key）；别的节点变化不重建查找表。 */
+function callModelStamp(doc: TspDocument): string {
+  const out: string[] = [];
+  for (const surface of doc.surfaces.values()) {
+    if (!doc.live.has(surface.id)) continue;
+    const main = surface.nodes.get("main");
+    if (main === undefined) continue;
+    for (const id of main.c) {
+      const node = surface.nodes.get(id);
+      if (node === undefined) continue;
+      const role = typeof node.p.role === "string" ? node.p.role : "";
+      if (node.k === "tool") {
+        out.push(`t:${surface.id}:${node.id}:${typeof node.p.key === "string" ? node.p.key : ""}`);
+      } else if (role === "omp.assistant" || role === "omp.assistant.rewound") {
+        out.push(`a:${surface.id}:${node.id}:${typeof node.p.at === "number" ? node.p.at : ""}`);
+      }
+    }
+  }
+  return out.join("|");
+}
+
+function docHasFocus(doc: TspDocument): boolean {
+  return focusedAgentName(doc) !== null;
+}
 /** 一段最多几个块：段在视口附近时整段排版，太大则流式时每帧的排版变多，太小则离屏的对象又多起来。 */
 const CHUNK_SIZE = 20;
 /** Alt+Up / queue.edit 取回排队消息时 omp 的内部状态行；Studio 自己把消息放进输入框或队列操作时不需要它占一行。 */
@@ -81,6 +122,74 @@ export const MainFlow = memo(function MainFlow({
   const states = useToolRunStates(taskId, sf, runs);
   const reducedMotion = useReducedMotion();
   const starts = useRef<ReadonlySet<string>>(new Set());
+  // 每次助手调用（工具卡 / 思考行 / 回答）的模型胶囊：会话文件里的调用按 at / p.key 对到节点；
+  // 运行中的最后一条助手列在落盘前用任务当前模型兜底；聚焦子代理时不能用父任务的模型兜底。
+  const callStamp = useTspDerived(taskId, callModelStamp, sameString, CALL_MODEL_NODES) ?? "";
+  const focused = useTspDerived(taskId, docHasFocus, sameBoolean, FOCUS_NODES) ?? false;
+  const calls = useSessionExtras(taskId, (extras) => extras.calls);
+  const storedModelNames = useSessionExtras(taskId, (extras) => extras.modelNames);
+  const taskModel = useTaskValue(taskId, (task) => task?.model ?? null);
+  // 模型目录加载后 TaskState.model 带可读名；会话附加内容里的 modelNames 还没补齐时先拿它顶上当前模型，
+  // 避免历史回复在目录刚加载完的这几十毫秒里只显示裸 modelId。
+  const modelNames = useMemo(() => {
+    if (taskModel === null || taskModel.name === "") return storedModelNames;
+    const full = `${taskModel.key.provider}/${taskModel.key.modelId}`;
+    if (storedModelNames[full] === taskModel.name && storedModelNames[taskModel.key.modelId] === taskModel.name) {
+      return storedModelNames;
+    }
+    return {
+      ...storedModelNames,
+      [full]: taskModel.name,
+      [taskModel.key.modelId]: taskModel.name,
+    };
+  }, [storedModelNames, taskModel]);
+  const taskThinking = useTaskValue(taskId, (task) => task?.thinkingLevel ?? null);
+  const taskBusy = useTaskValue(
+    taskId,
+    (task) => task?.status === "running" || task?.status === "needs_you",
+  );
+  const live = useMemo(
+    () =>
+      liveCallModel(
+        taskModel === null
+          ? null
+          : { provider: taskModel.key.provider, modelId: taskModel.key.modelId, name: taskModel.name },
+        taskThinking,
+      ),
+    [taskModel, taskThinking],
+  );
+  const callLookup = useMemo(() => {
+    const surface = peekTspDocument(taskId)?.surfaces.get(sf);
+    const mainNode = surface?.nodes.get("main");
+    const nodes: CallModelNode[] = [];
+    for (const id of mainNode?.c ?? []) {
+      const node = surface?.nodes.get(id);
+      if (node === undefined) continue;
+      const role = typeof node.p.role === "string" ? node.p.role : "";
+      if (role === "omp.assistant" || role === "omp.assistant.rewound") {
+        nodes.push({
+          kind: "assistant",
+          id,
+          at: typeof node.p.at === "number" ? node.p.at : null,
+        });
+      } else if (node.k === "tool") {
+        nodes.push({
+          kind: "tool",
+          id,
+          key: typeof node.p.key === "string" ? node.p.key : null,
+        });
+      } else {
+        nodes.push({ kind: "other", id, role });
+      }
+    }
+    return buildCallModelLookup({
+      nodes,
+      calls,
+      modelNames,
+      live,
+      allowLiveFallback: !focused && taskBusy,
+    });
+  }, [taskId, sf, callStamp, calls, modelNames, live, focused, taskBusy]);
   const openByHead = new Map<string, boolean>();
   for (const run of runs) {
     const headId = run.members[0];
@@ -159,11 +268,11 @@ export const MainFlow = memo(function MainFlow({
       items.push({ key: `s-${id}-${i}`, standalone: false });
     });
   }
-  if (!chunked) return <>{out}</>;
+  if (!chunked) return <CallModelLookupProvider value={callLookup}>{out}</CallModelLookupProvider>;
   const flow = chunkFlow(items, starts.current, CHUNK_SIZE);
   starts.current = flow.starts;
   return (
-    <>
+    <CallModelLookupProvider value={callLookup}>
       {flow.segments.map((segment) =>
         segment.kind === "item" ? (
           out[segment.index]
@@ -173,6 +282,6 @@ export const MainFlow = memo(function MainFlow({
           </div>
         ),
       )}
-    </>
+    </CallModelLookupProvider>
   );
 });

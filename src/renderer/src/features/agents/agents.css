@@ -313,26 +313,18 @@
   align-items: center;
   gap: var(--space-1-5);
   min-width: 0;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
 }
-.agents-detail-model {
+/* 详情头行的模型署名和对话里同一种安静小字（界面字体，思考档位跟在模型后，模型名先省略）。 */
+.agents-detail-meta > .tsp-call-meta {
+  flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  font-family: var(--font-mono);
+  max-width: 260px;
   font-size: var(--fs-xs);
   line-height: var(--lh-xs);
-  color: var(--text-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* 思考强度跟在模型后面（omp 的 `agent.thinking`）；模型先省略，档位名总是完整 */
-.agents-detail-thinking {
-  flex: none;
-  font-size: var(--fs-xs);
-  line-height: var(--lh-xs);
-  color: var(--text-3);
-}
-.agents-detail-model + .agents-detail-thinking::before {
-  content: "· ";
+  opacity: 1;
 }
 .agents-detail-actions {
   display: inline-flex;

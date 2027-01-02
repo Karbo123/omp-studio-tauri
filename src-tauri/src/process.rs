@@ -138,21 +138,6 @@ pub fn run(spec: CommandSpec<'_>) -> Result<CommandOutput, String> {
     })
 }
 
-/// 跑一条命令，要求退出码为 0；失败时把 stderr 当错误信息（git / omp 的原话）。
-pub fn run_ok(spec: CommandSpec<'_>) -> Result<CommandOutput, String> {
-    let output = run(spec)?;
-    if output.code != 0 {
-        let message = output.stderr_text().trim().to_string();
-        let message = if message.is_empty() {
-            format!("command failed with exit code {}", output.code)
-        } else {
-            message
-        };
-        return Err(message);
-    }
-    Ok(output)
-}
-
 /// 进程还在不在。
 /// Windows 上还要问退出码：PID 会被复用，只 OpenProcess 成功不足以说明原进程还在。
 #[cfg(windows)]

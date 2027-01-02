@@ -18,16 +18,6 @@ pub enum NotifyKind {
     Error,
 }
 
-impl NotifyKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            NotifyKind::Ask => "ask",
-            NotifyKind::Completion => "completion",
-            NotifyKind::Error => "error",
-        }
-    }
-}
-
 pub trait GateNotifierHost: Send + Sync {
     /// omp 的 `ask.notify` / `completion.notify` / `error.notify` 对这个任务（所在项目）现在是不是 `on`；
     /// studio 没有自己的通知开关。
